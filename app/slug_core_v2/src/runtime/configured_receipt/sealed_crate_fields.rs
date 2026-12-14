@@ -258,7 +258,6 @@ impl SealedCrateFields {
         }
         if self.1.as_ref().is_some_and(cc_info::CcInfos::has_reserved_rust_definitions) {
             self.begin_extended_rust()?;
-            self.0.as_mut().expect("admitted originals").allow_terminal_depsets();
         }
         let previous = self.1.as_mut().expect("admitted joint proof")
             .begin_terminal_shape_work(allowance);
@@ -266,6 +265,12 @@ impl SealedCrateFields {
         let used = self.1.as_mut().expect("admitted joint proof")
             .finish_terminal_shape_work(allowance, previous);
         Ok((result, used))
+    }
+
+    pub(super) fn allow_terminal_depsets(&mut self) {
+        if let Some(originals) = &mut self.0 {
+            originals.allow_terminal_depsets();
+        }
     }
 
     pub(super) fn open_remaining_rust_definitions(&mut self) -> bool {
@@ -443,7 +448,6 @@ impl SealedCrateFields {
         let slot = u32::try_from(slot).map_err(|_| GraphReceiptError::Limit(GraphReceiptLimit::Rows))?;
         let mut refusal = BuildInfoRefusal::Schema;
         let prepaid = if use_residual {
-            originals.allow_terminal_depsets();
             build_info::AdmittedBuildInfoBody::capture_from_residual(
                 originals, origin, &mut refusal, &mut budget.0,
             ).and_then(|body| body.map(Some).ok_or(UNPROVED))
@@ -1576,7 +1580,11 @@ mod tests {
 
     #[test]
     fn terminal_depset_ordinals_preserve_the_paid_prefix_and_exact_tail() {
-        let mut originals = Originals::new().unwrap();
+        let mut fields = SealedCrateFields(
+            Some(Originals::new().unwrap()),
+            Some(cc_info::CcInfos::with_reserved_rust_definitions().unwrap()),
+        );
+        let originals = fields.0.as_mut().unwrap();
         let first = AnalysisDepsetOccurrence::new();
         assert_eq!(originals.depset_ordinal(&first), Some(0));
         for index in 1..MAX_DEPSET_OCCURRENCES {
@@ -1585,8 +1593,15 @@ mod tests {
         let rejected = AnalysisDepsetOccurrence::new();
         assert_eq!(originals.depset_ordinal(&rejected), None);
 
+        fields.with_terminal_shape_work(1, |fields, opened| {
+            assert!(opened);
+            let originals = fields.0.as_mut().unwrap();
+            assert_eq!(originals.depset_ordinal(&first), Some(0));
+            assert_eq!(originals.depset_ordinal(&rejected), None);
+        }).unwrap();
+        fields.allow_terminal_depsets();
+        let originals = fields.0.as_mut().unwrap();
         let checkpoint = originals.ordinal_checkpoint();
-        originals.allow_terminal_depsets();
         assert_eq!(originals.depset_ordinal(&rejected), Some(MAX_DEPSET_OCCURRENCES as u32));
         assert_eq!(originals.depset_ordinal(&rejected), Some(MAX_DEPSET_OCCURRENCES as u32));
         originals.discard_ordinals_after(checkpoint);

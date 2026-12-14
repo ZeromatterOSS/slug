@@ -216,7 +216,7 @@ const TERMINAL_SHAPE_WORDS: usize =
 
 #[derive(Clone, Copy)]
 enum TerminalShapeMode {
-    Dense([u16; 2]),
+    Dense { counts: [u16; 2], dep_rows: u16 },
     Sparse { len: u16, baseline_end: u16, primary_end: u16 },
 }
 
@@ -236,23 +236,25 @@ impl TerminalShapes {
     fn new(counts: [u16; 2]) -> Self {
         let total = counts.into_iter().map(usize::from).sum::<usize>();
         let mode = if total <= TERMINAL_SHAPE_WORDS * Self::PER_WORD {
-            TerminalShapeMode::Dense(counts)
+            TerminalShapeMode::Dense { counts, dep_rows: 0 }
         } else {
             TerminalShapeMode::Sparse { len: 0, baseline_end: 0, primary_end: 0 }
         };
         Self { rows: [0; TERMINAL_SHAPE_WORDS], mode }
     }
 
-    fn is_empty(&self) -> bool {
+    fn has_family(&self, family: usize) -> bool {
         match self.mode {
-            TerminalShapeMode::Dense(_) => self.rows.iter().all(|&row| row == 0),
-            TerminalShapeMode::Sparse { len, .. } => len == 0,
+            TerminalShapeMode::Dense { dep_rows, .. } if family == 0 => dep_rows != 0,
+            TerminalShapeMode::Dense { counts, .. } => (0..usize::from(counts[family]))
+                .any(|rank| self.dense_refusal(family, rank).is_some()),
+            TerminalShapeMode::Sparse { len, .. } => family == 0 && len != 0,
         }
     }
 
     fn dense_count(&self, family: usize) -> Option<usize> {
         match self.mode {
-            TerminalShapeMode::Dense(counts) => Some(usize::from(counts[family])),
+            TerminalShapeMode::Dense { counts, .. } => Some(usize::from(counts[family])),
             TerminalShapeMode::Sparse { .. } => None,
         }
     }
@@ -264,7 +266,7 @@ impl TerminalShapes {
     }
 
     fn dense_refusal(&self, family: usize, rank: usize) -> Option<&'static str> {
-        let TerminalShapeMode::Dense(counts) = self.mode else { return None };
+        let TerminalShapeMode::Dense { counts, .. } = self.mode else { return None };
         let (word, shift) = Self::dense_position(counts, family, rank);
         match (self.rows[word] >> shift) & 3 {
             0 => None,
@@ -281,7 +283,15 @@ impl TerminalShapes {
             _ => return false,
         };
         match &mut self.mode {
-            TerminalShapeMode::Dense(counts) => {
+            TerminalShapeMode::Dense { counts, dep_rows } => {
+                // Keep the original DepInfo arrival frontier even when the
+                // selected rank representation has room for more coordinates.
+                if family == 0 {
+                    if usize::from(*dep_rows) == TERMINAL_SHAPE_WORDS {
+                        return false;
+                    }
+                    *dep_rows += 1;
+                }
                 let (word, shift) = Self::dense_position(*counts, family, rank.expect("selected provider rank"));
                 debug_assert_eq!((self.rows[word] >> shift) & 3, 0);
                 self.rows[word] |= state << shift;
@@ -2340,7 +2350,8 @@ fn terminal_dep_info_visit_budget(remaining: usize, (used, limit): (usize, usize
 #[allow(clippy::too_many_arguments)]
 fn finish_terminal_shapes(
     pending: &TerminalShapes,
-    identities: &[ProviderIdentity; 2],
+    family: usize,
+    identity: &ProviderIdentity,
     evaluation: &CqueryCommandEvaluation,
     writer: &mut CqueryReceiptSection,
     fields: &mut sealed_crate_fields::SealedCrateFields,
@@ -2350,7 +2361,7 @@ fn finish_terminal_shapes(
     omissions: &mut ProviderOmissions,
     unprojected: &mut usize,
 ) -> ReceiptResult<()> {
-    if pending.is_empty() {
+    if !pending.has_family(family) {
         return Ok(());
     }
     let wrap = |error| CqueryReceiptFailure::section(PROVIDER_IDENTITY_SECTION, error);
@@ -2366,56 +2377,51 @@ fn finish_terminal_shapes(
     }
     let mut wire_budget = (wire, budget.1);
     let (result, shape_used) = fields.with_terminal_shape_work(shape, |fields, opened| {
-        for (family, identity) in identities.iter().enumerate() {
-            let mut ranks = pending.dense_count(family);
-            if ranks.is_none() && family != 0 {
-                continue;
+        let mut ranks = pending.dense_count(family);
+        let [baseline, primary, final_round] = pending.sparse_cohorts();
+        let mut baseline = baseline.iter().rev().peekable();
+        let mut primary = primary.iter().peekable();
+        let mut final_round = final_round.iter().peekable();
+        for (node, analysis) in evaluation.analyses().enumerate().rev() {
+            let providers = analysis.providers();
+            let prior = if ranks.is_some() {
+                previous_terminal_rank(&mut ranks, || matches!(
+                    providers.get(identity), Some(ProviderValue::Occurrence(_)),
+                )).and_then(|rank| pending.dense_refusal(family, rank))
+            } else {
+                let matches = |&&row: &&u16| usize::from(row & !TerminalShapes::DEFINITION_REFUSAL) == node;
+                baseline.next_if(matches)
+                    .or_else(|| primary.next_if(matches))
+                    .or_else(|| final_round.next_if(matches))
+                    .map(|&row| if row & TerminalShapes::DEFINITION_REFUSAL == 0 {
+                        SHAPE_WORK_LIMIT
+                    } else {
+                        DEFINITION_LIMIT
+                    })
+            };
+            let Some(prior) = prior else { continue };
+            let (slot, (identity, provider)) = providers.iter().enumerate()
+                .find(|(_, (candidate, _))| *candidate == identity)
+                .ok_or_else(|| wrap(GraphReceiptError::Unsupported("invalid terminal provider coordinate")))?;
+            let ProviderValue::Occurrence(provider) = provider else {
+                return Err(wrap(GraphReceiptError::Unsupported("invalid terminal provider original")));
+            };
+            let result = if opened {
+                writer.write(|writer| fields.write_selected_link_payload(
+                    writer, node as u32, slot, provider, configurations, &mut wire_budget,
+                ))?
+            } else {
+                Err(prior)
+            };
+            match result {
+                Ok(()) => *unprojected -= 1,
+                Err(reason) => omissions.record(node, slot, identity, reason),
             }
-            let [baseline, primary, final_round] = pending.sparse_cohorts();
-            let mut baseline = baseline.iter().rev().peekable();
-            let mut primary = primary.iter().peekable();
-            let mut final_round = final_round.iter().peekable();
-            for (node, analysis) in evaluation.analyses().enumerate().rev() {
-                let providers = analysis.providers();
-                let prior = if ranks.is_some() {
-                    previous_terminal_rank(&mut ranks, || matches!(
-                        providers.get(identity), Some(ProviderValue::Occurrence(_)),
-                    )).and_then(|rank| pending.dense_refusal(family, rank))
-                } else {
-                    let matches = |&&row: &&u16| usize::from(row & !TerminalShapes::DEFINITION_REFUSAL) == node;
-                    baseline.next_if(matches)
-                        .or_else(|| primary.next_if(matches))
-                        .or_else(|| final_round.next_if(matches))
-                        .map(|&row| if row & TerminalShapes::DEFINITION_REFUSAL == 0 {
-                            SHAPE_WORK_LIMIT
-                        } else {
-                            DEFINITION_LIMIT
-                        })
-                };
-                let Some(prior) = prior else { continue };
-                let (slot, (identity, provider)) = providers.iter().enumerate()
-                    .find(|(_, (candidate, _))| *candidate == identity)
-                    .ok_or_else(|| wrap(GraphReceiptError::Unsupported("invalid terminal provider coordinate")))?;
-                let ProviderValue::Occurrence(provider) = provider else {
-                    return Err(wrap(GraphReceiptError::Unsupported("invalid terminal provider original")));
-                };
-                let result = if opened {
-                    writer.write(|writer| fields.write_selected_link_payload(
-                        writer, node as u32, slot, provider, configurations, &mut wire_budget,
-                    ))?
-                } else {
-                    Err(prior)
-                };
-                match result {
-                    Ok(()) => *unprojected -= 1,
-                    Err(reason) => omissions.record(node, slot, identity, reason),
-                }
-            }
-            if ranks.is_some_and(|remaining| remaining != 0) || baseline.next().is_some()
-                || primary.next().is_some() || final_round.next().is_some()
-            {
-                return Err(wrap(GraphReceiptError::Unsupported("unresolved terminal provider coordinate")));
-            }
+        }
+        if ranks.is_some_and(|remaining| remaining != 0) || baseline.next().is_some()
+            || primary.next().is_some() || final_round.next().is_some()
+        {
+            return Err(wrap(GraphReceiptError::Unsupported("unresolved terminal provider coordinate")));
         }
         Ok(())
     }).map_err(wrap)?;
@@ -3123,7 +3129,8 @@ fn cquery_receipt(
     provider_omissions.late_rust_shape = sealed_crate_fields.late_rust_shape();
     finish_terminal_shapes(
         &terminal_shapes,
-        &terminal_identities,
+        0,
+        &terminal_identities[0],
         evaluation,
         &mut provider_identities,
         &mut sealed_crate_fields,
@@ -3133,7 +3140,22 @@ fn cquery_receipt(
         &mut provider_omissions,
         &mut provider_payloads_unprojected,
     )?;
-    // Newly eligible baseline work runs after every existing terminal turn.
+    // The paid depset suffix may now admit new rows without changing any
+    // of the legacy BuildInfo or DepInfo turns on the original frontier.
+    sealed_crate_fields.allow_terminal_depsets();
+    finish_terminal_shapes(
+        &terminal_shapes,
+        1,
+        &terminal_identities[1],
+        evaluation,
+        &mut provider_identities,
+        &mut sealed_crate_fields,
+        &mut configurations,
+        &mut link_payload_budget,
+        source_writer_exhausted,
+        &mut provider_omissions,
+        &mut provider_payloads_unprojected,
+    )?;
     finish_pending_build_infos(
         &mut build_info_pending,
         &[TerminalBuildInfoPass::EarlyWork],
@@ -3294,7 +3316,8 @@ fn crate_info_shapes_distinguish_target_label_absent_and_empty_roots() {
 fn terminal_shape_ranks_preserve_family_order_and_full_sparse_fallback() {
     let capacity = (TERMINAL_SHAPE_WORDS * TerminalShapes::PER_WORD) as u16;
     let mut dense = TerminalShapes::new([7, capacity - 7]);
-    assert!(dense.is_empty());
+    assert!(!dense.has_family(0));
+    assert!(!dense.has_family(1));
     assert_eq!(dense.dense_count(0), Some(7));
     assert_eq!(dense.dense_count(1), Some(usize::from(capacity - 7)));
     for (family, rank, reason) in [
@@ -3311,6 +3334,18 @@ fn terminal_shape_ranks_preserve_family_order_and_full_sparse_fallback() {
     assert_eq!(dense.dense_refusal(1, 0), Some(DEFINITION_LIMIT));
     assert!(!dense.record(0, 4, Some(4), "cc_info_unadmitted_payload"));
     assert_eq!(dense.dense_refusal(0, 4), None);
+
+    let legacy = TERMINAL_SHAPE_WORDS;
+    let mut capped = TerminalShapes::new([(legacy + 1) as u16, 1]);
+    // The old arrival cap is independent of replay's reverse rank order.
+    for rank in (1..=legacy).rev() {
+        assert!(capped.record(0, rank, Some(rank), SHAPE_WORK_LIMIT));
+    }
+    assert!(!capped.record(0, 0, Some(0), DEFINITION_LIMIT));
+    assert_eq!(capped.dense_refusal(0, 0), None);
+    assert!(capped.record(1, 0, Some(0), DEFINITION_LIMIT));
+    assert!(capped.has_family(0));
+    assert!(capped.has_family(1));
 
     let mut ranks = Some(2);
     assert_eq!(previous_terminal_rank(&mut ranks, || false), None);
