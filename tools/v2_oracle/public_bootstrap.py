@@ -1009,16 +1009,11 @@ def run_stages(
             first_inventory = inventory
             first_cold_digests = cold_digests
             first_components = components
-    if early_refusal is not None:
-        report(f"public_bootstrap_{name}_incomplete", stage=name, **early_refusal)
-        return {
-            "profile_sha256": profile_digest, "worker_pin": worker, "stages": rows,
-            "cold_matches": cold_matches, f"{name}_refusal": early_refusal,
-            "receipt_checks_passed": False,
-        }
     directory_comparison = None
     directory_sample_collected = False
-    if directory_witness:
+    # A cold mismatch can still have two verified archives. Compare them
+    # after both stores retire and before returning the qualification refusal.
+    if directory_witness and (early_refusal is None or len(archives) == 2):
         try:
             if len(archives) != 2:
                 raise RuntimeError("both Directory archives are required")
@@ -1040,6 +1035,17 @@ def run_stages(
                         for row in directory_comparison.values())
             )
         report("public_bootstrap_directory_comparison", receipt=directory_comparison)
+    if early_refusal is not None:
+        report(f"public_bootstrap_{name}_incomplete", stage=name, **early_refusal)
+        return {
+            "profile_sha256": profile_digest, "worker_pin": worker, "stages": rows,
+            "cold_matches": cold_matches, f"{name}_refusal": early_refusal,
+            **({
+                "action_directory_comparison": directory_comparison,
+                "action_directory_sample_collected": directory_sample_collected,
+            } if directory_comparison is not None else {}),
+            "receipt_checks_passed": False,
+        }
     if action_harness is not None:
         first, second = (rows[name]["rustc_parameter"] for name in ("stage1", "stage2"))
         graph_matches["rustc_parameter"] = (

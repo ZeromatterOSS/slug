@@ -810,6 +810,10 @@ class PublicBootstrapTest(unittest.TestCase):
         self._check_bootstrap_warm_retry("hit", qualify=True, directory_witness="capture_error")
         self._check_bootstrap_warm_retry("hit", qualify=True, cold_identical=False)
 
+    def test_strict_cold_mismatch_compares_captured_directory_archives(self) -> None:
+        self._check_bootstrap_warm_retry("hit", qualify=True, cold_identical=False,
+                                         directory_witness="bounded")
+
     def test_strict_graph_capture_stops_after_incomplete_configured_receipt(self) -> None:
         from tools.v2_oracle import public_bootstrap, typed_graph_capture as typed
 
@@ -878,6 +882,10 @@ class PublicBootstrapTest(unittest.TestCase):
                     self.assertEqual(retired[-1], fields["stage"])
                     self.assertEqual(public_bootstrap.stop_nativelink.call_count, len(retired))
                     sequence.append((fields["stage"], "qualification_refused"))
+                elif phase == "public_bootstrap_directory_comparison" and qualify and not cold_identical:
+                    self.assertEqual(retired, ["stage1", "stage2"])
+                    self.assertEqual(public_bootstrap.stop_nativelink.call_count, 2)
+                    sequence.append(("stage2", "directory_comparison"))
                 elif phase == "public_bootstrap_action_components":
                     sequence.append((fields["stage"], "components"))
                 elif phase == "public_bootstrap_rustc_parameter":
@@ -1055,6 +1063,12 @@ class PublicBootstrapTest(unittest.TestCase):
                 self.assertEqual(retired, ["stage1", "stage2"] if stage == "stage2" else ["stage1"])
                 if stage == "stage2":
                     self.assertEqual(report["stage2_refusal"]["cold_mismatches"], ["action_order"])
+                    if directory_witness == "bounded":
+                        directory_compare.assert_called_once()
+                        self.assertTrue(report["action_directory_sample_collected"])
+                        self.assertEqual(report["action_directory_comparison"],
+                                         directory_compare.return_value)
+                        self.assertEqual(sequence[-2], ("stage2", "directory_comparison"))
                 else:
                     missing = (
                         "action_cas" if witness_fault == "components"
