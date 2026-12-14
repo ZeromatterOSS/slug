@@ -30,9 +30,35 @@ impl AsFd for ReadDescriptor<'_> {
     }
 }
 
+/// Successful executable replies from the selected repository source policy.
+#[derive(Clone, Copy, Default)]
+pub(super) struct SelectedDescendantGrants {
+    cargo: u32,
+    rustc: u32,
+}
+
+impl SelectedDescendantGrants {
+    pub(super) fn record(&mut self, role: SelectedToolRole) -> io::Result<()> {
+        let count = match role {
+            SelectedToolRole::Cargo => &mut self.cargo,
+            SelectedToolRole::Rustc => &mut self.rustc,
+            SelectedToolRole::Generator => return Err(invalid("foreign selected descendant role")),
+        };
+        *count = count
+            .checked_add(1)
+            .ok_or_else(|| invalid("selected descendant grant count overflow"))?;
+        Ok(())
+    }
+
+    pub(super) fn authorizes(self, execs: u32) -> bool {
+        self.cargo.checked_add(self.rustc) == Some(execs)
+    }
+}
+
 pub(super) struct SelectedBroker {
     channel: OpenChannel,
-    served: usize,
+    served: u16,
+    grants: SelectedDescendantGrants,
     payload: bool,
     closed: bool,
     _credit: resources::ResourceCredit,
@@ -48,7 +74,9 @@ impl SelectedBroker {
         if owner.selected_interpreters().is_empty() && !payload {
             return Ok(None);
         }
-        if !owner.mode().selected_workspace() {
+        if !owner.mode().selected_workspace()
+            || owner.selected_interpreters().len() > wire::MAX_SELECTED_INTERPRETERS
+        {
             return Err(PhysicalRootError::Mode);
         }
         let credit = owner.resources().reserve(
@@ -68,6 +96,7 @@ impl SelectedBroker {
         Ok(Some(Self {
             channel,
             served: 0,
+            grants: SelectedDescendantGrants::default(),
             payload,
             closed: false,
             _credit: credit,
@@ -79,10 +108,11 @@ impl SelectedBroker {
         owner: &impl ProcessLaunch,
         stop: &AtomicBool,
     ) -> Result<(), PhysicalRootError> {
-        let expected = owner.selected_interpreters().get(self.served);
+        let expected = owner.selected_interpreters().get(usize::from(self.served));
         if self.closed || (expected.is_none() && !self.payload) {
             return Ok(());
         }
+        let mut granted = None;
         let ready = self.channel.try_serve(|path, purpose| {
             if expected
                 .is_some_and(|expected| path != expected.as_c_str() || purpose != PathUse::Read)
@@ -93,8 +123,14 @@ impl SelectedBroker {
                 return read_hugepage_setting(owner, stop);
             }
             match owner.selected_read(path, purpose, &|| !stop.load(Ordering::Acquire)) {
-                Ok(OpenResult::File(file)) => Ok(OpenResult::File(ReadDescriptor::Runtime(file))),
-                Ok(OpenResult::Error(reason)) if expected.is_none() => {
+                Ok((OpenResult::File(file), role))
+                    if role.is_some() == (purpose == PathUse::Execute)
+                        && role != Some(SelectedToolRole::Generator) =>
+                {
+                    granted = role;
+                    Ok(OpenResult::File(ReadDescriptor::Runtime(file)))
+                }
+                Ok((OpenResult::Error(reason), None)) if expected.is_none() => {
                     Ok(OpenResult::Error(reason))
                 }
                 Err(PhysicalRootError::Io(error)) => Err(error),
@@ -115,7 +151,12 @@ impl SelectedBroker {
         });
         match ready {
             Ok(std::task::Poll::Ready(())) if expected.is_some() => self.served += 1,
-            Ok(_) => {}
+            Ok(std::task::Poll::Ready(())) => {
+                if let Some(role) = granted {
+                    self.grants.record(role)?;
+                }
+            }
+            Ok(std::task::Poll::Pending) => {}
             Err(error) if error.kind() == io::ErrorKind::UnexpectedEof && expected.is_none() => {
                 self.closed = true;
             }
@@ -125,18 +166,18 @@ impl SelectedBroker {
     }
 
     pub(super) fn pending_fd(&self, count: usize) -> i32 {
-        if !self.closed && (self.served < count || self.payload) {
+        if !self.closed && (usize::from(self.served) < count || self.payload) {
             self.channel.as_fd().as_raw_fd()
         } else {
             -1
         }
     }
 
-    pub(super) fn check_done(&self, count: usize) -> io::Result<()> {
-        if self.served != count || !eof(self.channel.as_fd())? {
-            return Err(invalid("selected interpreter channel was not exhausted"));
+    pub(super) fn check_done(&self, count: usize) -> io::Result<SelectedDescendantGrants> {
+        if usize::from(self.served) != count || !eof(self.channel.as_fd())? {
+            return Err(invalid("selected read channel was not exhausted"));
         }
-        Ok(())
+        Ok(self.grants)
     }
 }
 

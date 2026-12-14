@@ -5,7 +5,7 @@ use super::*;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Phase {
     BeforeExec,
-    EnteredExec,
+    EnteredExec(ExecutableIdentity),
     Running,
     Exited,
 }
@@ -87,9 +87,10 @@ impl Descendant {
                 let path = entry.read_c_string(0, &mut self.path)?;
                 // No sibling runs in the shared VM and the broker retains the
                 // sealed mount through this exact pathname's kernel exec.
-                super::super::selected_workspace::certify_descendant(path, broker, views)?;
+                let expected =
+                    super::super::selected_workspace::certify_descendant(path, broker, views)?;
                 self.path_bytes = path.to_bytes_with_nul().len();
-                self.phase = Phase::EnteredExec;
+                self.phase = Phase::EnteredExec(expected);
                 entry.allow()
             }
             _ => Err(denied()),
@@ -97,12 +98,12 @@ impl Descendant {
     }
 
     pub(super) fn exec(&mut self, group: &TraceGroup) -> io::Result<()> {
-        if self.phase != Phase::EnteredExec {
+        let Phase::EnteredExec(expected) = self.phase else {
             return Err(denied());
-        }
+        };
         let path =
             CStr::from_bytes_with_nul(&self.path[..self.path_bytes]).map_err(|_| denied())?;
-        group.attest_executable(self.task, path)?;
+        group.attest_executable(self.task, expected, Some(path))?;
         self.phase = Phase::Running;
         self.descriptors.exec();
         Ok(())

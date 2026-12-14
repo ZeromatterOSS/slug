@@ -264,7 +264,7 @@ impl Captures {
 
     pub(super) fn finish(
         mut self,
-        code: i32,
+        completion: super::ProcessCompletion,
         plan: RunPlan,
         request: Option<Arc<CoveredWorkspaceRequest>>,
         root: RootIdentity,
@@ -273,6 +273,7 @@ impl Captures {
         control_bytes: usize,
     ) -> Result<ReapedCapture, PhysicalRootError> {
         let (mode, nonce) = (plan.mode, plan.nonce);
+        let code = completion.reaped_code(mode)?;
         // Actual namespace and monitor reap retire helper copies. Drop the
         // parent's plan before transferring the readback allowance and
         // returning the remaining plan credit to post-reap verification.

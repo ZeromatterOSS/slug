@@ -16,6 +16,7 @@ use super::super::selected_runtime_volume::OpenChannel;
 use super::super::selected_runtime_volume::OpenError;
 use super::super::selected_runtime_volume::OpenResult;
 use super::trace::Birth;
+use super::trace::ExecutableIdentity;
 use super::trace::ForkedTrace;
 use super::trace::SyscallListener;
 use super::trace::TraceEvent;
@@ -91,12 +92,13 @@ fn listener(socket: OwnedFd, frame: &Frame, deadline: Instant) -> io::Result<Sys
 
 pub(super) fn run(
     plan: &RunPlan,
-    executable: File,
+    executable: (File, ExecutableIdentity),
     proc: TraceProc,
     mut broker: OpenChannel,
     scratch: selected_scratch::Access<'_>,
     deadline: Instant,
-) -> Result<i32> {
+) -> Result<wire::SelectedExecTrace> {
+    let (executable, executable_identity) = executable;
     let at = |error| failure(STAGE, error);
     let pointers = |values: &[CString]| -> Vec<_> {
         values
@@ -144,7 +146,7 @@ pub(super) fn run(
         .and_then(supervisor::child_status_wakeup);
     supervise(
         group,
-        executable_fd,
+        (executable_fd, executable_identity),
         &plan.argv[0],
         &mut broker,
         &scratch,
@@ -172,16 +174,19 @@ fn schedule(
 
 fn supervise(
     mut group: TraceGroup,
-    executable_fd: u64,
+    executable: (u64, ExecutableIdentity),
     executable_path: &CStr,
     broker: &mut OpenChannel,
     scratch: &selected_scratch::Access<'_>,
     mut wakeup: Option<OwnedFd>,
     views: &[wire::ViewEntry],
-) -> io::Result<i32> {
+) -> io::Result<wire::SelectedExecTrace> {
+    let (executable_fd, executable_identity) = executable;
     let mut exec_entry = false;
     let mut running = false;
     let mut terminal = None;
+    let mut events = 0u32;
+    let mut execs = 0u32;
     let mut descriptors = Descriptors::new();
     let mut main = None;
     let mut descendant: Option<Descendant> = None;
@@ -189,7 +194,10 @@ fn supervise(
     let mut deferred_entry = None;
     loop {
         let event = match group.poll()? {
-            Poll::Ready(event) => event,
+            Poll::Ready(event) => {
+                events = events.checked_add(1).ok_or_else(denied)?;
+                event
+            }
             Poll::Pending if deferred_entry.is_some() => deferred_entry.take().unwrap(),
             Poll::Pending => {
                 if let Some((task, signal)) = ready.front().copied() {
@@ -317,6 +325,8 @@ fn supervise(
                 }
             }
             TraceEvent::Exec(task) if main == Some(task) && exec_entry && !running => {
+                group.attest_executable(task, executable_identity, None)?;
+                execs = execs.checked_add(1).ok_or_else(denied)?;
                 running = true;
                 schedule(&mut ready, task, false)?;
             }
@@ -324,6 +334,7 @@ fn supervise(
                 if descendant.as_ref().is_some_and(|child| child.task == task) =>
             {
                 descendant.as_mut().unwrap().exec(&group)?;
+                execs = execs.checked_add(1).ok_or_else(denied)?;
                 schedule(&mut ready, main.ok_or_else(denied)?, false)?;
                 schedule(&mut ready, task, false)?;
             }
@@ -363,7 +374,9 @@ fn supervise(
             {
                 terminal = Some(status);
             }
-            TraceEvent::Reaped => return terminal.ok_or_else(denied),
+            TraceEvent::Reaped => {
+                return wire::SelectedExecTrace::new(terminal.ok_or_else(denied)?, execs, events);
+            }
             _ => return Err(denied()),
         }
     }

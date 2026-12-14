@@ -92,8 +92,40 @@ impl TraceProc {
         group.check_active()
     }
 
-    pub(super) fn verify_executable(&self, tid: libc::pid_t, expected: &CStr) -> io::Result<()> {
+    pub(super) fn verify_exec_image(
+        &self,
+        tid: libc::pid_t,
+        expected: ExecutableIdentity,
+        path: Option<&CStr>,
+    ) -> io::Result<()> {
         let task = self.open_task(tid)?;
+        if let Some(path) = path {
+            Self::verify_executable_path(&task, path)?;
+        }
+        let mut observed = MaybeUninit::<libc::stat>::uninit();
+        // Follow only the fixed kernel magic link in the pinned task directory.
+        // This witnesses the running image without opening another descriptor.
+        let stat =
+            unsafe { libc::fstatat(task.as_raw_fd(), c"exe".as_ptr(), observed.as_mut_ptr(), 0) };
+        if stat != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let observed = unsafe { observed.assume_init() };
+        if observed.st_dev != expected.device
+            || observed.st_ino != expected.inode
+            || observed.st_mode & libc::S_IFMT != libc::S_IFREG
+            || observed.st_mode & 0o111 == 0
+        {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
+    pub(super) fn verify_executable(&self, tid: libc::pid_t, expected: &CStr) -> io::Result<()> {
+        Self::verify_executable_path(&self.open_task(tid)?, expected)
+    }
+
+    fn verify_executable_path(task: &OwnedFd, expected: &CStr) -> io::Result<()> {
         let mut observed = [0u8; PROC_LIMIT];
         let expected = expected.to_bytes();
         let capacity = expected

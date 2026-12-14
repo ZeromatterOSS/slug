@@ -1063,6 +1063,7 @@ pub(super) enum Kind {
     ArchiveGrowthQuota = 24,
     ProcMountQuote = 25,
     ProcMountGrant = 26,
+    SelectedDone = 27,
 }
 impl TryFrom<u8> for Kind {
     type Error = io::Error;
@@ -1094,10 +1095,68 @@ impl TryFrom<u8> for Kind {
             24 => Ok(Self::ArchiveGrowthQuota),
             25 => Ok(Self::ProcMountQuote),
             26 => Ok(Self::ProcMountGrant),
+            27 => Ok(Self::SelectedDone),
             _ => Err(invalid()),
         }
     }
 }
+/// Selected helper completion from its normal all-child reap. The owner still
+/// has to match the observed execs to its authenticated grants and prove EOF.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct SelectedExecTrace {
+    status: u16,
+    execs: u32,
+    events: u32,
+}
+
+impl SelectedExecTrace {
+    pub(super) fn new(status: i32, execs: u32, events: u32) -> io::Result<Self> {
+        let status = u16::try_from(status).map_err(|_| invalid())?;
+        // Each exec has an exit, in addition to the initial stop and all-child reap.
+        let minimum_events = execs.checked_mul(2).and_then(|n| n.checked_add(2));
+        if status & 0xff != 0 || execs == 0 || minimum_events.is_none_or(|min| events < min) {
+            return Err(invalid());
+        }
+        Ok(Self {
+            status,
+            execs,
+            events,
+        })
+    }
+
+    pub(super) fn from_words(words: [u64; 8]) -> io::Result<Self> {
+        let [status, 1, execs, events, 0, 0, 0, 0] = words else {
+            return Err(invalid());
+        };
+        Self::new(
+            i32::try_from(status).map_err(|_| invalid())?,
+            u32::try_from(execs).map_err(|_| invalid())?,
+            u32::try_from(events).map_err(|_| invalid())?,
+        )
+    }
+
+    pub(super) fn words(self) -> [u64; 8] {
+        [
+            self.status.into(),
+            1,
+            self.execs.into(),
+            self.events.into(),
+            0,
+            0,
+            0,
+            0,
+        ]
+    }
+
+    pub(super) fn code(self) -> i32 {
+        i32::from(self.status >> 8)
+    }
+
+    pub(super) fn descendant_execs(self) -> u32 {
+        self.execs - 1
+    }
+}
+
 /// Exact setup charge for the helper's packed proc alias table. The digest
 /// commits the private proc mount and all rows in their encounter order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

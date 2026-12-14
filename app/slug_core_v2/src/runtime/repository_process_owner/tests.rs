@@ -567,6 +567,72 @@ fn archive_pack_control_fits_exact_retained_headroom_below_payload_allowance() {
 }
 
 #[test]
+fn selected_helper_completion_requires_authenticated_exact_execs() {
+    let selected = RunMode::ExecuteSelectedWorkspace;
+    let ordinary = RunMode::FirstExecute;
+    let mut done = Frame::new(Kind::SelectedDone, [17; 16], 1);
+    let mut grants = selected_broker::SelectedDescendantGrants::default();
+    grants.record(SelectedToolRole::Cargo).unwrap();
+    grants.record(SelectedToolRole::Rustc).unwrap();
+    assert!(grants.record(SelectedToolRole::Generator).is_err());
+    done.words = [42 << 8, 1, 3, 20, 0, 0, 0, 0];
+
+    let (parent, helper) = spawn::socket().unwrap();
+    wire::send(helper.as_fd(), &done, &[]).unwrap();
+    let ControlRead::Frame(actual, rights) =
+        receive_control(parent.as_fd(), Phase::Running).unwrap()
+    else {
+        panic!("missing selected completion");
+    };
+    assert_eq!(actual, done);
+    assert!(rights.is_empty());
+    assert_eq!(
+        ProcessCompletion::receive(selected, actual, Some(grants))
+            .unwrap()
+            .reaped_code(selected)
+            .unwrap(),
+        42
+    );
+    assert!(ProcessCompletion::receive(selected, actual, None).is_err());
+    assert!(ProcessCompletion::receive(ordinary, actual, Some(grants)).is_err());
+    let mut fallback = Frame::new(Kind::Done, done.nonce, done.index);
+    fallback.words[1] = 1;
+    assert!(ProcessCompletion::receive(selected, fallback, Some(grants)).is_err());
+    assert!(ProcessCompletion::receive(ordinary, fallback, Some(grants)).is_err());
+    assert!(ProcessCompletion::receive(ordinary, fallback, None).is_ok());
+    for words in [
+        [9, 1, 3, 20, 0, 0, 0, 0],
+        [0, 0, 3, 20, 0, 0, 0, 0],
+        [0, 1, 0, 20, 0, 0, 0, 0],
+        [0, 1, 3, 7, 0, 0, 0, 0],
+        [0, 1, 3, u64::MAX, 0, 0, 0, 0],
+        [0, 1, 3, 20, 0, 0, 0, 1],
+    ] {
+        done.words = words;
+        assert!(ProcessCompletion::receive(selected, done, Some(grants)).is_err());
+    }
+    for execs in [2, 4] {
+        done.words = [0, 1, execs, 20, 0, 0, 0, 0];
+        assert!(
+            ProcessCompletion::receive(selected, done, Some(grants))
+                .unwrap()
+                .reaped_code(selected)
+                .is_err()
+        );
+    }
+
+    let bytes = [0; 1];
+    wire::send_body(helper.as_fd(), &actual, &[], &bytes).unwrap();
+    assert!(receive_control(parent.as_fd(), Phase::Running).is_err());
+    drop(helper);
+    assert!(receive_control(parent.as_fd(), Phase::Running).is_err());
+    assert!(matches!(
+        receive_control(parent.as_fd(), Phase::Done).unwrap(),
+        ControlRead::Closed
+    ));
+}
+
+#[test]
 fn only_actual_normal_wait_status_with_echild_can_complete() {
     for code in [0, 1, 42, 127, 128, 255] {
         assert_eq!(

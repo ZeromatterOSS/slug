@@ -84,7 +84,7 @@ impl TraceGroup {
         bytes: &mut [u8],
     ) -> io::Result<()> {
         let (task, stop) = self.stopped(id)?;
-        if !matches!(stop, Stop::Boundary(_)) {
+        if !matches!(stop, Stop::Boundary(_) | Stop::Exec) {
             return Err(invalid());
         }
         let range = WriteRange::new(address, bytes.len() as u64)?;

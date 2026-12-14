@@ -8,6 +8,7 @@ use nix::fcntl::openat2;
 
 use super::super::selected_runtime_volume::OpenChannel;
 use super::super::selected_runtime_volume::OpenResult;
+use super::trace::ExecutableIdentity;
 use super::*;
 
 const STAGE: u64 = 17;
@@ -240,7 +241,10 @@ pub(super) fn check_interpreters(plan: &RunPlan, broker: &mut OpenChannel) -> Re
     Ok(())
 }
 
-pub(super) fn open_executable(plan: &RunPlan, expected: (u64, u64)) -> Result<File> {
+pub(super) fn open_executable(
+    plan: &RunPlan,
+    expected: (u64, u64),
+) -> Result<(File, ExecutableIdentity)> {
     const STAGE: u64 = 20;
     let io = |error| failure(STAGE, error);
     let root = File::open("/").map_err(io)?;
@@ -268,14 +272,14 @@ pub(super) fn open_executable(plan: &RunPlan, expected: (u64, u64)) -> Result<Fi
     {
         return Err(invalid(STAGE));
     }
-    Ok(file)
+    Ok((file, ExecutableIdentity::from_metadata(&metadata)))
 }
 
 pub(super) fn certify_descendant(
     path: &CStr,
     broker: &mut OpenChannel,
     views: &[wire::ViewEntry],
-) -> io::Result<()> {
+) -> io::Result<ExecutableIdentity> {
     let OpenResult::File(owned) = broker.request_executable(path)? else {
         return Err(io::Error::from_raw_os_error(libc::EPERM));
     };
@@ -305,5 +309,5 @@ pub(super) fn certify_descendant(
     {
         return Err(io::Error::from_raw_os_error(libc::EPERM));
     }
-    Ok(())
+    Ok(ExecutableIdentity::from_metadata(&actual))
 }

@@ -26,6 +26,7 @@ use slug_bzlmod_v2::RepositoryWorkspaceOperation;
 use slug_bzlmod_v2::RepositoryWorkspaceRequest;
 use slug_bzlmod_v2::RepositoryWorkspaceReservation;
 use slug_bzlmod_v2::SelectedScratchProcessCall;
+use slug_bzlmod_v2::SelectedToolRole;
 use wire::Frame;
 use wire::Kind;
 use wire::RunMode;
@@ -101,7 +102,7 @@ pub(super) trait ProcessLaunch: Send + 'static {
         _path: &CStr,
         _purpose: PathUse,
         _active: &dyn Fn() -> bool,
-    ) -> Result<OpenResult<SealedPath<'_>>, PhysicalRootError> {
+    ) -> Result<(OpenResult<SealedPath<'_>>, Option<SelectedToolRole>), PhysicalRootError> {
         Err(PhysicalRootError::Mode)
     }
     fn transfer_view(
@@ -1126,7 +1127,7 @@ fn drive<L: ProcessLaunch>(
     let start = Instant::now();
     let mut phase = Phase::Hello;
     let mut quota = None;
-    let mut code = None;
+    let mut completion = None;
     let mut control_closed = false;
     // A readiness FD only wakes the same proof loop. Retire it before the
     // driver releases its control credit, including cancellation and errors.
@@ -1346,16 +1347,15 @@ fn drive<L: ProcessLaunch>(
                             phase = Phase::Views(next);
                         }
                     }
-                    Kind::Done
-                        if phase == Phase::Running
-                            && rights.is_empty()
-                            && frame.words[1] == 1
-                            && zero(&frame.words[2..]) =>
+                    Kind::Done | Kind::SelectedDone
+                        if phase == Phase::Running && rights.is_empty() =>
                     {
-                        if let Some(broker) = &driver.selected_broker {
-                            broker.check_done(owner.selected_interpreters().len())?;
-                        }
-                        code = Some(normal_status(frame.words)?);
+                        let grants = driver
+                            .selected_broker
+                            .as_ref()
+                            .map(|broker| broker.check_done(owner.selected_interpreters().len()))
+                            .transpose()?;
+                        completion = Some(ProcessCompletion::receive(owner.mode(), frame, grants)?);
                         life.note_done();
                         phase = Phase::Done;
                     }
@@ -1401,7 +1401,7 @@ fn drive<L: ProcessLaunch>(
                 .root_identity()
                 .ok_or_else(|| failure("missing completed physical root"))?;
             let capture = driver.captures.take().unwrap().finish(
-                code.unwrap(),
+                completion.ok_or_else(|| failure("missing reaped helper completion"))?,
                 driver.plan.take().unwrap(),
                 owner.covered_request_owner(),
                 root,
@@ -1531,6 +1531,49 @@ fn view_transfer_gate(
 #[cfg(test)]
 #[path = "repository_process_owner/tests.rs"]
 mod tests;
+
+enum ProcessCompletion {
+    Ordinary(i32),
+    Selected(
+        wire::SelectedExecTrace,
+        selected_broker::SelectedDescendantGrants,
+    ),
+}
+
+impl ProcessCompletion {
+    fn receive(
+        mode: RunMode,
+        frame: Frame,
+        grants: Option<selected_broker::SelectedDescendantGrants>,
+    ) -> Result<Self, PhysicalRootError> {
+        match (mode.selected_execution(), frame.kind, grants) {
+            (false, Kind::Done, grants) if grants.is_none_or(|grants| grants.authorizes(0)) => {
+                Ok(Self::Ordinary(normal_status(frame.words)?))
+            }
+            (true, Kind::SelectedDone, Some(grants)) => Ok(Self::Selected(
+                wire::SelectedExecTrace::from_words(frame.words)?,
+                grants,
+            )),
+            _ => Err(failure(
+                "helper completion does not match its execution mode",
+            )),
+        }
+    }
+
+    fn reaped_code(self, mode: RunMode) -> Result<i32, PhysicalRootError> {
+        match (self, mode.selected_execution()) {
+            (Self::Ordinary(code), false) => Ok(code),
+            (Self::Selected(trace, grants), true)
+                if grants.authorizes(trace.descendant_execs()) =>
+            {
+                Ok(trace.code())
+            }
+            _ => Err(failure(
+                "selected repository execs do not match authenticated grants",
+            )),
+        }
+    }
+}
 
 fn normal_status(words: [u64; 8]) -> Result<i32, PhysicalRootError> {
     if words[0] > 0xff00 || words[0] & 0xff != 0 || words[1] != 1 || !zero(&words[2..]) {

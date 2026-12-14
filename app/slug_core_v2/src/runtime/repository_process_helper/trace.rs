@@ -1,8 +1,10 @@
 //! Stopped-task ownership for the inactive selected-extension mediator.
 //! Only the trusted PID 1 in the private process namespace may own a group.
+use std::fs::Metadata;
 use std::io;
 use std::marker::PhantomData;
 use std::mem::MaybeUninit;
+use std::os::unix::fs::MetadataExt;
 use std::task::Poll;
 use std::time::Instant;
 
@@ -181,6 +183,22 @@ pub(super) struct TaskId {
     generation: u64,
 }
 
+/// Identity taken from an admitted read-only executable file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct ExecutableIdentity {
+    device: u64,
+    inode: u64,
+}
+
+impl ExecutableIdentity {
+    pub(super) fn from_metadata(metadata: &Metadata) -> Self {
+        Self {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TaskState {
     Bootstrap,
@@ -193,6 +211,7 @@ enum TaskState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Stop {
     Boundary(i32),
+    Exec,
     Entry(SyscallEntry),
     Vfork(TaskId),
 }
@@ -331,9 +350,17 @@ impl TraceGroup {
             .any(|task| task.leader == leader)
     }
 
-    pub(super) fn attest_executable(&self, id: TaskId, path: &std::ffi::CStr) -> io::Result<()> {
-        let (task, _) = self.stopped(id)?;
-        self.proc.verify_executable(task.tid, path)
+    pub(super) fn attest_executable(
+        &self,
+        id: TaskId,
+        expected: ExecutableIdentity,
+        path: Option<&std::ffi::CStr>,
+    ) -> io::Result<()> {
+        let (task, stop) = self.stopped(id)?;
+        if stop != Stop::Exec {
+            return Err(invalid());
+        }
+        self.proc.verify_exec_image(task.tid, expected, path)
     }
 
     pub(super) fn confirms_child_signal(&self, id: TaskId, child: libc::pid_t) -> io::Result<bool> {
@@ -631,6 +658,7 @@ impl TraceGroup {
                 ..
             } => stop = Stop::Vfork(child),
             TraceEvent::Exec(task) => {
+                stop = Stop::Exec;
                 self.release_vfork_parent(task);
                 let address_space = self.next_generation()?;
                 let executed = self.tasks[id.slot].as_mut().expect("executed trace task");
@@ -789,6 +817,7 @@ impl TraceGroup {
             }
             let signal = match stop {
                 Stop::Boundary(signal) => signal,
+                Stop::Exec => 0,
                 Stop::Vfork(_) if !deliver_signal => return Ok(Poll::Pending),
                 _ => return Err(invalid()),
             };

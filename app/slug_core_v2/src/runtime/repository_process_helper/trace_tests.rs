@@ -2,6 +2,7 @@ use std::ffi::CStr;
 use std::ffi::c_void;
 use std::fs;
 use std::os::fd::AsRawFd;
+use std::os::unix::ffi::OsStrExt;
 use std::time::Duration;
 
 use super::*;
@@ -56,6 +57,7 @@ fn trace_syscall_decode_refuses_foreign_abi_truncation_and_ambiguous_stop() {
 }
 
 const CREATE: i32 = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL;
+const EXEC_IMAGE: &CStr = c"/usr/bin/true";
 
 extern "C" fn create(path: *mut c_void) -> libc::c_int {
     unsafe {
@@ -83,7 +85,7 @@ extern "C" fn create_then_exec(path: *mut c_void) -> libc::c_int {
     if create(path) != 0 {
         return 96;
     }
-    let program = c"/usr/bin/true";
+    let program = EXEC_IMAGE;
     let argv = [program.as_ptr(), std::ptr::null()];
     let env = [std::ptr::null()];
     unsafe { libc::execve(program.as_ptr(), argv.as_ptr(), env.as_ptr()) };
@@ -167,6 +169,12 @@ fn fixture_trace(path: &'static CStr, birth: Birth, permit: bool) {
         match event {
             TraceEvent::Initial(task) => {
                 if parent_id.is_none() {
+                    if birth == Birth::Vfork {
+                        let inherited = ExecutableIdentity::from_metadata(
+                            &fs::metadata("/proc/self/exe").unwrap(),
+                        );
+                        assert!(group.attest_executable(task, inherited, None).is_err());
+                    }
                     parent_id = Some(task);
                 } else {
                     assert_eq!(Some(task), child_id);
@@ -241,6 +249,17 @@ fn fixture_trace(path: &'static CStr, birth: Birth, permit: bool) {
                 assert_eq!(Some(task), child_id);
                 assert_eq!(birth, Birth::Vfork);
                 assert!(saw_access && !saw_exec);
+                let image =
+                    fs::canonicalize(std::ffi::OsStr::from_bytes(EXEC_IMAGE.to_bytes())).unwrap();
+                let expected = ExecutableIdentity::from_metadata(&fs::metadata(&image).unwrap());
+                let image = std::ffi::CString::new(image.as_os_str().as_bytes()).unwrap();
+                let other = ExecutableIdentity::from_metadata(&fs::metadata(pathname).unwrap());
+                group
+                    .attest_executable(task, expected, Some(&image))
+                    .unwrap();
+                group.attest_executable(task, expected, None).unwrap();
+                assert!(group.attest_executable(task, other, Some(&image)).is_err());
+                assert!(group.attest_executable(task, expected, Some(path)).is_err());
                 saw_exec = true;
                 assert!(group.resume(task, false).unwrap().is_ready());
             }

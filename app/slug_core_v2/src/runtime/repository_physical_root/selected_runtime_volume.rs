@@ -1178,23 +1178,26 @@ impl ProcessLaunch for Setup {
         path: &CStr,
         purpose: PathUse,
         active: &dyn Fn() -> bool,
-    ) -> Result<OpenResult<SealedPath<'_>>, PhysicalRootError> {
+    ) -> Result<(OpenResult<SealedPath<'_>>, Option<SelectedToolRole>), PhysicalRootError> {
         let checked = self.interpreters.as_ref().ok_or(PhysicalRootError::Mode)?;
         let root = self.candidate.as_ref().ok_or(PhysicalRootError::Mode)?;
-        if purpose == PathUse::Execute {
-            let program = checked
+        let role = if purpose == PathUse::Execute {
+            let mut matches = checked
                 .facts
                 .profile()
                 .tool_sources()
                 .sources()
-                .find(|source| {
-                    source.operand().role != SelectedToolRole::Generator
-                        && source.selection().spelling().as_bytes() == path.to_bytes()
-                })
-                .ok_or(PhysicalRootError::Mode)?;
+                .filter(|source| source.selection().spelling().as_bytes() == path.to_bytes());
+            let program = matches.next().ok_or(PhysicalRootError::Mode)?;
+            if program.operand().role == SelectedToolRole::Generator || matches.next().is_some() {
+                return Err(PhysicalRootError::Mode);
+            }
             check_label_executable(&checked.facts, program)?;
-        }
-        read_open::open_runtime(
+            Some(program.operand().role)
+        } else {
+            None
+        };
+        let result = read_open::open_runtime(
             &root.mount,
             self.tool_mounts.as_ref(),
             &checked.facts,
@@ -1202,7 +1205,8 @@ impl ProcessLaunch for Setup {
             path,
             purpose,
             active,
-        )
+        )?;
+        Ok((result, role))
     }
 
     fn namespace(&self) -> Result<Option<BorrowedFd<'_>>, PhysicalRootError> {
