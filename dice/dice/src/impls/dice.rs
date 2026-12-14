@@ -112,6 +112,15 @@ impl Dice {
         &CYCLES
     }
 
+    /// Observe when this processor drops its state after its last handle drops.
+    /// The receiver is independent of the processor handle. Only the first
+    /// registration is kept. Further receivers disconnect without a signal.
+    /// Values shared with callers or other threads follow their owners' lifetimes.
+    #[doc(hidden)]
+    pub fn observe_processor_retirement(&self) -> std::sync::mpsc::Receiver<()> {
+        self.state_handle.observe_processor_retirement()
+    }
+
     /// Wait until all active versions have exited.
     pub fn wait_for_idle(&self) -> impl Future<Output = ()> + 'static + use<> {
         let rx = self.state_handle.get_tasks_pending_cancellation();

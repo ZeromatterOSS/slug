@@ -26,6 +26,7 @@ pub(super) struct StateProcessor {
     engine: u64,
     state: CoreState,
     rx: tokio::sync::mpsc::UnboundedReceiver<StateRequest>,
+    retirement_observer: Option<std::sync::mpsc::SyncSender<()>>,
 }
 
 impl StateProcessor {
@@ -40,7 +41,15 @@ impl StateProcessor {
 
         std::thread::Builder::new()
             .name("slug-dice".to_owned())
-            .spawn(move || StateProcessor { engine, state, rx }.event_loop())
+            .spawn(move || {
+                StateProcessor {
+                    engine,
+                    state,
+                    rx,
+                    retirement_observer: None,
+                }
+                .event_loop()
+            })
             .unwrap();
 
         CoreStateHandle::new(tx, engine)
@@ -59,6 +68,10 @@ impl StateProcessor {
             }
         }
         debug!("Processor terminated");
+        drop(self.state);
+        if let Some(observer) = self.retirement_observer {
+            let _ = observer.send(());
+        }
     }
 
     #[cfg_attr(debug_assertions, instrument(skip_all, fields(kind = %message.variant_name())))]
@@ -169,6 +182,11 @@ impl StateProcessor {
             }
             StateRequest::GetTasksPendingCancellation { resp } => {
                 let _ignored = resp.send(self.state.get_tasks_pending_cancellation());
+            }
+            StateRequest::ObserveProcessorRetirement { observer } => {
+                if self.retirement_observer.is_none() {
+                    self.retirement_observer = Some(observer);
+                }
             }
             StateRequest::UnstableDropEverything { channel } => {
                 self.state.unstable_drop_everything();

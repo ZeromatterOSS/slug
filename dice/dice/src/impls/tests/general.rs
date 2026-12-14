@@ -83,6 +83,82 @@ impl Key for KeyThatRuns {
 }
 
 #[tokio::test]
+async fn processor_retirement_observer_waits_for_injected_value_drop() -> anyhow::Result<()> {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    const DEADLINE: Duration = Duration::from_secs(5);
+
+    #[derive(Allocative)]
+    struct DropProbe {
+        #[allocative(skip)]
+        entered: mpsc::SyncSender<()>,
+        #[allocative(skip)]
+        release: Mutex<mpsc::Receiver<()>>,
+        #[allocative(skip)]
+        dropped: Arc<AtomicBool>,
+    }
+
+    impl Drop for DropProbe {
+        fn drop(&mut self) {
+            self.entered.send(()).unwrap();
+            self.release.get_mut().unwrap().recv_timeout(DEADLINE).unwrap();
+            self.dropped.store(true, Ordering::Release);
+        }
+    }
+
+    #[derive(Clone, Debug, Display, Eq, Hash, PartialEq, Allocative)]
+    #[display("{:?}", self)]
+    struct DropKey;
+
+    impl InjectedKey for DropKey {
+        type Value = Arc<DropProbe>;
+
+        fn equality(left: &Self::Value, right: &Self::Value) -> bool {
+            Arc::ptr_eq(left, right)
+        }
+    }
+
+    let dice = Dice::builder().build(DetectCycles::Disabled);
+    let dropped = Arc::new(AtomicBool::new(false));
+    let (entered, in_drop) = mpsc::sync_channel(1);
+    let (allow_drop, release) = mpsc::sync_channel(1);
+    let mut updater = dice.updater();
+    updater.changed_to([(
+        DropKey,
+        Arc::new(DropProbe {
+            entered,
+            release: Mutex::new(release),
+            dropped: dropped.clone(),
+        }),
+    )])?;
+    let mut transaction = updater.commit().await;
+    assert!(Arc::ptr_eq(
+        &transaction.compute(&DropKey).await?.dropped,
+        &dropped,
+    ));
+    let retired = dice.observe_processor_retirement();
+    let extra = dice.observe_processor_retirement();
+    // Order the registrations before dropping either engine handle.
+    let _ = dice.is_idle().await;
+    assert_matches!(extra.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+    drop(dice);
+    assert_matches!(retired.try_recv(), Err(mpsc::TryRecvError::Empty));
+    drop(transaction);
+    tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+        in_drop.recv_timeout(DEADLINE)?;
+        let before_drop_finished = retired.try_recv();
+        allow_drop.send(())?;
+        assert_matches!(before_drop_finished, Err(mpsc::TryRecvError::Empty));
+        retired.recv_timeout(DEADLINE)?;
+        Ok(())
+    })
+    .await??;
+    assert!(dropped.load(Ordering::Acquire));
+    Ok(())
+}
+
+#[tokio::test]
 async fn set_injected_multiple_times_per_commit() -> anyhow::Result<()> {
     let dice = Dice::builder().build(DetectCycles::Disabled);
 

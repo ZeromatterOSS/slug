@@ -346,6 +346,12 @@ impl CoreStateHandle {
         self.call(StateRequest::GetTasksPendingCancellation { resp }, recv)
     }
 
+    pub(crate) fn observe_processor_retirement(&self) -> std::sync::mpsc::Receiver<()> {
+        let (observer, retired) = std::sync::mpsc::sync_channel(1);
+        self.request(StateRequest::ObserveProcessorRetirement { observer });
+        retired
+    }
+
     pub(crate) fn graph_clear_pending(&self) -> bool {
         self.channel.pending_graph_clears.load(Ordering::Acquire) != 0
     }
@@ -493,6 +499,11 @@ pub(super) enum StateRequest {
     GetTasksPendingCancellation {
         #[derivative(Debug = "ignore")]
         resp: Sender<Vec<TerminationObserver>>,
+    },
+    /// Notify the observer after the processor drops its core state.
+    ObserveProcessorRetirement {
+        #[derivative(Debug = "ignore")]
+        observer: std::sync::mpsc::SyncSender<()>,
     },
     /// For unstable take
     UnstableDropEverything {
