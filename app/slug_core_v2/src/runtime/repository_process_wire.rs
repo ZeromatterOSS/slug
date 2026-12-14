@@ -546,6 +546,23 @@ fn plan_mode(bytes: &[u8]) -> io::Result<RunMode> {
 }
 
 impl RunPlan {
+    pub(super) fn hello_words(&self) -> [u64; 8] {
+        let mut words = [0; 8];
+        if self.mode.selected_execution() {
+            words[1] = self.mode as u64;
+        }
+        words
+    }
+
+    pub(super) fn hello_ack_words(&self, quote_proc: bool) -> io::Result<[u64; 8]> {
+        if quote_proc && !self.mode.metadata_plan() {
+            return Err(invalid());
+        }
+        let mut words = self.hello_words();
+        words[0] = u64::from(quote_proc);
+        Ok(words)
+    }
+
     pub(super) fn mirror_bind_count(&self) -> usize {
         self.mirrors
             .iter()

@@ -581,6 +581,7 @@ pub(super) struct Spawned {
     pub stdout: File,
     pub stderr: File,
     pub status: File,
+    pub selected_image: Option<libc::stat>,
 }
 pub(super) fn launch(
     platform: &ProcessPlatform,
@@ -604,6 +605,11 @@ pub(super) fn launch(
             (fixture.0.as_fd(), fixture.1.as_fd(), closefrom)
         }
     };
+    let selected_image = plan
+        .mode
+        .selected_execution()
+        .then(|| stat(helper_image))
+        .transpose()?;
     if mirror.pins.len() != plan.mirror_bind_count() {
         return Err(failure("Host mirror pins do not match the spawn plan"));
     }
@@ -699,6 +705,7 @@ pub(super) fn launch(
         stdout,
         stderr,
         status,
+        selected_image,
     })
 }
 

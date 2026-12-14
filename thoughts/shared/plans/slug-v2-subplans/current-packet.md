@@ -16,19 +16,20 @@ memberships. The installed Cargo mapper joins its guarded providers at action
 the 130 literal FileWrite bodies, RepoMappingManifest, and selected Rustc
 crate-root binding matched. Bazel reproduced Stage 0 from the 319-line parameter.
 
-Installed O3 Cquery at `14481fc58` completes in 1,051.02 s and proves 92 of 861
-SourceTarget fields, up from 60 at `07c7db8ad`. The remaining 2,706 provider
-omissions include 965 CrateInfo, 815 CcInfo, 811 DepInfo, and 115 BuildInfo.
-There are 950 terminal direct CrateInfo definition-limit attempts. At
-`19f9cbeea`, five O3 controls verify packed terminal buckets and exact work.
+Installed O3 Cquery at `ff806c295` completes in 1,041.40 s with the same
+configured output, proving 125 of 861 SourceTarget fields, up from 92 at
+`14481fc58`. The 2,706 provider omissions include 965 CrateInfo, 815 CcInfo,
+811 DepInfo, and 115 BuildInfo. `5f15ad494` binds inherited CrateInfo proof
+fields to their committed selected rows in O3 controls. Measure installed
+coverage on the next replay.
 
 Fresh O3 Aquery at `07c7db8ad` completes in 1,453.41 s and commits five exact
 publication roots. It reports 1,073 authored recipe omissions and eight C++
 action-field omissions. Cargo build scripts account for all 126 sole mapped
-depset omissions. At `14481fc58`, retained Aquery stops at Archive backing
-verification with 91,837 bytes free against a 96,164-byte reservation.
-`892318294` validates the metadata-sized quote through the native Archive
-successor and pre-ACK refusal. `9b6650fff` contains legacy archives in the
+depset omissions. Retained Aquery at `ff806c295` passes Archive backing, then
+stops at a Host read with 30,260 bytes free against a 65,600-byte reservation.
+Fourteen O3 controls at `aafac130e` validate direct reads into the credited
+final Arc at that headroom. `9b6650fff` contains legacy archives in the
 supervised temporary parent. Whole typed and isolated REAPI gates remain open.
 
 Fourteen focused O3 checks pass at `065fc2752`. The installed first-Archive
@@ -44,15 +45,17 @@ the strict join also checks the exact consumed producer set. Full installed
 fit for that proof remains open.
 
 At `c5a630e40`, finalization verifies with 93,696 bytes available and matches
-the digest at compact-buffer headroom. The pinned O3 selected fixture completes
-Query and Generate with 903 entries. NativeLink worker custody detects a
-renamed Cargo image after retirement and admits the unexecuted control. Outer
-Slug executor custody remains open.
+the digest at compact-buffer headroom. The selected helper now binds its
+running image before the first fork. Five O3 controls include the pinned
+Query and Generate fixture with 903 entries in 13.67 s. NativeLink worker
+custody detects a renamed Cargo image after retirement and admits the
+unexecuted control. Outer Slug executor custody remains open.
 
 The O3 archive action fixture proves a configured string mapper across
 attribute and dependency A/B/A changes. C++ controls prove native package
-specifications and preserve frozen and native variable aliases across rows.
-Replay the pinned graph to measure whole-closure coverage.
+specifications and preserve variable aliases across rows. With `f1f326561`
+the pinned legacy ConfigInfo graph proves shared and independently frozen
+cases in 35,812 and 52,721 work units.
 
 The protected O3 self-query returned the exact Slug CLI label. Scoped configured
 Rust comparisons passed on both CLI routes. Protected cold Build produced and

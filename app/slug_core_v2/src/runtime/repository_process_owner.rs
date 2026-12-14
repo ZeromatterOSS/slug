@@ -912,10 +912,12 @@ impl<L: ProcessLaunch> Drop for Driver<L> {
             // entire driver (command, pins, endpoints, pidfd and ALL credits)
             // armed and retries until actual death/reap is established. This
             // also protects panic unwinding; no cleanup thread/runtime is born.
+            let child = self.child.as_ref().unwrap();
             while !life.cleanup(
-                self.child.as_ref().unwrap().control.as_fd(),
-                self.child.as_ref().unwrap().status.as_fd(),
+                child.control.as_fd(),
+                child.status.as_fd(),
                 self.plan.as_ref().unwrap(),
+                child.selected_image.as_ref(),
             ) {
                 std::thread::sleep(Duration::from_millis(50));
             }
@@ -1171,12 +1173,11 @@ fn drive<L: ProcessLaunch>(
                 let owner = driver.launch.as_mut().unwrap();
                 let life = driver.life.as_mut().unwrap();
                 match frame.kind {
-                    Kind::Hello
-                        if phase == Phase::Hello && rights.len() == 1 && zero(&frame.words) =>
-                    {
-                        life.hello(rights.pop().unwrap())?;
+                    Kind::Hello if phase == Phase::Hello => {
+                        let plan = driver.plan.as_ref().unwrap();
+                        life.accept_hello(plan, frame, rights, child.selected_image.as_ref())?;
                         let mut ack = Frame::new(Kind::HelloAck, frame.nonce, frame.index);
-                        ack.words[0] = u64::from(quote_proc);
+                        ack.words = plan.hello_ack_words(quote_proc)?;
                         wire::send(child.control.as_fd(), &ack, &[])?;
                         phase = if quote_proc {
                             Phase::ProcMountQuote
@@ -1350,6 +1351,9 @@ fn drive<L: ProcessLaunch>(
                     Kind::Done | Kind::SelectedDone
                         if phase == Phase::Running && rights.is_empty() =>
                     {
+                        // Running follows the exact Hello/Ack on this private
+                        // channel. A selected trace still requires the broker
+                        // grants and complete namespace/stream retirement.
                         let grants = driver
                             .selected_broker
                             .as_ref()

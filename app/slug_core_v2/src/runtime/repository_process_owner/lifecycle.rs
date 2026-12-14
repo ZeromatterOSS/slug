@@ -35,7 +35,35 @@ impl Lifecycle {
             status_bad: false,
         }
     }
-    pub(super) fn hello(&mut self, file: File) -> io::Result<()> {
+    pub(super) fn accept_hello(
+        &mut self,
+        plan: &RunPlan,
+        frame: Frame,
+        mut rights: Vec<File>,
+        selected_image: Option<&libc::stat>,
+    ) -> io::Result<()> {
+        let selected = plan.mode.selected_execution();
+        if frame.kind != Kind::Hello
+            || !frame.matches(plan)
+            || frame.words != plan.hello_words()
+            || rights.len() != 1 + usize::from(selected)
+            || selected != selected_image.is_some()
+        {
+            return Err(invalid("unexpected repository helper hello"));
+        }
+        let running = if selected { rights.pop() } else { None };
+        self.hello(rights.pop().unwrap())?;
+        // Retain the PID1 pidfd even if the image check fails. Cleanup still
+        // owns that namespace, but there is no Ack or root transfer.
+        if let Some((running, pinned)) = running.zip(selected_image)
+            && !spawn::same_image(&spawn::stat(running.as_fd())?, pinned)
+        {
+            return Err(invalid("selected repository helper image changed"));
+        }
+        Ok(())
+    }
+
+    fn hello(&mut self, file: File) -> io::Result<()> {
         if self.init.is_some() {
             return Err(invalid("duplicate PID1 descriptor"));
         }
@@ -170,18 +198,13 @@ impl Lifecycle {
         control: BorrowedFd<'_>,
         status_fd: BorrowedFd<'_>,
         plan: &RunPlan,
+        selected_image: Option<&libc::stat>,
     ) -> bool {
         if self.init.is_none() {
             // Cancellation can race delivery of HELLO. Recover its actual
             // kernel object before shutting down the control channel.
-            if let Ok((frame, mut rights)) = wire::receive(control) {
-                if frame.kind == Kind::Hello
-                    && frame.matches(plan)
-                    && zero(&frame.words)
-                    && rights.len() == 1
-                {
-                    let _ = self.hello(rights.pop().unwrap());
-                }
+            if let Ok((frame, rights)) = wire::receive(control) {
+                let _ = self.accept_hello(plan, frame, rights, selected_image);
             }
         }
         // Before HELLO ACK the trusted helper cannot mutate even bootstrap

@@ -567,6 +567,136 @@ fn archive_pack_control_fits_exact_retained_headroom_below_payload_allowance() {
 }
 
 #[test]
+fn selected_hello_binds_the_request_mode_and_kernel_image() {
+    let selected = RunMode::ExecuteSelectedWorkspace;
+    let mut plan = RunPlan {
+        mode: selected,
+        display: c"/__slug_repositories__/example".into(),
+        workspace: c"/workspace".into(),
+        cwd: c"/__slug_repositories__/example".into(),
+        argv: Vec::new(),
+        env: Vec::new(),
+        mirrors: Vec::new(),
+        views: Vec::new(),
+        selected_overlays: Vec::new(),
+        selected_interpreters: Vec::new(),
+        nonce: [17; 16],
+        index: 1,
+        timeout_millis: 1_000,
+    };
+    let pid = unsafe { libc::getpid() };
+    let pidfd = || {
+        let raw = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) } as i32;
+        assert!(raw >= 0, "{}", io::Error::last_os_error());
+        unsafe { File::from_raw_fd(raw) }
+    };
+    let raw = unsafe { libc::open(c"/proc/self/exe".as_ptr(), libc::O_PATH | libc::O_CLOEXEC) };
+    assert!(raw >= 0, "{}", io::Error::last_os_error());
+    let image = unsafe { File::from_raw_fd(raw) };
+    let exact = spawn::stat(image.as_fd()).unwrap();
+    let image_right = || image.try_clone().unwrap();
+    let selected_rights = || vec![pidfd(), image_right()];
+
+    let mut hello = Frame::new(Kind::Hello, plan.nonce, plan.index);
+    hello.words = plan.hello_words();
+    assert_eq!(plan.hello_ack_words(false).unwrap(), hello.words);
+    assert!(plan.hello_ack_words(true).is_err());
+
+    let (owner, helper) = spawn::socket().unwrap();
+    wire::send(helper.as_fd(), &hello, &[pidfd().as_fd(), image.as_fd()]).unwrap();
+    let (received, rights) = wire::receive(owner.as_fd()).unwrap();
+    let mut accepted = lifecycle::Lifecycle::new(pid);
+    accepted
+        .accept_hello(&plan, received, rights, Some(&exact))
+        .unwrap();
+    assert!(
+        accepted
+            .accept_hello(&plan, hello, selected_rights(), Some(&exact))
+            .is_err(),
+        "a second Hello cannot acquire PID1 again",
+    );
+
+    let mut wrong_image = spawn::stat(image.as_fd()).unwrap();
+    wrong_image.st_ino ^= 1;
+    let mut invalid_image = lifecycle::Lifecycle::new(pid);
+    assert!(
+        invalid_image
+            .accept_hello(&plan, hello, selected_rights(), Some(&wrong_image))
+            .is_err(),
+        "an image with the same frame and a different inode is foreign",
+    );
+    assert!(
+        invalid_image
+            .accept_hello(&plan, hello, selected_rights(), Some(&exact))
+            .is_err(),
+        "an acquired PID1 remains owned for cleanup after a refused image",
+    );
+    let mut invalid_pidfd = lifecycle::Lifecycle::new(pid);
+    assert!(
+        invalid_pidfd
+            .accept_hello(
+                &plan,
+                hello,
+                vec![image_right(), image_right()],
+                Some(&exact),
+            )
+            .is_err(),
+        "the correct image does not substitute for the PID1 pidfd",
+    );
+    invalid_pidfd
+        .accept_hello(&plan, hello, selected_rights(), Some(&exact))
+        .unwrap();
+
+    for foreign in [
+        Frame {
+            nonce: [18; 16],
+            ..hello
+        },
+        Frame { index: 2, ..hello },
+        Frame {
+            words: [0; 8],
+            ..hello
+        },
+    ] {
+        assert!(
+            lifecycle::Lifecycle::new(pid)
+                .accept_hello(&plan, foreign, selected_rights(), Some(&exact))
+                .is_err(),
+        );
+    }
+    plan.mode = RunMode::ExecuteSelectedLayeredWorkspace;
+    assert!(
+        lifecycle::Lifecycle::new(pid)
+            .accept_hello(&plan, hello, selected_rights(), Some(&exact))
+            .is_err(),
+    );
+    for mode in [RunMode::FirstExecute, RunMode::AttachSelectedWorkspace] {
+        plan.mode = mode;
+        assert_eq!(plan.hello_ack_words(false).unwrap(), [0; 8]);
+        let ordinary = Frame::new(Kind::Hello, plan.nonce, plan.index);
+        let mut lifecycle = lifecycle::Lifecycle::new(pid);
+        assert!(
+            lifecycle
+                .accept_hello(&plan, hello, vec![pidfd()], None)
+                .is_err(),
+        );
+        assert!(
+            lifecycle
+                .accept_hello(&plan, ordinary, selected_rights(), None)
+                .is_err(),
+        );
+        lifecycle
+            .accept_hello(&plan, ordinary, vec![pidfd()], None)
+            .unwrap();
+    }
+    plan.mode = RunMode::FinalizeArchive;
+    assert_eq!(
+        plan.hello_ack_words(true).unwrap(),
+        [1, 0, 0, 0, 0, 0, 0, 0]
+    );
+}
+
+#[test]
 fn selected_helper_completion_requires_authenticated_exact_execs() {
     let selected = RunMode::ExecuteSelectedWorkspace;
     let ordinary = RunMode::FirstExecute;

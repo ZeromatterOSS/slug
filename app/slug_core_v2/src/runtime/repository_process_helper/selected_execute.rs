@@ -97,6 +97,7 @@ pub(super) fn run(
     mut broker: OpenChannel,
     scratch: selected_scratch::Access<'_>,
     deadline: Instant,
+    fork_permit: SelectedForkPermit,
 ) -> Result<wire::SelectedExecTrace> {
     let (executable, executable_identity) = executable;
     let at = |error| failure(STAGE, error);
@@ -119,6 +120,7 @@ pub(super) fn run(
     .map_err(|error| at(error.into()))?;
     supervisor::reset_child_status_disposition().map_err(at)?;
     let child_status = supervisor::block_child_status();
+    fork_permit.consume(plan)?;
     let mut group = match TraceGroup::fork(deadline, proc).map_err(at)? {
         ForkedTrace::Child => {
             drop(local);

@@ -154,6 +154,26 @@ pub(in crate::runtime) fn run() -> i32 {
         }
     }
 }
+/// One Ack from the launch owner, consumed at the trusted first fork.
+struct SelectedForkPermit {
+    mode: RunMode,
+    nonce: [u8; 16],
+    index: u64,
+}
+
+impl SelectedForkPermit {
+    fn consume(self, plan: &RunPlan) -> Result<()> {
+        if self.mode != plan.mode
+            || self.nonce != plan.nonce
+            || self.index != plan.index
+            || !plan.mode.selected_execution()
+        {
+            return Err(invalid(20));
+        }
+        Ok(())
+    }
+}
+
 fn run_checked(plan: &RunPlan) -> Result<()> {
     if unsafe { libc::getpid() } != 1 {
         return Err(invalid(2));
@@ -170,15 +190,41 @@ fn run_checked(plan: &RunPlan) -> Result<()> {
         return Err(failure(2, io::Error::last_os_error()));
     }
     let pidfd = unsafe { File::from_raw_fd(pidfd as i32) };
-    send(plan, Kind::Hello, [0; 8], &[pidfd.as_fd()])?;
-    // Receipt of the sender's packet is not acceptance. No setup mutation or
-    // selected-root creation occurs until the worker has retained this pidfd.
+    let words = plan.hello_words();
+    if plan.mode.selected_execution() {
+        // The namespace has a private proc mount. Send the kernel's running
+        // image descriptor, including for an unlinked sealed helper memfd.
+        let image =
+            unsafe { libc::open(c"/proc/self/exe".as_ptr(), libc::O_PATH | libc::O_CLOEXEC) };
+        checked(2, image)?;
+        let image = unsafe { File::from_raw_fd(image) };
+        send(plan, Kind::Hello, words, &[pidfd.as_fd(), image.as_fd()])?;
+    } else {
+        send(plan, Kind::Hello, words, &[pidfd.as_fd()])?;
+    }
+    // No setup mutation or selected-root creation occurs before the launch
+    // owner retains PID1 and acknowledges the bound executable and request.
     let (ack, _) = receive_frame(plan, Kind::HelloAck, 0, deadline)?;
-    let quoted_proc = match ack.words {
-        [0, 0, 0, 0, 0, 0, 0, 0] => false,
-        [1, 0, 0, 0, 0, 0, 0, 0] if plan.mode.metadata_plan() => true,
+    let quoted_proc = match ack.words[0] {
+        0 => false,
+        1 => true,
         _ => return Err(invalid(8)),
     };
+    if ack.words
+        != plan
+            .hello_ack_words(quoted_proc)
+            .map_err(|e| failure(8, e))?
+    {
+        return Err(invalid(8));
+    }
+    let selected_fork = plan
+        .mode
+        .selected_execution()
+        .then_some(SelectedForkPermit {
+            mode: plan.mode,
+            nonce: ack.nonce,
+            index: ack.index,
+        });
     drop(pidfd);
 
     // The outer worker pays the complete plan/setup allowance before spawning.
@@ -496,7 +542,15 @@ fn run_checked(plan: &RunPlan) -> Result<()> {
                 selected.executable.ok_or_else(|| invalid(20))?,
             )?;
             let scratch = selected_scratch::Access::pin(selected.scratch, plan)?;
-            let trace = selected_execute::run(plan, executable, proc, broker, scratch, deadline)?;
+            let trace = selected_execute::run(
+                plan,
+                executable,
+                proc,
+                broker,
+                scratch,
+                deadline,
+                selected_fork.ok_or_else(|| invalid(20))?,
+            )?;
             send(plan, Kind::SelectedDone, trace.words(), &[])?;
             return Ok(());
         }
