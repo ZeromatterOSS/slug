@@ -495,6 +495,41 @@ fn completed_execute_snapshot_owns_both_streams_before_capture_credit_retires() 
 }
 
 #[test]
+fn snapshot_name_construction_requires_the_full_quote_before_retiring_slack() {
+    const LIMIT: usize = 256 * 1024 * 1024;
+    let bank = resources();
+    let baseline = bank.snapshot().retained_bytes;
+    let text = "heap-path-longer-than-inline-capacity";
+    let quote = 2 * text.len() + 64;
+    let mut pressure = bank.reserve(LIMIT - baseline - quote + 1, 0, 0).unwrap();
+    let mut credit = bank.reserve(0, 0, 0).unwrap();
+    let mut slack = 0;
+    let refused = capture_name(text, &mut credit, &mut slack);
+    assert!(matches!(
+        refused,
+        Err(PhysicalRootError::ResourceLimit {
+            bank: NativeResourceBank::RetainedBytes, used, requested, limit,
+        }) if requested == quote as u64 && used + requested == limit + 1
+    ));
+    assert_eq!(credit.bytes.charged_bytes(), 0);
+    assert_eq!(slack, 0);
+
+    pressure.shrink_retained_to(LIMIT - baseline - quote).unwrap();
+    let name = capture_name(text, &mut credit, &mut slack).unwrap();
+    assert_eq!(name.as_str(), text);
+    assert!(name.is_heap_allocated());
+    assert_eq!(credit.bytes.charged_bytes(), quote);
+    let retained = name.capacity() + std::mem::size_of::<usize>();
+    assert_eq!(slack, quote - retained);
+    assert_eq!(bank.snapshot().retained_bytes, LIMIT);
+    credit.shrink_retained_to(retained).unwrap();
+    assert_eq!(bank.snapshot().retained_bytes, LIMIT - slack);
+    drop(name);
+    drop((credit, pressure));
+    assert_eq!(bank.snapshot().retained_bytes, baseline);
+}
+
+#[test]
 fn snapshot_samples_actual_changes_deletions_modes_links_and_reuses_only_observed_equal_body() {
     let fixture = tempfile::tempdir().unwrap();
     prepare(fixture.path());
@@ -522,7 +557,10 @@ fn snapshot_samples_actual_changes_deletions_modes_links_and_reuses_only_observe
     .unwrap();
     fs::create_dir(fixture.path().join("newdir")).unwrap();
     fs::write(fixture.path().join("newdir/file"), b"actual").unwrap();
-    symlink("newdir/../keep", fixture.path().join("link")).unwrap();
+    let heap_dir = "heap-path-longer-than-inline-capacity";
+    fs::create_dir(fixture.path().join(heap_dir)).unwrap();
+    let link_target = format!("{heap_dir}/../newdir/../keep");
+    symlink(&link_target, fixture.path().join("link")).unwrap();
     let fd = File::open(fixture.path()).unwrap();
     let io = RootIo::new(&fd, io_limits(RepositoryWorkspaceMode::Archive, &selected)).unwrap();
     let bank = resources();
@@ -558,21 +596,24 @@ fn snapshot_samples_actual_changes_deletions_modes_links_and_reuses_only_observe
             .mode(),
         0o751
     );
-    assert!(
-        matches!(captured.entries().iter().find(|e|e.path()=="link").unwrap().node(),RepositoryWorkspaceNode::Link(target) if target=="newdir/../keep")
-    );
     let entries = captured.entries();
+    let link = entries.iter().find(|entry| entry.path() == "link").unwrap();
+    assert!(matches!(link.node(), RepositoryWorkspaceNode::Link(target)
+        if target.as_str() == link_target && target.is_heap_allocated()));
+    assert!(CompactString::new(heap_dir).is_heap_allocated());
+    assert!(!CompactString::new("keep").is_heap_allocated());
     let control = std::mem::size_of::<CapturedWorkspaceSnapshot<'_>>() + 1024;
+    let word = std::mem::size_of::<usize>();
     let moved_paths = entries
         .iter()
         .filter(|entry| !entry.path().is_empty())
-        .map(|entry| 2 * entry.path().len() + 64)
+        .map(|entry| CompactString::new(entry.path()).capacity() + word)
         .sum::<usize>();
     let moved_nodes = entries
         .iter()
         .map(|entry| match entry.node() {
             RepositoryWorkspaceNode::File(body) => body_bytes(body.len()).unwrap(),
-            RepositoryWorkspaceNode::Link(target) => 2 * target.len() + 64,
+            RepositoryWorkspaceNode::Link(target) => target.capacity() + word,
             _ => 0,
         })
         .sum::<usize>();

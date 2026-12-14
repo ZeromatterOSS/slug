@@ -578,6 +578,7 @@ fn capture_at_with_sources<'prior>(
         node: node(&root)?,
     });
     let mut names = 0usize;
+    let mut name_slack = 0;
     let mut bodies = 0u64;
     let mut cursor = 0;
     let mut path_scratch = [0u8; 4096];
@@ -627,18 +628,8 @@ fn capture_at_with_sources<'prior>(
                         }
                         let node = node(stat)?;
                         grow(&mut row_credit, &mut rows, limits.entries).map_err(row_error)?;
-                        // CompactString's inline capacity is conservative here;
-                        // heap allocation is exact/bounded and checked afterward.
-                        capture.credit.grow_bytes(add(
-                            child_len
-                                .checked_mul(2)
-                                .ok_or(PhysicalRootError::Resource)?,
-                            64,
-                        )?).map_err(metadata_error)?;
-                        let path = CompactString::from(child);
-                        if path.capacity() > child_len.saturating_mul(2).saturating_add(64) {
-                            return Err(PhysicalRootError::Resource);
-                        }
+                        let path = capture_name(child, &mut capture.credit, &mut name_slack)
+                            .map_err(metadata_error)?;
                         rows.push(Row {
                             path,
                             frame: RootedFrame::from(stat),
@@ -705,17 +696,8 @@ fn capture_at_with_sources<'prior>(
                 if names > limits.names {
                     return Err(PhysicalRootError::Snapshot);
                 }
-                capture.credit.grow_bytes(add(
-                    target
-                        .len()
-                        .checked_mul(2)
-                        .ok_or(PhysicalRootError::Resource)?,
-                    64,
-                )?).map_err(metadata_error)?;
-                let retained = CompactString::from(target);
-                if retained.capacity() > target.len().saturating_mul(2).saturating_add(64) {
-                    return Err(PhysicalRootError::Resource);
-                }
+                let retained = capture_name(target, &mut capture.credit, &mut name_slack)
+                    .map_err(metadata_error)?;
                 rows[index].node = Node::Link(Some(retained));
             }
         }
@@ -789,7 +771,33 @@ fn capture_at_with_sources<'prior>(
         .entries
         .sort_unstable_by(|a, b| a.path().cmp(b.path()));
     check(scope, active)?;
+    // The names moved into entries without reallocating. Keep their verified
+    // capacity, and release only the unused construction allowance once.
+    let retained = capture
+        .credit
+        .bytes
+        .charged_bytes()
+        .checked_sub(name_slack)
+        .ok_or(PhysicalRootError::Resource)?;
+    capture.credit.shrink_retained_to(retained).map_err(metadata_error)?;
     Ok(capture)
+}
+
+fn capture_name(
+    text: &str,
+    credit: &mut resources::ResourceCredit,
+    slack: &mut usize,
+) -> Result<CompactString, PhysicalRootError> {
+    let quote = add(text.len().checked_mul(2).ok_or(PhysicalRootError::Resource)?, 64)?;
+    credit.grow_bytes(quote)?;
+    let value = CompactString::try_new(text).map_err(|_| PhysicalRootError::Resource)?;
+    // The pinned borrowed-string constructor uses inline storage or a byte
+    // buffer of the reported capacity. Keep inline capacity and one word of
+    // padding charged conservatively for the admitted, at most 4 KiB strings.
+    let retained = add(value.capacity(), std::mem::size_of::<usize>())?;
+    let excess = quote.checked_sub(retained).ok_or(PhysicalRootError::Resource)?;
+    *slack = add(*slack, excess)?;
+    Ok(value)
 }
 
 pub(super) fn grow<T>(

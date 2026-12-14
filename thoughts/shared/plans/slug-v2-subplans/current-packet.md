@@ -40,8 +40,10 @@ clears that observation and stops after 424.22 s at trusted Delete 2 with
 903 entries. The native Delete control at `587db4446` passes at that headroom
 with the comparison decoder credit suspended. At `74a0371d3`, retained Aquery
 clears Delete mutation and capture, then refuses `CompletionScratch` after
-424.32 s with 5,895 bytes free against 7,808. Whole typed and isolated REAPI
-gates remain open.
+424.32 s with 5,895 bytes free against 7,808. Seven O3 controls verify
+completion at that headroom, the full quote for foreign bodies, and release
+of unused name-construction credit after capture. Whole typed and isolated
+REAPI gates remain open.
 
 Fourteen focused O3 checks pass at `065fc2752`. The installed first-Archive
 fixture publishes and replays a complete successor with 86,529 bytes free
