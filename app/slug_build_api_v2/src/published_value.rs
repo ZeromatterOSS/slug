@@ -598,6 +598,17 @@ impl PublishedValueRef {
         }
         crate::ProviderOccurrence::with_original_origin(p, self.clone())
     }
+    /// Check an ordered depset view against this guarded descriptor. The
+    /// caller establishes its original carrier and meters temporary storage.
+    #[doc(hidden)]
+    pub fn validate_depset_projection(
+        &self,
+        projected: &crate::AnalysisDepset,
+        reserve: impl FnMut(usize) -> Result<(), PublishedValueError>,
+    ) -> Result<(), PublishedValueError> {
+        projection::validate_depset_budgeted(projected, self, 0, reserve)
+    }
+
     pub fn same_original(&self, other: &Self) -> bool {
         self.key() == other.key()
     }

@@ -1331,6 +1331,23 @@ impl OwnerDependencyProviderWitnesses {
         matches!(&self.0, OwnerProviderWitnesses::Mixed(_))
     }
 
+    /// Borrow the native builtin DefaultInfo.default_runfiles.files input.
+    #[doc(hidden)]
+    pub fn default_runfiles_files_for_witness(&self) -> Option<&AnalysisDepset> {
+        let info = match &self.0 {
+            OwnerProviderWitnesses::Native(providers) => providers.default_info()?,
+            OwnerProviderWitnesses::Mixed(providers) => {
+                let OwnerProviderWitness::Native(ProviderValue::DefaultInfo(info)) =
+                    providers.get(&ProviderIdentity::builtin("DefaultInfo"))?
+                else {
+                    return None;
+                };
+                info
+            }
+        };
+        Some(&info.default_runfiles().files)
+    }
+
     pub(crate) fn native_for_witness(&self) -> Option<&ProviderCollection> {
         match &self.0 {
             OwnerProviderWitnesses::Native(providers) => Some(providers),

@@ -2902,6 +2902,8 @@ mod args_callbacks;
 mod build_info_transform;
 pub(crate) use build_info_transform::pinned_bazel_9_2_cc_renderer;
 mod function_owner;
+#[doc(hidden)]
+pub use function_owner::configured_rule_default_runfiles_pair;
 pub use function_owner::configured_rule_owner_witness;
 mod resource_set;
 mod source_authorities;

@@ -1,6 +1,7 @@
 //! Exact, bounded witness for admitted configured callable inputs.
 use std::any::TypeId;
 
+use slug_build_api_v2::AnalysisDepset;
 use slug_build_api_v2::AnalysisTargetReprKind;
 use slug_build_api_v2::DepsetSuccessor;
 use slug_build_api_v2::WorkspaceStatusArtifactKind;
@@ -32,6 +33,60 @@ pub fn configured_rule_owner_witness(
     budget: &mut WitnessBudget,
 ) -> Result<[u8; 32], WitnessError> {
     budget.charge(1, 0)?;
+    let (key, inputs) = configured_rule_parts(owner)?;
+    let mut writer = WitnessWriter::new(budget, b"slug-configured-rule-owner-v1")?;
+    write_key(&mut writer, &key.key)?;
+    write_inputs(&mut writer, inputs)?;
+    Ok(writer.finish())
+}
+
+/// Borrow two ordered DefaultInfo.default_runfiles.files roots from the
+/// native providers supplied to the evaluator for direct rule dependencies.
+#[doc(hidden)]
+pub fn configured_rule_default_runfiles_pair<'a>(
+    owner: &'a FunctionEvaluationOwner,
+    expected_owner: &ConfiguredTargetKey,
+    attributes: [&str; 2],
+    budget: &mut WitnessBudget,
+) -> Result<[&'a AnalysisDepset; 2], WitnessError> {
+    budget.charge(1, 0)?;
+    let (key, inputs) = configured_rule_parts(owner)?;
+    if &key.key != expected_owner || attributes[0] == attributes[1] {
+        return Err(WitnessError::Unsupported);
+    }
+    let mut selected = [None; 2];
+    for dependency in &inputs.dependencies {
+        budget.charge(1, dependency.attribute.len())?;
+        let Some(slot) = attributes
+            .iter()
+            .position(|name| *name == dependency.attribute.as_str())
+        else {
+            continue;
+        };
+        if dependency.filtered
+            || dependency.repr_kind != AnalysisTargetReprKind::Rule
+            || dependency.alias.is_some()
+            || dependency.key.configured_target().is_none()
+        {
+            return Err(WitnessError::Unsupported);
+        }
+        let files = dependency
+            .providers
+            .default_runfiles_files_for_witness()
+            .ok_or(WitnessError::Unsupported)?;
+        if selected[slot].replace(files).is_some() {
+            return Err(WitnessError::Unsupported);
+        }
+    }
+    let [Some(first), Some(second)] = selected else {
+        return Err(WitnessError::Unsupported);
+    };
+    Ok([first, second])
+}
+
+fn configured_rule_parts(
+    owner: &FunctionEvaluationOwner,
+) -> Result<(&StableKey, &InputValidity), WitnessError> {
     if owner.domain() != FunctionOwnerDomain::ConfiguredRule {
         return Err(WitnessError::Unsupported);
     }
@@ -52,10 +107,7 @@ pub fn configured_rule_owner_witness(
         .as_any()
         .downcast_ref::<InputValidity>()
         .ok_or(WitnessError::Invalid)?;
-    let mut writer = WitnessWriter::new(budget, b"slug-configured-rule-owner-v1")?;
-    write_key(&mut writer, &key.key)?;
-    write_inputs(&mut writer, inputs)?;
-    Ok(writer.finish())
+    Ok((key, inputs))
 }
 
 fn optional<T>(

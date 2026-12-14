@@ -77,6 +77,14 @@ use super::symlink_action_equivalence::equivalent_artifact_symlinks;
 mod authored_args;
 #[path = "aquery_cargo_manifest_inputs.rs"]
 mod cargo_manifest_inputs;
+#[cfg(all(
+    test,
+    feature = "installed-cquery-diagnostic",
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+pub(in crate::runtime) use cargo_manifest_inputs::installed::check_provider_file_join as check_cargo_provider_file_join;
 #[path = "aquery_cpp_features.rs"]
 mod cpp_features;
 #[path = "aquery_cpp_values.rs"]

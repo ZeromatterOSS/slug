@@ -482,6 +482,14 @@ fn installed_production_generated_edges() {
                     .as_bool()
                     .expect("inspect_pinned_rust_file_mapper must be a boolean")
             });
+    let inspect_cargo_provider_join =
+        fixture
+            .get("inspect_pinned_cargo_provider_join")
+            .is_some_and(|value| {
+                value
+                    .as_bool()
+                    .expect("inspect_pinned_cargo_provider_join must be a boolean")
+            });
     let crate_root = fixture
         .get("rustc_crate_root")
         .map(rustc_crate_root::Fixture::read)
@@ -492,7 +500,8 @@ fn installed_production_generated_edges() {
             || !(compare_manifest
                 || compare_file_write
                 || crate_root.is_some()
-                || inspect_pinned_mapper),
+                || inspect_pinned_mapper
+                || inspect_cargo_provider_join),
         "action fields require the bootstrap profile"
     );
     let mut bazel_crate_root = crate_root
@@ -597,6 +606,10 @@ fn installed_production_generated_edges() {
             pinned_rules_rust_file_mapper_inventory(evaluation)
                 .unwrap_or_else(|reason| serde_json::json!({"matched": false, "refusal": reason}));
     }
+    if inspect_cargo_provider_join {
+        report["pinned_cargo_provider_join"] = pinned_cargo_provider_join(evaluation)
+            .unwrap_or_else(|reason| serde_json::json!({"matched": false, "refusal": reason}));
+    }
     println!("\nSLUG_GENERATED_EDGE_REPORT {report}");
     if let Some(error) = error {
         panic!("{error}");
@@ -613,6 +626,44 @@ fn installed_production_generated_edges() {
             "bootstrap declared source execution-path membership differs"
         );
     }
+    if inspect_cargo_provider_join {
+        assert_eq!(
+            report["pinned_cargo_provider_join"]["matched"].as_bool(),
+            Some(true),
+            "pinned Cargo provider File join refused"
+        );
+    }
+}
+
+#[cfg(feature = "installed-cquery-diagnostic")]
+fn pinned_cargo_provider_join(
+    evaluation: &BuildCommandEvaluation,
+) -> Result<serde_json::Value, &'static str> {
+    let owner = CanonicalLabel::parse(cargo_build_script_fields::OWNER).unwrap();
+    let mut candidates = evaluation
+        .analyses()
+        .flat_map(|configured| configured.actions())
+        .enumerate()
+        .filter(|(_, action)| {
+            let label = action.context().owner().label();
+            label.package().repo().is_root()
+                && same_label(label, &owner)
+                && action.spawn_spec().is_some_and(|spawn| {
+                    spawn.mnemonic() == cargo_build_script_fields::FAMILY
+                })
+        });
+    let (ordinal, action) = candidates.next().ok_or("missing_cargo_action")?;
+    if candidates.next().is_some() {
+        return Err("ambiguous_cargo_action");
+    }
+    let ordinal = u32::try_from(ordinal).map_err(|_| "cargo_action_ordinal")?;
+    let route = crate::runtime::aquery_receipt::check_cargo_provider_file_join(action, ordinal)?;
+    Ok(serde_json::json!({
+        "matched": true,
+        "action": ordinal,
+        "input_route": route,
+        "swapped_pair_refused": true,
+    }))
 }
 
 #[cfg(feature = "installed-cquery-diagnostic")]

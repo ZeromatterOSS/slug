@@ -2006,9 +2006,7 @@ impl AnalysisValue {
                 "projection type/origin",
             ));
         }
-        crate::published_value::projection::validate_depset_budgeted(
-            &depset, &original, 0, reserve,
-        )?;
+        original.validate_depset_projection(&depset, reserve)?;
         Ok(Self::new(AnalysisValueData::Published {
             projected: Self::depset(depset),
             original,
