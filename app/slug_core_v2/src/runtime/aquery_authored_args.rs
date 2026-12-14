@@ -7,10 +7,12 @@ use slug_build_api_v2::RetainedArgsInputs;
 use slug_build_api_v2::RetainedCommandLineSegment;
 use slug_build_api_v2::RetainedScalarValue;
 use slug_build_api_v2::RetainedVectorArg;
+use slug_build_api_v2::RetainedVectorOptions;
 use slug_build_api_v2::RetainedVectorSource;
 use slug_query_v2::receipt::GraphReceiptDigest;
 use slug_query_v2::receipt::GraphReceiptError;
 use slug_query_v2::receipt::GraphReceiptLimits;
+use slug_query_v2::receipt::GraphReceiptRecord;
 use slug_query_v2::receipt::GraphReceiptValue;
 use slug_query_v2::receipt::GraphReceiptVerb;
 use slug_query_v2::receipt::GraphReceiptWriter;
@@ -164,8 +166,8 @@ fn write_call(
             row.field(2, |value| write_scalar(value, atom, coordinate, omission))?;
             row.field(3, |value| optional_text(value, format))
         }),
-        RetainedArgCall::AddAll(arg) => write_vector(value, 2, arg, coordinate, omission),
-        RetainedArgCall::AddJoined(arg) => write_vector(value, 3, arg, coordinate, omission),
+        RetainedArgCall::AddAll(arg) => write_vector(value, 4, arg, coordinate, omission),
+        RetainedArgCall::AddJoined(arg) => write_vector(value, 5, arg, coordinate, omission),
     }
 }
 
@@ -176,25 +178,9 @@ fn write_vector(
     coordinate: &impl Fn(&AnalysisArtifact) -> Option<(u32, u32)>,
     omission: &mut RecipeBlockers,
 ) -> Written {
-    let options = arg.options();
     value.record(tag, |row| {
-        for (index, text) in [
-            options.arg_name.as_deref(),
-            options.format_each.as_deref(),
-            options.before_each.as_deref(),
-            options.join_with.as_deref(),
-            options.format_joined.as_deref(),
-            options.terminate_with.as_deref(),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            row.field(index as u16 + 1, |value| optional_text(value, text))?;
-        }
-        row.field(7, |value| value.boolean(options.omit_if_empty))?;
-        row.field(8, |value| value.boolean(options.uniquify))?;
-        row.field(9, |value| value.boolean(options.expand_directories))?;
-        row.field(10, |value| match arg.source() {
+        write_vector_options(row, arg.options())?;
+        row.field(3, |value| match arg.source() {
             RetainedVectorSource::Sequence(values) => value.record(1, |row| {
                 row.field(1, |value| {
                     value.sequence(values.len(), |items| {
@@ -231,6 +217,38 @@ fn write_vector(
                     }
                 })
             }),
+        })
+    })
+}
+
+// Tags 4 and 5 use a fixed presence mask and keep supplied strings in slot
+// order. A present empty string is distinct from an absent option.
+fn write_vector_options(
+    row: &mut GraphReceiptRecord<'_>,
+    options: &RetainedVectorOptions,
+) -> Result<(), GraphReceiptError> {
+    let strings = [
+        options.arg_name.as_deref(),
+        options.format_each.as_deref(),
+        options.before_each.as_deref(),
+        options.join_with.as_deref(),
+        options.format_joined.as_deref(),
+        options.terminate_with.as_deref(),
+    ];
+    let mut flags = u32::from(options.omit_if_empty)
+        | (u32::from(options.uniquify) << 1)
+        | (u32::from(options.expand_directories) << 2);
+    for (slot, option) in strings.iter().enumerate() {
+        flags |= u32::from(option.is_some()) << (slot + 3);
+    }
+    row.field(1, |value| value.u32(flags))?;
+    row.field(2, |value| {
+        let strings = strings.into_iter().flatten();
+        value.sequence(strings.clone().count(), |items| {
+            for text in strings {
+                items.item(|value| value.text(text))?;
+            }
+            Ok(())
         })
     })
 }
@@ -349,7 +367,6 @@ fn authored_args_differ_when_equal_rendered_words_hide_options_or_types() {
     use slug_build_api_v2::RetainedArgsRecipe;
     use slug_build_api_v2::RetainedParamFileFormat;
     use slug_build_api_v2::RetainedScalarArg;
-    use slug_build_api_v2::RetainedVectorOptions;
     use slug_identity_v2::CanonicalLabel;
 
     let digest_calls = |calls| {
@@ -432,4 +449,67 @@ fn authored_args_differ_when_equal_rendered_words_hide_options_or_types() {
         digest_calls(vec![file_call(), empty_call(), file_call()]).2,
         Some((BlockedRecipe::FileDepset, BLOCKER_GROUPS - 1))
     );
+}
+
+#[test]
+fn compact_authored_vector_options_preserve_presence_and_exact_visit_limits() {
+    use slug_query_v2::receipt::GraphReceiptLimit;
+
+    let baseline = RetainedVectorOptions {
+        arg_name: None,
+        format_each: None,
+        before_each: None,
+        join_with: None,
+        format_joined: None,
+        omit_if_empty: true,
+        uniquify: false,
+        expand_directories: false,
+        terminate_with: None,
+    };
+    let emit = |options: &RetainedVectorOptions, visits| {
+        let mut writer = GraphReceiptWriter::new(
+            GraphReceiptVerb::Aquery,
+            SECTION,
+            GraphReceiptLimits::new(1, visits, 1024, 8),
+        )?;
+        writer.record(4, |row| write_vector_options(row, options))?;
+        writer.finish()
+    };
+    let empty = emit(&baseline, 96).unwrap();
+    let mut digests = std::collections::BTreeSet::from([empty.sha256]);
+    assert!(empty.visits < 19);
+    assert_eq!(emit(&baseline, empty.visits).unwrap().sha256, empty.sha256);
+    assert!(matches!(
+        emit(&baseline, empty.visits - 1),
+        Err(GraphReceiptError::Limit(GraphReceiptLimit::Visits))
+    ));
+    for slot in 0..6 {
+        let mut options = baseline.clone();
+        let string = match slot {
+            0 => &mut options.arg_name,
+            1 => &mut options.format_each,
+            2 => &mut options.before_each,
+            3 => &mut options.join_with,
+            4 => &mut options.format_joined,
+            _ => &mut options.terminate_with,
+        };
+        *string = Some("".into());
+        assert!(digests.insert(emit(&options, 96).unwrap().sha256));
+    }
+    for options in [
+        RetainedVectorOptions {
+            omit_if_empty: false,
+            ..baseline.clone()
+        },
+        RetainedVectorOptions {
+            uniquify: true,
+            ..baseline.clone()
+        },
+        RetainedVectorOptions {
+            expand_directories: true,
+            ..baseline
+        },
+    ] {
+        assert!(digests.insert(emit(&options, 96).unwrap().sha256));
+    }
 }
