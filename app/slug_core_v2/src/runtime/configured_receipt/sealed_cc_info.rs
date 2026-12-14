@@ -34,8 +34,10 @@ use starlark_map::small_map::SmallMap;
 
 use super::super::CC_INFO_CONFIGURATION_UNAVAILABLE;
 use super::super::CC_INFO_CONFIGURATION_WORK_LIMIT;
+use super::super::CratePriorField;
 use super::super::REQUIRED_CRATE_FIELDS;
 use super::super::RequiredCrateLeaf;
+use super::super::SelectedCrateLinks;
 use super::super::build_info_shapes::BUILD_INFO_FIELDS;
 use super::super::build_info_shapes::PROVIDERS_SOURCE;
 use super::super::native_payloads::write_slot_fields;
@@ -103,6 +105,7 @@ const RUST_CRATE: u16 = 45;
 const COMMITTED_CRATE_FRAME: u16 = 17;
 const DIRECT_CRATE_FRAME: u16 = 18;
 const REQUIRED_CRATE_OVERLAY: u16 = 21;
+const INHERITED_CRATE_OVERLAY: u16 = 22;
 const UNPROVED_CRATE_OVERLAY: GraphReceiptError =
     GraphReceiptError::Unsupported("unproved CrateInfo overlay field");
 const RUST_BUILD_INFO: u16 = 46;
@@ -358,6 +361,15 @@ impl<'a> Scalar<'a> {
         }
     }
 }
+
+#[derive(Clone, Copy)]
+enum CrateFieldReference {
+    RequiredLeaf,
+    Committed(u32),
+    Prior(CratePriorField),
+}
+
+const _: () = assert!(size_of::<CrateFieldReference>() == size_of::<Option<u32>>());
 
 enum Form<'a> {
     Plain(Scalar<'a>),
@@ -1514,6 +1526,7 @@ impl CcInfos {
         (node, slot): (u32, usize),
         provider: &ProviderOccurrence,
         required_body_digest: &[u8; 32],
+        selected_links: Option<&SelectedCrateLinks<'_>>,
     ) -> Admission<()> {
         if !self.terminal_shape_work
             || self.writer_refusal.is_some()
@@ -1539,10 +1552,21 @@ impl CcInfos {
         }
         // Decide the complete shape before spending original replay work or
         // emitting any bytes. The existing schema bounds this stack array.
-        let mut committed = [None; RUST_CRATE_FIELDS.len()];
-        for (((name, field), edge), slot) in fields.iter().zip(edges.iter()).zip(&mut committed) {
+        let links = selected_links
+            .map(|links| links.for_row((node, slot), provider))
+            .unwrap_or_default();
+        let mut references = [CrateFieldReference::RequiredLeaf; RUST_CRATE_FIELDS.len()];
+        let mut inherited = links.shell();
+        for (((name, field), edge), reference) in
+            fields.iter().zip(edges.iter()).zip(&mut references)
+        {
             if take_work(&self.work, 1).is_err() {
                 return Ok(Err(DEFINITION_LIMIT));
+            }
+            if let Some(prior) = links.field(name) {
+                *reference = CrateFieldReference::Prior(prior);
+                inherited = true;
+                continue;
             }
             let child = arena.resolve(edge).map_err(|_| INVALID)?;
             if let Some(body) = required_crate_leaf(name, field) {
@@ -1561,17 +1585,27 @@ impl CcInfos {
                 let Ok(Some(index)) = self.definition_index(Node::Sealed(child.identity())) else {
                     return Ok(Err(DEFINITION_LIMIT));
                 };
-                *slot = Some(index as u32);
+                *reference = CrateFieldReference::Committed(index as u32);
             }
         }
         let slot = u32::try_from(slot).map_err(|_| INVALID)?;
         let checkpoint = originals.ordinal_checkpoint();
-        let result = writer.try_supplement_within(REQUIRED_CRATE_OVERLAY, budget, |row| {
+        let tag = if inherited {
+            INHERITED_CRATE_OVERLAY
+        } else {
+            REQUIRED_CRATE_OVERLAY
+        };
+        let result = writer.try_supplement_within(tag, budget, |row| {
             write_slot_fields(row, node, slot, |value| {
                 // The required section already encodes the ordered fields for
                 // this selected node and provider slot. Raw alias ordinals
                 // never choose the field body or a committed definition.
-                let alias = resolve_alias(originals, root)?.map_err(|_| UNPROVED_CRATE_OVERLAY)?;
+                let alias = if links.shell() {
+                    // The required row's optional field 3 owns this shell alias.
+                    u32::MAX
+                } else {
+                    resolve_alias(originals, root)?.map_err(|_| UNPROVED_CRATE_OVERLAY)?
+                };
                 let shell = [alias, populated].map(u32::to_be_bytes);
                 value.record(1, |row| {
                     row.field(1, |value| {
@@ -1579,15 +1613,27 @@ impl CcInfos {
                     })?;
                     row.field(2, |value| {
                         value.sequence(edges.len(), |items| {
-                            for (edge, committed) in edges.iter().zip(committed) {
-                                let reference = if let Some(index) = committed {
-                                    (2u8, index)
-                                } else {
-                                    take_work(&self.work, 1).map_err(|_| UNPROVED_CRATE_OVERLAY)?;
-                                    let child = arena.resolve(edge).map_err(|_| INVALID)?;
-                                    let alias = resolve_alias(originals, &child)?
-                                        .map_err(|_| UNPROVED_CRATE_OVERLAY)?;
-                                    (1u8, alias)
+                            for (slot, (edge, reference)) in
+                                edges.iter().zip(references).enumerate()
+                            {
+                                let reference = match reference {
+                                    CrateFieldReference::RequiredLeaf => {
+                                        take_work(&self.work, 1)
+                                            .map_err(|_| UNPROVED_CRATE_OVERLAY)?;
+                                        let child = arena.resolve(edge).map_err(|_| INVALID)?;
+                                        let alias = resolve_alias(originals, &child)?
+                                            .map_err(|_| UNPROVED_CRATE_OVERLAY)?;
+                                        (1u8, alias)
+                                    }
+                                    CrateFieldReference::Committed(index) => (2, index),
+                                    CrateFieldReference::Prior(
+                                        CratePriorField::RequiredOriginal,
+                                    ) => (3, slot as u32),
+                                    CrateFieldReference::Prior(CratePriorField::SelectedSource) => {
+                                        // The earlier selected Source supplement uses the
+                                        // same outer node/provider slot and this field slot.
+                                        (4, slot as u32)
+                                    }
                                 };
                                 items.item(|value| {
                                     value.bytes_parts([&[reference.0], &reference.1.to_be_bytes()])
@@ -2435,6 +2481,7 @@ fn terminal_crate_overlay_reuses_required_bodies_and_exact_committed_definitions
 
     use super::super::ArtifactDepsets;
     use super::super::CRATE_INFO_FIELD_SECTION;
+    use super::super::RequiredCrateProof;
     use super::super::crate_receipt_memos;
     use super::super::rust_crate_info_identity;
     use super::super::write_crate_info_fields;
@@ -2450,6 +2497,10 @@ fn terminal_crate_overlay_reuses_required_bodies_and_exact_committed_definitions
         let provider = ProviderOccurrence::new(
             rust_crate_info_identity(),
             [
+                (
+                    "aliases",
+                    AnalysisValue::dictionary(std::iter::empty()).unwrap(),
+                ),
                 ("data", AnalysisValue::depset(files)),
                 ("edition", AnalysisValue::string("2024")),
                 ("name", AnalysisValue::string("overlay")),
@@ -2470,6 +2521,9 @@ fn terminal_crate_overlay_reuses_required_bodies_and_exact_committed_definitions
             let node = draft.reserve().unwrap();
             let atom = match value.kind() {
                 AnalysisValueKind::String(text) => draft.string_leaf(text).unwrap(),
+                AnalysisValueKind::Dictionary(entries) if entries.is_empty() => {
+                    PublishedNode::Dictionary(draft.append_edges(&[]).unwrap())
+                }
                 AnalysisValueKind::Depset(set) => {
                     PublishedNode::Native(draft.depset_atom_borrowed(set).unwrap())
                 }
@@ -2478,7 +2532,12 @@ fn terminal_crate_overlay_reuses_required_bodies_and_exact_committed_definitions
             draft.set_node(node, atom).unwrap();
             crate_edges.push(PublishedEdge::Local(node));
         }
-        let PublishedEdge::Local(data) = crate_edges[0] else {
+        let data_slot = provider.fields().get_index_of("data").unwrap();
+        let PublishedEdge::Local(data) = crate_edges[data_slot] else {
+            unreachable!()
+        };
+        let aliases_slot = provider.fields().get_index_of("aliases").unwrap();
+        let PublishedEdge::Local(aliases) = crate_edges[aliases_slot] else {
             unreachable!()
         };
         let crate_values = draft.append_edges(&crate_edges).unwrap();
@@ -2529,8 +2588,19 @@ fn terminal_crate_overlay_reuses_required_bodies_and_exact_committed_definitions
             )
             .unwrap();
         let arena = seal_test_rows(draft, donor);
-        let provider =
-            ProviderOccurrence::with_original_origin(provider, arena.value(root).unwrap()).unwrap();
+        let aliases = AnalysisValue::with_original_origin(
+            provider.fields().get("aliases").unwrap().clone(),
+            arena.value(aliases).unwrap(),
+        )
+        .unwrap();
+        let provider = arena
+            .value(root)
+            .unwrap()
+            .project_provider(provider.fields().iter().map(|(name, value)| {
+                let value = if name == "aliases" { &aliases } else { value };
+                (name.clone(), value.clone())
+            }))
+            .unwrap();
         (
             provider,
             arena.value(donor).unwrap(),
@@ -2559,7 +2629,9 @@ fn terminal_crate_overlay_reuses_required_bodies_and_exact_committed_definitions
         GraphReceiptLimits::new(2, 512, 8192, 12),
     )
     .unwrap();
+    let mut links = None;
     for (node, provider) in [(3, &exact), (4, &alternate)] {
+        let mut proof = RequiredCrateProof::default();
         required
             .record(1, |row| {
                 write_slot_fields(row, node, 0, |value| {
@@ -2571,12 +2643,25 @@ fn terminal_crate_overlay_reuses_required_bodies_and_exact_committed_definitions
                         &mut collections,
                         &mut schemas,
                         &mut fields,
-                        &mut false,
+                        &mut proof,
                     )
                 })
             })
             .unwrap();
+        if node == 3 {
+            assert!(proof.links.shell());
+            assert!(matches!(
+                proof.links.field("aliases"),
+                Some(CratePriorField::RequiredOriginal)
+            ));
+            links = Some(SelectedCrateLinks {
+                coordinate: (node, 0),
+                provider,
+                links: proof.links,
+            });
+        }
     }
+    let links = links.unwrap();
     let required = required.finish().unwrap();
     let mut originals = fields.0.unwrap();
     originals
@@ -2622,6 +2707,29 @@ fn terminal_crate_overlay_reuses_required_bodies_and_exact_committed_definitions
     );
     let checkpoint = originals.resolver.ordinal_checkpoint();
     let before = writer.finished_usage().unwrap();
+    let foreign_provider = exact.clone();
+    for (coordinate, candidate, evidence) in [
+        ((3, 0), &exact, None),
+        ((4, 0), &exact, Some(&links)),
+        ((3, 0), &foreign_provider, Some(&links)),
+    ] {
+        // Missing proof, a different coordinate, or a separately owned view.
+        assert_eq!(
+            joint
+                .write_required_crate_overlay(
+                    &mut originals,
+                    &mut writer,
+                    &mut budget,
+                    coordinate,
+                    candidate,
+                    &required.sha256,
+                    evidence,
+                )
+                .unwrap(),
+            Err(DEFINITION_LIMIT),
+        );
+        assert_eq!(writer.finished_usage().unwrap(), before);
+    }
     assert_eq!(
         joint
             .write_required_crate_overlay(
@@ -2631,6 +2739,7 @@ fn terminal_crate_overlay_reuses_required_bodies_and_exact_committed_definitions
                 (4, 0),
                 &alternate,
                 &required.sha256,
+                Some(&links),
             )
             .unwrap(),
         Err(DEFINITION_LIMIT),
@@ -2646,6 +2755,7 @@ fn terminal_crate_overlay_reuses_required_bodies_and_exact_committed_definitions
                 (3, 0),
                 &exact,
                 &required.sha256,
+                Some(&links),
             )
             .unwrap(),
         Ok(()),

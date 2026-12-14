@@ -1452,11 +1452,16 @@ impl Hash for CrateFieldSchema<'_> {
 
 type CrateSchemas<'a> = SmallMap<CrateFieldSchema<'a>, ()>;
 
+const MAX_CRATE_MEMO_BYTES: usize = 1 << 20;
+
+fn crate_receipt_memo_bytes() -> Option<usize> {
+    CrateCollections::storage_bytes_for_capacity(MAX_CRATE_COLLECTIONS)?
+        .checked_add(CrateSchemas::storage_bytes_for_capacity(MAX_CRATE_SCHEMAS)?)
+}
+
 fn crate_receipt_memos<'a>() -> Result<(CrateCollections, CrateSchemas<'a>), GraphReceiptError> {
-    CrateCollections::storage_bytes_for_capacity(MAX_CRATE_COLLECTIONS)
-        .zip(CrateSchemas::storage_bytes_for_capacity(MAX_CRATE_SCHEMAS))
-        .and_then(|(collections, schemas)| collections.checked_add(schemas))
-        .filter(|&bytes| bytes <= 1 << 20)
+    crate_receipt_memo_bytes()
+        .filter(|&bytes| bytes <= MAX_CRATE_MEMO_BYTES)
         .ok_or(GraphReceiptError::Limit(GraphReceiptLimit::Bytes))?;
     Ok((
         CrateCollections::with_capacity(MAX_CRATE_COLLECTIONS),
@@ -1732,6 +1737,82 @@ impl CrateInfoShapes {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+#[repr(transparent)]
+struct CrateOverlayLinks(u8);
+
+#[derive(Clone, Copy)]
+enum CratePriorField {
+    RequiredOriginal,
+    SelectedSource,
+}
+
+impl CrateOverlayLinks {
+    const REQUIRED_SHELL: u8 = 1 << 5;
+    const SELECTED_SOURCE: u8 = 1 << 6;
+
+    fn source_written(&mut self) {
+        self.0 |= Self::SELECTED_SOURCE;
+    }
+
+    fn shell(self) -> bool {
+        self.0 & Self::REQUIRED_SHELL != 0
+    }
+
+    fn field(self, name: &str) -> Option<CratePriorField> {
+        let bit = PENDING_CRATE_FIELDS
+            .iter()
+            .position(|&field| field == name)?;
+        if self.0 & (1 << bit) != 0 {
+            Some(CratePriorField::RequiredOriginal)
+        } else if name == "compile_data_targets" && self.0 & Self::SELECTED_SOURCE != 0 {
+            Some(CratePriorField::SelectedSource)
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Default)]
+struct RequiredCrateProof {
+    pending_source_targets: bool,
+    links: CrateOverlayLinks,
+}
+
+// The captured byte belongs to the exact selected coordinate and immutable
+// provider of the earlier successful record, never to a raw frozen alias.
+struct SelectedCrateLinks<'a> {
+    coordinate: (u32, usize),
+    provider: &'a ProviderOccurrence,
+    links: CrateOverlayLinks,
+}
+
+impl SelectedCrateLinks<'_> {
+    fn for_row(
+        &self,
+        coordinate: (u32, usize),
+        provider: &ProviderOccurrence,
+    ) -> CrateOverlayLinks {
+        if self.coordinate == coordinate && std::ptr::eq(self.provider, provider) {
+            self.links
+        } else {
+            CrateOverlayLinks::default()
+        }
+    }
+}
+
+fn reserve_crate_overlay_links(count: usize) -> Option<Vec<CrateOverlayLinks>> {
+    let total = crate_receipt_memo_bytes()?
+        .checked_add(std::mem::size_of::<Option<Vec<CrateOverlayLinks>>>())?
+        .checked_add(count.checked_mul(std::mem::size_of::<CrateOverlayLinks>())?)?;
+    if count > TOPOLOGY_NODES || total > MAX_CRATE_MEMO_BYTES {
+        return None;
+    }
+    let mut links = Vec::new();
+    links.try_reserve_exact(count).ok()?;
+    (links.capacity() == count).then_some(links)
+}
+
 #[derive(PartialEq)]
 enum RequiredCrateLeaf<'a> {
     None,
@@ -1775,7 +1856,7 @@ fn write_crate_info_fields<'a>(
     collections: &mut CrateCollections,
     schemas: &mut CrateSchemas<'a>,
     originals: &mut sealed_crate_fields::SealedCrateFields,
-    pending_source_targets: &mut bool,
+    proof: &mut RequiredCrateProof,
 ) -> Written {
     let fields = provider.fields();
     if fields.len() > u64::BITS as usize {
@@ -1822,9 +1903,10 @@ fn write_crate_info_fields<'a>(
         fields,
         remaining: remaining & !exact_originals.covered(),
     };
-    *pending_source_targets = fields.get_index_of("compile_data_targets")
+    let pending_source_targets = fields
+        .get_index_of("compile_data_targets")
         .is_some_and(|slot| schema.remaining & (1 << slot) != 0);
-    value.record(2, |row| {
+    let written = value.record(2, |row| {
         row.field(1, |value| write_crate_field_schema(value, schema, schemas))?;
         let covered = fields.len() - remaining.count_ones() as usize;
         row.field(2, |value| {
@@ -1869,7 +1951,10 @@ fn write_crate_info_fields<'a>(
             row.field(3, |value| exact_originals.write(value, configurations))?;
         }
         Ok(())
-    })
+    })?;
+    proof.pending_source_targets = pending_source_targets;
+    proof.links = exact_originals.overlay_links(provider);
+    Ok(written)
 }
 
 #[derive(Debug, Default)]
@@ -2684,6 +2769,7 @@ fn finish_terminal_crates(
     pending: &mut PendingProofs,
     shape_refusals: &PendingProofs,
     required_body_digest: &[u8; 32],
+    required_links: &[CrateOverlayLinks],
     identity: &ProviderIdentity,
     evaluation: &CqueryCommandEvaluation,
     writer: &mut CqueryReceiptSection,
@@ -2725,13 +2811,24 @@ fn finish_terminal_crates(
                         ));
                     };
                     let result = if overlay {
+                        let coordinate = (node as u32, slot);
+                        let selected_links =
+                            required_links
+                                .get(node)
+                                .copied()
+                                .map(|links| SelectedCrateLinks {
+                                    coordinate,
+                                    provider,
+                                    links,
+                                });
                         writer.write(|writer| {
                             fields.write_required_crate_overlay(
                                 writer,
                                 wire_budget,
-                                (node as u32, slot),
+                                coordinate,
                                 provider,
                                 required_body_digest,
+                                selected_links.as_ref(),
                             )
                         })?
                     } else if opened {
@@ -2965,6 +3062,7 @@ fn cquery_receipt(
     let crate_info_identity = rust_crate_info_identity();
     let (mut crate_collections, mut crate_schemas) = crate_receipt_memos()
         .map_err(|cause| CqueryReceiptFailure::section(CRATE_INFO_FIELD_SECTION, cause))?;
+    let mut crate_overlay_links = reserve_crate_overlay_links(evaluation.analyses().len());
     let mut crate_info_shapes = CrateInfoShapes::default();
     let mut provider_payloads_unprojected = 0usize;
     let mut sealed_crate_fields = sealed_crate_fields::SealedCrateFields::default();
@@ -2986,6 +3084,10 @@ fn cquery_receipt(
     let mut provider_omissions = ProviderOmissions::default();
     let mut native_payloads = native_payloads::NativePayloads::default();
     for (index, analysis) in evaluation.analyses().enumerate() {
+        // One byte appended alongside each paid selected-node record.
+        if let Some(links) = &mut crate_overlay_links {
+            links.push(CrateOverlayLinks::default());
+        }
         let index = u32::try_from(index).map_err(|_| {
             CqueryReceiptFailure::section(
                 RETAINED_EDGES_SECTION,
@@ -3170,7 +3272,7 @@ fn cquery_receipt(
             };
             // Whole CrateInfo credit and its omission are decided after the
             // shared Rust descriptors and optional field rows have committed.
-            let mut pending_source_targets = false;
+            let mut proof = RequiredCrateProof::default();
             crate_info_fields
                 .record(1, |row| {
                     let ordinal = u32::try_from(ordinal)
@@ -3187,12 +3289,15 @@ fn cquery_receipt(
                             &mut crate_collections,
                             &mut crate_schemas,
                             &mut sealed_crate_fields,
-                            &mut pending_source_targets,
+                            &mut proof,
                         )
                     })
                 })
                 .map_err(|error| artifact_depsets.registration_failure(error))?;
-            if pending_source_targets {
+            if let Some(links) = &mut crate_overlay_links {
+                links[index as usize] = proof.links;
+            }
+            if proof.pending_source_targets {
                 let node = index as usize;
                 crate_pending[node / 64] |= 1 << (node % 64);
                 source_target_fields.pending += 1;
@@ -3356,7 +3461,12 @@ fn cquery_receipt(
                     None,
                 )
             })? {
-                SourceFieldAdmission::Written => source_target_fields.proved += 1,
+                SourceFieldAdmission::Written => {
+                    source_target_fields.proved += 1;
+                    if let Some(links) = &mut crate_overlay_links {
+                        links[node].source_written();
+                    }
+                }
                 SourceFieldAdmission::OriginalUnproved(gate) => {
                     source_target_fields.origins[gate as usize] += 1;
                     if gate == SourceOriginalGate::FrozenEntries && !source_retry_allocation_refused {
@@ -3701,6 +3811,7 @@ fn cquery_receipt(
         &mut crate_pending,
         &extended[1],
         &crate_info_fields.sha256,
+        crate_overlay_links.as_deref().unwrap_or_default(),
         &crate_info_identity,
         evaluation,
         &mut provider_identities,
@@ -4857,7 +4968,7 @@ fn crate_info_receipt_distinguishes_edition_and_exact_output_owner() {
                         &mut crate_collections,
                         &mut crate_schemas,
                         &mut sealed_crate_fields,
-                        &mut false,
+                        &mut RequiredCrateProof::default(),
                     )
                 })
             })

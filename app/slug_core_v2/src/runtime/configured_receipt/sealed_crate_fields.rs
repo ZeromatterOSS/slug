@@ -148,6 +148,24 @@ impl CrateOriginalFrame {
         self.shell.is_some() || self.covered != 0
     }
 
+    pub(super) fn overlay_links(&self, provider: &ProviderOccurrence) -> super::CrateOverlayLinks {
+        let fields = provider.fields();
+        let mut bits = if self.shell.is_some() {
+            super::CrateOverlayLinks::REQUIRED_SHELL
+        } else {
+            0
+        };
+        for (bit, name) in PENDING_CRATE_FIELDS.iter().enumerate() {
+            if fields
+                .get_index_of(*name)
+                .is_some_and(|slot| self.covered & (1 << slot) != 0)
+            {
+                bits |= 1 << bit;
+            }
+        }
+        super::CrateOverlayLinks(bits)
+    }
+
     pub(super) fn write(
         &self,
         value: GraphReceiptValue<'_>,
@@ -461,6 +479,7 @@ impl SealedCrateFields {
         coordinate: (u32, usize),
         provider: &ProviderOccurrence,
         required_body_digest: &[u8; 32],
+        selected_links: Option<&super::SelectedCrateLinks<'_>>,
     ) -> Result<Result<(), &'static str>, GraphReceiptError> {
         let (Some(originals), Some(joint)) = (&mut self.0, &self.1) else {
             return Ok(Err(cc_info::DEFINITION_LIMIT));
@@ -472,6 +491,7 @@ impl SealedCrateFields {
             coordinate,
             provider,
             required_body_digest,
+            selected_links,
         )
     }
 
