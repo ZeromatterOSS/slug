@@ -28,6 +28,8 @@ pub(super) struct LateDefinitions {
 
 const BYTES: GraphReceiptError = GraphReceiptError::Limit(GraphReceiptLimit::Bytes);
 const PROBES_PER_UNIT: usize = 4;
+const BUCKETS_PER_ROW: usize = 4;
+pub(super) const MAX_CAPACITY: usize = (u16::MAX as usize + 1) / BUCKETS_PER_ROW;
 
 fn bucket_count(capacity: usize) -> Option<usize> {
     if capacity == 0 {
@@ -35,7 +37,7 @@ fn bucket_count(capacity: usize) -> Option<usize> {
     }
     // Short sparse probe sequences and a permanently available vacant slot.
     capacity
-        .checked_mul(4)?
+        .checked_mul(BUCKETS_PER_ROW)?
         .checked_next_power_of_two()
         .filter(|&count| count <= usize::from(u16::MAX) + 1)
 }
@@ -177,7 +179,7 @@ fn collision_chains_keep_their_exact_prefix_after_repeated_rollback() {
 #[test]
 fn underfilled_baseline_keeps_its_whole_allocation_in_the_peak_quote() {
     use super::CcInfos;
-    use super::MAX_LATE_DEFINITIONS;
+    use super::LEGACY_LATE_DEFINITIONS;
     use super::MAX_NODES;
     use super::MAX_SCRATCH;
     use super::definition_scratch;
@@ -186,11 +188,16 @@ fn underfilled_baseline_keeps_its_whole_allocation_in_the_peak_quote() {
     assert_eq!(joint.nodes.capacity(), MAX_NODES);
     assert_eq!(joint.nodes.len(), 0);
     joint.open_rust_definition_suffix().unwrap();
-    let tail = joint.late.as_ref().unwrap();
-    assert_eq!(tail.rows.capacity(), MAX_LATE_DEFINITIONS);
-    assert_eq!(tail.buckets.capacity(), 32_768);
-    let actual_tail = tail.rows.capacity() * size_of::<Row>()
-        + tail.buckets.capacity() * size_of::<u16>();
-    assert_eq!(LateDefinitions::storage_bytes(MAX_LATE_DEFINITIONS), Some(actual_tail));
-    assert!(definition_scratch(MAX_NODES, MAX_LATE_DEFINITIONS).unwrap() <= MAX_SCRATCH);
+    let capacity = joint.ordinals.capacity();
+    for (index, rows) in [
+        (joint.late.as_ref().unwrap(), LEGACY_LATE_DEFINITIONS),
+        (joint.final_late.as_ref().unwrap(), capacity - LEGACY_LATE_DEFINITIONS),
+    ] {
+        assert_eq!(index.rows.capacity(), rows);
+        assert_eq!(index.buckets.capacity(), bucket_count(rows).unwrap());
+        let actual = index.rows.capacity() * size_of::<Row>()
+            + index.buckets.capacity() * size_of::<u16>();
+        assert_eq!(LateDefinitions::storage_bytes(rows), Some(actual));
+    }
+    assert!(definition_scratch(MAX_NODES, capacity).unwrap() <= MAX_SCRATCH);
 }

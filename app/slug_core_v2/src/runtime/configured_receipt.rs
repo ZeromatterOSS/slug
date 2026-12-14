@@ -417,6 +417,9 @@ impl ProviderOmissions {
             } else {
                 stderr.push_str("null");
             }
+            if let Some(capacity) = index.definition_capacity {
+                write!(stderr, r#","definition_capacity":{capacity}"#).unwrap();
+            }
             index.write_failed_frames(stderr);
             stderr.push('}');
         }

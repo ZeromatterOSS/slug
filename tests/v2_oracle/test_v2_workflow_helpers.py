@@ -145,6 +145,10 @@ class PublicBootstrapTest(unittest.TestCase):
         wire = envelope("cquery", [provider], oversize_identity_skipped=False,
                         proof_work=late_start, late_rust_shape=maximum)
         self.assertEqual(typed.decode_omission_samples(wire, "cquery")["late_rust_shape"], maximum)
+        quoted = dict(maximum, definition_capacity=12_000, definitions=12_000)
+        wire = envelope("cquery", [provider], oversize_identity_skipped=False,
+                        proof_work=late_start, late_rust_shape=quoted)
+        self.assertEqual(typed.decode_omission_samples(wire, "cquery")["late_rust_shape"], quoted)
         probes = dict(late, probe_work=1_306)
         wire = envelope("cquery", [provider], oversize_identity_skipped=False,
                         proof_work=late_start, late_rust_shape=probes)
@@ -168,6 +172,8 @@ class PublicBootstrapTest(unittest.TestCase):
             dict(frames, failed_frames={"dep_info": {"other": [2, 5_000, 5_000]}}),
             dict(frames, failed_frames={"dep_info": {"other": [1, 4_999, 4_999]}}),
             dict(late, rebuilt=True), dict(maximum, definitions=7_169),
+            dict(quoted, definitions=12_001), dict(quoted, definition_capacity=16_385),
+            dict(quoted, definition_capacity=True),
             dict(frames, frame_work=[True, 0]), dict(frames, frame_work=[1, -1]),
             dict(frames, frame_work=[1]), dict(frames, frame_work=None),
             dict(frames, frame_work=[54_000, 1_001]),

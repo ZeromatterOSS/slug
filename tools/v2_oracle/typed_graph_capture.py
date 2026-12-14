@@ -580,13 +580,17 @@ def _validate_provider_omission_counts(counts, skipped):
 
 
 def _validate_late_rust_shape(shape, proof):
-    # Match the late frontier in sealed_cc_info.rs.
-    caps = {"work": 65_536, "definitions": 7_168, "rebuilt": 65_536,
+    # Legacy receipts used the fixed 7,168-row frontier. The new frontier
+    # is byte-derived in Rust within the reversible u16 bucket table's domain.
+    capacity = shape.get("definition_capacity", 7_168) if isinstance(shape, dict) else None
+    if type(capacity) is not int or not 6_144 <= capacity <= 16_384:
+        raise ValueError("invalid late Rust definition capacity")
+    caps = {"work": 65_536, "definitions": capacity, "rebuilt": 65_536,
             "rebuild_work": 65_536, "rebuild_refusals": 65_536}
     if isinstance(shape, dict) and "probe_work" in shape:
         caps["probe_work"] = 65_536
     if (proof is None or not isinstance(shape, dict)
-            or set(shape) - {"frame_work", "failed_frames"} != {*caps, "first_refusal"}
+            or set(shape) - {"frame_work", "failed_frames", "definition_capacity"} != {*caps, "first_refusal"}
             or any(type(shape[key]) is not int or not 0 <= shape[key] <= maximum
                    for key, maximum in caps.items())):
         raise ValueError("invalid late Rust shape census")
