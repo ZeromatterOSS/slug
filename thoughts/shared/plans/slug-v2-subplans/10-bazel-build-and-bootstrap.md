@@ -652,6 +652,18 @@ M8 still requires M7A readiness and the Stage 10.3/10.4 proofs below.
   bootstrap-specific analysis shortcuts, precomputed action manifests, and
   Cargo delegation are forbidden.
 
+Keep one verdict per required comparison on the same revision, target,
+configuration, repository inputs and toolchain. Use the existing
+`release_query_topology.py`, `release_cquery_topology.py` and
+`installed_production_generated_edges` checks where applicable. Record
+graph pairing independently of each field. In `SLUG_GENERATED_EDGE_REPORT`,
+require a positive `matched` verdict for each required field, including
+`repo_mapping_manifest`, `rustc_crate_root` and `literal_file_write_fields`.
+For the protected comparison, use `compare_file_write_fields=true` and the
+pinned `bazel_file_write_text` witness to include empty writes. Verify the
+`scalar content` scope and paired count against the selected graph. Missing
+coverage, comparison errors and unequal values all leave 10.3 open.
+
 ### 10.4 Self-Hosted Fixed Point
 
 Define the stages precisely:
@@ -680,6 +692,60 @@ Acceptance requires:
 Stage0 and stage1 need not be byte-identical if the compiler/toolchain embeds a
 known stage identity. Any normalization must be named, minimal, and tested;
 stage1 and stage2 are the required fixed point.
+
+Use [the existing runner](../../../../tools/v2_oracle/public_bootstrap.py)
+with the reviewed stage0 profile, `--typed-graphs`,
+`--action-witness-harness PATH`, `--worker-executable-custody` and
+`--installed-executable-custody PYTHON_SHA256/SIZE`. Pin the running
+Python interpreter used to observe the installed Slug clients and daemon.
+
+Require `receipt_checks_passed=true` alongside the independent 10.3 result
+and the remaining acceptance checks. The runner compares two Slug stages
+and checks the requested publication roots and prerequisite producers
+against ordinary Aquery. Even when `comparison_checks_passed=true`, missing
+installed or worker observations leave qualification open.
+
+Use the single-stage `--warm-republish-only` and `--retained-probe` modes
+for M7A diagnostics. They cannot establish Bazel parity. Inspect
+[required sections and omission counts](../../../../tools/v2_oracle/typed_graph_capture.py)
+before a full trial. The strict runner stops after an incomplete stage1.
+
+### Ordinary command substitution
+
+After production activation, test this repository's Linux x86_64 build
+separately from the fixed point. The
+[protected profile](../../../../tools/v2_oracle/bootstrap_profile.py)
+uses an overlay registry and `--lockfile_mode=off`. The
+[Build driver](../../../../app/slug_core_v2/src/runtime/action_chain_execution.rs)
+selects installed replay for a specific single target. Keep these controls
+during qualification. Ordinary use must work without target-specific
+dispatch or a wrapper supplying hidden arguments.
+
+Start with a credential-free fixture for the checked-in `.bazelrc`. Compare
+`common`, `build`, named config expansion, `--remote_timeout=10m`, remote
+strategy and command-line precedence against Bazel 9.2. Include an unknown
+config and reject unsupported behavior explicitly. Keep private RC files
+out of fixtures and diagnostics.
+
+For the end-to-end check, use the unchanged checkout, normal lockfile
+policy and the same approved REAPI environment. Run the following with
+`tool` set first to pinned Bazel and then to ordinary Slug in isolated
+output roots. Only the executable changes. This example disables BES for
+both builds to keep event delivery separate.
+
+```sh
+"$tool" build --config=buildbuddy-rbe --@rules_rust//rust/toolchain/channel=nightly \
+  --bes_backend= --bes_results_url= //app/slug_cli_v2:slug
+```
+
+Verify exit status, executable mode and runfiles. Launch the newly built
+Slug with `version`, then use that binary to repeat the build in a fresh
+output root. Require zero direct-local Slug actions and no hidden Bazel or
+Cargo executor. Add `//starlark-rust/starlark_syntax:starlark_syntax` to
+the original request and verify both targets to exercise multi-target
+dispatch. For scripts using `bazel-bin`, verify that the same path resolves
+to the newly built executable before claiming support for those scripts.
+Keep the existing activation, confinement and resource limits throughout.
 
 ### 10.5 Complex-Project Stress
 
@@ -736,8 +802,8 @@ Cargo-versus-Bazel active workspace coverage audit
 
 ## Bootstrap comparison contract
 
-This is a future comparator contract, not an implemented comparator or new
-semantic identity. Stage 10 compares ordinary Stage 4/6/8 graph results and
+Existing checks cover parts of this contract.
+Stage 10 compares ordinary Stage 4/6/8 graph results and
 Stage 7 execution evidence. Structural configuration, display/path tokens,
 Bazel checksum, per-family ActionKey and REAPI/CAS digests remain distinct.
 No JVM, Java bytecode/helper or Bazel/Java semantic delegation may enter Slug.
@@ -809,7 +875,7 @@ that coverage.
 
 ### Required comparator evidence
 
-Before Stage 10.3 implementation, freeze the schema and reuse accepted Bazel
+For each remaining 10.3 comparison, freeze its schema and reuse accepted Bazel
 9.2 `ActionGraphContainer`/action-family source and oracle fixtures. Prove a
 consistent configured-root change matches in artifact fields, typed argv/env
 slots and encoded paramfile paths, while near-match literals, logical content,
@@ -824,9 +890,9 @@ mode, symlink, content and digest changes fail outside the named build-info rule
 Comparator mappings and decoded paramfiles are command-local comparison scratch;
 they create no DICE key/cache, retained semantic graph or execution fallback.
 Runtime ownership, invalidation and output publication stay with the ordinary
-producers. Create one cohesive comparator implementation packet with code/fixture scope,
-validation and growth estimates when that readiness row is selected. Resolve
-remaining schema decisions within its review; a separate design-only handoff
+producers. Extend the existing checks for each demonstrated gap in a
+bounded packet with code and fixture scope, validation and growth estimates.
+Resolve remaining schema decisions within its review. A design-only handoff
 is needed only for a new shared boundary under the orchestration skill.
 
 ## Historical evidence index

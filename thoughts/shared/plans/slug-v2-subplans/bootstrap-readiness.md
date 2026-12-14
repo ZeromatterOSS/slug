@@ -26,11 +26,11 @@ reconcile live source/feature/toolchain/dependency deltas before calling the
 inventory complete. No audit, execution or network access is performed by this
 planning change.
 
-## Selected live inventory reconciliation (2026-09-15)
+## Historical inventory reconciliation (2026-09-15)
 
-Current packet `WP-7-10-m7a-production-inventory-reconcile-r1` freezes clean
-main `39e3a89ac` and compares the live `//app/slug_cli_v2:slug` closure with the
-accepted inventory. It authorizes one locked/offline Cargo metadata snapshot
+Packet `WP-7-10-m7a-production-inventory-reconcile-r1` froze clean
+main `39e3a89ac` and compared the `//app/slug_cli_v2:slug` closure with the
+accepted inventory. It authorized one locked/offline Cargo metadata snapshot
 rooted at the CLI manifest and Linux normal/build edges, plus one
 network-isolated, no-fetch Bazel 9.2 batch query with streamed JSON, each under
 60-second TERM/three-second KILL limits and output caps. Exact binary,
@@ -265,6 +265,13 @@ the first readiness row remain open.
 
 ## Readiness matrix
 
+Track the default CLI and the protected `bootstrap_release` configuration
+separately. The latter selects `bootstrap_main.rs` and embeds a helper,
+admission data, a worker and its pin. Identify the revision, configuration,
+toolchain and repository inputs behind each result. Keep declared actions,
+executed actions and published outputs as separate counts. See the [current measurements](./current-packet.md#current-result-and-next-checks)
+for partial coverage of the CLI root.
+
 The accepted Spawn parameter-file source audit found that the
 CLI rules_rust Rustc and cargo build-script paths use virtual
 `Args.use_param_file` inputs. Aquery `--include_param_files` covers a
@@ -301,9 +308,9 @@ unobserved action families cannot be declared unnecessary by assumption.
 | ArgsWrite / paramfiles | Configured vector Args/param-file ownership accepted (`a01a23fe7`); forced virtual argv/bytes and atomic input-tree composition added in WP-7-23; forced param-file CAS input bytes are exercised by WP-7-46 requested Build; broader family/aquery admission remains open; exact ActionKey deferred | Stages 6/8/7 | Exact encoding/content/order, declared input-tree placement and CAS bytes; typed comparator provenance for generated paths and classified ActionKey field |
 | Symlink and runfiles-support action families | Typed symlink declarations, runfiles and four support actions/FilesToRun expansion are configured-only admission (`f346c209a`, `f46a009a0`, `21db5d7b8`); WP-7-47 adds a pure artifact-owned runfiles layout/constituent projection; WP-7-48 adds observed native Host-source/configured-output target resolution and deterministic source/repository mapping bytes; WP-7-49 adds selected native materialization-generation leases with held-result/runtime-shutdown lifetime proof; WP-7-50 admits ordinary requested Build support execution, durable backing and confined coupled tree/MANIFEST publication with real REAPI and CLI lifetime proof; WP-7-51 adds exact retained FilesToRun tool-input binding and logical remote runfiles expansion, including generated Directory artifacts; WP-7-52 admits regular-File artifact-target aliases with verified remote bytes and durable physical links; [WP913](wp913-symlink-aquery-2026-10-06.json) admits regular Artifact/absolute SymlinkAction query fields; [WP914](wp914-symlink-equivalence-2026-10-06.json) admits default ordinary Artifact sharing and exact duplicate producer planning over retained closure; [WP915](wp915-runfiles-aquery-2026-10-06.json) admits the four default support query families with class-specific fields and borrowed owners; actual six typed producer pairs, Solib query and full-root comparison remain open; exact ActionKeys deferred | Stages 6/8/7 | Inventory names each required family; admit its semantic aquery/REAPI projections and outputs/runfiles behavior with explicit ActionKey classification, or prove absence from this closure |
 | Ordinary source/generated/tree input transfer and output materialization | Bounded FileWrite/source Spawn and verified regular-file output trees accepted (WP-7-31/34/35). WP-7-36/37 add owner-preserving prerequisites and verified generated File/Directory consumer execution within one native request. WP-7-38 adds selected-output publication after full-frontier validation on Linux GNU, with verified bytes, 0555 file/tree modes, per-artifact replacement and confined cleanup. WP-7-42/43 add the shared requested-artifact forest, complete source staging and native execution with zero-action completion. WP-7-44 accepts selected-artifact publication across producers/configurations on Linux GNU, including real multi-producer REAPI proof. WP-7-45 preserves typed build-error terminals and diagnostics without execution effects, including retained-runtime analysis/conflict recovery through DICE-attested transient roots. WP-7-46 activates one-shot and retained-daemon Execute Build with exact selected File/Tree publication, zero-action success, typed errors, complete remote policy and accepted-attempt cache evidence. WP-7-50 adds complete backing and typed runfiles-tree publication with persistent materialized sources. WP-7-52 adds regular-File artifact-target aliases; unresolved Symlink outputs remain open | Stages 6/7 | Exact Directory topology/content/digests, declared output ownership/type/mode/symlinks, generated-output consumer/reupload and missing/corrupt data behavior; validated-root-only publication |
-| Per-family graph/comparator coverage | Bounded FileWrite plus ordinary typed Spawn text/literal/deps admission accepted ([WP912](wp912-spawn-aquery-2026-10-06.json)); ordinary Symlink and four default runfiles-support text query are also admitted ([WP913](wp913-symlink-aquery-2026-10-06.json), [WP915](wp915-runfiles-aquery-2026-10-06.json)); production action graph comparison open | Stages 6/8/10 | Matched focused per-family graphs and selected formats, preserved accepted exact ActionKeys, explicit per-family deferred/native key allowances, typed argv/env/paramfile path correspondence and discriminating negatives |
+| Per-family graph/comparator coverage | Bounded FileWrite plus ordinary typed Spawn text/literal/deps admission accepted ([WP912](wp912-spawn-aquery-2026-10-06.json)); ordinary Symlink and four default runfiles-support text query are also admitted ([WP913](wp913-symlink-aquery-2026-10-06.json), [WP915](wp915-runfiles-aquery-2026-10-06.json)); protected CLI declaration and input pairing observed, required provider and action fields still open | Stages 6/8/10 | Matched focused per-family graphs and selected formats, preserved accepted exact ActionKeys, explicit per-family deferred/native key allowances, typed argv/env/paramfile path correspondence and discriminating negatives |
 | Shared cache core used by bootstrap | Bounded FileWrite leaf accepted in WP-7-13; broader bootstrap transfer coverage open | Stages 7/11 | Extend the graph-independent protocol/CAS/AC boundary only as demanded by observed production artifacts; standalone release and direct disk interoperability are post-M8 |
-| Production REAPI execution/cache proof | Bounded mixed FileWrite/generated File/Directory Spawn execution through public CLI and retained-daemon Build accepted in WP-7-46 on fresh Linux NativeLink backends: three reachable actions out of four declared, cold/warm/A→B→A cache counts, selected bytes/modes/replacement, zero direct-local actions and retained diagnostic behavior. Authentic production compiler/toolchain closure remains open; Bazel BuildBuddy developer proofs do not widen Slug admission | Stage 7 | Required production families execute with exact upload/AC/output evidence and zero direct-local build actions; selected backend/capabilities and lifecycle evidence only |
+| Production REAPI execution/cache proof | Bounded mixed FileWrite/generated File/Directory Spawn execution through public CLI and retained-daemon Build accepted in WP-7-46 on fresh Linux NativeLink backends: three reachable actions out of four declared, cold/warm/A→B→A cache counts, selected bytes/modes/replacement, zero direct-local actions and retained diagnostic behavior. The protected cold CLI build succeeded. Ordinary full CLI execution and cleared-output replay remain open. Bazel developer builds cannot establish Slug execution | Stage 7 | Required production families execute with exact upload/AC/output evidence and zero direct-local build actions; selected backend/capabilities and lifecycle evidence only |
 | Stage0/1/2 bootstrap fixed point | Open; developer-built binary alone is not self-hosting | Stage 10 | Stage1 binary actually launches stage2; independent miss execution and separate replay proof, graph equality and exact output manifests/digests except named build-info normalization |
 
 Default binary runfiles support is admitted for ordinary Build through WP-7-50. The production
@@ -545,7 +552,7 @@ Run remains deferred and F3 remains closed.
    pins, action family names, producer targets and the evidence artifact/commit.
    Before freezing a successor's scope, attach a compact `Demanded by / evidence`
    record for each selected capability, including named/automatic execution-group
-   policy. The matrix's unresolved execution-group row is not proof of demand.
+   policy. The bounded execution-group result covers only its tested scope.
    Reconcile existing artifacts first; request a bounded new observation only
    for a specific evidence gap. Do not use this inventory as runtime input.
 2. Split only the unresolved production families/capabilities into observable
