@@ -11,6 +11,8 @@ from bisect import bisect_left
 from collections import Counter
 from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import replace
+import errno
+import fcntl
 import hashlib
 from itertools import zip_longest
 import json
@@ -18,6 +20,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -29,7 +32,8 @@ from tools.v2_oracle_lib.bounded_process import (
 from tools.v2_oracle_lib.nativelink import start_nativelink, stop_nativelink
 
 from .bootstrap_action_witness import (
-    MAX_ACTIONS, ActionDirectoryArchive, capture_components, capture_directory_witness,
+    MAX_ACTIONS, ActionDirectoryArchive, PinnedActionHarness,
+    capture_components, capture_directory_witness,
     capture_rustc_parameter, compare_components, compare_directory_archives, summarize_components,
 )
 from .bootstrap_profile import RELEASE_FLAGS
@@ -137,6 +141,85 @@ def verified_elf(path, expected):
             or stamp(path.lstat()) != stamp(info)):
         raise ValueError("executable bytes or identity differ from the receipt")
     return identity(info), stat.S_IMODE(info.st_mode)
+
+
+def _clone_action_extent(source, target, size):
+    command = getattr(fcntl, "FICLONERANGE", None)
+    if command is None:
+        return False
+    try:
+        # Linux file_clone_range. Positive src_length bounds the ioctl.
+        fcntl.ioctl(target, command, struct.pack("=qQQQ", source, 0, size, 0))
+    except OSError as error:
+        if error.errno not in (errno.EXDEV, errno.EINVAL, errno.ENOTTY,
+                               errno.ENOSYS, errno.EOPNOTSUPP):
+            raise
+        return False
+    return True
+
+
+@contextmanager
+def _stage_action_harness(path, scratch, disk_growth):
+    """Own one disk-backed, read-only witness descriptor until the scope exits."""
+    source_path = path.resolve(strict=True)
+    fd = os.open(source_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with ExitStack() as cleanup:
+        with (os.fdopen(fd, "rb", buffering=0) as source,
+              tempfile.TemporaryFile(dir=scratch) as writer):
+            info = os.fstat(fd)
+            if (not stat.S_ISREG(info.st_mode) or not 20 <= info.st_size <= MAX_ELF_BYTES
+                    or info.st_mode & (stat.S_ISUID | stat.S_ISGID)
+                    or not os.access(f"/proc/self/fd/{fd}", os.X_OK, effective_ids=True)):
+                raise ValueError("expected a bounded executable Action witness")
+            try:
+                os.getxattr(fd, "security.capability")
+            except OSError as error:
+                if error.errno not in (errno.ENODATA, errno.EOPNOTSUPP):
+                    raise
+            else:
+                raise ValueError("unexpected Action witness file capabilities")
+
+            if not _clone_action_extent(fd, writer.fileno(), info.st_size):
+                remaining = info.st_size
+                while remaining:
+                    block = source.read(min(1 << 20, remaining))
+                    if not block:
+                        raise ValueError("Action witness shrank while staging")
+                    writer.write(block)
+                    remaining -= len(block)
+                    disk_growth.check()
+                if source.read(1):
+                    raise ValueError("Action witness grew while staging")
+            writer.flush()
+            stamp = PinnedActionHarness.stamp(info)
+            if (PinnedActionHarness.stamp(os.fstat(fd)) != stamp
+                    or PinnedActionHarness.stamp(source_path.lstat()) != stamp
+                    or os.fstat(writer.fileno()).st_size != info.st_size):
+                raise ValueError("Action witness identity changed while staging")
+            os.fchmod(writer.fileno(), (stat.S_IMODE(info.st_mode) & 0o555) | 0o500)
+            read_only = os.open(f"/proc/self/fd/{writer.fileno()}", os.O_RDONLY | os.O_CLOEXEC)
+            cleanup.callback(os.close, read_only)
+        # Close the sole write-mode descriptor before exec. The staged inode
+        # has no pathname to replace between successive witness invocations.
+        disk_growth.check()
+        image = PinnedActionHarness(
+            source_path, read_only, PinnedActionHarness.stamp(os.fstat(read_only)),
+        )
+        with os.fdopen(read_only, "rb", buffering=0, closefd=False) as reader:
+            header = reader.read(20)
+            _elf_header(header)
+            digest = hashlib.sha256(header)
+            remaining = info.st_size - len(header)
+            while remaining:
+                block = reader.read(min(1 << 20, remaining))
+                if not block:
+                    raise ValueError("staged Action witness shrank during verification")
+                digest.update(block)
+                remaining -= len(block)
+            if reader.read(1):
+                raise ValueError("staged Action witness grew during verification")
+        image.check()
+        yield image, f"{digest.hexdigest()}/{info.st_size}"
 
 
 def profile_flags(path):
@@ -694,6 +777,16 @@ def run_stages(
     retained_probe=False, warm_republish_only=False, qualify=False,
 ):
     """Run the fixed point or a one-stage retained replay probe."""
+    with ExitStack() as images:
+        return _run_stages(
+            custody, options, images, disk_growth=disk_growth, retained_probe=retained_probe,
+            warm_republish_only=warm_republish_only, qualify=qualify,
+        )
+
+
+def _run_stages(
+    custody, options, images, *, disk_growth, retained_probe, warm_republish_only, qualify,
+):
     typed = retained_probe or getattr(options, "typed_graphs", False)
     directory_witness = getattr(options, "action_directory_witness", False)
     if warm_republish_only and (typed or directory_witness):
@@ -710,8 +803,6 @@ def run_stages(
     if directory_witness and action_harness is None:
         raise ValueError("Directory witness requires the compiled Action witness harness")
     archives = {}
-    if action_harness is not None:
-        action_harness = action_harness.resolve(strict=True)
     stage0 = options.stage0.absolute()
     nativelink = options.nativelink.resolve(strict=True)
     size = nativelink.stat().st_size
@@ -722,6 +813,11 @@ def run_stages(
     elif disk_growth.path != scratch:
         raise ValueError("bootstrap disk guard must monitor the custody scratch")
     disk_growth.check()
+    if action_harness is not None:
+        action_harness, harness_digest = images.enter_context(
+            _stage_action_harness(action_harness, scratch, disk_growth),
+        )
+        report("public_bootstrap_action_witness_image", digest=harness_digest)
     env = scratch_env(scratch)
     stage_identity = {}
     rows = {}

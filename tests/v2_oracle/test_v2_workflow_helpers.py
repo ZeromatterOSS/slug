@@ -4,6 +4,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import stat
 from contextlib import contextmanager, nullcontext, redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
@@ -936,6 +937,80 @@ class PublicBootstrapTest(unittest.TestCase):
         self._check_bootstrap_warm_retry("hit", qualify=True, cold_identical=False,
                                          directory_witness="bounded")
 
+    @staticmethod
+    def _action_harness_image(source):
+        image = bytearray(64)
+        image[:7] = b"\x7fELF\x02\x01\x01"
+        image[16:20] = b"\x02\x00\x3e\x00"
+        source.write_bytes(image)
+        source.chmod(0o751)
+        return image
+
+    def test_bootstrap_action_witness_keeps_one_anonymous_pinned_image(self):
+        from tools.v2_oracle import bootstrap_action_witness as witness, public_bootstrap
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "selected"
+            image = self._action_harness_image(source)
+            guard = mock.Mock()
+            with mock.patch.object(public_bootstrap, "_clone_action_extent", return_value=False):
+                with public_bootstrap._stage_action_harness(source, root, guard) as (pinned, digest):
+                    source.unlink()
+                    source.write_bytes(b"replacement")
+                    self.assertEqual(os.pread(pinned.fd, len(image), 0), image)
+                    self.assertEqual(digest, f"{hashlib.sha256(image).hexdigest()}/{len(image)}")
+                    self.assertEqual(stat.S_IMODE(os.fstat(pinned.fd).st_mode), 0o551)
+                    self.assertEqual(list(root.iterdir()), [source])
+                    with mock.patch.object(witness, "capture") as launch:
+                        witness._capture_harness(pinned, ["--exact"])
+                        launch.assert_called_once_with(
+                            [str(source), "--exact"], executable_fd=pinned.fd,
+                        )
+                        os.fchmod(pinned.fd, 0o500)
+                        with self.assertRaisesRegex(RuntimeError, "pinned Action witness changed"):
+                            witness._capture_harness(pinned, ["--exact"])
+                    guard.check.assert_called()
+            with self.assertRaises(OSError):
+                os.fstat(pinned.fd)
+
+    def test_bootstrap_action_witness_clone_is_limited_to_the_checked_extent(self):
+        from tools.v2_oracle import public_bootstrap
+
+        fcntl = public_bootstrap.fcntl
+        with (mock.patch.object(fcntl, "FICLONERANGE", 42, create=True),
+              mock.patch.object(fcntl, "ioctl") as ioctl):
+            self.assertTrue(public_bootstrap._clone_action_extent(4, 5, 64))
+            target, command, framed = ioctl.call_args.args
+            self.assertEqual((target, command), (5, 42))
+            self.assertEqual(public_bootstrap.struct.unpack("=qQQQ", framed), (4, 0, 64, 0))
+
+    def test_bootstrap_action_witness_refuses_replacement_or_growth_during_copy(self):
+        from tools.v2_oracle import public_bootstrap
+
+        for mutation in ("replace", "grow"):
+            with self.subTest(mutation=mutation), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                source = root / "selected"
+                image = self._action_harness_image(source)
+
+                def mutate(_source_fd, _target_fd, size):
+                    self.assertEqual(size, len(image))
+                    if mutation == "replace":
+                        source.unlink()
+                        self._action_harness_image(source)
+                    else:
+                        with source.open("ab") as stream:
+                            stream.write(b"extra")
+                    return False
+
+                with mock.patch.object(public_bootstrap, "_clone_action_extent", side_effect=mutate):
+                    message = "identity changed" if mutation == "replace" else "grew"
+                    with self.assertRaisesRegex(ValueError, message):
+                        with public_bootstrap._stage_action_harness(source, root, mock.Mock()):
+                            self.fail("accepted a changing Action witness")
+                self.assertEqual(list(root.iterdir()), [source])
+
     def test_strict_graph_capture_stops_after_incomplete_configured_receipt(self) -> None:
         from tools.v2_oracle import public_bootstrap, typed_graph_capture as typed
 
@@ -1170,6 +1245,7 @@ class PublicBootstrapTest(unittest.TestCase):
             with mock.patch.multiple(
                 public_bootstrap,
                 profile_flags=mock.Mock(return_value=([], "profile", "worker")),
+                _stage_action_harness=mock.Mock(return_value=nullcontext((executable, "test-image"))),
                 verified_elf=mock.Mock(side_effect=elf_image),
                 _stage_with_native_store=stage,
                 start_nativelink=mock.Mock(return_value=SimpleNamespace(root=root, endpoint="local")),

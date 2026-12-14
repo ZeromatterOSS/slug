@@ -59,10 +59,13 @@ def capture(
     log_prefix: Path | None = None,
     env: Mapping[str, str] | None = None,
     disk_growth: DiskGrowthGuard | tuple[Path, int] | None = None,
+    executable_fd: int | None = None,
 ) -> subprocess.CompletedProcess[bytes]:
     """Bound output per stream and optionally watch free space on a filesystem."""
     if timeout <= 0 or max_bytes < 0:
         raise ValueError("invalid fixture command bounds")
+    if executable_fd is not None and executable_fd < 3:
+        raise ValueError("invalid fixture executable descriptor")
     deadline = time.monotonic() + timeout
     if isinstance(disk_growth, tuple):
         disk_growth = DiskGrowthGuard(*disk_growth)
@@ -89,6 +92,8 @@ def capture(
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         start_new_session=True,
+        executable=None if executable_fd is None else f"/proc/self/fd/{executable_fd}",
+        pass_fds=() if executable_fd is None else (executable_fd,),
     ) as process:
         output = {"stdout": bytearray(), "stderr": bytearray()}
         try:

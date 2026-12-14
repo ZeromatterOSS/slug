@@ -30,6 +30,31 @@ PARAMETER_SELECTOR = (
 CAS_DIGEST = re.compile(r"[0-9a-f]{64}/(?:0|[1-9][0-9]{0,18})")
 
 
+@dataclass(frozen=True)
+class PinnedActionHarness:
+    path: Path
+    fd: int
+    identity: tuple[int, ...]
+
+    @staticmethod
+    def stamp(info):
+        return (info.st_dev, info.st_ino, info.st_size, info.st_mode,
+                info.st_mtime_ns, info.st_ctime_ns)
+
+    def check(self):
+        if self.stamp(os.fstat(self.fd)) != self.identity:
+            raise RuntimeError("pinned Action witness changed")
+
+
+def _capture_harness(harness, arguments, **options):
+    if isinstance(harness, PinnedActionHarness):
+        harness.check()
+        result = capture([str(harness.path), *arguments], executable_fd=harness.fd, **options)
+        harness.check()
+        return result
+    return capture([str(harness), *arguments], **options)
+
+
 def capture_components(harness, scratch, workspace, env, endpoint, actions, *, disk_growth=None):
     if not 0 < len(actions) <= MAX_ACTIONS:
         raise ValueError("Action CAS witness exceeds the action count bound")
@@ -39,8 +64,8 @@ def capture_components(harness, scratch, workspace, env, endpoint, actions, *, d
         request.flush()
         output = Path(request.name).with_suffix(".bin")
         try:
-            result = capture(
-                [str(harness), "--exact", SELECTOR, "--ignored"],
+            result = _capture_harness(
+                harness, ["--exact", SELECTOR, "--ignored"],
                 cwd=workspace, timeout=120, max_bytes=16 << 10, disk_growth=disk_growth,
                 env={
                     **env, "SLUG_V2_NATIVELINK_ENDPOINT": endpoint,
@@ -114,8 +139,8 @@ def _selector_result(result, prefix, witness):
 
 
 def capture_rustc_parameter(harness, workspace, env, endpoint, action, primary, *, disk_growth=None):
-    result = capture(
-        [str(harness), "--exact", PARAMETER_SELECTOR, "--ignored", "--nocapture"],
+    result = _capture_harness(
+        harness, ["--exact", PARAMETER_SELECTOR, "--ignored", "--nocapture"],
         cwd=workspace, env={
             **env, "SLUG_V2_NATIVELINK_ENDPOINT": endpoint,
             "SLUG_V2_BOOTSTRAP_RUSTC_ACTION": action,
@@ -167,8 +192,8 @@ def capture_directory_witness(harness, scratch, workspace, env, endpoint, archiv
         with tempfile.NamedTemporaryFile(prefix="directory-roots-", dir=scratch) as request:
             request.write("".join(f"{root}\n" for root in roots).encode("ascii"))
             request.flush()
-            result = capture(
-                [str(harness), "--exact", DIRECTORY_SELECTOR, "--ignored", "--nocapture"],
+            result = _capture_harness(
+                harness, ["--exact", DIRECTORY_SELECTOR, "--ignored", "--nocapture"],
                 cwd=workspace, timeout=120, max_bytes=16 << 10, disk_growth=disk_growth,
                 env={
                     **env, "SLUG_V2_NATIVELINK_ENDPOINT": endpoint,
@@ -213,8 +238,8 @@ def compare_directory_archives(harness, workspace, env, first, second, compariso
             try:
                 if not first.archive_sha256 or not second.archive_sha256:
                     raise RuntimeError("missing captured Directory archive digest")
-                result = capture(
-                    [str(harness), "--exact", DIRECTORY_COMPARISON_SELECTOR, "--ignored", "--nocapture"],
+                result = _capture_harness(
+                    harness, ["--exact", DIRECTORY_COMPARISON_SELECTOR, "--ignored", "--nocapture"],
                     cwd=workspace, env={
                         **env, "SLUG_V2_BOOTSTRAP_DIRECTORY_FIRST": str(first.path),
                         "SLUG_V2_BOOTSTRAP_DIRECTORY_SECOND": str(second.path),
