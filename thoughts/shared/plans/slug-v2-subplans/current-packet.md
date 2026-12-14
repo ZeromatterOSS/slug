@@ -6,11 +6,12 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 
 ## Current result and next checks
 
-**Next check.** Reproduce the first Archive `SnapshotRetained` refusal at
-2,016 bytes free against a 2,942-byte reservation. The full cleared-output
-replay at `3dabe9e33` advanced past initial Archive verification. Verify
-complete installed Archive publication and exact replay at the new
-boundary before another full run.
+**Next check.** Rerun the full cleared-output replay after the Archive
+snapshot credit transfer. The prior replay at `3dabe9e33` reached
+`SnapshotRetained` with 2,016 bytes free against 2,942. The installed O3
+Archive control now publishes and replays at the same 926-byte shortfall.
+Its independent gzip input leaves 6,842 bytes free against 7,768.
+The exact-fit and one-byte-short completion controls also pass.
 
 Use the [bootstrap runner](../../../../tools/v2_oracle/public_bootstrap.py)
 in `--warm-republish-only` mode with a freshly built Linux O3 stage0, both
@@ -19,9 +20,10 @@ hit per cold action, zero direct-local actions and unchanged action order,
 producers, producer outputs, publication and Action Cache records. Verify
 both observers close and the original output root is restored.
 
-Retained Aquery has advanced past the predecessor request refusal and
-needs its rooted observation preflight check. Use the measured provider
-and action-field diagnostics before changing proof order. Warm Build,
+Retained Aquery advanced past the predecessor request refusal. The staged
+Archive observation control passes at the measured 16,903-byte boundary.
+Rerun the retained command before claiming that turn. Use the measured
+provider and action-field diagnostics before changing proof order. Warm Build,
 whole typed graph coverage and the independent Stage 2 build remain
 separate acceptance gates.
 

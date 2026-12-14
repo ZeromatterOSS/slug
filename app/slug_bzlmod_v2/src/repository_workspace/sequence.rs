@@ -400,6 +400,18 @@ pub struct PreparedRepositoryWorkspaceCompletion<'a> {
 }
 
 impl PreparedRepositoryWorkspaceCompletion<'_> {
+    /// The exact bound request will not compare source views during finish.
+    #[doc(hidden)]
+    pub fn finish_without_source_comparison(&self) -> bool {
+        self.request.predecessor().source_bindings().is_empty()
+            && self
+                .request
+                .operation()
+                .direct_source_candidates()
+                .next()
+                .is_none()
+    }
+
     /// Construct the immutable successor after its retained storage is admitted.
     pub fn finish(self) -> Result<RepositoryWorkspaceTranscript, RepositoryWorkspaceError> {
         let Self {

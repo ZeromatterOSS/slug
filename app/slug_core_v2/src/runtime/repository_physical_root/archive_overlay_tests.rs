@@ -40,13 +40,23 @@ fn archive_request(
         .unwrap()
 }
 
-fn tiny_archive(body: &[u8]) -> (tempfile::NamedTempFile, [u8; 32]) {
+fn tiny_archive(body: &[u8]) -> (tempfile::NamedTempFile, [u8; 32]){
+    tiny_archive_rows(body, 0)
+}
+
+fn tiny_archive_rows(body: &[u8], extra_rows: usize) -> (tempfile::NamedTempFile, [u8; 32]) {
     let mut tar = tar::Builder::new(Vec::new());
-    let mut header = tar::Header::new_gnu();
-    header.set_mode(0o755);
-    header.set_size(body.len() as u64);
-    header.set_mtime(1_600_000_000);
-    tar.append_data(&mut header, "package/data", body).unwrap();
+    let mut append = |path: &str, bytes: &[u8]| {
+        let mut header = tar::Header::new_gnu();
+        header.set_mode(0o755);
+        header.set_size(bytes.len() as u64);
+        header.set_mtime(1_600_000_000);
+        tar.append_data(&mut header, path, bytes).unwrap();
+    };
+    append("package/data", body);
+    for index in 0..extra_rows {
+        append(&format!("package/empty-{index:02}"), b"");
+    }
     let bytes = tar.into_inner().unwrap();
     let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
     gzip.write_all(&bytes).unwrap();
@@ -476,6 +486,16 @@ fn installed_archive_overlay_hands_off_and_seals_both_backings() {
 #[test]
 #[ignore = "requires the installed helper, a claimed repository and unprivileged overlayfs"]
 fn installed_archive_projection_publishes_complete_command_successors() {
+    run_archive_projection_command(false);
+}
+
+#[test]
+#[ignore = "requires the pinned installed repository helper and unprivileged overlayfs"]
+fn installed_archive_snapshot_retained_reuses_command_comparison_credit() {
+    run_archive_projection_command(true);
+}
+
+fn run_archive_projection_command(retained_pressure: bool) {
     use slug_bzlmod_v2::RepoRuleId;
     use slug_bzlmod_v2::RepoSpec;
     use slug_bzlmod_v2::RepositoryMaterializationGeneration;
@@ -490,7 +510,11 @@ fn installed_archive_projection_publishes_complete_command_successors() {
     use slug_identity_v2::CanonicalRepoName;
     use starlark_map::small_map::SmallMap;
 
+    use crate::runtime::dice::source_service::InstalledCommandClock;
+    use crate::runtime::dice::source_service::SourceServiceLimits;
+    use crate::runtime::dice::source_service::SourceWorkBudget;
     use crate::runtime::repository_io::RepositoryMaterializer;
+    use crate::runtime::repository_physical_root::snapshot::retained_pressure_test;
 
     let directory = tempfile::tempdir().unwrap();
     let workspace = NormalizedAbsolutePath::new(directory.path()).unwrap();
@@ -501,14 +525,28 @@ fn installed_archive_projection_publishes_complete_command_successors() {
             .unwrap(),
     )
     .unwrap();
-    let work = Instant::now() + Duration::from_secs(27);
-    let scope = SourceServiceScope::new_command(
-        workspace.clone(),
-        work,
-        work + Duration::from_secs(3),
-        Default::default(),
-        resources.clone(),
-    )
+    let scope = if retained_pressure {
+        let limits = SourceServiceLimits {
+            allow_network: false,
+            ..Default::default()
+        };
+        SourceServiceScope::new_installed_command(
+            workspace.clone(),
+            limits,
+            SourceWorkBudget::from(limits),
+            resources.clone(),
+            InstalledCommandClock::BootstrapBuild,
+        )
+    } else {
+        let work = Instant::now() + Duration::from_secs(27);
+        SourceServiceScope::new_command(
+            workspace.clone(),
+            work,
+            work + Duration::from_secs(3),
+            Default::default(),
+            resources.clone(),
+        )
+    }
     .unwrap();
     let baseline = resources.snapshot();
     let materializer = RepositoryMaterializer::new(workspace.clone());
@@ -547,12 +585,34 @@ fn installed_archive_projection_publishes_complete_command_successors() {
         .enable_all()
         .build()
         .unwrap();
-    let command = RepositoryWorkspaceCommand::new(
+    let launcher = if retained_pressure {
+        let mut helper = Vec::new();
+        File::open(std::env::var_os("SLUG_INSTALLED_BUILD_HELPER").unwrap())
+            .unwrap()
+            .take((1 << 20) + 1)
+            .read_to_end(&mut helper)
+            .unwrap();
+        assert!((1..=1 << 20).contains(&helper.len()));
+        assert_eq!(
+            format!("{:x}/{}", sha2::Sha256::digest(&helper), helper.len()),
+            std::env::var("SLUG_INSTALLED_BUILD_HELPER_DIGEST").unwrap(),
+        );
+        RepositoryWorkspaceLauncher::Installed(
+            InstalledProcessPlatform::acquire(resources.clone(), &helper).unwrap(),
+        )
+    } else {
+        RepositoryWorkspaceLauncher::TestFixture
+    };
+    // The installed launcher retains its sealed helper backing while the
+    // command remains live. The finalized seed must retire only its own root.
+    let launcher_backing = resources.snapshot().backing_bytes;
+    let command = RepositoryWorkspaceCommand::new_with_launcher(
         workspace.clone(),
         lease,
         limits,
         resources.clone(),
         scope.clone(),
+        launcher,
         &|| true,
     )
     .unwrap();
@@ -595,11 +655,15 @@ fn installed_archive_projection_publishes_complete_command_successors() {
             )
             .unwrap();
     }
-    assert_eq!(resources.snapshot().backing_bytes, baseline.backing_bytes);
+    assert_eq!(resources.snapshot().backing_bytes, launcher_backing);
 
     let body = [b'L'; 8192];
-    let (fixture, fixture_digest) = tiny_archive(&body);
-    let rustc = std::env::var_os("SLUG_PINNED_RUSTC_LAYER").map(std::path::PathBuf::from);
+    let (fixture, fixture_digest) = tiny_archive_rows(&body, 32 * usize::from(retained_pressure));
+    let rustc = if retained_pressure {
+        None
+    } else {
+        std::env::var_os("SLUG_PINNED_RUSTC_LAYER").map(std::path::PathBuf::from)
+    };
     let (input, digest, prefix, format, entry) =
         archive_fixture(&fixture, fixture_digest, rustc.as_deref());
     let requests = |reservation: &Arc<RepositoryWorkspaceReservation>| {
@@ -641,6 +705,61 @@ fn installed_archive_projection_publishes_complete_command_successors() {
     };
     let phase = scope.snapshot();
     let request = requests(first.reservation());
+    if retained_pressure {
+        let (result, sample) = retained_pressure_test::run(|| apply(command, request.clone(), None));
+        let [used, requested, limit] = sample.expect("Archive missed SnapshotRetained");
+        assert_eq!(limit, RETAINED_LIMIT);
+        assert_eq!(used + requested, limit + 926);
+        println!(
+            "ARCHIVE_SNAPSHOT_RETAINED input={} used={used} requested={requested} limit={limit}",
+            hex::encode(digest)
+        );
+        let command = result.unwrap();
+        let transcript = command
+            .epoch()
+            .transcripts()
+            .unwrap()
+            .iter()
+            .find(|item| item.reservation() == first.reservation())
+            .unwrap();
+        let [record] = transcript.records() else {
+            panic!("expected one Archive operation")
+        };
+        assert_eq!(record.result(), &RepositoryWorkspaceResult::Archive(digest));
+        assert_eq!(transcript.current().entries().len(), 34);
+        let output = transcript.current().entry("data").unwrap();
+        assert!(
+            matches!(output.node(), RepositoryWorkspaceNode::File(data) if data.equals_slice(&body))
+        );
+        assert_eq!(output.mode(), 0o755);
+        let after = scope.snapshot();
+        assert_eq!(after.source_attempts, phase.source_attempts + 1);
+        let size = input.metadata().unwrap().len();
+        assert_eq!(after.transferred_bytes - phase.transferred_bytes, size);
+        assert!(after.decoded_bytes > phase.decoded_bytes);
+        assert_eq!(
+            after.written_bytes - phase.written_bytes,
+            size + body.len() as u64
+        );
+        let command = command
+            .apply(request, &runtime, &distdirs, &scope, &|| true)
+            .unwrap();
+        let replay = scope.snapshot();
+        assert_eq!(replay.source_attempts, after.source_attempts);
+        assert_eq!(replay.decoded_bytes, after.decoded_bytes);
+        assert_eq!(replay.written_bytes, after.written_bytes);
+        drop(command);
+        assert!(retirement.wait_until(Instant::now() + Duration::from_secs(3)));
+        drop((seed, first, peer, rejected));
+        materializer.discard(token).unwrap();
+        drop((retirement, materializer));
+        let retired = resources.snapshot();
+        assert_eq!(retired.retained_bytes, baseline.retained_bytes);
+        assert_eq!(retired.native_fds, baseline.native_fds);
+        assert_eq!(retired.backing_bytes, baseline.backing_bytes);
+        assert_eq!(scope.first_error(), None);
+        return;
+    }
     let mut pressure = None;
     // Keep the existing optional large-layer workload at its ordinary budget.
     let command = apply(

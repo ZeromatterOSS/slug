@@ -134,6 +134,13 @@ impl<'a> WorkspaceDecoderCredit<'a> {
         };
         Ok(Self::Owned { _credit: resources.reserve(bytes, 0, 0)? })
     }
+
+    pub(super) fn borrowed_retained_bytes(&self) -> usize {
+        match self {
+            Self::Owned { .. } => 0,
+            Self::Borrowed { _loan } => _loan.0.bytes.charged_bytes(),
+        }
+    }
 }
 
 #[must_use = "complete the physical phase before using command comparisons"]

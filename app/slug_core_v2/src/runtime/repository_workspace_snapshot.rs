@@ -309,18 +309,59 @@ impl CapturedWorkspaceSnapshot<'_> {
                 entries,
             )
             .map_err(PhysicalRootError::Protocol)?;
-        // Preparation retired the lookup tables and finished decoding. The
-        // original input and candidate credits still cover the prepared owners.
+        // Preparation retired its lookup tables and decoders. A command loan
+        // stays exclusive while the standalone working reservation retires.
         drop(completion_scratch);
-        drop(input.body_working.take());
+        if matches!(
+            input.body_working.as_ref(),
+            Some(WorkspaceDecoderCredit::Owned { .. })
+        ) {
+            drop(input.body_working.take());
+        }
         let snapshot = &input.snapshot;
-        let mut permanent = snapshot.resources.reserve(new_storage, 0, 0).map_err(|error| {
+        #[cfg(all(test, target_arch = "x86_64", target_pointer_width = "64"))]
+        let _pressure = retained_pressure_test::before_retained(&snapshot.resources, new_storage);
+        let control = std::mem::size_of::<CapturedWorkspaceSnapshot>();
+        let bridge = if prepared.finish_without_source_comparison()
+            && snapshot.credit.uses_retained_bank(&snapshot.resources)
+        {
+            let borrowed = input
+                .body_working
+                .as_ref()
+                .map_or(0, WorkspaceDecoderCredit::borrowed_retained_bytes);
+            let captured = snapshot
+                .credit
+                .bytes
+                .charged_bytes()
+                .saturating_sub(control);
+            borrowed.min(captured).min(new_storage)
+        } else {
+            0
+        };
+        // The idle decoder loan prepays overlap through finish. Capture still
+        // covers its moving owners and maintains independent candidate leases.
+        let mut permanent = snapshot.resources.reserve(new_storage - bridge, 0, 0).map_err(|error| {
             error.at_workspace_allocation(&snapshot.scope, WorkspaceAllocationPhase::SnapshotRetained)
         })?;
         let mut completed = prepared.finish().map_err(PhysicalRootError::Protocol)?;
         if previous_credit.is_some() && !transcript.shares_completed_history(&completed) {
             return Err(PhysicalRootError::Reservation);
         }
+        if bridge != 0 {
+            // The input Vec has retired. Replace the bridge with capture
+            // credit before releasing the loan. Candidate leases stay live.
+            let capture = &mut input.snapshot.credit;
+            let debit = capture.split_retained_bytes(bridge)?;
+            if let Err((_, debit)) = permanent.bytes.try_absorb(debit) {
+                capture
+                    .bytes
+                    .try_absorb(debit)
+                    .expect("restore exact capture split");
+                return Err(PhysicalRootError::Resource);
+            }
+            capture.shrink_retained_to(control)?;
+        }
+        drop(input.body_working.take());
         if let Some(ledger) = &body_ledger {
             // Completed transcript is a local declared AFTER the still-armed
             // input guard, so refusal drops all canonical raw owners first.
@@ -1004,6 +1045,10 @@ fn valid_link(
     }
     Ok(())
 }
+
+#[cfg(all(test, target_arch = "x86_64", target_pointer_width = "64"))]
+#[path = "repository_workspace_snapshot/retained_pressure_test.rs"]
+pub(super) mod retained_pressure_test;
 
 #[cfg(test)]
 #[path = "repository_workspace_snapshot/tests.rs"]

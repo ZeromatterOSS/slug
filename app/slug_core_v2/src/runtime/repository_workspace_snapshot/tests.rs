@@ -280,7 +280,11 @@ fn completed_snapshot_transfers_shared_history_only_after_validation() {
     let provisional = capture();
     let working = 2 * RepositoryWorkspaceBody::decode_scratch_bytes();
     let incremental = successor - reused;
-    let room = scratch.max(incremental);
+    let control = std::mem::size_of::<CapturedWorkspaceSnapshot>();
+    let captured = provisional.credit.bytes.charged_bytes();
+    let bridge = working.min(captured - control).min(incremental);
+    assert!(bridge > 0);
+    let room = scratch.max(incremental - bridge);
     assert!(room < working);
     let limit = 256 * 1024 * 1024;
     let fill = bank
@@ -345,7 +349,10 @@ fn completed_snapshot_transfers_shared_history_only_after_validation() {
         Some(&mut workspace),
         |_| {
             assert_eq!(bank.snapshot().peak_retained_bytes, limit);
-            assert_eq!(bank.snapshot().retained_bytes, limit - room + incremental);
+            assert_eq!(
+                bank.snapshot().retained_bytes,
+                limit - room + incremental + control - captured,
+            );
             Err(PhysicalRootError::Reservation)
         },
     );
@@ -371,6 +378,105 @@ fn completed_snapshot_transfers_shared_history_only_after_validation() {
     let workspace_only = bank.snapshot().retained_bytes;
     drop(workspace);
     assert_eq!(bank.snapshot().retained_bytes, workspace_only - working);
+}
+
+#[test]
+fn source_free_archive_snapshot_bridges_exact_retained_headroom() {
+    let fixture = tempfile::tempdir().unwrap();
+    prepare(fixture.path());
+    let selected = reservation(fixture.path(), 237);
+    let fd = File::open(fixture.path()).unwrap();
+    let io = RootIo::new(&fd, io_limits(RepositoryWorkspaceMode::Archive, &selected)).unwrap();
+    let transcript = RepositoryWorkspaceTranscript::new(selected.clone(), 0o755).unwrap();
+    let archive = GeneratedRepositoryArchiveEffect::new(
+        Arc::from([format!("https://example.invalid/{}.tar.gz", "a".repeat(1900)).into()]),
+        Some([0; 32]),
+        "".into(),
+        GeneratedRepositoryArchiveFormat::TarGz,
+        "snapshot-fixture".into(),
+        "".into(),
+    )
+    .unwrap();
+    let request = transcript
+        .request(RepositoryWorkspaceOperation::Archive(archive))
+        .unwrap();
+    let result = RepositoryWorkspaceResult::Archive([0; 32]);
+    let scope = scope();
+    let bank = resources();
+    let baseline = bank.snapshot().retained_bytes;
+    let mut workspace = CommandComparisonWorkspace::new(&bank).unwrap();
+    let control = std::mem::size_of::<CapturedWorkspaceSnapshot>();
+    let header = std::mem::size_of::<CreditedWorkspaceTranscript>();
+    let mut previous = bank
+        .reserve(transcript.retained_storage_bytes().unwrap() + header, 0, 0)
+        .unwrap();
+    let prior_credit = previous.bytes.charged_bytes();
+    let reused = transcript.shared_completion_history_bytes().unwrap();
+    for shortage in [1, 0] {
+        let before = bank.snapshot().retained_bytes;
+        let captured = sample(
+            &io,
+            &selected,
+            RepositoryWorkspaceMode::Archive,
+            transcript.current(),
+            &bank,
+            &scope,
+            &|| true,
+        )
+        .unwrap();
+        let (storage, scratch) = transcript
+            .completion_storage_parts(&request, &result, captured.mode(), captured.entries())
+            .unwrap();
+        let full = storage.total_bytes().unwrap() + header;
+        let bridge = captured.credit.bytes.charged_bytes() - control;
+        let residual = full - reused - bridge;
+        assert!(bridge >= 1_024 && residual > scratch);
+        let limit = 256 * 1024 * 1024;
+        let fill = bank
+            .reserve(
+                limit + shortage - bank.snapshot().retained_bytes - residual,
+                0,
+                0,
+            )
+            .unwrap();
+        let admission = captured.complete_with_previous_credit(
+            &transcript,
+            request.clone(),
+            result.clone(),
+            None,
+            &|| true,
+            Some(&mut previous),
+            Some(&mut workspace),
+            |_| {
+                assert_eq!(shortage, 0, "failed preflight reached validation");
+                Ok(())
+            },
+        );
+        if shortage != 0 {
+            assert!(matches!(
+                admission,
+                Err(PhysicalRootError::ResourceLimit {
+                    bank: NativeResourceBank::RetainedBytes, used, requested, limit: cap,
+                }) if requested == residual as u64 && used + requested == cap + 1
+            ));
+            assert_eq!(previous.bytes.charged_bytes(), prior_credit);
+        } else {
+            let completed = admission.unwrap();
+            assert_eq!(completed.credit.bytes.charged_bytes(), full);
+            assert!(transcript.shares_completed_history(completed.transcript()));
+            assert_eq!(
+                completed.transcript().current().entries(),
+                transcript.current().entries()
+            );
+            assert_eq!(previous.bytes.charged_bytes(), prior_credit - reused);
+        }
+        drop(fill);
+        let retired_history = if shortage == 0 { reused } else { 0 };
+        assert_eq!(bank.snapshot().retained_bytes, before - retired_history);
+        workspace.loan(&bank).unwrap();
+    }
+    drop((previous, workspace));
+    assert_eq!(bank.snapshot().retained_bytes, baseline);
 }
 
 #[test]
