@@ -44,15 +44,17 @@ def collect_publication_manifest(active, rows, primary, primary_size, marker):
         node = declared
         for part in row["path"].split("/")[1:]:
             node = node.setdefault(part, {})
-        node[""] = row["physical_kind"]
+        node[""] = row["physical_kind"], row.get("kind")
 
     manifest = []
     metadata_bytes = file_bytes = 0
     primary_file = None
 
-    def walk(fd, directory, node, prefix, depth):
+    def walk(fd, directory, node, prefix, depth, ordinary_directory=False):
         nonlocal metadata_bytes, file_bytes, primary_file
-        owns_subtree = node is None or node.get("") == "directory"
+        physical_kind, declared_kind = node.get("", (None, None)) if node is not None else (None, None)
+        owns_subtree = node is None or physical_kind == "directory"
+        ordinary_directory = ordinary_directory or declared_kind == "directory"
         with os.scandir(fd) as entries:
             for entry in entries:
                 name = entry.name
@@ -80,10 +82,12 @@ def collect_publication_manifest(active, rows, primary, primary_size, marker):
                 elif stat.S_ISREG(info.st_mode):
                     kind = "file"
                 elif stat.S_ISLNK(info.st_mode):
+                    if ordinary_directory:
+                        raise RuntimeError("published ordinary directory contains a symlink")
                     kind = "symlink"
                 else:
                     raise RuntimeError("unsupported bootstrap publication entry type")
-                if child is not None and kind != child.get("", "directory"):
+                if child is not None and kind != child.get("", ("directory", None))[0]:
                     raise RuntimeError("physical stage output is outside the publication inventory")
 
                 row = {"path": relative, "type": kind, "mode": oct(stat.S_IMODE(info.st_mode)),
@@ -94,7 +98,7 @@ def collect_publication_manifest(active, rows, primary, primary_size, marker):
                     try:
                         if _stamp(os.fstat(child_fd)) != _stamp(info):
                             raise RuntimeError("bootstrap publication directory changed before read")
-                        walk(child_fd, info, child, relative, depth + 1)
+                        walk(child_fd, info, child, relative, depth + 1, ordinary_directory)
                     finally:
                         os.close(child_fd)
                 elif kind == "file":

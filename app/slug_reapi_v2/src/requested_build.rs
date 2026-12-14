@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::fmt::Write;
+use std::io::Write as _;
 
 use slug_build_api_v2::ActionOutput;
 use slug_build_api_v2::ActionOutputKind;
@@ -12,9 +13,12 @@ use slug_core_v2::error::json_escape;
 use slug_core_v2::runtime::MAX_BOOTSTRAP_ACTIONS;
 use slug_core_v2::runtime::PreparedActionPlan;
 use slug_core_v2::runtime::RequestedActionResult;
+use slug_reapi_cache_v2::digest::ReapiDigestWriter;
 
 use crate::ActionChainRemoteResult;
 use crate::ActionChainStepResult;
+use crate::ActionResult;
+use crate::GeneratedDirectory;
 use crate::ReapiDigest;
 use crate::RemoteExecutionError;
 use crate::action_chain::bootstrap_output_commitment;
@@ -58,6 +62,12 @@ pub fn requested_build_success_json(
 const SLUG_OWNER: &str = "@@//app/slug_cli_v2:slug";
 const SLUG_OUTPUT: &str = "app/slug_cli_v2/slug";
 const MAX_PUBLICATION_PATH_BYTES: usize = 512 * 1024;
+// Bound one streamed layout preimage across all selected publications. The
+// protected physical walk covers 16 MiB of paths and 65,536 entry frames.
+const DIRECTORY_PATH_DOMAIN: &[u8] = b"slug.bootstrap-publication-paths\0\x01";
+const MAX_PUBLICATION_LAYOUT_BYTES: u64 = (16 << 20)
+    + 65_536 * size_of::<u64>() as u64
+    + MAX_BOOTSTRAP_ACTIONS as u64 * (DIRECTORY_PATH_DOMAIN.len() + 2 * size_of::<u64>()) as u64;
 
 struct BootstrapPublication<'a> {
     producer: usize,
@@ -66,6 +76,7 @@ struct BootstrapPublication<'a> {
     physical_kind: &'static str,
     materialized_start: usize,
     materialized_count: usize,
+    directory_paths: Option<ReapiDigest>,
 }
 
 struct BootstrapBuildReceipt<'a> {
@@ -148,7 +159,7 @@ fn append_bootstrap_receipt(
                 }
                 write!(
                     json,
-                    r#"{{"producer":{},"path":"{}","kind":"{}","physical_kind":"{}","materialized_start":{},"materialized_count":{}}}"#,
+                    r#"{{"producer":{},"path":"{}","kind":"{}","physical_kind":"{}","materialized_start":{},"materialized_count":{}"#,
                     row.producer,
                     json_escape(row.output.path()),
                     row.kind,
@@ -157,6 +168,10 @@ fn append_bootstrap_receipt(
                     row.materialized_count,
                 )
                 .unwrap();
+                if let Some(layout) = &row.directory_paths {
+                    write!(json, r#","directory_paths_sha256":"{}""#, layout.hash()).unwrap();
+                }
+                json.push('}');
             }
             json.push(']');
         }
@@ -290,6 +305,7 @@ fn bootstrap_publications<'a>(
     let mut publications = Vec::new();
     let mut path_bytes = 0usize;
     let mut materialized_start = 0usize;
+    let mut layout_bytes = MAX_PUBLICATION_LAYOUT_BYTES;
     for (producer, outputs) in groups {
         let result = results
             .get(producer)
@@ -320,10 +336,20 @@ fn bootstrap_publications<'a>(
                 ActionOutputKind::RunfilesTree => ("runfiles_tree", "directory"),
                 ActionOutputKind::Symlink => return Err("unsupported bootstrap declaration kind"),
             };
-            let materialized_count =
-                materialized_digests(results, [(producer, std::slice::from_ref(output))])
-                    .map_err(|_| "bootstrap publication lacks verified output evidence")?
-                    .len();
+            let (materialized_count, directory_paths) =
+                if output.kind() == ActionOutputKind::Directory {
+                    let directory = result.remote()
+                        .and_then(|remote| verified_directory(&remote.result, output))
+                        .ok_or("bootstrap publication lacks a verified directory")?;
+                    let layout = bootstrap_directory_paths(directory, layout_bytes)?;
+                    layout_bytes -= layout.size_bytes();
+                    (directory.files().len(), Some(layout))
+                } else {
+                    let count = materialized_digests(results, [(producer, std::slice::from_ref(output))])
+                        .map_err(|_| "bootstrap publication lacks verified output evidence")?
+                        .len();
+                    (count, None)
+                };
             publications.push(BootstrapPublication {
                 producer,
                 output,
@@ -331,6 +357,7 @@ fn bootstrap_publications<'a>(
                 physical_kind,
                 materialized_start,
                 materialized_count,
+                directory_paths,
             });
             materialized_start = materialized_start
                 .checked_add(materialized_count)
@@ -338,6 +365,39 @@ fn bootstrap_publications<'a>(
         }
     }
     Ok(publications)
+}
+
+fn verified_directory<'a>(
+    result: &'a ActionResult,
+    output: &ActionOutput,
+) -> Option<&'a GeneratedDirectory> {
+    result.output_directories().iter().find(|tree| tree.path() == output.path())
+}
+
+fn bootstrap_directory_paths(
+    tree: &GeneratedDirectory,
+    limit: u64,
+) -> Result<ReapiDigest, &'static str> {
+    fn write_paths<'a>(
+        frame: &mut ReapiDigestWriter,
+        paths: impl ExactSizeIterator<Item = &'a str>,
+    ) -> std::io::Result<()> {
+        frame.write_all(&(paths.len() as u64).to_be_bytes())?;
+        for path in paths {
+            frame.write_all(&(path.len() as u64).to_be_bytes())?;
+            frame.write_all(path.as_bytes())?;
+        }
+        Ok(())
+    }
+
+    // Exact relative directories, then regular-file paths. The verified
+    // file digests are in the same leaf order in the outer Build receipt.
+    let mut frame = ReapiDigestWriter::new(limit);
+    frame.write_all(DIRECTORY_PATH_DOMAIN)
+        .and_then(|()| write_paths(&mut frame, tree.directories().iter().map(String::as_str)))
+        .and_then(|()| write_paths(&mut frame, tree.files().iter().map(|file| file.path())))
+        .map_err(|_| "bootstrap directory layout exceeds its bound")?;
+    Ok(frame.finish())
 }
 
 fn bootstrap_cache_hits(
@@ -423,10 +483,7 @@ fn materialized_digests<'a>(
                     digests.push(file.digest());
                 }
                 ActionOutputKind::Directory => {
-                    let tree = result
-                        .output_directories()
-                        .iter()
-                        .find(|tree| tree.path() == output.path())
+                    let tree = verified_directory(result, output)
                         .ok_or_else(|| {
                             RemoteExecutionError::Protocol(
                                 "published directory has no verified result".into(),

@@ -1505,17 +1505,35 @@ class PublicBootstrapTest(unittest.TestCase):
                     public_bootstrap.publication(*args)
 
             generated = active / f"{main}.generated"
-            generated.mkdir()
+            (generated / "empty").mkdir(parents=True)
             first, second = generated / "a", generated / "b"
             first.write_bytes(b"first")
             second.write_bytes(b"other")
             tree_row = {
                 "path": f"bazel-out/{main}.generated", "kind": "directory",
                 "physical_kind": "directory", "materialized_start": 1, "materialized_count": 2,
+                "directory_paths_sha256": "f2cd946e1fdc05beee81ff58e0ce5a2736dd288e4adfc90d004fdf8e6c2a09f5",
             }
             leaves = [f"{hashlib.sha256(data).hexdigest()}/{len(data)}" for data in (b"first", b"other")]
             inventory = [*rows, tree_row], [digest, *leaves]
             public_bootstrap.publication(active, received, inventory)
+            # The admitted runfiles symlink remains in the positive publication.
+            nested = generated / "nested"
+            nested.mkdir()
+            unexpected_link = nested / "unreported_link"
+            unexpected_link.symlink_to("../a")
+            with self.assertRaisesRegex(RuntimeError, "ordinary directory contains a symlink"):
+                public_bootstrap.publication(active, received, inventory)
+            unexpected_link.unlink()
+            nested.rmdir()
+            renamed = second.rename(generated / "c")
+            with self.assertRaisesRegex(RuntimeError, "verified relative paths"):
+                public_bootstrap.publication(active, received, inventory)
+            renamed.rename(second)
+            (generated / "empty").rmdir()
+            with self.assertRaisesRegex(RuntimeError, "verified relative paths"):
+                public_bootstrap.publication(active, received, inventory)
+            (generated / "empty").mkdir()
             first.write_bytes(b"other")
             second.write_bytes(b"first")
             with self.assertRaisesRegex(RuntimeError, "ordered physical file digests"):
@@ -1583,6 +1601,20 @@ class PublicBootstrapTest(unittest.TestCase):
         self.assertEqual(actions, [action])
         self.assertEqual((primary["digest"], len(inventory[0])), (executable, 3))
         self.assertEqual(producers, ["b" * 64])
+        ordinary = {
+            "producer": 0, "path": primary["path"] + ".generated",
+            "kind": "directory", "physical_kind": "directory",
+            "materialized_start": 2, "materialized_count": 0,
+        }
+        row["bootstrap_receipt"]["published_outputs"].append(ordinary)
+        with self.assertRaisesRegex(RuntimeError, "ordinary directory path commitment"):
+            public_bootstrap.build_receipt(receipt(), warm=True, require_producer_outputs=True)
+        ordinary["directory_paths_sha256"] = "invalid"
+        with self.assertRaisesRegex(RuntimeError, "ordinary directory path commitment"):
+            public_bootstrap.build_receipt(receipt(), warm=True)
+        ordinary["directory_paths_sha256"] = "5e62c966f60aad0660bda2fb47cab00836e25652d70df560ca53b933fd7b49c1"
+        public_bootstrap.build_receipt(receipt(), warm=True, require_producer_outputs=True)
+        row["bootstrap_receipt"]["published_outputs"].pop()
 
         # Use the same public Stage 1 acceptance path for each corrupt lane.
         # A nonempty Action Cache appears only after the mocked Build returns.

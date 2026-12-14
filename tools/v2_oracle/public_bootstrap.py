@@ -7,6 +7,7 @@ compare the exact projections from the public Slug commands.
 from __future__ import annotations
 
 import argparse
+from bisect import bisect_left
 from collections import Counter
 from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import replace
@@ -248,11 +249,13 @@ def build_receipt(result, warm, *, report=None, stage=None, seconds=None,
         raise RuntimeError("public Build does not attest the selected Slug executable")
     publications = receipt["published_outputs"]
     materialized = row["materialized_outputs"]
-    validate_publications(publications, materialized, output, count)
+    validate_publications(
+        publications, materialized, output, count, require_directory_paths=require_producer_outputs,
+    )
     return actions, output, (publications, materialized), producers, outputs
 
 
-def validate_publications(publications, materialized, primary, count):
+def validate_publications(publications, materialized, primary, count, *, require_directory_paths=False):
     if (not isinstance(publications, list) or not 0 < len(publications) <= MAX_PUBLISHED_OUTPUTS
             or not isinstance(materialized, list)
             or any(not isinstance(digest, str) or not OUTPUT_DIGEST.fullmatch(digest)
@@ -283,6 +286,12 @@ def validate_publications(publications, materialized, primary, count):
                 or kind == "file" and length != 1
                 or kind == "runfiles_tree" and length != 0):
             raise RuntimeError("public Build has an invalid publication producer, kind, or digest range")
+        layout = item.get("directory_paths_sha256")
+        if ("directory_paths_sha256" in item and
+                (kind != "directory" or not isinstance(layout, str)
+                 or not PRODUCER_SHA256.fullmatch(layout))
+                or kind == "directory" and require_directory_paths and layout is None):
+            raise RuntimeError("public Build lacks a valid ordinary directory path commitment")
         end += length
         if spelling == primary["path"] and (
             producer != primary["producer"] or (kind, physical) != ("file", "file")
@@ -405,6 +414,22 @@ def _report_checkpoint(phase, **fields):
     print(json.dumps({"phase": phase, **fields}, sort_keys=True), file=sys.stderr, flush=True)
 
 
+def _directory_paths_sha256(manifest, descendants, prefix, directories, files):
+    digest = hashlib.sha256(b"slug.bootstrap-publication-paths\0\x01")
+    for kind, count in (("directory", directories), ("file", files)):
+        digest.update(count.to_bytes(8, "big"))
+        if kind == "directory":
+            digest.update(bytes(8))  # The root has an empty relative path.
+        for index in descendants:
+            leaf = manifest[index]
+            if leaf["type"] == kind:
+                path = leaf["path"]
+                encoded = path[len(prefix):].encode("utf-8")
+                digest.update(len(encoded).to_bytes(8, "big"))
+                digest.update(encoded)
+    return digest.hexdigest()
+
+
 def publication(active, received, inventory):
     primary = received["path"].partition("/")[2]
     rows, digests = inventory
@@ -433,12 +458,27 @@ def publication(active, received, inventory):
             prefix = entry["path"] + "/"
             # Both walks order ordinary directory leaves by relative path.
             # Preserve that association when checking the physical publication.
-            actual = [f"{leaf['digest']}/{leaf['size']}" for leaf in manifest
-                      if leaf["type"] == "file" and leaf["path"].startswith(prefix)]
+            directories = 1
+            actual = []
+            first = bisect_left(manifest, prefix, key=lambda leaf: leaf["path"])
+            end = first
+            for index in range(first, len(manifest)):
+                leaf = manifest[index]
+                if not leaf["path"].startswith(prefix):
+                    break
+                end = index + 1
+                if leaf["type"] == "directory":
+                    directories += 1
+                elif leaf["type"] == "file":
+                    actual.append(f"{leaf['digest']}/{leaf['size']}")
             start = item["materialized_start"]
             expected = digests[start:start + item["materialized_count"]]
             if actual != expected:
                 raise RuntimeError("published directory does not match its ordered physical file digests")
+            if (expected_layout := item.get("directory_paths_sha256")) is not None:
+                paths = _directory_paths_sha256(manifest, range(first, end), prefix, directories, len(actual))
+                if paths != expected_layout:
+                    raise RuntimeError("published directory does not match its verified relative paths")
     return (path, image), {
         **received, "mode": mode, "manifest_entries": len(manifest),
         "manifest_sha256": _json_digest(manifest), "publication_rows": len(rows),

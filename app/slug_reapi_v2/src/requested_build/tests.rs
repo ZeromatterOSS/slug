@@ -39,6 +39,53 @@ fn result(
 }
 
 #[test]
+fn bootstrap_directory_paths_bind_empty_directories_and_file_names() {
+    let contents = ReapiDigest::of_bytes(b"same");
+    let tree = GeneratedDirectory {
+        path: crate::test_roots::path("tree"),
+        tree_digest: ReapiDigest::of_bytes(b"tree"),
+        root_digest: ReapiDigest::of_bytes(b"root"),
+        directories: vec![String::new(), "empty".into()],
+        files: vec![
+            GeneratedOutput::new("a", contents.clone(), false),
+            GeneratedOutput::new("b", contents.clone(), false),
+        ],
+    };
+    let expected = ReapiDigest::new(
+        "f2cd946e1fdc05beee81ff58e0ce5a2736dd288e4adfc90d004fdf8e6c2a09f5",
+        89,
+    ).unwrap();
+    assert_eq!(bootstrap_directory_paths(&tree, 89), Ok(expected.clone()));
+    assert!(bootstrap_directory_paths(&tree, 88).is_err());
+    let output = ActionOutput::new(crate::test_roots::root(), "tree", ActionOutputKind::Directory);
+    let results = [result(vec![], vec![tree.clone()], false)];
+    let publications = bootstrap_publications(
+        [(0, std::slice::from_ref(&output))], &results, |_, declared| declared == &output,
+    ).unwrap();
+    assert_eq!(publications[0].materialized_count, 2);
+    let mut json = [r#"{"success":true}"#, "\n"].concat();
+    append_bootstrap_receipt(&mut json, Ok(BootstrapBuildReceipt {
+        cache_hits: vec![false],
+        producer_fingerprints: vec![[0; 32]],
+        producer_outputs: Ok(vec![contents.clone()]),
+        producer: 0,
+        output_path: "slug",
+        digest: &contents,
+        publications,
+    }));
+    let row: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(row["bootstrap_receipt"]["published_outputs"][0]["directory_paths_sha256"],
+               expected.hash());
+
+    let mut renamed = tree.clone();
+    renamed.files[1] = GeneratedOutput::new("c", contents, false);
+    assert_ne!(bootstrap_directory_paths(&renamed, 89), Ok(expected.clone()));
+    let mut missing = tree;
+    missing.directories.pop();
+    assert_ne!(bootstrap_directory_paths(&missing, 89), Ok(expected));
+}
+
+#[test]
 fn bootstrap_cache_hits_require_every_planned_receipt_in_order() {
     let mut results = vec![result(vec![], vec![], false), result(vec![], vec![], true)];
     assert_eq!(bootstrap_cache_hits(2, &results).unwrap(), [false, true]);
