@@ -33,6 +33,7 @@ use crate::runtime::repository_physical_root::SealedGeneralObservation;
 use crate::runtime::repository_physical_root::source::SealedSourceObservation;
 use crate::runtime::repository_root_io::DIRECTORY_READ_BUFFER_BYTES;
 use crate::runtime::repository_root_io::FILE_READ_BUFFER_BYTES;
+use crate::runtime::repository_root_io::MIN_FILE_READ_BUFFER_BYTES;
 use crate::runtime::repository_root_io::PATH_CONTROL_BYTES;
 use crate::runtime::repository_root_io::RootIo;
 use crate::runtime::repository_root_io::RootedFrame;
@@ -47,7 +48,6 @@ const MAX_DIRECTORY_ENTRIES: usize = 131_072;
 const MAX_DIRECTORY_NAMES: usize = 4 * 1024 * 1024;
 const PATH_LIMIT: usize = 4096;
 const NATIVE_CONTROL_CREDIT: usize = PATH_CONTROL_BYTES;
-const MIN_FILE_READ_BUFFER_BYTES: usize = 4096;
 #[cfg(test)]
 const NATIVE_CREDIT: usize = NATIVE_CONTROL_CREDIT + FILE_READ_BUFFER_BYTES;
 

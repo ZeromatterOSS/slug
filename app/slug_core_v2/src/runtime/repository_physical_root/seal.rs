@@ -6,10 +6,14 @@ use std::path::Path;
 use slug_bzlmod_v2::RepositoryWorkspaceNode;
 use slug_bzlmod_v2::source_preparation::WorkspaceSourceDigestVerification;
 use slug_workspace_v2::FileContentDigest;
+use slug_workspace_v2::ImageDescriptorBudgetRefusal;
 
 use super::archive_digests::ArchiveFileEvidence;
 use super::view_comparison::CommandComparisonWorkspace;
 use super::*;
+use crate::runtime::repository_root_io::DIRECTORY_READ_BUFFER_BYTES;
+use crate::runtime::repository_root_io::FILE_READ_BUFFER_BYTES;
+use crate::runtime::repository_root_io::MIN_FILE_READ_BUFFER_BYTES;
 use crate::runtime::repository_root_io::RootedFrame;
 pub(super) use crate::runtime::repository_root_io::unchanged;
 
@@ -93,7 +97,17 @@ impl FinalizedStateStorage {
     }
 }
 
+// Directory enumeration and file comparison use separate synchronous
+// match arms. Keep the directory allowance for the compact file read and
+// reserve only the difference for a full read.
+const _: () = assert!(
+    MIN_FILE_READ_BUFFER_BYTES <= DIRECTORY_READ_BUFFER_BYTES
+        && DIRECTORY_READ_BUFFER_BYTES <= FILE_READ_BUFFER_BYTES
+);
+const VERIFICATION_FULL_READ_EXTRA: usize = FILE_READ_BUFFER_BYTES - DIRECTORY_READ_BUFFER_BYTES;
+
 struct SealVerificationWorking<'a> {
+    full_read: bool,
     _io: ResourceCredit,
     _decoder: Option<&'a mut CommandComparisonWorkspace>,
 }
@@ -109,7 +123,7 @@ fn admit_verification_working<'a>(
         .map(|workspace| workspace.loan(resources))
         .transpose()?;
     let bytes = add(
-        IO_SCRATCH,
+        IO_DIRECTORY_SCRATCH,
         std::mem::size_of::<WorkspaceSourceDigestVerification<'_>>(),
     )?;
     let bytes = if decoder.is_some() {
@@ -117,13 +131,26 @@ fn admit_verification_working<'a>(
     } else {
         add(bytes, RepositoryWorkspaceBody::decode_scratch_bytes())?
     };
-    let io = resources.reserve(bytes, 3, 0).map_err(|error| {
+    let at_verification = |error: PhysicalRootError| {
         error.at_workspace_allocation(
             scope,
             WorkspaceAllocationPhase::FinalizationVerificationWorking,
         )
-    })?;
+    };
+    let mut io = resources.reserve(bytes, 3, 0).map_err(at_verification)?;
+    let full_read = match io.bytes.try_grow_reported(VERIFICATION_FULL_READ_EXTRA) {
+        Ok(()) => true,
+        // The original reservation already covers the compact read. This
+        // optional grow has no Source refusal side effects or reclaim path.
+        Err(ImageDescriptorBudgetRefusal::Limit { .. }) => false,
+        Err(error) => {
+            return Err(at_verification(PhysicalRootError::retained_budget_error(
+                error,
+            )));
+        }
+    };
     Ok(SealVerificationWorking {
+        full_read,
         _io: io,
         _decoder: decoder,
     })
@@ -220,7 +247,15 @@ pub(super) fn seal(
     let mut archive_digests = ArchiveDigestReceipts::default();
     let frames = frozen_archive.then_some((&mut archive_digests, &builder.resources));
     let mut source_digest = realization.source_digest_verification();
-    verify_impl(&io, state, scope, active, frames, source_digest.as_mut())?;
+    verify_impl(
+        &io,
+        state,
+        scope,
+        active,
+        frames,
+        source_digest.as_mut(),
+        working.full_read,
+    )?;
     for entry in state.entries() {
         if let RepositoryWorkspaceNode::Link(target) = entry.node() {
             sources
@@ -318,7 +353,17 @@ pub(super) fn verify(
     scope: &Arc<SourceServiceScope>,
     active: &dyn Fn() -> bool,
 ) -> Result<(), PhysicalRootError> {
-    verify_impl(io, state, scope, active, None, None)
+    verify_impl(io, state, scope, active, None, None, true)
+}
+
+#[inline(never)] // Keep file scratch out of the directory enumeration frame.
+fn read_compact_file_contents(
+    io: &RootIo<'_>,
+    path: &Path,
+    active: &dyn Fn() -> bool,
+    capture: impl FnMut(&[u8]) -> io::Result<()>,
+) -> io::Result<libc::stat> {
+    io.read_file_contents_with_buffer(path, active, &mut [0; MIN_FILE_READ_BUFFER_BYTES], capture)
 }
 
 fn verify_impl(
@@ -328,6 +373,7 @@ fn verify_impl(
     active: &dyn Fn() -> bool,
     mut frames: Option<(&mut ArchiveDigestReceipts, &Arc<RepositoryRootResources>)>,
     mut source_digest: Option<&mut WorkspaceSourceDigestVerification<'_>>,
+    full_read: bool,
 ) -> Result<(), PhysicalRootError> {
     let running = || active() && scope.check().is_ok();
     let mut joined = [0u8; 4096];
@@ -404,7 +450,7 @@ fn verify_impl(
                 let mut offset = 0usize;
                 let mut mismatch = false;
                 let read = |compare: &mut dyn FnMut(usize, &[u8]) -> bool| {
-                    io.read_file_contents(path, &running, |chunk| {
+                    let capture = |chunk: &[u8]| {
                         let end = offset.checked_add(chunk.len());
                         if end.is_none_or(|end| end > body.len() || !compare(offset, chunk)) {
                             mismatch = true;
@@ -414,7 +460,12 @@ fn verify_impl(
                         }
                         offset = end.unwrap();
                         Ok(())
-                    })
+                    };
+                    if full_read {
+                        io.read_file_contents(path, &running, capture)
+                    } else {
+                        read_compact_file_contents(io, path, &running, capture)
+                    }
                 };
                 let admit_worker =
                     |stack_bytes| frames.as_ref()?.1.reserve_body_bytes(stack_bytes).ok();
@@ -492,8 +543,11 @@ fn seal_verification_uses_paid_command_decoder_without_a_second_debit() {
     let scope = super::tests::scope();
     let baseline = bank.snapshot().retained_bytes;
     let mut workspace = CommandComparisonWorkspace::new(&bank).unwrap();
-    let io_bytes = IO_SCRATCH + std::mem::size_of::<WorkspaceSourceDigestVerification<'_>>();
+    let compact_bytes =
+        IO_DIRECTORY_SCRATCH + std::mem::size_of::<WorkspaceSourceDigestVerification<'_>>();
+    let io_bytes = compact_bytes + VERIFICATION_FULL_READ_EXTRA;
     let full_bytes = io_bytes + RepositoryWorkspaceBody::decode_scratch_bytes();
+    let bare_floor = compact_bytes + RepositoryWorkspaceBody::decode_scratch_bytes();
 
     {
         let _bare = admit_verification_working(&bank, &scope, None).unwrap();
@@ -505,7 +559,7 @@ fn seal_verification_uses_paid_command_decoder_without_a_second_debit() {
     }
     let pressure = bank
         .reserve(
-            LIMIT - full_bytes + SHORTAGE - bank.snapshot().retained_bytes,
+            LIMIT - bare_floor + SHORTAGE - bank.snapshot().retained_bytes,
             0,
             0,
         )
@@ -518,7 +572,7 @@ fn seal_verification_uses_paid_command_decoder_without_a_second_debit() {
             used,
             requested,
             limit,
-        }) if requested == full_bytes as u64 && used + requested == limit + SHORTAGE as u64
+        }) if requested == bare_floor as u64 && used + requested == limit + SHORTAGE as u64
     ));
     let foreign = super::tests::resources();
     assert!(matches!(
@@ -526,7 +580,8 @@ fn seal_verification_uses_paid_command_decoder_without_a_second_debit() {
         Err(PhysicalRootError::Reservation)
     ));
     {
-        let _borrowed = admit_verification_working(&bank, &scope, Some(&mut workspace)).unwrap();
+        let borrowed = admit_verification_working(&bank, &scope, Some(&mut workspace)).unwrap();
+        assert!(borrowed.full_read);
         assert_eq!(bank.snapshot().retained_bytes, used + io_bytes);
         assert_eq!(bank.snapshot().native_fds, 3);
     }

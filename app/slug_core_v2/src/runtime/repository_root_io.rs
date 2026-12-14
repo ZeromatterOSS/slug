@@ -28,6 +28,7 @@ mod linux;
 pub(super) use linux::visit_open_directory;
 
 pub(super) const FILE_READ_BUFFER_BYTES: usize = 64 * 1024;
+pub(super) const MIN_FILE_READ_BUFFER_BYTES: usize = 4096;
 pub(super) const DIRECTORY_READ_BUFFER_BYTES: usize = 8192;
 // RootIo borrows paths and passes validated components of at most 255
 // bytes to nix's 1 KiB terminated-path stack buffer.
@@ -384,6 +385,7 @@ impl<'root> RootIo<'root> {
     /// Visits immediate child names and no-follow metadata. Order is native;
     /// deterministic retained ordering belongs to the bounded caller capture.
     /// Entry/name limits are checked before metadata IO or invoking the visitor.
+    #[inline(never)] // Keep the enumeration buffer out of other operation frames.
     pub fn read_directory(
         &self,
         relative: &Path,

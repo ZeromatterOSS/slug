@@ -77,6 +77,14 @@ pub(super) fn realization(
     mode: RepositoryWorkspaceMode,
     body: &[u8],
 ) -> RepositoryWorkspaceRealization {
+    completed_fixture(reservation, mode, body).realize(1).unwrap()
+}
+
+pub(super) fn completed_fixture(
+    reservation: Arc<RepositoryWorkspaceReservation>,
+    mode: RepositoryWorkspaceMode,
+    body: &[u8],
+) -> RepositoryWorkspaceTranscript {
     let initial = RepositoryWorkspaceTranscript::new(reservation.clone(), 0o755).unwrap();
     let (operation, result) = match mode {
         RepositoryWorkspaceMode::Archive => (
@@ -149,8 +157,6 @@ pub(super) fn realization(
                 .unwrap(),
             ],
         )
-        .unwrap()
-        .realize(1)
         .unwrap()
 }
 

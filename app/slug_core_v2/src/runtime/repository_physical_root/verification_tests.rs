@@ -8,12 +8,15 @@ use std::path::Path;
 use slug_bzlmod_v2::RepositoryWorkspaceMode;
 
 use super::super::native_fixture::BODY;
+use super::super::native_tests::completed_fixture;
 use super::super::native_tests::realization;
 use super::super::native_tests::reservation;
 use super::super::tests::resources;
 use super::super::tests::scope;
 use super::super::*;
+use super::admit_verification_working;
 use super::verify;
+use super::verify_impl;
 
 fn populate(root: &Path) {
     std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -117,6 +120,103 @@ fn complete_tree_verification_rejects_mode_and_equivalent_literal_link_changes()
         (baseline, 0, 0)
     );
     assert_eq!(scope.snapshot().live_buffer_bytes, 0);
+}
+
+#[test]
+fn finalization_verification_streams_the_same_state_at_live_pressure() {
+    use super::CommandComparisonWorkspace;
+    use super::WorkspaceSourceDigestVerification;
+    use crate::runtime::repository_root_io::FILE_READ_BUFFER_BYTES;
+    use crate::runtime::repository_root_io::MIN_FILE_READ_BUFFER_BYTES;
+    use crate::runtime::repository_root_io::read_work_for_test;
+
+    let fixture = tempfile::tempdir().unwrap();
+    populate(fixture.path());
+    let body: Vec<_> = (0..FILE_READ_BUFFER_BYTES + MIN_FILE_READ_BUFFER_BYTES + 17)
+        .map(|index| (index % 251) as u8)
+        .collect();
+    let body_path = fixture.path().join("dir/body");
+    std::fs::write(&body_path, &body).unwrap();
+    let selected = reservation(&fixture.path().join("logical-display"), 944);
+    let expected = realization(selected.clone(), RepositoryWorkspaceMode::Archive, &body)
+        .source_identity()
+        .clone();
+    let descriptor = File::open(fixture.path()).unwrap();
+    let root = RootIo::new(
+        &descriptor,
+        io_limits(RepositoryWorkspaceMode::Archive, &selected),
+    )
+    .unwrap();
+    let resources = resources();
+    let baseline = resources.snapshot().retained_bytes;
+    let scope = scope();
+    let mut workspace = CommandComparisonWorkspace::new(&resources).unwrap();
+    let decoder_paid = resources.snapshot().retained_bytes;
+    let limit = resources.retained_descriptor_budget().limit_bytes();
+    let compact_bytes =
+        IO_DIRECTORY_SCRATCH + std::mem::size_of::<WorkspaceSourceDigestVerification<'_>>();
+
+    for (available, full_read) in [(93_696, true), (compact_bytes, false)] {
+        let pressure = resources
+            .reserve(limit - decoder_paid - available, 0, 0)
+            .unwrap();
+        let working = admit_verification_working(&resources, &scope, Some(&mut workspace)).unwrap();
+        assert_eq!(working.full_read, full_read);
+        let expected_working =
+            compact_bytes + usize::from(full_read) * super::VERIFICATION_FULL_READ_EXTRA;
+        assert_eq!(
+            resources.snapshot().retained_bytes,
+            limit - available + expected_working
+        );
+        assert_eq!(resources.snapshot().native_fds, 3);
+
+        let terminal = completed_fixture(selected.clone(), RepositoryWorkspaceMode::Archive, &body)
+            .realize_for_seal(1)
+            .unwrap();
+        let mut source_digest = terminal.source_digest_verification().unwrap();
+        let witness = read_work_for_test::begin();
+        verify_impl(
+            &root,
+            terminal.final_state(),
+            &scope,
+            &|| true,
+            None,
+            Some(&mut source_digest),
+            working.full_read,
+        )
+        .unwrap();
+        assert!(
+            source_digest
+                .finish(|| Ok::<_, PhysicalRootError>(()))
+                .unwrap()
+        );
+        assert_eq!(terminal.source_identity(), &expected);
+        assert_eq!(witness.snapshot().contents_payload, body.len() as u64);
+        assert_eq!(witness.snapshot().contents_sha, 0);
+        drop(witness);
+        if !full_read {
+            let mut changed = body.clone();
+            *changed.last_mut().unwrap() ^= 1;
+            std::fs::write(&body_path, changed).unwrap();
+            assert!(matches!(
+                verify_impl(
+                    &root,
+                    terminal.final_state(),
+                    &scope,
+                    &|| true,
+                    None,
+                    None,
+                    working.full_read,
+                ),
+                Err(PhysicalRootError::Snapshot)
+            ));
+        }
+        drop((working, pressure));
+        assert_eq!(resources.snapshot().retained_bytes, decoder_paid);
+        assert_eq!(resources.snapshot().native_fds, 0);
+    }
+    drop(workspace);
+    assert_eq!(resources.snapshot().retained_bytes, baseline);
 }
 
 #[test]
