@@ -170,7 +170,8 @@ mod tests {
                     let next = DenseSuccessor::External(external);
                     external += 1;
                     next
-                })
+                }
+            })
             .collect();
         let interleaved = DenseSuccessors::new(mixed.clone());
         for span in [3..3, 4..61, 61..130, 64..128, 0..131] {
