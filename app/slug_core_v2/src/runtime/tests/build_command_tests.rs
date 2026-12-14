@@ -1312,6 +1312,53 @@ async fn resolved_file_write_view_borrows_immutable_owner_context_without_closur
     assert_eq!(restored_projection, baseline_projection);
 }
 
+#[tokio::test]
+async fn cpp_owner_receipt_proves_published_selected_toolchain_payload() {
+    use crate::runtime::aquery_receipt::owner_contexts_for_test;
+
+    let fixture = RegisteredBuildFixture::new(Dice::builder().build(DetectCycles::Enabled));
+    let key = BuildCommandRootKey::new(
+        NormalizedAbsolutePath::new("/workspace").unwrap(),
+        &[TargetPattern::parse("//:write").unwrap(), TargetPattern::parse("//:other").unwrap()],
+        build_test_configuration("target"),
+    ).unwrap();
+    let original = "    return [platform_common.ToolchainInfo(marker = ctx.attr.marker)]";
+    let shared = "    common = depset([ctx.attr.marker])
+    return [platform_common.ToolchainInfo(first = common, second = common)]";
+    let split = "    common = depset([ctx.attr.marker])
+    return [platform_common.ToolchainInfo(first = common, second = depset([ctx.attr.marker]))]";
+    let changed = "    common = depset([ctx.attr.marker + 'edit'])
+    return [platform_common.ToolchainInfo(first = common, second = common)]";
+    let unsupported = "    common = depset([ctx.attr.marker])
+    return [platform_common.ToolchainInfo(first = common, second = common, deferred = lambda: 'opaque')]";
+    let mut digests = Vec::new();
+    for (index, contents) in [shared, split, changed, shared, unsupported].into_iter().enumerate() {
+        let mut tx = fixture.transaction(resolved_write_epoch(
+            100 + index as i64, "setting_a", &[(original, contents)],
+        )).await;
+        let outcome = tx.compute(&key).await.unwrap();
+        let evaluation = complete_build_evaluation(&outcome);
+        let views = evaluation.resolved_file_write_semantic_views_in_closure().unwrap();
+        let [first, second] = views.as_slice() else { panic!("expected two selected actions"); };
+        let contexts = [first.action().context().as_ref(), second.action().context().as_ref()];
+        for context in contexts {
+            let [row] = context.toolchain().unwrap().rows() else { panic!("expected one selected toolchain"); };
+            assert!(row.selected().unwrap().info().original_origin().is_some());
+        }
+        let (digest, omissions) = owner_contexts_for_test(&contexts);
+        if index == 4 {
+            assert_eq!(omissions[0], Some("cpp_compile_retained_recipe"));
+            assert!(omissions[1].is_some());
+        } else {
+            assert_eq!(omissions, [None, None]);
+        }
+        digests.push(digest);
+    }
+    assert_ne!(digests[0], digests[1], "equal independent depsets change alias topology");
+    assert_ne!(digests[0], digests[2], "changed toolchain data changes the proof");
+    assert_eq!(digests[0], digests[3]);
+}
+
 #[test]
 fn filewrite_aquery_text_matches_frozen_baseline() {
     let (workspace, _archives) = rust_toolchain_callback_tests::assemble_callback_base_workspace();

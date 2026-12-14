@@ -75,6 +75,8 @@ mod authored_args;
 mod cpp_features;
 #[path = "aquery_cpp_values.rs"]
 mod cpp_values;
+#[cfg(test)]
+pub(super) use cpp_values::owner_contexts_for_test;
 #[path = "aquery_runfiles_dag.rs"]
 mod runfiles_dag;
 #[path = "aquery_spawn_resource_witness.rs"]
@@ -190,16 +192,16 @@ impl<'a> AqueryDeclarationReceipt<'a> {
         let (fields, mut coverage, rustc_parameter) = fields.finish(self.action_count);
         let mut samples = std::mem::take(&mut coverage.samples);
         if let Some(fields) = fields {
-            output.push_str(&fields.terminal_json(GraphReceiptVerb::Aquery, FIELD_SECTION)?);
+            let (field_visits, field_bytes) = fields.finished_usage()?;
             // Preserve the accepted argv/environment digest if the supplementary
             // authored projection cannot fit the rest of this verb's allowance.
             let visits = MAX_VISITS.saturating_sub(
-                self.configurations.visits + self.declarations.visits + fields.visits,
+                self.configurations.visits + self.declarations.visits + field_visits,
             );
             let bytes = (64usize << 20).saturating_sub(
                 self.configurations.encoded_bytes
                     + self.declarations.encoded_bytes
-                    + fields.encoded_bytes,
+                    + field_bytes,
             );
             let mut completed = 0;
             let mut first_partial = None;
@@ -224,18 +226,15 @@ impl<'a> AqueryDeclarationReceipt<'a> {
                     }
                 },
             );
-            match authored {
+            let authored = match authored {
                 Ok(authored) => {
-                    output.push_str(
-                        &authored
-                            .terminal_json(GraphReceiptVerb::Aquery, authored_args::SECTION)?,
-                    );
                     coverage.spawn_recipe -= completed;
                     samples.authored_counts = blocked;
                     samples.authored_blocker_groups = blocker_groups;
                     if let Some((ordinal, reason)) = first_partial {
                         samples.note(Omission::SpawnRecipe, Some(ordinal), reason);
                     }
+                    Some(authored)
                 }
                 Err((ordinal, error)) => {
                     samples.note(Omission::AuthoredRefusal, ordinal, refusal_reason(error));
@@ -246,7 +245,17 @@ impl<'a> AqueryDeclarationReceipt<'a> {
                             "authored_args_receipt_unavailable",
                         );
                     }
+                    None
                 }
+            };
+            let remaining = authored.as_ref().map(|authored| (
+                visits.saturating_sub(authored.visits),
+                bytes.saturating_sub(authored.encoded_bytes),
+            ));
+            let fields = self.finish_fields(fields, remaining, evaluation, &mut coverage, &mut samples)?;
+            output.push_str(&fields.terminal_json(GraphReceiptVerb::Aquery, FIELD_SECTION)?);
+            if let Some(authored) = authored {
+                output.push_str(&authored.terminal_json(GraphReceiptVerb::Aquery, authored_args::SECTION)?);
             }
         }
         writeln!(output, concat!(
@@ -267,6 +276,76 @@ impl<'a> AqueryDeclarationReceipt<'a> {
             evaluation.analyses().flat_map(|node| node.actions()),
         );
         Ok(output)
+    }
+
+    fn finish_fields(
+        &self,
+        writer: GraphReceiptWriter,
+        remaining: Option<(usize, usize)>,
+        evaluation: &BuildCommandEvaluation,
+        coverage: &mut FieldCoverage,
+        samples: &mut OmissionSamples,
+    ) -> Result<GraphReceiptDigest, GraphReceiptError> {
+        let pending = &coverage.pending_cpp_owner;
+        let Some(first) = pending.first() else {
+            return writer.finish();
+        };
+        let Some(remaining) = remaining else {
+            samples.note(Omission::Other, Some(first), "cpp_compile_owner_authored_receipt_unavailable");
+            return writer.finish();
+        };
+        let mut values = coverage.cpp_owner_values.take().expect("committed C++ field proofs");
+        let mut completed = 0;
+        let mut partial = None;
+        let mut tentative_samples = OmissionSamples::default();
+        let (digest, outcome) = writer.finish_with_optional_supplement(1, remaining, |row| {
+            row.field(1, |value| value.sequence(pending.count(), |items| {
+                for (ordinal, action) in evaluation.analyses().flat_map(|node| node.actions()).enumerate() {
+                    let ordinal = ordinal as u32;
+                    if !pending.contains(ordinal) {
+                        continue;
+                    }
+                    let owner = action.context().owner().artifact_owner();
+                    let Some(output) = action.outputs().first() else {
+                        return Err(GraphReceiptError::Unsupported("unbound C++ action context"));
+                    };
+                    if !self.producers.get(&(owner, output)).is_some_and(|producer| {
+                        producer.ordinal == ordinal && std::ptr::eq(producer.declaration, action)
+                    }) {
+                        return Err(GraphReceiptError::Unsupported("unbound C++ action context"));
+                    }
+                    items.item(|value| value.record(1, |row| {
+                        row.field(1, |value| value.u32(ordinal))?;
+                        row.field(2, |value| values.write_additional_owner(value, action.context()))
+                    }))?;
+                    for site in values.take_omission_sites() {
+                        tentative_samples.note_cpp(ordinal, site);
+                    }
+                    if let Some(reason) = values.recipe_omission() {
+                        partial.get_or_insert((ordinal, reason));
+                    } else {
+                        completed += 1;
+                    }
+                }
+                Ok(())
+            }))
+        })?;
+        if let Err(error) = outcome {
+            samples.note(Omission::Other, Some(first), refusal_reason(error));
+        } else {
+            coverage.other -= completed;
+            if let Some((ordinal, reason)) = partial {
+                samples.note(Omission::Other, Some(ordinal), reason);
+            }
+            for (category, sample) in samples.rows.iter_mut().zip(tentative_samples.rows) {
+                if let Some(note) = sample
+                    && category.as_ref().is_none_or(|current| note.0 < current.0)
+                {
+                    *category = Some(note);
+                }
+            }
+        }
+        Ok(digest)
     }
 }
 
@@ -477,7 +556,9 @@ pub(super) struct ActionFields<'a> {
 #[derive(Default)]
 struct FieldCoverage {
     spawn_recipe: usize,
-    pending_authored: PendingAuthoredArgs,
+    pending_authored: PendingActions,
+    pending_cpp_owner: PendingActions,
+    cpp_owner_values: Option<cpp_values::CppValues>,
     inherited: usize,
     resources: usize,
     resource_witnesses: resource_witness::ResourceSetWitnesses,
@@ -709,17 +790,16 @@ fn rustc_crate_root_producer(
     Some((producer.ordinal, producer.slot))
 }
 
-/// Actions that can be credited only by a complete authored receipt. An
-/// action already missing offsets or parameter materialization stays counted.
-struct PendingAuthoredArgs([u64; MAX_ACTIONS.div_ceil(64)]);
+/// Action ordinals awaiting extra typed evidence after the primary receipt.
+struct PendingActions([u64; MAX_ACTIONS.div_ceil(64)]);
 
-impl Default for PendingAuthoredArgs {
+impl Default for PendingActions {
     fn default() -> Self {
         Self([0; MAX_ACTIONS.div_ceil(64)])
     }
 }
 
-impl PendingAuthoredArgs {
+impl PendingActions {
     fn insert(&mut self, ordinal: u32) {
         let ordinal = ordinal as usize;
         self.0[ordinal / 64] |= 1 << (ordinal % 64);
@@ -728,6 +808,10 @@ impl PendingAuthoredArgs {
     fn contains(&self, ordinal: u32) -> bool {
         let ordinal = ordinal as usize;
         self.0[ordinal / 64] & (1 << (ordinal % 64)) != 0
+    }
+
+    fn count(&self) -> usize {
+        self.0.iter().map(|word| word.count_ones() as usize).sum()
     }
 
     fn first(&self) -> Option<u32> {
@@ -947,24 +1031,14 @@ impl ActionFields<'_> {
             }
             // A valid row commits the scalar recipe and input-role declarations.
             // The descriptor proof covers every definition referenced by the row.
-            let omission = cpp_values.recipe_omission().or_else(|| {
-                if view.action().exec_group().is_some() {
-                    Some("cpp_compile_exec_group")
-                } else if context.toolchain().is_some()
-                    || !context.platform_constraints().is_empty()
-                    || context.raw_platform_fact() != Some(platform)
-                    || platform.missing_toolchain_error.is_some()
-                {
-                    Some("cpp_compile_owner_context")
-                } else {
-                    None
-                }
-            });
-            if let Some(reason) = omission {
+            if let Some(reason) = cpp_values.recipe_omission() {
                 coverage.other += 1;
                 coverage
                     .samples
                     .note(Omission::Other, Some(ordinal), reason);
+            } else if cpp_values::additional_owner_context(context) {
+                coverage.other += 1;
+                coverage.pending_cpp_owner.insert(ordinal);
             }
             if environment.inherited().iter().len() != 0 {
                 coverage.inherited += 1;
@@ -1045,7 +1119,7 @@ impl ActionFields<'_> {
         mut self,
         expected_actions: usize,
     ) -> (
-        Option<GraphReceiptDigest>,
+        Option<GraphReceiptWriter>,
         FieldCoverage,
         RustcParameterProjection,
     ) {
@@ -1055,15 +1129,15 @@ impl ActionFields<'_> {
         } else {
             RustcParameterProjection::Refused("action_count_mismatch")
         };
-        let digest = self.writer.and_then(|writer| {
+        let writer = self.writer.and_then(|writer| {
             if !complete {
                 self.coverage
                     .samples
                     .note(Omission::FieldRefusal, None, "action_count_mismatch");
                 return None;
             }
-            match writer.finish() {
-                Ok(digest) => Some(digest),
+            match writer.finished_usage() {
+                Ok(_) => Some(writer),
                 Err(error) => {
                     self.coverage
                         .samples
@@ -1072,8 +1146,13 @@ impl ActionFields<'_> {
                 }
             }
         });
-        match digest {
-            Some(digest) => (Some(digest), self.coverage, rustc_parameter),
+        match writer {
+            Some(writer) => {
+                if self.coverage.pending_cpp_owner.first().is_some() {
+                    self.coverage.cpp_owner_values = self.cpp_values;
+                }
+                (Some(writer), self.coverage, rustc_parameter)
+            }
             None => {
                 let mut coverage = FieldCoverage {
                     other: expected_actions,

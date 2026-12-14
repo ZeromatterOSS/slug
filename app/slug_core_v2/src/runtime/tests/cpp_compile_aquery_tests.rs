@@ -989,10 +989,10 @@ async fn cpp_compile_aquery_receipt_preserves_auxiliary_input_roles() {
     assert_eq!(shared_declarations, split_declarations);
     assert_ne!(shared_fields, split_fields);
 
-    let (adjusted_text, adjusted_declarations, _) =
-        project(adjusted, Some("cpp_compile_owner_context"));
+    let (adjusted_text, adjusted_declarations, adjusted_fields) = project(adjusted, None);
     assert_eq!(shared_text, adjusted_text);
     assert_eq!(shared_declarations, adjusted_declarations);
+    assert_ne!(shared_fields, adjusted_fields);
 }
 
 #[tokio::test]

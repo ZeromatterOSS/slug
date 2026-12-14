@@ -160,6 +160,7 @@ enum Wire {
     EndSection = 12,
     StreamSequence = 13,
     EndStreamSequence = 14,
+    Supplement = 15,
 }
 
 const SECTION_TRAILER_BYTES: usize = 1 + std::mem::size_of::<u64>();
@@ -246,8 +247,43 @@ impl GraphReceiptWriter {
         remaining: (usize, usize),
         fields: impl FnOnce(&mut GraphReceiptRecord<'_>) -> Result<(), GraphReceiptError>,
     ) -> Result<Result<(), GraphReceiptLimit>, GraphReceiptError> {
+        let mut trial = self.optional_trial(remaining)?;
+        match trial.record(tag, fields) {
+            Ok(()) => {
+                trial.limits = self.limits;
+                *self = trial;
+                Ok(Ok(()))
+            }
+            Err(GraphReceiptError::Limit(limit)) => Ok(Err(limit)),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Finish with one optional typed supplement to existing rows. A refused
+    /// supplement changes neither the base digest nor the action row count.
+    pub fn finish_with_optional_supplement(
+        mut self,
+        tag: u16,
+        remaining: (usize, usize),
+        fields: impl FnOnce(&mut GraphReceiptRecord<'_>) -> Result<(), GraphReceiptError>,
+    ) -> Result<(GraphReceiptDigest, Result<(), GraphReceiptError>), GraphReceiptError> {
+        let mut trial = self.optional_trial(remaining)?;
+        let outcome = (|| {
+            trial.visit()?;
+            trial.write(&[&[Wire::Supplement as u8]])?;
+            let depth = trial.child_depth(0)?;
+            trial.write_record(tag, depth, fields)
+        })();
+        if outcome.is_ok() {
+            trial.limits = self.limits;
+            self = trial;
+        }
+        Ok((self.finish()?, outcome))
+    }
+
+    fn optional_trial(&self, remaining: (usize, usize)) -> Result<Self, GraphReceiptError> {
         self.finished_usage()?;
-        let mut trial = Self {
+        Ok(Self {
             hash: self.hash.clone(),
             limits: GraphReceiptLimits {
                 visits: self.limits.visits.min(self.visits.saturating_add(remaining.0)),
@@ -259,16 +295,7 @@ impl GraphReceiptWriter {
             visits: self.visits,
             encoded_bytes: self.encoded_bytes,
             failure: None,
-        };
-        match trial.record(tag, fields) {
-            Ok(()) => {
-                trial.limits = self.limits;
-                *self = trial;
-                Ok(Ok(()))
-            }
-            Err(GraphReceiptError::Limit(limit)) => Ok(Err(limit)),
-            Err(error) => Err(error),
-        }
+        })
     }
 
     pub fn finish(mut self) -> Result<GraphReceiptDigest, GraphReceiptError> {
@@ -603,6 +630,47 @@ fn optional_record_keeps_the_sealed_prefix_on_hard_byte_limit() {
         Ok(Err(GraphReceiptLimit::Bytes)),
     );
     assert_eq!(short.finish().unwrap(), make_prefix().finish().unwrap());
+}
+
+#[test]
+fn optional_supplement_preserves_base_rows_and_exact_residual() {
+    let base = || {
+        let mut writer = GraphReceiptWriter::new(
+            GraphReceiptVerb::Aquery, "optional_supplement_test",
+            GraphReceiptLimits::new(1, 64, 2048, 16),
+        ).unwrap();
+        writer.record(1, |row| row.field(1, |value| value.text("ordinary"))).unwrap();
+        writer
+    };
+    let plain = base().finish().unwrap();
+    let proof = |row: &mut GraphReceiptRecord<'_>| row.field(1, |value| value.text("supplement"));
+    let (complete, result) = base().finish_with_optional_supplement(1, (64, 1024), proof).unwrap();
+    assert_eq!(result, Ok(()));
+    assert_eq!(complete.rows, plain.rows);
+    assert_ne!(complete.sha256, plain.sha256);
+    let visits = complete.visits - plain.visits;
+    let bytes = complete.encoded_bytes - plain.encoded_bytes;
+    assert_eq!(
+        base().finish_with_optional_supplement(1, (visits, bytes), proof),
+        Ok((complete, Ok(()))),
+    );
+    for (allowance, refusal) in [
+        ((visits - 1, bytes), GraphReceiptLimit::Visits),
+        ((visits, bytes - 1), GraphReceiptLimit::Bytes),
+    ] {
+        assert_eq!(
+            base().finish_with_optional_supplement(1, allowance, proof),
+            Ok((plain, Err(GraphReceiptError::Limit(refusal)))),
+        );
+    }
+    let refusal = GraphReceiptError::Unsupported("unproved optional context");
+    assert_eq!(
+        base().finish_with_optional_supplement(1, (visits, bytes), |row| {
+            proof(row)?;
+            Err(refusal)
+        }),
+        Ok((plain, Err(refusal))),
+    );
 }
 
 fn count_bytes(count: usize) -> [u8; 8] {

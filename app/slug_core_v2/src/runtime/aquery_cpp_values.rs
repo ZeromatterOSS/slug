@@ -4,6 +4,11 @@
 
 use std::mem::size_of;
 
+use slug_analysis_v2::ConfigurationKind;
+use slug_analysis_v2::ConfiguredActionOwnerContext;
+use slug_analysis_v2::ConfiguredExecGroup;
+use slug_analysis_v2::ConfiguredTargetKey;
+use slug_analysis_v2::PlatformSemanticFact;
 use slug_build_api_v2::AnalysisArtifact;
 use slug_build_api_v2::AnalysisDepset;
 use slug_build_api_v2::AnalysisDepsetNodeIdentity;
@@ -23,7 +28,9 @@ use slug_build_api_v2::cc_variables::CcToolchainVariables;
 use slug_build_api_v2::cc_variables::CcVariableCacheEntry;
 use slug_build_api_v2::cc_variables::CcVariablesKind;
 use slug_build_api_v2::cc_variables::CcVariablesOccurrence;
+use slug_build_api_v2::published_value::PublishedEdgeRange;
 use slug_build_api_v2::published_value::PublishedNode;
+use slug_build_api_v2::published_value::PublishedScalar;
 use slug_build_api_v2::published_value::PublishedValueIdentity;
 use slug_build_api_v2::published_value::PublishedValueRef;
 use slug_query_v2::receipt::GraphReceiptError;
@@ -33,12 +40,72 @@ use slug_query_v2::receipt::WrittenGraphValue;
 use starlark_map::small_map::SmallMap;
 
 use super::super::aquery_file_action_fields::write_field_artifact;
+use super::super::aquery_spawn_fields::pairs;
+use super::super::configured_receipt::write_exec_group;
 use super::super::configured_receipt::write_label;
 use super::super::configured_receipt::write_provider_identity;
 
 const MAX_NODES: usize = 4096;
 const MAX_SCRATCH: usize = 1 << 20;
 type Written = Result<WrittenGraphValue, GraphReceiptError>;
+
+const INVALID_ORIGINAL: GraphReceiptError =
+    GraphReceiptError::Unsupported("invalid sealed C++ receipt value");
+
+pub(super) fn additional_owner_context(context: &ConfiguredActionOwnerContext) -> bool {
+    let platform = context.platform_fact().expect("checked C++ platform");
+    // These values were already implicit in the original complete row.
+    context.exec_group() != &ConfiguredExecGroup::Default
+        || context.toolchain().is_some()
+        || !context.platform_constraints().is_empty()
+        || context.raw_platform_fact() != Some(platform)
+        || platform.missing_toolchain_error.is_some()
+}
+
+fn optional_label(value: GraphReceiptValue<'_>, label: Option<&slug_identity_v2::CanonicalLabel>) -> Written {
+    match label {
+        Some(label) => value.present(|value| write_label(value, label)),
+        None => value.absent(),
+    }
+}
+
+fn configured_key(value: GraphReceiptValue<'_>, key: &ConfiguredTargetKey) -> Written {
+    let configuration = key.configuration().slug_configuration()
+        .ok_or(GraphReceiptError::Unsupported("unproved C++ owner configuration"))?;
+    value.record(1, |row| {
+        row.field(1, |value| write_label(value, key.label()))?;
+        row.field(2, |value| value.u32(match key.configuration().kind() {
+            ConfigurationKind::Target => 1,
+            ConfigurationKind::Exec => 2,
+            ConfigurationKind::HostLike => 3,
+            ConfigurationKind::NoConfig => 4,
+        }))?;
+        row.field(3, |value| value.bytes(configuration.canonical_bytes()))?;
+        row.field(4, |value| value.boolean(key.should_apply_rule_transition()))?;
+        row.field(5, |value| optional_label(value, key.toolchain_execution_platform().map(AsRef::as_ref)))
+    })
+}
+
+fn platform_fact(value: GraphReceiptValue<'_>, fact: &PlatformSemanticFact) -> Written {
+    value.record(1, |row| {
+        row.field(1, |value| pairs(
+            value, fact.exec_properties.iter().map(|(k, v)| (k.as_str(), v.as_str())),
+        ))?;
+        row.field(2, |value| match fact.missing_toolchain_error.as_deref() {
+            Some(error) => value.present(|value| value.text(error)),
+            None => value.absent(),
+        })
+    })
+}
+
+fn depset_order(order: DepsetOrder) -> u32 {
+    match order {
+        DepsetOrder::Default => 1,
+        DepsetOrder::Postorder => 2,
+        DepsetOrder::Preorder => 3,
+        DepsetOrder::Topological => 4,
+    }
+}
 
 fn same_variable_body(left: &CcToolchainVariables, right: &CcToolchainVariables) -> bool {
     let (left, right) = (left.model(), right.model());
@@ -299,31 +366,123 @@ impl CppValues {
                     Ok(())
                 })
             })?;
-            row.field(4, |value| {
-                // Flat definitions keep the writer's depth guard for ordinary
-                // containment independent of native DAG height. Forward links
-                // use the same command-local ordinals as already-written rows.
-                value.record(1, |definitions| {
-                    while let Some((_, node)) = self.nodes.get_index(self.written) {
-                        let node = node.clone();
-                        if let Some(proof) = &mut self.coverage {
-                            proof.parent = self.written;
-                        }
-                        definitions.field(self.written as u16 + 1, |value| {
-                            self.definition(value, &node)
-                        })?;
-                        self.written += 1;
-                    }
-                    Ok(())
-                })
-            })
+            row.field(4, |value| self.write_definitions(value, false))
         });
+        self.finish_proof(result)
+    }
+
+    pub(super) fn write_additional_owner(
+        &mut self,
+        value: GraphReceiptValue<'_>,
+        owner: &ConfiguredActionOwnerContext,
+    ) -> Written {
+        if let Some(proof) = &mut self.coverage {
+            proof.begin(self.written);
+        }
+        let result = value.record(1, |row| {
+            row.field(1, |value| self.owner_context(value, owner))?;
+            row.field(2, |value| self.write_definitions(value, true))
+        });
+        self.finish_proof(result)
+    }
+
+    fn write_definitions(&mut self, value: GraphReceiptValue<'_>, owner: bool) -> Written {
+        // The supplement starts after the primary definitions and uses the
+        // same exact ordinals, including shared native and original values.
+        value.record(1, |definitions| {
+            while let Some((_, node)) = self.nodes.get_index(self.written) {
+                let node = node.clone();
+                if let Some(proof) = &mut self.coverage {
+                    proof.parent = self.written;
+                }
+                definitions.field(self.written as u16 + 1, |value| {
+                    self.definition(value, &node, owner)
+                })?;
+                self.written += 1;
+            }
+            Ok(())
+        })
+    }
+
+    fn finish_proof(&mut self, result: Written) -> Written {
         if result.is_ok()
             && let Some(proof) = &mut self.coverage
         {
             proof.finish(self.written);
         }
         result
+    }
+
+    fn owner_context(
+        &mut self,
+        value: GraphReceiptValue<'_>,
+        context: &ConfiguredActionOwnerContext,
+    ) -> Written {
+        value.record(1, |row| {
+            row.field(1, |value| write_exec_group(value, context.exec_group()))?;
+            row.field(2, |value| platform_fact(
+                value, context.raw_platform_fact().expect("checked C++ raw platform"),
+            ))?;
+            row.field(3, |value| platform_fact(
+                value, context.platform_fact().expect("checked C++ platform"),
+            ))?;
+            row.field(4, |value| {
+                let constraints = context.platform_constraints();
+                value.sequence(constraints.len(), |items| {
+                    for constraint in constraints {
+                        items.item(|value| value.record(1, |row| {
+                            row.field(1, |value| configured_key(value, constraint.constraint_value()))?;
+                            row.field(2, |value| configured_key(value, constraint.constraint_setting()))?;
+                            row.field(3, |value| optional_label(value, constraint.default_constraint_value()))
+                        }))?;
+                    }
+                    Ok(())
+                })
+            })?;
+            row.field(5, |value| {
+                let Some(context) = context.toolchain() else {
+                    return value.absent();
+                };
+                // The constructor binds the toolchain context to the action's
+                // exact execution platform; its key is in the declaration.
+                value.present(|value| value.sequence(context.rows().len(), |items| {
+                    for selected_type in context.rows() {
+                        items.item(|value| value.record(1, |row| {
+                            row.field(1, |value| configured_key(value, selected_type.requested()))?;
+                            row.field(2, |value| configured_key(value, selected_type.actual()))?;
+                            row.field(3, |value| value.boolean(selected_type.mandatory()))?;
+                            row.field(4, |value| {
+                                let Some(selected) = selected_type.selected() else {
+                                    return value.absent();
+                                };
+                                value.present(|value| value.record(1, |row| {
+                                    row.field(1, |value| write_label(value, selected.declaration()))?;
+                                    row.field(2, |value| configured_key(value, selected.implementation()))?;
+                                    row.field(3, |value| configured_key(value, selected.actual_implementation()))?;
+                                    row.field(4, |value| {
+                                        if let Some(origin) = selected.info().original_origin() {
+                                            self.original_ref(value, origin)
+                                        } else {
+                                            self.native.get_or_insert(CppOmissionSite::Native("toolchain_info"));
+                                            self.mark_omission();
+                                            value.absent()
+                                        }
+                                    })?;
+                                    row.field(5, |value| match selected.template_variable_info() {
+                                        Some(info) => value.present(|value| pairs(
+                                            value,
+                                            info.variables().iter().map(|(k, v)| (k.as_str(), v.as_str())),
+                                        )),
+                                        None => value.absent(),
+                                    })
+                                }))
+                            })
+                        }))?;
+                    }
+                    Ok(())
+                }))
+            })
+        })
     }
 
     fn input_sources(
@@ -428,13 +587,13 @@ impl CppValues {
         )
     }
 
+    fn original_ref(&mut self, value: GraphReceiptValue<'_>, origin: &PublishedValueRef) -> Written {
+        self.node_ref(value, Key::Original(origin.identity()), Node::Original(origin.clone()))
+    }
+
     fn value(&mut self, value: GraphReceiptValue<'_>, retained: &AnalysisValue) -> Written {
         if let Some(origin) = retained.original_origin() {
-            return self.node_ref(
-                value,
-                Key::Original(origin.identity()),
-                Node::Original(origin.clone()),
-            );
+            return self.original_ref(value, origin);
         }
         if let Some(key) = retained.container_identity() {
             return self.node_ref(
@@ -499,25 +658,128 @@ impl CppValues {
         }
     }
 
-    fn definition(&mut self, value: GraphReceiptValue<'_>, node: &Node) -> Written {
+    fn definition(&mut self, value: GraphReceiptValue<'_>, node: &Node, owner: bool) -> Written {
         match node {
             Node::Variable(vars) => self.variable(value, vars),
             Node::Container(container) => self.container(value, container),
             Node::Depset(depset) => self.depset(value, depset),
             Node::Header(header) => self.header(value, header),
-            // Keep original descriptor references but omit their sealed payloads.
-            Node::Original(origin) => {
-                let value_type = origin.value_type().as_str();
-                let site = match origin.node() {
-                    PublishedNode::Provider(_) => "provider",
-                    PublishedNode::SourceArtifact(_) => "source_artifact",
-                    _ => value_type,
-                };
-                self.original.get_or_insert(CppOmissionSite::Original(site));
-                self.mark_omission();
-                value.record(8, |row| row.field(1, |value| value.text(value_type)))
-            }
+            Node::Original(origin) if owner => self.original_definition(value, origin),
+            Node::Original(origin) => self.omit_original(value, origin),
         }
+    }
+
+    fn original_definition(
+        &mut self,
+        value: GraphReceiptValue<'_>,
+        origin: &PublishedValueRef,
+    ) -> Written {
+        let arena = origin.arena();
+        match origin.node() {
+            PublishedNode::Leaf(leaf) if leaf.scalar().is_some() => value.record(9, |row| {
+                row.field(1, |value| match leaf.scalar().expect("checked C++ scalar") {
+                    PublishedScalar::None => value.absent(),
+                    PublishedScalar::Boolean(boolean) => value.boolean(boolean),
+                    PublishedScalar::String(text) => value.text(text),
+                })
+            }),
+            PublishedNode::SourceArtifact(file) => value.record(10, |row| {
+                row.field(1, |value| {
+                    let artifact = arena.source_artifact(file).map_err(|_| INVALID_ORIGINAL)?;
+                    self.value(value, artifact)
+                })
+            }),
+            PublishedNode::Native(atom) if atom.value().original_origin().is_none() => {
+                value.record(10, |row| row.field(1, |value| self.value(value, atom.value())))
+            }
+            PublishedNode::List(edges) => self.original_sequence(value, 11, origin, *edges),
+            PublishedNode::Tuple(edges) => self.original_sequence(value, 12, origin, *edges),
+            PublishedNode::Dictionary(edges) => self.original_sequence(value, 13, origin, *edges),
+            PublishedNode::Set(edges) => self.original_sequence(value, 14, origin, *edges),
+            PublishedNode::Struct { names, values } => value.record(15, |row| {
+                row.field(1, |value| value.sequence(names.len(), |items| {
+                    for name in &**names {
+                        items.item(|value| value.text(name))?;
+                    }
+                    Ok(())
+                }))?;
+                row.field(2, |value| self.original_edges(value, origin, *values))
+            }),
+            PublishedNode::Provider(provider) if provider.files_to_run.is_none() => {
+                value.record(16, |row| {
+                    row.field(1, |value| write_provider_identity(value, provider.identity.as_ref()))?;
+                    row.field(2, |value| value.boolean(provider.has_schema))?;
+                    row.field(3, |value| value.sequence(provider.names.len(), |items| {
+                        for name in provider.names.iter() {
+                            items.item(|value| value.text(name))?;
+                        }
+                        Ok(())
+                    }))?;
+                    row.field(4, |value| self.original_edges(value, origin, provider.values))
+                })
+            }
+            PublishedNode::Depset(set) => {
+                let occurrence = self.depset_ordinal(set.occurrence.clone())?;
+                let successors = arena.depset_inputs(set).map_err(|_| INVALID_ORIGINAL)?;
+                value.record(17, |row| {
+                    row.field(1, |value| value.u32(occurrence))?;
+                    row.field(2, |value| value.u32(depset_order(set.order)))?;
+                    row.field(3, |value| value.text(set.element_type.as_str()))?;
+                    row.field(4, |value| value.u64(set.depth as u64))?;
+                    row.field(5, |value| value.sequence(successors.len(), |items| {
+                        for input in successors.iter() {
+                            let child = arena.resolve(input.edge()).map_err(|_| INVALID_ORIGINAL)?;
+                            items.item(|value| value.record(if input.is_transitive() { 2 } else { 1 }, |row| {
+                                row.field(1, |value| self.original_ref(value, &child))
+                            }))?;
+                        }
+                        Ok(())
+                    }))
+                })
+            }
+            // Functions, configured Targets and other retained or hidden
+            // metadata stay explicit until their complete codecs land.
+            _ => self.omit_original(value, origin),
+        }
+    }
+
+    fn omit_original(&mut self, value: GraphReceiptValue<'_>, origin: &PublishedValueRef) -> Written {
+        let value_type = origin.value_type().as_str();
+        let site = match origin.node() {
+            PublishedNode::Provider(_) => "provider",
+            PublishedNode::SourceArtifact(_) => "source_artifact",
+            _ => value_type,
+        };
+        self.original.get_or_insert(CppOmissionSite::Original(site));
+        self.mark_omission();
+        value.record(8, |row| row.field(1, |value| value.text(value_type)))
+    }
+
+    fn original_sequence(
+        &mut self,
+        value: GraphReceiptValue<'_>,
+        tag: u16,
+        origin: &PublishedValueRef,
+        range: PublishedEdgeRange,
+    ) -> Written {
+        value.record(tag, |row| row.field(1, |value| self.original_edges(value, origin, range)))
+    }
+
+    fn original_edges(
+        &mut self,
+        value: GraphReceiptValue<'_>,
+        origin: &PublishedValueRef,
+        range: PublishedEdgeRange,
+    ) -> Written {
+        let arena = origin.arena();
+        let children = arena.edges(range).map_err(|_| INVALID_ORIGINAL)?;
+        value.sequence(children.len(), |items| {
+            for edge in children.iter() {
+                let child = arena.resolve(edge).map_err(|_| INVALID_ORIGINAL)?;
+                items.item(|value| self.original_ref(value, &child))?;
+            }
+            Ok(())
+        })
     }
 
     fn named<'a>(
@@ -630,9 +892,11 @@ impl CppValues {
         }
     }
 
-    fn depset(&mut self, value: GraphReceiptValue<'_>, depset: &AnalysisDepset) -> Written {
-        let occurrence = depset.occurrence();
-        let occurrence = match self.depset_occurrences.get_index_of(&occurrence) {
+    fn depset_ordinal(
+        &mut self,
+        occurrence: AnalysisDepsetOccurrence,
+    ) -> Result<u32, GraphReceiptError> {
+        let ordinal = match self.depset_occurrences.get_index_of(&occurrence) {
             Some(id) => id,
             None => {
                 let id = self.depset_occurrences.len();
@@ -643,16 +907,14 @@ impl CppValues {
                 id
             }
         };
+        Ok(ordinal as u32)
+    }
+
+    fn depset(&mut self, value: GraphReceiptValue<'_>, depset: &AnalysisDepset) -> Written {
+        let occurrence = self.depset_ordinal(depset.occurrence())?;
         value.record(6, |row| {
-            row.field(1, |value| value.u32(occurrence as u32))?;
-            row.field(2, |value| {
-                value.u32(match depset.order() {
-                    DepsetOrder::Default => 1,
-                    DepsetOrder::Postorder => 2,
-                    DepsetOrder::Preorder => 3,
-                    DepsetOrder::Topological => 4,
-                })
-            })?;
+            row.field(1, |value| value.u32(occurrence))?;
+            row.field(2, |value| value.u32(depset_order(depset.order())))?;
             row.field(3, |value| value.text(depset.element_type().as_str()))?;
             row.field(4, |value| {
                 let successors = depset.successors();
@@ -855,6 +1117,31 @@ fn cpp_value_omissions_record_first_sites_during_existing_definition_walk() {
         writer.finish().unwrap()
     };
     assert_eq!(capture(true), capture(false));
+}
+
+#[cfg(test)]
+pub(in crate::runtime) fn owner_contexts_for_test(
+    contexts: &[&ConfiguredActionOwnerContext],
+) -> (slug_query_v2::receipt::GraphReceiptDigest, Vec<Option<&'static str>>) {
+    use slug_query_v2::receipt::GraphReceiptLimits;
+    use slug_query_v2::receipt::GraphReceiptVerb;
+    use slug_query_v2::receipt::GraphReceiptWriter;
+
+    let mut writer = GraphReceiptWriter::new(
+        GraphReceiptVerb::Aquery,
+        "cpp_owner_context_test",
+        GraphReceiptLimits::new(8, 16_384, 4 << 20, 16),
+    ).unwrap();
+    let mut values = CppValues::new().unwrap();
+    let mut omissions = Vec::new();
+    for context in contexts {
+        assert!(additional_owner_context(context));
+        writer.record(1, |row| {
+            row.field(1, |value| values.write_additional_owner(value, context))
+        }).unwrap();
+        omissions.push(values.recipe_omission());
+    }
+    (writer.finish().unwrap(), omissions)
 }
 
 #[test]

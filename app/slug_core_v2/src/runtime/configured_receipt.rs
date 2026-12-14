@@ -682,7 +682,7 @@ fn write_packed_node_key(
     }
 }
 
-fn write_exec_group(value: GraphReceiptValue<'_>, group: &ConfiguredExecGroup) -> Written {
+pub(super) fn write_exec_group(value: GraphReceiptValue<'_>, group: &ConfiguredExecGroup) -> Written {
     match group {
         ConfiguredExecGroup::Default => value.record(1, |_| Ok(())),
         ConfiguredExecGroup::Named(name) => {
