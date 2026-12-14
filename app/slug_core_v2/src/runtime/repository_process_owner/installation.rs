@@ -25,6 +25,7 @@ struct Images {
     helper: PinnedImage,
     helper_path: PathBuf,
     closefrom: spawn::CloseFrom,
+    custody: Option<custody::StageAuthority>,
     resources: Arc<RepositoryRootResources>,
     _credit: resources::ResourceCredit,
 }
@@ -65,9 +66,30 @@ impl InstalledProcessPlatform {
             helper,
             helper_path,
             closefrom,
+            custody: None,
             resources,
             _credit: credit,
         })))
+    }
+
+    pub(in crate::runtime) fn attach_custody(
+        &mut self,
+        fd: OwnedFd,
+        deadline: Instant,
+    ) -> Result<InstalledStageCustody, PhysicalRootError> {
+        let images = Arc::get_mut(&mut self.0)
+            .ok_or_else(|| invalid("installed qualification launcher already in use"))?;
+        if images.custody.is_some() {
+            return Err(invalid("installed qualification custody already attached").into());
+        }
+        let (retirement, authority) =
+            InstalledStageCustody::attach(fd, &images.resources, deadline)?;
+        images.custody = Some(authority);
+        Ok(retirement)
+    }
+
+    pub(super) fn custody(&self) -> Option<&custody::StageAuthority> {
+        self.0.custody.as_ref()
     }
 
     pub(in crate::runtime) fn resources(&self) -> &Arc<RepositoryRootResources> {
@@ -348,6 +370,7 @@ mod tests {
             helper,
             helper_path: path,
             closefrom: unused_closefrom,
+            custody: None,
             resources: resources.clone(),
             _credit: credit,
         }));

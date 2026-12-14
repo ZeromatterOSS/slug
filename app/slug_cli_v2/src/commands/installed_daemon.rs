@@ -26,6 +26,7 @@ use std::time::Duration;
 use std::time::Instant;
 
 use anyhow::Context;
+use slug_core_v2::runtime::InstalledStageCustody;
 use slug_core_v2::runtime::WorkspaceRuntime;
 #[cfg(test)]
 use slug_reapi_v2::NativeSupportWorker;
@@ -258,7 +259,7 @@ type Prepared = (
     WorkspaceRuntime,
     ManagedWorkspace,
     Generation,
-    Option<StageCustody>,
+    Option<InstalledStageCustody>,
 );
 
 fn prepare(
@@ -294,7 +295,7 @@ fn prepare(
         profile,
     )?;
     // The re-executed image selects its embedded assets again at its entry point.
-    let runtime = match assets {
+    let mut runtime = match assets {
         InstalledAssets::Repository {
             admission: Some(admission),
         } => WorkspaceRuntime::new_for_installed_daemon_with_cquery_admission(
@@ -330,13 +331,18 @@ fn prepare(
     let listener =
         UnixListener::bind(generation.path.join(SOCKET)).context("binding installed daemon")?;
     write_pid(&generation.path)?;
-    let custody = generation.commit_with_custody(
-        live,
+    let custody = Generation::authorize_publication(
         channel,
         &workspace,
-        runtime.workspace(),
         matches!(assets, InstalledAssets::Repository { .. }),
-    )?;
+    )?
+    .map(|custody| {
+        runtime.attach_installed_qualification_custody(custody.into_fd(), channel.deadline)
+    })
+    .transpose()?;
+    workspace.require_runtime_workspace(runtime.workspace())?;
+    generation.publish(live)?;
+
     Ok(Some((
         listener,
         socket_path(&base),
@@ -676,18 +682,15 @@ impl Generation {
         workspace: &ManagedWorkspace,
         runtime_workspace: &Path,
     ) -> anyhow::Result<()> {
-        let custody =
-            self.commit_with_custody(live, channel, workspace, runtime_workspace, false)?;
+        let custody = Self::authorize_publication(channel, workspace, false)?;
         debug_assert!(custody.is_none());
-        Ok(())
+        workspace.require_runtime_workspace(runtime_workspace)?;
+        self.publish(live)
     }
 
-    fn commit_with_custody(
-        &mut self,
-        live: PathBuf,
+    fn authorize_publication(
         channel: &mut Channel,
         workspace: &ManagedWorkspace,
-        runtime_workspace: &Path,
         qualification: bool,
     ) -> anyhow::Result<Option<StageCustody>> {
         channel.send(BOUND, "")?;
@@ -698,16 +701,17 @@ impl Generation {
                 channel
                     .stream
                     .set_read_timeout(Some(remaining(channel.deadline)?))?;
-                let custody = StageCustody::receive(&channel.stream)?;
-                custody.enroll(channel.deadline)?;
-                Some(custody)
+                Some(StageCustody::receive(&channel.stream)?)
             }
             _ => anyhow::bail!("invalid installed daemon commit"),
         };
-        workspace.require_runtime_workspace(runtime_workspace)?;
+        Ok(custody)
+    }
+
+    fn publish(&mut self, live: PathBuf) -> anyhow::Result<()> {
         publish(&self.path, &live)?;
         self.path = live;
-        Ok(custody)
+        Ok(())
     }
 }
 

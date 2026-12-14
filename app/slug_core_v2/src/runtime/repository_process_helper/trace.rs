@@ -50,6 +50,8 @@ const GET_SYSCALL_INFO: u32 = 0x420e;
 const INFO_HEADER_BYTES: usize = 24;
 const ENTRY_BYTES: usize = INFO_HEADER_BYTES + 7 * 8;
 const EXIT_BYTES: usize = INFO_HEADER_BYTES + 8 + 1;
+const SECCOMP_BYTES: usize = ENTRY_BYTES + 4;
+const QUALIFIED_CLONE3_TAG: u32 = 0x534c;
 
 fn invalid() -> io::Error {
     io::Error::new(
@@ -88,6 +90,7 @@ pub(super) fn stop_for_parent() -> io::Result<()> {
 pub(super) enum Syscall {
     Entry(SyscallEntry),
     Exit { value: i64, failed: bool },
+    Seccomp { call: SyscallEntry, tag: u32 },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,17 +109,23 @@ fn decode_syscall(bytes: &[u8]) -> io::Result<Syscall> {
     }
     let body = &bytes[INFO_HEADER_BYTES..];
     match (*op, bytes.len()) {
-        (1, ENTRY_BYTES) => {
+        (1, ENTRY_BYTES) | (3, SECCOMP_BYTES) => {
             let word = |i| u64::from_le_bytes(body[i..i + 8].try_into().unwrap());
             let number = word(0);
             if number >= u64::from(X32_SYSCALL_BIT) {
                 return Err(invalid());
             }
             let args = std::array::from_fn(|i| word((i + 1) * 8));
-            Ok(Syscall::Entry(SyscallEntry {
+            let call = SyscallEntry {
                 number: number as u32,
                 args,
-            }))
+            };
+            if *op == 1 {
+                Ok(Syscall::Entry(call))
+            } else {
+                let tag = u32::from_le_bytes(bytes[ENTRY_BYTES..].try_into().unwrap());
+                Ok(Syscall::Seccomp { call, tag })
+            }
         }
         (2, EXIT_BYTES) if body[8] <= 1 => Ok(Syscall::Exit {
             value: i64::from_le_bytes(body[..8].try_into().unwrap()),
@@ -127,7 +136,7 @@ fn decode_syscall(bytes: &[u8]) -> io::Result<Syscall> {
 }
 
 fn syscall_info(tid: libc::pid_t) -> io::Result<Syscall> {
-    let mut bytes = [0u8; ENTRY_BYTES];
+    let mut bytes = [0u8; SECCOMP_BYTES];
     let count = ptrace(
         GET_SYSCALL_INFO,
         tid,
@@ -135,6 +144,19 @@ fn syscall_info(tid: libc::pid_t) -> io::Result<Syscall> {
         bytes.as_mut_ptr() as usize,
     )?;
     decode_syscall(bytes.get(..count).ok_or_else(invalid)?)
+}
+
+fn verify_clone3_seccomp(expected: SyscallEntry, observed: Syscall) -> io::Result<()> {
+    if expected.number != libc::SYS_clone3 as u32
+        || observed
+            != (Syscall::Seccomp {
+                call: expected,
+                tag: QUALIFIED_CLONE3_TAG,
+            })
+    {
+        return Err(invalid());
+    }
+    Ok(())
 }
 
 fn event_tid(tid: libc::pid_t) -> io::Result<libc::pid_t> {
@@ -287,6 +309,7 @@ pub(super) enum Birth {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum TraceEvent {
     Initial(TaskId),
+    QualifiedClone3,
     Spawn {
         parent: TaskId,
         child: TaskId,
@@ -316,6 +339,8 @@ pub(super) struct TraceGroup {
     tasks: [Option<Task>; MAX_PAYLOAD_TASKS],
     generation: u64,
     exclusive: Option<TaskId>,
+    qualified_clone3: bool,
+    pending_clone3_seccomp: Option<SyscallEntry>,
     deadline: Instant,
     proc: TraceProc,
     listener: Option<SyscallListener>,
@@ -383,7 +408,12 @@ impl TraceGroup {
 
     /// Binds the PID returned by this supervisor's fresh trusted fork.
     /// The caller owns the namespace and retains backing through outer reap.
-    fn new(main: libc::pid_t, deadline: Instant, proc: TraceProc) -> io::Result<Self> {
+    fn new(
+        main: libc::pid_t,
+        deadline: Instant,
+        proc: TraceProc,
+        qualified_clone3: bool,
+    ) -> io::Result<Self> {
         if main <= 1 || unsafe { libc::getpid() } != 1 {
             return Err(invalid());
         }
@@ -391,6 +421,8 @@ impl TraceGroup {
             tasks: [None; MAX_PAYLOAD_TASKS],
             generation: 0,
             exclusive: None,
+            qualified_clone3,
+            pending_clone3_seccomp: None,
             deadline,
             proc,
             listener: None,
@@ -404,7 +436,11 @@ impl TraceGroup {
 
     /// The first child must come from the kernel fork directly. A libc fork
     /// wrapper can register a robust-list writer before the initial stop.
-    pub(super) fn fork(deadline: Instant, proc: TraceProc) -> io::Result<ForkedTrace> {
+    pub(super) fn fork(
+        deadline: Instant,
+        proc: TraceProc,
+        qualified_clone3: bool,
+    ) -> io::Result<ForkedTrace> {
         if unsafe { libc::getpid() } != 1 {
             return Err(invalid());
         }
@@ -417,6 +453,7 @@ impl TraceGroup {
                 pid as libc::pid_t,
                 deadline,
                 proc,
+                qualified_clone3,
             )?)),
             _ => Err(io::Error::last_os_error()),
         }
@@ -556,6 +593,29 @@ impl TraceGroup {
             return Ok(None);
         };
         let id = task.id;
+        if self.exclusive == Some(id)
+            && let Some(expected) = self.pending_clone3_seccomp
+        {
+            if !libc::WIFSTOPPED(status)
+                || libc::WSTOPSIG(status) != libc::SIGTRAP
+                || status >> 16 != libc::PTRACE_EVENT_SECCOMP
+                || !matches!(
+                    task.state,
+                    TaskState::Running(Step::Syscall {
+                        number,
+                        effect: Effect::Birth(BirthMemory { shared: true, thread: true, .. }),
+                    }) if number == libc::SYS_clone3 as u32
+                )
+            {
+                return Err(invalid());
+            }
+            verify_clone3_seccomp(expected, syscall_info(tid)?)?;
+            // Keep the same admitted syscall, address-space exclusion and
+            // birth/TID accounting through the additional kernel stop.
+            ptrace(libc::PTRACE_SYSCALL as u32, tid, 0, 0)?;
+            self.pending_clone3_seccomp = None;
+            return Ok(Some(TraceEvent::QualifiedClone3));
+        }
         if libc::WIFEXITED(status) || libc::WIFSIGNALED(status) {
             match (task.state, task.group_exit) {
                 (_, Some(expected)) if status != expected => return Err(invalid()),
@@ -579,7 +639,12 @@ impl TraceGroup {
         let step = match task.state {
             TaskState::Bootstrap | TaskState::ExpectedNewborn if status == INITIAL_STOP => {
                 if task.state == TaskState::Bootstrap {
-                    ptrace(libc::PTRACE_SETOPTIONS as u32, tid, 0, TRACE_OPTIONS)?;
+                    let options = if self.qualified_clone3 {
+                        TRACE_OPTIONS | libc::PTRACE_O_TRACESECCOMP as usize
+                    } else {
+                        TRACE_OPTIONS
+                    };
+                    ptrace(libc::PTRACE_SETOPTIONS as u32, tid, 0, options)?;
                 }
                 self.refresh_rseq(id, tid)?;
                 self.set_state(id, TaskState::Stopped(Stop::Boundary(0)));
@@ -605,6 +670,7 @@ impl TraceGroup {
                     value,
                     failed,
                 },
+                Syscall::Seccomp { .. } => return Err(invalid()),
             },
             (libc::SIGTRAP, libc::PTRACE_EVENT_FORK) => {
                 self.spawn(task, event_tid(tid)?, Birth::Fork, step)?

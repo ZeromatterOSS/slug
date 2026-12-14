@@ -86,6 +86,13 @@ impl Lifecycle {
         self.init = Some(file);
         Ok(())
     }
+    pub(super) fn pid1(&self) -> io::Result<BorrowedFd<'_>> {
+        self.init
+            .as_ref()
+            .map(AsFd::as_fd)
+            .ok_or_else(|| invalid("missing authenticated PID1 descriptor"))
+    }
+
     pub(super) fn sent_authority(&mut self) -> io::Result<()> {
         if self.init.is_none() {
             return Err(invalid("root transfer before PID1 identity"));

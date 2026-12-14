@@ -7328,6 +7328,28 @@ impl WorkspaceRuntime {
         Self::new_installed(workspace, helper, Some(admission), true)
     }
 
+    /// Attach the authenticated private observer to an unpublished installed daemon.
+    #[doc(hidden)]
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    pub fn attach_installed_qualification_custody(
+        &mut self,
+        fd: std::os::fd::OwnedFd,
+        deadline: std::time::Instant,
+    ) -> anyhow::Result<super::InstalledStageCustody> {
+        anyhow::ensure!(
+            !self.installed_bootstrap_build,
+            "expected repository qualification"
+        );
+        self.general_workspaces
+            .as_mut()
+            .context("expected protected repository launcher")?
+            .attach_stage_custody(fd, deadline)
+    }
+
     /// Install the embedded bootstrap authority for the one-shot Build command.
     #[doc(hidden)]
     #[cfg(all(

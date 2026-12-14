@@ -22,7 +22,8 @@ Of 2,706 provider omissions, 965 are CrateInfo, 815 CcInfo, 811 DepInfo, and
 115 BuildInfo. The DepInfo retry uses all 743,408 traversal visits and writes
 76 rows. CcInfo gets no retry work with 6,737 of 14,425 definitions occupied.
 BuildInfo has 102 terminal original-work, 12 ordinal-entry, and one
-depset-ordinal refusal.
+depset-ordinal refusal. O3 controls at `4901a957d` verify exact traversal
+sharing and a committed CcInfo replay.
 
 Fresh O3 Aquery at `07c7db8ad` completes in 1,453.41 s and commits five exact
 publication roots. It reports 1,073 authored recipe omissions and eight C++
@@ -34,7 +35,9 @@ final Arc at that headroom. The metadata and packed-body fixes pass at
 28,361 bytes free, including nine O3 controls at `c16a3e209`. Retained Aquery
 clears that observation and stops after 424.22 s at trusted Delete 2 with
 15,606 bytes free against a 22,436-byte quote. Authorized Execute 1 returns
-903 entries. Whole typed and isolated REAPI gates remain open.
+903 entries. The native Delete control at `587db4446` passes at that headroom
+with the comparison decoder credit suspended. Whole typed and isolated REAPI
+gates remain open.
 
 Fourteen focused O3 checks pass at `065fc2752`. The installed first-Archive
 fixture publishes and replays a complete successor with 86,529 bytes free
@@ -57,8 +60,10 @@ Build preserves the exact staged Action, Command, input root and output in
 both lanes. Strict Stage 10 reports comparison evidence separately and
 requires installed outer Slug executor custody for qualification. The O3
 installed daemon authenticates its observer before publication and stays
-traced across two queries and exact retirement. Selected helper handoff to
-the outer observer remains open.
+traced across two queries and exact retirement. The O3 Repository image
+also completes both pinned rules_rust handoffs for an exported-file Cquery,
+authenticates a descendant thread, and refuses a foreign close before daemon
+retirement. The Stage 10 Bootstrap wrapper still needs this observer.
 
 The O3 archive action fixture proves a configured string mapper across
 attribute and dependency A/B/A changes. C++ controls prove native package

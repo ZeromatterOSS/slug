@@ -554,12 +554,19 @@ impl RunPlan {
         words
     }
 
-    pub(super) fn hello_ack_words(&self, quote_proc: bool) -> io::Result<[u64; 8]> {
-        if quote_proc && !self.mode.metadata_plan() {
+    pub(super) fn hello_ack_words(
+        &self,
+        quote_proc: bool,
+        qualified_clone3: bool,
+    ) -> io::Result<[u64; 8]> {
+        if (quote_proc && !self.mode.metadata_plan())
+            || (qualified_clone3 && !self.mode.selected_execution())
+        {
             return Err(invalid());
         }
         let mut words = self.hello_words();
         words[0] = u64::from(quote_proc);
+        words[2] = u64::from(qualified_clone3);
         Ok(words)
     }
 

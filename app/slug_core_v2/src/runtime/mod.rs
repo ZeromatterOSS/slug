@@ -180,6 +180,13 @@ pub use dice::WorkspaceObservation;
 pub use dice::WorkspaceRawFileObservation;
 pub use dice::WorkspaceRevision;
 pub use dice::WorkspaceRuntime;
+#[cfg(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+#[doc(hidden)]
+pub use repository_physical_root::InstalledStageCustody;
 pub use dice::evaluate_workspace;
 pub use dice::evaluate_workspace_targets;
 pub use dice::evaluate_workspace_targets_with_bzlmod_inputs;

@@ -56,6 +56,34 @@ fn trace_syscall_decode_refuses_foreign_abi_truncation_and_ambiguous_stop() {
     assert!(decode_syscall(&exit).is_err());
 }
 
+#[test]
+fn qualified_clone3_seccomp_requires_the_admitted_exact_entry() {
+    let mut frame = [0u8; SECCOMP_BYTES];
+    frame[0] = 3;
+    frame[4..8].copy_from_slice(&AUDIT_ARCH_X86_64.to_le_bytes());
+    frame[24..32].copy_from_slice(&(libc::SYS_clone3 as u64).to_le_bytes());
+    frame[32..40].copy_from_slice(&0x1234u64.to_le_bytes());
+    frame[40..48].copy_from_slice(&88u64.to_le_bytes());
+    frame[ENTRY_BYTES..].copy_from_slice(&QUALIFIED_CLONE3_TAG.to_le_bytes());
+    let expected = SyscallEntry {
+        number: libc::SYS_clone3 as u32,
+        args: [0x1234, 88, 0, 0, 0, 0],
+    };
+    verify_clone3_seccomp(expected, decode_syscall(&frame).unwrap()).unwrap();
+    assert!(decode_syscall(&frame[..ENTRY_BYTES]).is_err());
+    assert!(verify_clone3_seccomp(expected, Syscall::Entry(expected)).is_err());
+
+    frame[ENTRY_BYTES] ^= 1;
+    assert!(verify_clone3_seccomp(expected, decode_syscall(&frame).unwrap()).is_err());
+    frame[ENTRY_BYTES] ^= 1;
+    frame[32] ^= 1;
+    assert!(verify_clone3_seccomp(expected, decode_syscall(&frame).unwrap()).is_err());
+    frame[32] ^= 1;
+    frame[24..32]
+        .copy_from_slice(&(libc::SYS_clone3 as u64 | u64::from(X32_SYSCALL_BIT)).to_le_bytes());
+    assert!(decode_syscall(&frame).is_err());
+}
+
 const CREATE: i32 = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL;
 const EXEC_IMAGE: &CStr = c"/usr/bin/true";
 
@@ -155,7 +183,7 @@ fn fixture_trace(path: &'static CStr, birth: Birth, permit: bool) {
     let pathname = std::str::from_utf8(path.to_bytes()).unwrap();
     assert!(!fs::exists(pathname).unwrap());
     let deadline = Instant::now() + Duration::from_secs(2);
-    let mut group = match TraceGroup::fork(deadline, TraceProc::pin().unwrap()).unwrap() {
+    let mut group = match TraceGroup::fork(deadline, TraceProc::pin().unwrap(), false).unwrap() {
         ForkedTrace::Child => fixture_child(path, birth),
         ForkedTrace::Parent(group) => group,
     };
@@ -167,6 +195,7 @@ fn fixture_trace(path: &'static CStr, birth: Birth, permit: bool) {
     loop {
         let event = next_event(&mut group);
         match event {
+            TraceEvent::QualifiedClone3 => panic!("unexpected tagged clone3 in un-enrolled trace"),
             TraceEvent::Initial(task) => {
                 if parent_id.is_none() {
                     if birth == Birth::Vfork {
@@ -318,7 +347,7 @@ fn native_selected_trace_wakeup_leaves_stop_and_reap_to_waitpid() {
     supervisor::reset_child_status_disposition().unwrap();
     let mask = supervisor::block_child_status().unwrap();
     let deadline = Instant::now() + Duration::from_secs(2);
-    let mut group = match TraceGroup::fork(deadline, TraceProc::pin().unwrap()).unwrap() {
+    let mut group = match TraceGroup::fork(deadline, TraceProc::pin().unwrap(), false).unwrap() {
         ForkedTrace::Child => {
             if supervisor::reset_child_signals().is_ok() && stop_for_parent().is_ok() {
                 unsafe { libc::syscall(libc::SYS_exit, 17) };
@@ -613,7 +642,7 @@ fn run_path_fixture(fixture: PathFixture) {
     let raced = RACED.to_str().unwrap();
     assert!(!fs::exists(inspected).unwrap() && !fs::exists(raced).unwrap());
     let deadline = Instant::now() + Duration::from_secs(3);
-    let mut group = match TraceGroup::fork(deadline, TraceProc::pin().unwrap()).unwrap() {
+    let mut group = match TraceGroup::fork(deadline, TraceProc::pin().unwrap(), false).unwrap() {
         ForkedTrace::Child => path_fixture_child(fixture),
         ForkedTrace::Parent(group) => group,
     };

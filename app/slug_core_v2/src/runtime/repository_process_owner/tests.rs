@@ -599,8 +599,12 @@ fn selected_hello_binds_the_request_mode_and_kernel_image() {
 
     let mut hello = Frame::new(Kind::Hello, plan.nonce, plan.index);
     hello.words = plan.hello_words();
-    assert_eq!(plan.hello_ack_words(false).unwrap(), hello.words);
-    assert!(plan.hello_ack_words(true).is_err());
+    assert_eq!(plan.hello_ack_words(false, false).unwrap(), hello.words);
+    assert!(plan.hello_ack_words(true, false).is_err());
+    let mut qualified_words = hello.words;
+    qualified_words[2] = 1;
+    assert_eq!(plan.hello_ack_words(false, true).unwrap(), qualified_words);
+    assert!(plan.hello_ack_words(true, true).is_err());
 
     let (owner, helper) = spawn::socket().unwrap();
     wire::send(helper.as_fd(), &hello, &[pidfd().as_fd(), image.as_fd()]).unwrap();
@@ -672,7 +676,8 @@ fn selected_hello_binds_the_request_mode_and_kernel_image() {
     );
     for mode in [RunMode::FirstExecute, RunMode::AttachSelectedWorkspace] {
         plan.mode = mode;
-        assert_eq!(plan.hello_ack_words(false).unwrap(), [0; 8]);
+        assert_eq!(plan.hello_ack_words(false, false).unwrap(), [0; 8]);
+        assert!(plan.hello_ack_words(false, true).is_err());
         let ordinary = Frame::new(Kind::Hello, plan.nonce, plan.index);
         let mut lifecycle = lifecycle::Lifecycle::new(pid);
         assert!(
@@ -691,7 +696,7 @@ fn selected_hello_binds_the_request_mode_and_kernel_image() {
     }
     plan.mode = RunMode::FinalizeArchive;
     assert_eq!(
-        plan.hello_ack_words(true).unwrap(),
+        plan.hello_ack_words(true, false).unwrap(),
         [1, 0, 0, 0, 0, 0, 0, 0]
     );
 }

@@ -268,18 +268,25 @@ impl Captures {
         plan: RunPlan,
         request: Option<Arc<CoveredWorkspaceRequest>>,
         root: RootIdentity,
-        _proof: super::lifecycle::NamespaceReaped,
+        proof: super::lifecycle::NamespaceReaped,
+        custody: Option<(super::custody::Armed<'_>, super::custody::Wait<'_>)>,
         control: &mut resources::ResourceCredit,
         control_bytes: usize,
     ) -> Result<ReapedCapture, PhysicalRootError> {
         let (mode, nonce) = (plan.mode, plan.nonce);
         let code = completion.reaped_code(mode)?;
+        if let Some((permit, _)) = &custody {
+            permit.check_plan(&plan)?;
+        }
         // Actual namespace and monitor reap retire helper copies. Drop the
         // parent's plan before transferring the readback allowance and
         // returning the remaining plan credit to post-reap verification.
         drop(plan);
         self.retire_plan_credit(mode, control, control_bytes)?;
         let (stdout, stderr, credit) = self.read_reaped()?;
+        if let Some((permit, wait)) = custody {
+            permit.close(proof, wait)?;
+        }
         Ok(ReapedCapture {
             stdout,
             stderr,

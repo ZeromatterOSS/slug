@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from array import array
 from contextlib import suppress
+from dataclasses import dataclass, field
 import ctypes
 import errno
 from enum import IntEnum
@@ -30,6 +31,21 @@ TRACE_ME, CONT, SET_OPTIONS, GET_EVENT = 0, 7, 0x4200, 0x4201
 BIRTH_EVENTS = (1, 2, 3)  # fork, vfork, clone
 EXEC_EVENT = 4
 TRACE_OPTIONS = 0x10001E  # EXITKILL and TRACEFORK/VFORK/CLONE/EXEC
+DETACH, GETREGS, SETREGS = 17, 12, 13
+SECCOMP_EVENT, TRACE_SECCOMP = 7, 0x80
+SYS_PTRACE, SYS_FORK, SYS_CLONE3 = 101, 57, 435
+SELECTED_PTRACE_TRACE, SELECTED_CLONE3_TRACE = 0x5350, 0x534C
+SELECTED_PTRACE = {2, 24, 0x4200, 0x4201, 0x4202, 0x420E, 0x420F}
+# MAX_PAYLOAD_TASKS in the inner selected supervisor.
+MAX_SELECTED_TASKS = 64
+MAX_PROC_RECORD = 16 << 10
+CUSTODY_MAGIC = b"SLUGCUST"
+ARM, ARM_ACK, CLOSE, CLOSE_ACK = 4, 5, 6, 7
+CUSTODY_HEADER = struct.Struct(">8sB16sQB")
+CUSTODY_IMAGE = struct.Struct(">QQQI")
+CREDENTIALS = struct.Struct("iII")
+FD_BYTES = array("i").itemsize
+SELECTED_MODES = {11, 13, 14}
 
 
 class Refusal(IntEnum):
@@ -52,8 +68,9 @@ def refusal_reason(status):
 
 
 class _Refused(RuntimeError):
-    def __init__(self, status):
+    def __init__(self, status, detail=None):
         self.status = status
+        self.detail = detail
 
 
 def parse_digest(value):
@@ -83,7 +100,7 @@ def _check(result):
     return result
 
 
-def _install_lineage_policy(libc):
+def _install_lineage_policy(libc, *, installed_stage=False):
     class Instruction(ctypes.Structure):
         _fields_ = [("code", ctypes.c_ushort), ("jt", ctypes.c_ubyte),
                     ("jf", ctypes.c_ubyte), ("k", ctypes.c_uint)]
@@ -100,16 +117,28 @@ def _install_lineage_policy(libc):
         (load, 0, 0, 0),                     # seccomp_data.nr
         (any_set, 0, 1, 0x40000000),         # reject the x32 syscall ABI
         (ret, 0, 0, kill),
-        (equal, 0, 1, 101),                  # ptrace: no nested tracer in this scope
-        (ret, 0, 0, kill),
-        (equal, 0, 1, 435),                  # clone3: force the libc clone fallback
-        (ret, 0, 0, return_errno | errno.ENOSYS),
+    ]
+    if installed_stage:
+        trace = 0x7FF00000
+        # The unique detached child must establish its own parent as tracer.
+        # Already traced tasks cannot use TRACEME to change their tracer.
+        ptrace_rows = []
+        for offset in range(16, 48, 4):
+            ptrace_rows.extend(((load, 0, 0, offset), (equal, 1, 0, 0),
+                                (ret, 0, 0, trace | SELECTED_PTRACE_TRACE)))
+        ptrace_rows.append((ret, 0, 0, allow))
+        rows.extend(((equal, 0, len(ptrace_rows), SYS_PTRACE), *ptrace_rows,
+                     (equal, 0, 1, SYS_CLONE3), (ret, 0, 0, trace | SELECTED_CLONE3_TRACE)))
+    else:
+        rows.extend(((equal, 0, 1, SYS_PTRACE), (ret, 0, 0, kill),
+                     (equal, 0, 1, SYS_CLONE3), (ret, 0, 0, return_errno | errno.ENOSYS)))
+    rows.extend((
         (equal, 0, 3, 56),                   # clone
         (load, 0, 0, 16),                    # low word of clone flags
         (any_set, 0, 1, 0x00800000),         # CLONE_UNTRACED bypasses fork events
         (ret, 0, 0, kill),
         (ret, 0, 0, allow),
-    ]
+    ))
     filters = (Instruction * len(rows))(*(Instruction(*row) for row in rows))
     program = Program(len(rows), filters)
     _check(libc.prctl(38, 1, 0, 0, 0))  # PR_SET_NO_NEW_PRIVS
@@ -122,8 +151,9 @@ def _image_digest(tid, sizes, remaining):
         before = os.fstat(fd)
         if not stat.S_ISREG(before.st_mode):
             raise _Refused(Refusal.IMAGE)
+        identity = before.st_dev, before.st_ino, before.st_size, before.st_mode
         if before.st_size not in sizes:
-            return None, remaining
+            return None, remaining, identity
         if before.st_size > remaining:
             raise _Refused(Refusal.BUDGET)
         remaining -= before.st_size
@@ -140,7 +170,7 @@ def _image_digest(tid, sizes, remaining):
             after.st_size, after.st_ctime_ns, after.st_mtime_ns
         ):
             raise _Refused(Refusal.IMAGE)
-        return (digest.hexdigest(), before.st_size), remaining
+        return (digest.hexdigest(), before.st_size), remaining, identity
 
 
 def _root_retired(status, requested_shutdown):
@@ -150,6 +180,94 @@ def _root_retired(status, requested_shutdown):
         os.WIFEXITED(status) and os.WEXITSTATUS(status) in (0, 128 + signal.SIGTERM)
         or os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGTERM
     )
+
+
+def _proc_numbers(path, *keys):
+    with open(path, "rb", buffering=0) as stream:
+        data = stream.read(MAX_PROC_RECORD + 1)
+    if len(data) > MAX_PROC_RECORD:
+        raise _Refused(Refusal.BUDGET)
+    fields = {}
+    for line in data.splitlines():
+        name, _, values = line.partition(b":")
+        if name not in keys:
+            continue
+        words = values.split()
+        if name in fields or not words or any(not word.isdigit() for word in words):
+            raise _Refused(Refusal.LINEAGE)
+        fields[name] = tuple(map(int, words))
+    if fields.keys() != set(keys):
+        raise _Refused(Refusal.LINEAGE)
+    return [fields[key] for key in keys]
+
+
+def _pidfd_ready(fd):
+    poller = select.poll()
+    poller.register(fd, select.POLLIN)
+    return any(event & select.POLLIN for _, event in poller.poll(0))
+
+
+@dataclass(slots=True)
+class _SelectedHandoff:
+    key: bytes
+    init: int
+    pidfd: int
+    namespace_depth: int
+    child: int | None = None
+    child_fd: int | None = None
+    detached: bool = False
+    init_exited: bool = False
+    closing: bool = False
+    targets: dict[int, int] = field(default_factory=dict)
+
+    def target(self, local_tid):
+        def owns(host_tid):
+            try:
+                namespace, tracer = _proc_numbers(f"/proc/{host_tid}/status", b"NSpid", b"TracerPid")
+            except FileNotFoundError:
+                return False
+            # Only the exact nested tracer can have this relationship. ATTACH
+            # and SEIZE are never admitted by the outer observer.
+            return (tracer == (self.init,) and len(namespace) == self.namespace_depth
+                    and namespace[0] == host_tid and namespace[-1] == local_tid)
+
+        if local_tid in self.targets and owns(self.targets[local_tid]):
+            return
+        # Discover a new local TID from the detached child's kernel ancestry.
+        pending = [self.child]
+        seen = set()
+        while pending:
+            host = pending.pop()
+            try:
+                with os.scandir(f"/proc/{host}/task") as tasks:
+                    for task in tasks:
+                        tid = int(task.name)
+                        if tid in seen:
+                            raise _Refused(Refusal.LINEAGE)
+                        if len(seen) == MAX_SELECTED_TASKS:
+                            raise _Refused(Refusal.BUDGET)
+                        seen.add(tid)
+                        if owns(tid):
+                            if len(self.targets) == MAX_SELECTED_TASKS:
+                                self.targets.clear()
+                            self.targets[local_tid] = tid
+                            return
+                        # A PID is at most ten decimal digits and a separator.
+                        with open(f"{task.path}/children", "rb", buffering=0) as children:
+                            data = children.read(11 * MAX_SELECTED_TASKS + 1)
+                        if len(data) > 11 * MAX_SELECTED_TASKS:
+                            raise _Refused(Refusal.BUDGET)
+                        pending.extend(map(int, data.split()))
+                        if len(pending) + len(seen) > MAX_SELECTED_TASKS:
+                            raise _Refused(Refusal.BUDGET)
+            except FileNotFoundError:
+                continue
+        raise _Refused(Refusal.LINEAGE)
+
+    def close(self):
+        if self.child_fd is not None:
+            os.close(self.child_fd)
+        os.close(self.pidfd)
 
 
 class _InstalledStageChannel:
@@ -162,6 +280,10 @@ class _InstalledStageChannel:
         self.receiver.setblocking(False)
         self.installed = set()
         self.parents = {}
+        self.images = {}
+        self.daemon_tasks = set()
+        self.selected = None
+        self.used_handoffs = set()
         self.daemon = None
         self.daemon_fd = None
         self.retired = False
@@ -178,52 +300,139 @@ class _InstalledStageChannel:
             return
         for _ in range(3):
             try:
-                packet, credentials, flags, _ = self.receiver.recvmsg(
-                    9, socket.CMSG_SPACE(struct.calcsize("iII")), socket.MSG_CMSG_CLOEXEC,
+                packet, control, flags, _ = self.receiver.recvmsg(
+                    CUSTODY_HEADER.size + CUSTODY_IMAGE.size,
+                    socket.CMSG_SPACE(CREDENTIALS.size) + socket.CMSG_SPACE(FD_BYTES),
+                    socket.MSG_CMSG_CLOEXEC,
                 )
             except BlockingIOError:
                 return
-            for level, kind, data in credentials:
-                if (level, kind) == (socket.SOL_SOCKET, socket.SCM_RIGHTS):
-                    rights = array("i")
-                    rights.frombytes(data[:len(data) - len(data) % rights.itemsize])
-                    for fd in rights:
-                        os.close(fd)
-            if not packet and not credentials and not flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC):
-                self.eof = True
-                return
-            if (flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC) or len(credentials) != 1
-                    or credentials[0][:2] != (socket.SOL_SOCKET, socket.SCM_CREDENTIALS)
-                    or len(credentials[0][2]) != struct.calcsize("iII")):
-                raise _Refused(Refusal.STREAM)
-            pid, uid, _ = struct.unpack("iII", credentials[0][2])
-            if uid != os.geteuid():
-                raise _Refused(Refusal.PERMISSION)
-            if (packet == b"SLUGCUST\x01" and self.daemon is None and pid in live
-                    and pid in self.installed and self.parents.get(pid) in self.installed):
-                self.daemon_fd = os.pidfd_open(pid)
-                self.daemon = pid
-                if self.receiver.send(b"SLUGCUST\x02") != 9:
+            rights = array("i")
+            creds = None
+            valid = not flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC)
+            try:
+                for level, kind, data in control:
+                    if (level, kind) == (socket.SOL_SOCKET, socket.SCM_RIGHTS):
+                        complete = len(data) - len(data) % FD_BYTES
+                        rights.frombytes(data[:complete])
+                        valid &= len(data) == complete
+                    elif ((level, kind) == (socket.SOL_SOCKET, socket.SCM_CREDENTIALS)
+                          and creds is None and len(data) == CREDENTIALS.size):
+                        creds = CREDENTIALS.unpack(data)
+                    else:
+                        valid = False
+                if not packet and not control and valid:
+                    if self.selected is not None:
+                        raise _Refused(Refusal.RETIREMENT)
+                    self.eof = True
+                    return
+                if not valid or creds is None or len(packet) < 9:
                     raise _Refused(Refusal.STREAM)
-            elif (packet == b"SLUGCUST\x03" and pid == self.daemon and not self.retired
-                  and (pid in self.installed or self.exited)):
-                # A packet queued by the authenticated daemon before exit
-                # may be read after the kernel's normal-exit notification.
-                self.retired = True
-            else:
+                pid, uid, _ = creds
+                if uid != os.geteuid():
+                    raise _Refused(Refusal.PERMISSION)
+                if (packet == b"SLUGCUST\x01" and not rights and self.daemon is None
+                        and pid in live and pid in self.installed
+                        and self.parents.get(pid) in self.installed):
+                    self.daemon_fd = os.pidfd_open(pid)
+                    self.daemon = pid
+                    self.reply(b"SLUGCUST\x02")
+                elif (packet == b"SLUGCUST\x03" and not rights and pid == self.daemon
+                      and not self.retired and self.selected is None
+                      and (pid in self.installed or self.exited)):
+                    # The authenticated daemon may exit after queueing this.
+                    self.retired = True
+                elif (packet.startswith(CUSTODY_MAGIC) and pid == self.daemon
+                      and pid in live and pid in self.installed and not self.retired):
+                    self.selected_packet(packet, rights)
+                else:
+                    raise _Refused(Refusal.LINEAGE)
+            finally:
+                for fd in rights:
+                    os.close(fd)
+
+    def reply(self, packet):
+        if self.receiver.send(packet) != len(packet):
+            raise _Refused(Refusal.STREAM)
+
+    def selected_packet(self, packet, rights):
+        if len(packet) < CUSTODY_HEADER.size:
+            raise _Refused(Refusal.STREAM)
+        _, kind, _, _, mode = CUSTODY_HEADER.unpack_from(packet)
+        if mode not in SELECTED_MODES:
+            raise _Refused(Refusal.LINEAGE)
+        key = packet[9:CUSTODY_HEADER.size]
+        if kind == ARM:
+            if len(packet) != CUSTODY_HEADER.size + CUSTODY_IMAGE.size or len(rights) != 1:
+                raise _Refused(Refusal.STREAM)
+            if self.selected is not None or key in self.used_handoffs:
                 raise _Refused(Refusal.LINEAGE)
+            if len(self.used_handoffs) == MAX_TASKS:
+                raise _Refused(Refusal.BUDGET)
+            fd = rights[0]
+            signal.pidfd_send_signal(fd, 0)
+            pids, = _proc_numbers(f"/proc/self/fdinfo/{fd}", b"Pid")
+            if len(pids) != 1:
+                raise _Refused(Refusal.LINEAGE)
+            init = pids[0]
+            if (init not in self.daemon_tasks or _pidfd_ready(fd)
+                    or self.images.get(init) != CUSTODY_IMAGE.unpack_from(packet, CUSTODY_HEADER.size)):
+                raise _Refused(Refusal.IMAGE)
+            namespace, tracer, group = _proc_numbers(
+                f"/proc/{init}/status", b"NSpid", b"TracerPid", b"Tgid",
+            )
+            if (len(namespace) < 2 or namespace[0] != init or namespace[-1] != 1
+                    or tracer != (os.getpid(),) or group != (init,)):
+                raise _Refused(Refusal.LINEAGE)
+            self.selected = _SelectedHandoff(key, init, rights.pop(), len(namespace))
+            self.used_handoffs.add(key)
+            self.reply(CUSTODY_MAGIC + bytes([ARM_ACK]) + key)
+        elif kind == CLOSE:
+            if len(packet) != CUSTODY_HEADER.size or rights:
+                raise _Refused(Refusal.STREAM)
+            grant = self.selected
+            if (grant is None or grant.key != key or not grant.detached or grant.closing
+                    or not _pidfd_ready(grant.pidfd) or not _pidfd_ready(grant.child_fd)):
+                raise _Refused(Refusal.RETIREMENT)
+            grant.closing = True
+            self.close_selected_if_ready()
+        else:
+            raise _Refused(Refusal.STREAM)
+
+    def close_selected_if_ready(self):
+        grant = self.selected
+        if grant.closing and grant.init_exited:
+            self.reply(CUSTODY_MAGIC + bytes([CLOSE_ACK]) + grant.key)
+            grant.close()
+            self.selected = None
+
+    def born(self, child, parent):
+        self.parents[child] = parent
+        if parent == self.daemon or parent in self.daemon_tasks:
+            self.daemon_tasks.add(child)
+
+    def forget(self, tid):
+        self.parents.pop(tid, None)
+        self.images.pop(tid, None)
+        self.daemon_tasks.discard(tid)
+        self.installed.discard(tid)
 
     def close_proof(self, live):
         self.receive(live)
-        if self.daemon is None or not self.retired or not self.exited or not self.eof:
-            raise _Refused(Refusal.RETIREMENT)
-        poller = select.poll()
-        poller.register(self.daemon_fd, select.POLLIN)
-        if not poller.poll(0):
+        if (self.daemon is None or self.selected is not None
+                or not self.retired or not self.exited or not self.eof
+                or not _pidfd_ready(self.daemon_fd)):
             raise _Refused(Refusal.RETIREMENT)
         print(f"INSTALLED_STAGE_CUSTODY_PEER={self.daemon}")
 
     def close(self):
+        if self.selected is not None:
+            try:
+                with suppress(ProcessLookupError):
+                    signal.pidfd_send_signal(self.selected.pidfd, signal.SIGKILL)
+            finally:
+                self.selected.close()
+                self.selected = None
         if self.daemon_fd is not None:
             os.close(self.daemon_fd)
             self.daemon_fd = None
@@ -247,6 +456,12 @@ def _trace(argv, worker, pins, *, foreground=False, installed_stage=None):
             raise _Refused(Refusal.LINEAGE)
         return reported.value
 
+    def registers(tid):
+        # Linux x86-64 struct user_regs_struct.
+        regs = (ctypes.c_ulonglong * 27)()
+        trace(GETREGS, tid, ctypes.byref(regs))
+        return regs
+
     # The worker process tree cannot access the monitor through /proc.
     _check(libc.prctl(4, 0, 0, 0, 0))  # PR_SET_DUMPABLE
     watched_signals = {signal.SIGCHLD, signal.SIGTERM, signal.SIGINT}
@@ -261,7 +476,7 @@ def _trace(argv, worker, pins, *, foreground=False, installed_stage=None):
                 os._exit(127)
             _check(libc.prctl(4, 1, 0, 0, 0))
             trace(TRACE_ME)
-            _install_lineage_policy(libc)
+            _install_lineage_policy(libc, installed_stage=stage is not None)
             if stage is not None:
                 stage.controller()
             os.kill(os.getpid(), signal.SIGSTOP)
@@ -284,10 +499,32 @@ def _trace(argv, worker, pins, *, foreground=False, installed_stage=None):
         _, status = os.waitpid(root, 0)
         if not os.WIFSTOPPED(status) or os.WSTOPSIG(status) != signal.SIGSTOP:
             raise _Refused(Refusal.STARTUP)
-        trace(SET_OPTIONS, root, TRACE_OPTIONS)
+        trace(SET_OPTIONS, root, TRACE_OPTIONS | (TRACE_SECCOMP if stage is not None else 0))
         trace(CONT, root)
 
         live = {root}
+
+        def start_child(tid):
+            grant = stage.selected if stage is not None else None
+            if grant is None or grant.child != tid:
+                trace(CONT, tid)
+                return
+            namespace, parent, tracer = _proc_numbers(
+                f"/proc/{tid}/status", b"NSpid", b"PPid", b"TracerPid",
+            )
+            if (len(namespace) != grant.namespace_depth or namespace[0] != tid or namespace[-1] <= 1
+                    or parent != (grant.init,) or tracer != (monitor_pid,) or grant.detached):
+                raise _Refused(Refusal.LINEAGE)
+            grant.child_fd = os.pidfd_open(tid)
+            if _pidfd_ready(grant.child_fd):
+                raise _Refused(Refusal.LINEAGE)
+            grant.targets[namespace[-1]] = tid
+            trace(DETACH, tid)
+            live.remove(tid)
+            stage.forget(tid)
+            grant.detached = True
+            trace(CONT, grant.init)
+
         newborn = set()
         early_stops = set()
         matches, remaining, events = 0, MAX_HASH_BYTES, 0
@@ -326,7 +563,7 @@ def _trace(argv, worker, pins, *, foreground=False, installed_stage=None):
                             raise _Refused(Refusal.LINEAGE)
                         if tid in newborn:
                             newborn.remove(tid)
-                            trace(CONT, tid)
+                            start_child(tid)
                         else:
                             if len(live) + len(early_stops) == MAX_TASKS:
                                 raise _Refused(Refusal.BUDGET)
@@ -337,28 +574,57 @@ def _trace(argv, worker, pins, *, foreground=False, installed_stage=None):
                             raise _Refused(Refusal.LINEAGE)
                         if child not in early_stops and len(live) + len(early_stops) == MAX_TASKS:
                             raise _Refused(Refusal.BUDGET)
+                        grant = stage.selected if stage is not None else None
+                        selected = grant is not None and tid == grant.init
+                        if selected:
+                            if grant.child is not None or event != 1 or registers(tid)[15] != SYS_FORK:
+                                raise _Refused(Refusal.LINEAGE)
+                            grant.child = child
                         live.add(child)
                         if stage is not None:
-                            stage.parents[child] = tid
+                            stage.born(child, tid)
                         if child in early_stops:
                             early_stops.remove(child)
-                            trace(CONT, child)
+                            start_child(child)
                         else:
                             newborn.add(child)
+                        if not selected:
+                            trace(CONT, tid)
+                    elif event == SECCOMP_EVENT and stage is not None:
+                        regs = registers(tid)
+                        number, request, target = regs[15], regs[14], regs[13]
+                        tag = event_tid(tid)
+                        if number == SYS_CLONE3 and tag == SELECTED_CLONE3_TRACE:
+                            # Preserve the ENOSYS fallback for outer-traced
+                            # tasks. The detached group checks this same tag
+                            # in its own selected syscall state machine.
+                            regs[15] = ctypes.c_ulonglong(-1).value
+                            trace(SETREGS, tid, ctypes.byref(regs))
+                        else:
+                            grant = stage.selected
+                            if (number != SYS_PTRACE or tag != SELECTED_PTRACE_TRACE
+                                    or grant is None or tid != grant.init or not grant.detached
+                                    or request not in SELECTED_PTRACE or not 1 < target <= 0x7FFFFFFF):
+                                raise _Refused(Refusal.LINEAGE)
+                            if request == SET_OPTIONS and regs[7] != (TRACE_OPTIONS | TRACE_SECCOMP | 1):
+                                raise _Refused(Refusal.LINEAGE)
+                            grant.target(target)
                         trace(CONT, tid)
                     elif event == EXEC_EVENT:
                         if event_tid(tid) != tid:
                             raise _Refused(Refusal.LINEAGE)
-                        if stage is not None and tid == stage.daemon:
+                        if stage is not None and (tid == stage.daemon
+                                or stage.selected is not None and tid == stage.selected.init):
                             raise _Refused(Refusal.IMAGE)
                         if tid == root:
-                            actual, remaining = _image_digest(tid, {worker[1]}, remaining)
+                            actual, remaining, _ = _image_digest(tid, {worker[1]}, remaining)
                             if started or actual != worker:
                                 raise _Refused(Refusal.IMAGE)
                             started = True
                         else:
-                            actual, remaining = _image_digest(tid, observed_sizes, remaining)
+                            actual, remaining, identity = _image_digest(tid, observed_sizes, remaining)
                             if stage is not None:
+                                stage.images[tid] = identity
                                 stage.installed.discard(tid)
                                 if actual == stage.image:
                                     stage.installed.add(tid)
@@ -392,15 +658,24 @@ def _trace(argv, worker, pins, *, foreground=False, installed_stage=None):
                             if tid not in stage.installed:
                                 raise _Refused(Refusal.IMAGE)
                             if not os.WIFEXITED(status) or os.WEXITSTATUS(status) != 0:
-                                raise _Refused(Refusal.RETIREMENT)
+                                raise _Refused(
+                                    Refusal.RETIREMENT,
+                                    f"installed daemon exit status {os.waitstatus_to_exitcode(status)}",
+                                )
                             stage.exited = True
-                        stage.parents.pop(tid, None)
-                        stage.installed.discard(tid)
+                        if stage.selected is not None and tid == stage.selected.init:
+                            grant = stage.selected
+                            if (not grant.detached or not os.WIFEXITED(status)
+                                    or os.WEXITSTATUS(status) != 0):
+                                raise _Refused(Refusal.RETIREMENT)
+                            grant.init_exited = True
+                            stage.close_selected_if_ready()
+                        stage.forget(tid)
 
             if not tid or events % 64 == 0:
-                # The enrolled seed is small and has one startup round trip.
-                # Service that packet even when the traced daemon waits for its Ack.
-                wait = min(left, 0.01) if stage is not None and stage.daemon is None else left
+                # The daemon can wait for a custody reply without a ptrace
+                # event or SIGCHLD.
+                wait = min(left, 0.01) if stage is not None and not stage.retired else left
                 pending = signal.sigtimedwait(watched_signals, 0.0 if tid else wait)
                 if pending is not None and pending.si_signo in (signal.SIGTERM, signal.SIGINT):
                     if not retiring:
@@ -429,6 +704,8 @@ def _main(*, foreground=False, installed_stage=False):
         match = _trace(argv, worker, pins, foreground=foreground, installed_stage=stage_image)
         return MATCH_EXIT + match if match else 0
     except _Refused as error:
+        if error.detail is not None:
+            print(error.detail, file=sys.stderr)
         return error.status
     except OSError as error:
         return Refusal.PERMISSION if error.errno in (errno.EPERM, errno.EACCES) else Refusal.KERNEL

@@ -175,6 +175,9 @@ impl ExclusiveEntry<'_> {
         // newborn execution. Clear-TID remains a live writer until reap.
         self.check_memory(parent_tid, 4)?;
         self.check_memory(child_tid.start, 4)?;
+        if self.group.pending_clone3_seccomp.is_some() {
+            return Err(invalid());
+        }
         self.group.start_step(
             self.task,
             Step::Syscall {
@@ -187,6 +190,9 @@ impl ExclusiveEntry<'_> {
             },
             0,
         )?;
+        if self.group.qualified_clone3 {
+            self.group.pending_clone3_seccomp = Some(self.call);
+        }
         self.decided = true;
         Ok(())
     }

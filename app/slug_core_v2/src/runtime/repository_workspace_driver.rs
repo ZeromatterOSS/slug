@@ -1273,6 +1273,22 @@ mod native {
         pub(super) probe: Option<GeneralWorkspaceProbe>,
     }
     impl GeneralWorkspaceRuntime {
+        pub(in crate::runtime::dice) fn attach_stage_custody(
+            &mut self,
+            fd: std::os::fd::OwnedFd,
+            deadline: std::time::Instant,
+        ) -> anyhow::Result<crate::runtime::InstalledStageCustody> {
+            match &mut self.launcher {
+                RepositoryWorkspaceLauncher::Installed(platform) => {
+                    Ok(platform.attach_custody(fd, deadline).map_err(physical)?)
+                }
+                #[cfg(any(test, feature = "repository-workspace-test-support"))]
+                RepositoryWorkspaceLauncher::TestFixture => {
+                    anyhow::bail!("expected protected repository launcher")
+                }
+            }
+        }
+
         pub(in crate::runtime::dice) fn has_installed_cquery_staging(&self) -> bool {
             self.workspace_staging.is_some()
                 && matches!(self.launcher, RepositoryWorkspaceLauncher::Installed(_))

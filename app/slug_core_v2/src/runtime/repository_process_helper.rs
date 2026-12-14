@@ -159,10 +159,11 @@ struct SelectedForkPermit {
     mode: RunMode,
     nonce: [u8; 16],
     index: u64,
+    qualified_clone3: bool,
 }
 
 impl SelectedForkPermit {
-    fn consume(self, plan: &RunPlan) -> Result<()> {
+    fn consume(self, plan: &RunPlan) -> Result<bool> {
         if self.mode != plan.mode
             || self.nonce != plan.nonce
             || self.index != plan.index
@@ -170,7 +171,7 @@ impl SelectedForkPermit {
         {
             return Err(invalid(20));
         }
-        Ok(())
+        Ok(self.qualified_clone3)
     }
 }
 
@@ -210,9 +211,14 @@ fn run_checked(plan: &RunPlan) -> Result<()> {
         1 => true,
         _ => return Err(invalid(8)),
     };
+    let qualified_clone3 = match ack.words[2] {
+        0 => false,
+        1 => true,
+        _ => return Err(invalid(8)),
+    };
     if ack.words
         != plan
-            .hello_ack_words(quoted_proc)
+            .hello_ack_words(quoted_proc, qualified_clone3)
             .map_err(|e| failure(8, e))?
     {
         return Err(invalid(8));
@@ -224,6 +230,7 @@ fn run_checked(plan: &RunPlan) -> Result<()> {
             mode: plan.mode,
             nonce: ack.nonce,
             index: ack.index,
+            qualified_clone3,
         });
     drop(pidfd);
 

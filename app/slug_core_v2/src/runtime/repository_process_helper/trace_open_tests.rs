@@ -153,7 +153,7 @@ fn receive_listener(socket: OwnedFd, deadline: Instant) -> SyscallListener {
 fn run(fixture: Fixture, probe: &Probe<'_>) {
     let deadline = Instant::now() + Duration::from_secs(3);
     let (parent, child) = sockets();
-    let mut group = match TraceGroup::fork(deadline, TraceProc::pin().unwrap()).unwrap() {
+    let mut group = match TraceGroup::fork(deadline, TraceProc::pin().unwrap(), false).unwrap() {
         ForkedTrace::Child => {
             drop(parent);
             trusted_child(child, fixture, probe);

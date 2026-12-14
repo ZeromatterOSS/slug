@@ -2374,6 +2374,173 @@ if use_custody:
             assert result.stdout == b"INSTALLED_DAEMON_CUSTODY_CLOSED\n"
 
 
+@pytest.mark.parametrize("wrong_close", [False, True], ids=["locked", "foreign-close"])
+def test_installed_selected_custody_consumes_locked_rules_rust_query(wrong_close) -> None:
+    from tools.v2_oracle.public_bootstrap import (
+        GRAPH_TIMEOUT_BY_VERB, RELEASE_FLAGS, WORKER_EXECUTABLE_PINS,
+        profile_flags, repository_environment, verified_elf,
+    )
+    from tools.v2_oracle.scoped_run import supervised_scratch_directory
+    from tools.v2_oracle.installed_daemon_witness import InstalledDaemon
+    from tools.v2_oracle_lib import worker_exec_custody
+    from tools.v2_oracle_lib.bounded_process import DiskGrowthGuard, capture
+
+    prefix = "SLUG_V2_INSTALLED_SELECTED_CUSTODY_"
+    profile = os.environ.get(prefix + "PROFILE")
+    if profile is None:
+        pytest.skip("requires the protected Repository ELF and staged locked rules_rust profile")
+    image, digest, repo_env, parent = (
+        os.environ.get(prefix + key) for key in ("ELF", "DIGEST", "REPO_ENV", "SCRATCH")
+    )
+    assert image and digest and repo_env and parent, "incomplete selected custody inputs"
+    assert len(repo_env.encode()) <= 8 << 10
+    repo_env = json.loads(repo_env)
+    assert isinstance(repo_env, list) and all(isinstance(row, str) for row in repo_env)
+    slug = Path(image).resolve(strict=True)
+    verified_elf(slug, digest)
+    repositories, _, _ = profile_flags(Path(profile).resolve(strict=True))
+    assert "HOME=/__slug_module" in repo_env
+    flags = [*repositories, *RELEASE_FLAGS, "--compilation_mode=opt",
+             "--@rules_rust//rust/toolchain/channel=nightly", *repository_environment(repo_env)]
+
+    python = Path(sys.executable).resolve(strict=True)
+    with python.open("rb") as stream:
+        info = os.fstat(stream.fileno())
+        assert stat.S_ISREG(info.st_mode) and 64 <= info.st_size <= worker_exec_custody.MAX_IMAGE
+        checksum = hashlib.sha256()
+        left = info.st_size
+        while left:
+            block = stream.read(min(left, 1 << 20))
+            assert block
+            checksum.update(block)
+            left -= len(block)
+        assert not stream.read(1)
+    python_digest = f"{checksum.hexdigest()}/{info.st_size}"
+    verified_elf(python, python_digest)
+
+    # The outer observer keeps its real arm/fork/close state machine. Change
+    # only the authenticated reply on the negative lane, after native reap.
+    observer = """
+import sys
+sys.path.insert(0, sys.argv.pop(1))
+corrupt = sys.argv.pop(1) == "1"
+from tools.v2_oracle_lib import worker_exec_custody as custody
+
+reply = custody._InstalledStageChannel.reply
+target = custody._SelectedHandoff.target
+seen_thread = False
+
+def report_target(self, local_tid):
+    global seen_thread
+    target(self, local_tid)
+    if seen_thread:
+        return
+    tid = self.targets[local_tid]
+    group, tracer = custody._proc_numbers(f"/proc/{tid}/status", b"Tgid", b"TracerPid")
+    assert tracer == (self.init,)
+    if group != (tid,):
+        assert len(group) == 1 and 0 < group[0] != self.init
+        seen_thread = True
+        print("SELECTED_CUSTODY_DESCENDANT_THREAD", flush=True)
+
+def report_reply(self, packet):
+    kind = packet[8]
+    if kind in (custody.ARM_ACK, custody.CLOSE_ACK):
+        assert packet[9:] == self.selected.key
+    if kind == custody.CLOSE_ACK and corrupt:
+        packet = packet[:9] + bytes([packet[9] ^ 1]) + packet[10:]
+    reply(self, packet)
+    if kind == custody.ARM_ACK:
+        print("SELECTED_CUSTODY_ARM", flush=True)
+    elif kind == custody.CLOSE_ACK:
+        print("SELECTED_CUSTODY_FOREIGN_CLOSE" if corrupt else "SELECTED_CUSTODY_CLOSE", flush=True)
+
+custody._SelectedHandoff.target = report_target
+custody._InstalledStageChannel.reply = report_reply
+raise SystemExit(custody._main(foreground=True, installed_stage=True))
+"""
+    controller = r"""
+import json
+import os
+from pathlib import Path
+import sys
+sys.path.insert(0, sys.argv[1])
+from tools.v2_oracle.installed_daemon_witness import InstalledDaemon
+from tools.v2_oracle_lib.bounded_process import capture
+
+slug = Path(sys.argv[2])
+flags = json.loads(os.environ.pop("SLUG_TEST_SELECTED_FLAGS"))
+wrong_close = os.environ.pop("SLUG_TEST_SELECTED_BAD_CLOSE") == "1"
+timeout = int(os.environ.pop("SLUG_TEST_SELECTED_TIMEOUT"))
+fd = int(os.environ.pop("SLUG_QUALIFICATION_CUSTODY_FD"))
+os.set_inheritable(fd, False)
+base = Path(os.environ["TEST_TMPDIR"]) / "d"
+with InstalledDaemon(base, slug) as daemon:
+    try:
+        result = capture(
+            [str(slug), f"--output_base={base}", "cquery",
+             "//app/slug_build_api_v2:tests/cpp_compile_support/mod.rs",
+             "--output=label", "--noshow_progress", *flags],
+            cwd=Path.cwd(), env=dict(os.environ, SLUG_QUALIFICATION_DAEMON_CUSTODY="1"),
+            stdin_fd=fd, timeout=timeout, max_bytes=64 << 10,
+        )
+    finally:
+        os.close(fd)
+    peer = daemon.sample_traced(os.getppid())
+    if wrong_close:
+        assert result.returncode == 2 and not result.stdout, (result.returncode, result.stdout[:200])
+        assert b"foreign installed custody acknowledgement" in result.stderr, result.stderr[-1800:]
+        print("SELECTED_CUSTODY_CLIENT_REFUSED", flush=True)
+    else:
+        if result.returncode:
+            terminal = result.stderr.rstrip().rpartition(b"\n")[2]
+            try:
+                message = json.loads(terminal).get("message", "")
+            except (AttributeError, ValueError):
+                message = terminal.decode(errors="replace")
+            raise AssertionError(str(message)[:750])
+        assert result.stdout == b"//app/slug_build_api_v2:tests/cpp_compile_support/mod.rs (null)\n"
+        print(f"SELECTED_CUSTODY_CLIENT_PEER={peer}", flush=True)
+"""
+    timeout = GRAPH_TIMEOUT_BY_VERB["cquery"]
+    with supervised_scratch_directory(Path(parent).resolve(strict=True)) as root:
+        result = capture(
+            [str(python), "-I", "-B", "-c", observer, str(ROOT), str(int(wrong_close)),
+             python_digest, *WORKER_EXECUTABLE_PINS, "--",
+             str(python), "-I", "-B", "-c", controller, str(ROOT), str(slug), digest],
+            cwd=ROOT, timeout=timeout + 30, max_bytes=16 << 10,
+            env={"PATH": "/usr/bin:/bin", "HOME": str(root), "LANG": "C", "LC_ALL": "C",
+                 "TMPDIR": str(root), "TEST_TMPDIR": str(root),
+                 "SLUG_TEST_SELECTED_FLAGS": json.dumps(flags),
+                 "SLUG_TEST_SELECTED_BAD_CLOSE": str(int(wrong_close)),
+                 "SLUG_TEST_SELECTED_TIMEOUT": str(timeout)},
+            disk_growth=DiskGrowthGuard(root, 8 << 30),
+        )
+        lines = result.stdout.splitlines()
+        exchange = [line for line in lines if line in {
+            b"SELECTED_CUSTODY_ARM", b"SELECTED_CUSTODY_CLOSE", b"SELECTED_CUSTODY_FOREIGN_CLOSE",
+        }]
+        expected = worker_exec_custody.Refusal.RETIREMENT if wrong_close else 0
+        assert result.returncode == expected, (
+            result.returncode, worker_exec_custody.refusal_reason(result.returncode),
+            result.stdout[-1600:], result.stderr[-1600:],
+        )
+        control = root / "d" / ".slugd-installed"
+        assert not any(os.path.lexists(control / name) for name in ("stage", "live"))
+        assert InstalledDaemon(root / "d", slug)._lock_vacant()
+        if wrong_close:
+            assert exchange == [b"SELECTED_CUSTODY_ARM", b"SELECTED_CUSTODY_FOREIGN_CLOSE"]
+            assert lines.count(b"SELECTED_CUSTODY_CLIENT_REFUSED") == 1
+            assert result.stderr.splitlines().count(b"installed daemon exit status 2") == 1
+            assert not any(line.startswith(b"INSTALLED_STAGE_CUSTODY_PEER=") for line in lines)
+        else:
+            assert exchange == [b"SELECTED_CUSTODY_ARM", b"SELECTED_CUSTODY_CLOSE"] * 2
+            assert lines.count(b"SELECTED_CUSTODY_DESCENDANT_THREAD") == 1
+            peer, = [line.partition(b"=")[2] for line in lines
+                     if line.startswith(b"SELECTED_CUSTODY_CLIENT_PEER=")]
+            assert lines.count(b"INSTALLED_STAGE_CUSTODY_PEER=" + peer) == 1
+
+
 def test_prepared_build_executable_custody_observes_undeclared_cargo() -> None:
     from tools.v2_oracle.public_bootstrap import (
         DIGEST, NATIVELINK_SHA256, WORKER_EXECUTABLE_PINS, verified_elf,

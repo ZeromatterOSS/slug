@@ -46,6 +46,9 @@ use crate::runtime::probe_observer::Observer;
 use crate::runtime::probe_observer::workspace_progress::Stage;
 #[path = "repository_process_owner/capture.rs"]
 mod capture;
+#[path = "repository_process_owner/custody.rs"]
+mod custody;
+pub use custody::InstalledStageCustody;
 #[path = "repository_process_owner/installation.rs"]
 mod installation;
 #[path = "repository_process_owner/lifecycle.rs"]
@@ -327,6 +330,14 @@ impl ProcessPlatform {
             hold_after_view_transfer: false,
         }
     }
+    fn custody(&self) -> Option<&custody::StageAuthority> {
+        match &self.images {
+            ProcessImages::Installed(images) => images.custody(),
+            #[cfg(any(test, feature = "repository-workspace-test-support"))]
+            ProcessImages::Fixture { .. } => None,
+        }
+    }
+
     fn launcher_path(&self) -> &Path {
         match &self.images {
             ProcessImages::Installed(_) => Path::new(installation::SYSTEM_BWRAP),
@@ -763,6 +774,7 @@ struct ProcessWorker<L: ProcessLaunch> {
     mode: RunMode,
     platform: ProcessPlatform,
     stop: Arc<AtomicBool>,
+    deadline: Instant,
     credit: resources::ResourceCredit,
     send: tokio::sync::oneshot::Sender<Result<L::Output, PhysicalRootError>>,
     #[cfg(all(test, feature = "native-probe-observer"))]
@@ -784,6 +796,7 @@ impl<L: ProcessLaunch> ProcessWorker<L> {
             self.mode,
             self.platform,
             self.stop,
+            self.deadline,
             self.credit,
             #[cfg(all(test, feature = "native-probe-observer"))]
             self.probe.as_deref(),
@@ -862,6 +875,7 @@ pub(super) async fn run<L: ProcessLaunch>(
         mode,
         platform,
         stop,
+        deadline,
         credit,
         send,
         #[cfg(all(test, feature = "native-probe-observer"))]
@@ -986,6 +1000,7 @@ fn drive<L: ProcessLaunch>(
     mode: RunMode,
     platform: ProcessPlatform,
     stop: Arc<AtomicBool>,
+    deadline: Instant,
     credit: resources::ResourceCredit,
     #[cfg(all(test, feature = "native-probe-observer"))] probe: Option<&Observer>,
 ) -> Result<L::Output, PhysicalRootError> {
@@ -1130,6 +1145,7 @@ fn drive<L: ProcessLaunch>(
     let mut phase = Phase::Hello;
     let mut quota = None;
     let mut completion = None;
+    let mut custody = None;
     let mut control_closed = false;
     // A readiness FD only wakes the same proof loop. Retire it before the
     // driver releases its control credit, including cancellation and errors.
@@ -1176,8 +1192,24 @@ fn drive<L: ProcessLaunch>(
                     Kind::Hello if phase == Phase::Hello => {
                         let plan = driver.plan.as_ref().unwrap();
                         life.accept_hello(plan, frame, rights, child.selected_image.as_ref())?;
+                        if mode.selected_execution()
+                            && let Some(observer) = platform.custody()
+                        {
+                            custody = Some(
+                                observer.arm(
+                                    plan,
+                                    frame,
+                                    child
+                                        .selected_image
+                                        .as_ref()
+                                        .ok_or_else(|| failure("missing selected helper image"))?,
+                                    life.pid1()?,
+                                    custody::Wait::new(owner.scope(), &stop, deadline),
+                                )?,
+                            );
+                        }
                         let mut ack = Frame::new(Kind::HelloAck, frame.nonce, frame.index);
-                        ack.words = plan.hello_ack_words(quote_proc)?;
+                        ack.words = plan.hello_ack_words(quote_proc, custody.is_some())?;
                         wire::send(child.control.as_fd(), &ack, &[])?;
                         phase = if quote_proc {
                             Phase::ProcMountQuote
@@ -1410,6 +1442,9 @@ fn drive<L: ProcessLaunch>(
                 owner.covered_request_owner(),
                 root,
                 proof,
+                custody
+                    .take()
+                    .map(|permit| (permit, custody::Wait::new(owner.scope(), &stop, deadline))),
                 &mut driver.credit,
                 control_bytes,
             )?;

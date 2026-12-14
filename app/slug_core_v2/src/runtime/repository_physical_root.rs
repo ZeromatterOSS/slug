@@ -65,6 +65,8 @@ use mount_lease::selected_runtime_volume::archive_overlay::SealedArchiveBacking;
 mod process_owner;
 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
 pub(in crate::runtime) use process_owner::InstalledProcessPlatform;
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+pub use process_owner::InstalledStageCustody;
 #[path = "repository_workspace_progress.rs"]
 mod progress;
 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]

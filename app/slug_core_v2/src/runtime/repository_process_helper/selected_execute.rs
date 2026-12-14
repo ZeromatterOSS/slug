@@ -120,8 +120,8 @@ pub(super) fn run(
     .map_err(|error| at(error.into()))?;
     supervisor::reset_child_status_disposition().map_err(at)?;
     let child_status = supervisor::block_child_status();
-    fork_permit.consume(plan)?;
-    let mut group = match TraceGroup::fork(deadline, proc).map_err(at)? {
+    let qualified_clone3 = fork_permit.consume(plan)?;
+    let mut group = match TraceGroup::fork(deadline, proc, qualified_clone3).map_err(at)? {
         ForkedTrace::Child => {
             drop(local);
             drop(broker);
@@ -213,6 +213,9 @@ fn supervise(
             }
         };
         match event {
+            TraceEvent::QualifiedClone3 => {
+                // The trace layer continued the existing exclusive step.
+            }
             TraceEvent::Initial(task) if main.is_none() => {
                 main = Some(task);
                 schedule(&mut ready, task, false)?;
