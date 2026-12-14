@@ -272,7 +272,7 @@ impl RepositoryWorkspaceProgress {
         active: &dyn Fn() -> bool,
         write_origin: Option<command::ArchiveWriteOrigin>,
         accepted: Option<&mut AcceptedBodyComparison<'_>>,
-        workspace: Option<&mut CommandComparisonWorkspace>,
+        mut workspace: Option<&mut CommandComparisonWorkspace>,
     ) -> Result<Self, PhysicalRootError> {
         let mut incoming = IncomingOperation {
             request,
@@ -291,19 +291,23 @@ impl RepositoryWorkspaceProgress {
             let sources = SourceLinkSet::empty(&self.builder.resources, scope, active)?;
             self.admit_link_sources(sources)?;
         }
-        // Admit after the existing scope/origin/declared-source checks, but
-        // before replay can compare independent operation/Read-result bodies.
-        let semantic_working = self.builder.resources.reserve(
-            2 * RepositoryWorkspaceBody::decode_scratch_bytes(),
-            0,
-            0,
-        )?;
-        if self
-            .transcript()
-            .replay(&incoming.request)
-            .map_err(PhysicalRootError::Protocol)?
-            .is_some()
-        {
+        // Replay can compare independently allocated predecessor bodies.
+        // The exclusive decoder loan ends before acquisition or rooted capture.
+        let replayed = {
+            let _working = WorkspaceDecoderCredit::admit(
+                workspace.as_deref_mut(),
+                &self.builder.resources,
+                WorkspaceDecoders::Pair,
+            )
+            .map_err(|error| {
+                error.at_workspace_allocation(scope, WorkspaceAllocationPhase::SemanticWorking)
+            })?;
+            self.transcript()
+                .replay(&incoming.request)
+                .map_err(PhysicalRootError::Protocol)?
+                .is_some()
+        };
+        if replayed {
             return Ok(self);
         }
         self.builder
@@ -316,8 +320,6 @@ impl RepositoryWorkspaceProgress {
             scope,
             active,
         )?;
-        // Replay is complete. The write receipt takes the former comparison
-        // allowance through capture. Transcript completion admits its own scratch.
         let (result, writes) = capture.extract(
             &self.builder,
             &mut self.decoded,
@@ -325,7 +327,6 @@ impl RepositoryWorkspaceProgress {
             active,
             write_origin,
             accepted.as_deref(),
-            semantic_working,
         )?;
         self.complete_snapshot(
             incoming,

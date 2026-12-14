@@ -45,15 +45,15 @@ pub(super) struct ArchiveWriteReceipt {
     origin: ArchiveWriteOrigin,
     opened: Vec<Cell<u64>>,
     emissions: Option<archive_emission::ArchiveEmissions>,
-    // Release the repurposed replay workspace after the receipt and bitmap.
-    _working: resources::ResourceCredit,
+    // Release the bitmap and receipt coverage after their owners retire.
+    _credit: resources::ResourceCredit,
 }
 
 impl ArchiveWriteReceipt {
     pub(super) fn new(
         origin: ArchiveWriteOrigin,
         emissions: Option<archive_emission::ArchiveEmissions>,
-        working: resources::ResourceCredit,
+        resources: &Arc<RepositoryRootResources>,
     ) -> Option<Self> {
         let entries = origin.entry_count();
         if entries > snapshot::ARCHIVE_ENTRY_LIMIT {
@@ -63,9 +63,9 @@ impl ArchiveWriteReceipt {
         let bytes = words
             .checked_mul(std::mem::size_of::<Cell<u64>>())?
             .checked_add(std::mem::size_of::<Self>() + 64)?;
-        if bytes > working.bytes.charged_bytes() {
-            return None;
-        }
+        // No replay decoder lives here. Failure to obtain this optional
+        // proof leaves capture to verify the actual rooted contents.
+        let credit = resources.reserve_optional(bytes, 0, 0).ok()?;
         let mut opened = Vec::new();
         opened.try_reserve_exact(words).ok()?;
         if opened.capacity() > words {
@@ -76,7 +76,7 @@ impl ArchiveWriteReceipt {
             origin,
             opened,
             emissions,
-            _working: working,
+            _credit: credit,
         })
     }
 
@@ -431,7 +431,6 @@ impl<'request> VerifiedWorkspaceArchiveCapture<'request> {
         active: &dyn Fn() -> bool,
         write_origin: Option<ArchiveWriteOrigin>,
         accepted: Option<&AcceptedBodyComparison<'_>>,
-        semantic_working: resources::ResourceCredit,
     ) -> Result<(RepositoryWorkspaceResult, Option<ArchiveWriteReceipt>), PhysicalRootError> {
         self.check_scope(scope, active)?;
         if self.request.reservation().as_ref() != builder.reservation.as_ref() {
@@ -451,9 +450,8 @@ impl<'request> VerifiedWorkspaceArchiveCapture<'request> {
             let emissions = accepted.and_then(|accepted| {
                 accepted.archive_emissions(self.archive(), self.capture.digest())
             });
-            ArchiveWriteReceipt::new(origin, emissions, semantic_working)
+            ArchiveWriteReceipt::new(origin, emissions, &self.resources)
         } else {
-            drop(semantic_working);
             None
         };
         let io = RootIo::new(&builder.file, io_limits(builder.mode, &builder.reservation))?;
