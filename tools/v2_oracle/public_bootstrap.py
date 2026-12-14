@@ -1312,6 +1312,24 @@ def _run_stages(
         graph_matches.get(key) is True
         for key in ("rustc_parameter", "rustc_parameter_placement", "rustc_parameter_aquery")
     )
+    comparison_checks_passed = (
+        qualify
+        and all(cold_matches.get(key) is True for key in (
+            "action_order", "producer_order", "producer_outputs",
+            "output_manifest", "publication_inventory",
+        ))
+        and all(graph_matches.get(verb) is True for verb in GRAPH_VERBS)
+        and rows["stage2"]["warm"]["passed"] is True
+        and typed_graph_witness_passed and action_cas_witness_passed
+        and requested_publication_roots_passed and prerequisite_membership_passed
+        and (not directory_witness or directory_sample_collected)
+    )
+    # Only the NativeLink worker currently has an installed executable
+    # observer. The outer client and daemon need their own same-run proof.
+    executable_custody_missing = ["installed_outer"]
+    if not all(rows[name].get("worker_executable_custody", {}).get("status") == "closed"
+               for name in ("stage1", "stage2")):
+        executable_custody_missing.append("nativelink_worker")
     return {
         "profile_sha256": profile_digest, "worker_pin": worker, "stages": rows,
         "cold_matches": cold_matches, "graph_matches": graph_matches,
@@ -1326,18 +1344,9 @@ def _run_stages(
             "action_directory_comparison": directory_comparison,
             "action_directory_sample_collected": directory_sample_collected,
         } if directory_witness else {}),
-        "receipt_checks_passed": (
-            qualify
-            and all(cold_matches.get(key) is True for key in (
-                "action_order", "producer_order", "producer_outputs",
-                "output_manifest", "publication_inventory",
-            ))
-            and all(graph_matches.get(verb) is True for verb in GRAPH_VERBS)
-            and rows["stage2"]["warm"]["passed"] is True
-            and typed_graph_witness_passed and action_cas_witness_passed
-            and requested_publication_roots_passed and prerequisite_membership_passed
-            and (not directory_witness or directory_sample_collected)
-        ),
+        "comparison_checks_passed": comparison_checks_passed,
+        "executable_custody_missing": executable_custody_missing,
+        "receipt_checks_passed": comparison_checks_passed and not executable_custody_missing,
     }
 
 

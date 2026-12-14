@@ -1073,6 +1073,13 @@ class PublicBootstrapTest(unittest.TestCase):
         self._check_bootstrap_warm_retry("hit", qualify=True, extra_publication=True)
         self._check_bootstrap_warm_retry("hit", qualify=True, root_mismatch=True)
 
+    def test_strict_bootstrap_requires_executable_custody_after_comparison(self):
+        for observe_worker in (False, True):
+            with self.subTest(observe_worker=observe_worker):
+                self._check_bootstrap_warm_retry(
+                    "hit", qualify=True, observe_worker=observe_worker,
+                )
+
     def test_bootstrap_requires_consumed_prerequisite_membership(self):
         for mismatch in ("missing_consumed", "same_count_substitution"):
             with self.subTest(mismatch=mismatch):
@@ -1130,6 +1137,7 @@ class PublicBootstrapTest(unittest.TestCase):
         witness_fault=None, graph_cutoff=None, qualify=False, stage1_graph_defect=None,
         output_mismatch=None, drop_validation=False, wrong_root_producer=False,
         extra_publication=False, root_mismatch=False, prerequisite_mismatch=None,
+        observe_worker=False,
     ) -> None:
         from tools.v2_oracle import public_bootstrap
         from tools.v2_oracle.bootstrap_action_witness import ROW_BYTES
@@ -1139,7 +1147,7 @@ class PublicBootstrapTest(unittest.TestCase):
             root = Path(directory)
 
             @contextmanager
-            def stage(_custody, name):
+            def stage(_custody, name, *, on_retired=None):
                 active = root / name
                 active.mkdir()
                 try:
@@ -1151,6 +1159,8 @@ class PublicBootstrapTest(unittest.TestCase):
                     if name == "stage1":
                         active.rename(root / "stage1-outputs")
                     retired.append(name)
+                    if on_retired is not None:
+                        on_retired()
 
             image = (7, 9)
             executable = Path(sys.executable)
@@ -1187,6 +1197,7 @@ class PublicBootstrapTest(unittest.TestCase):
                 action_witness_harness=executable,
                 typed_graphs=qualify or directory_witness is not None,
                 action_directory_witness=directory_witness not in (None, "absent"),
+                worker_executable_custody=observe_worker,
             )
             output = {
                 "producer": 1, "manifest_sha256": "manifest", "digest": "executable",
@@ -1514,11 +1525,19 @@ class PublicBootstrapTest(unittest.TestCase):
                 self.assertEqual(report["cold_matches"]["action_order"], cold_identical)
                 self.assertEqual(report["cold_matches"]["producer_outputs"], output_mismatch != "cold")
                 self.assertTrue(report["cold_matches"]["output_manifest"])
-                self.assertEqual(report["receipt_checks_passed"],
+                self.assertEqual(report["comparison_checks_passed"],
                                  qualify and mode == "hit" and cold_identical
                                  and parameter_placement_identical and output_mismatch is None
                                  and not root_mismatch
                                  and directory_witness in (None, "absent", "bounded"))
+                self.assertFalse(report["receipt_checks_passed"])
+                missing = ["installed_outer"]
+                if observe_worker:
+                    for value in report["stages"].values():
+                        self.assertEqual(value["worker_executable_custody"]["status"], "closed")
+                else:
+                    missing.append("nativelink_worker")
+                self.assertEqual(report["executable_custody_missing"], missing)
                 self.assertEqual(report["typed_graph_witness_passed"], options.typed_graphs and mode == "hit")
                 self.assertEqual(report["requested_publication_roots_passed"], qualify and not root_mismatch)
                 self.assertEqual(report["prerequisite_membership_passed"], qualify)
