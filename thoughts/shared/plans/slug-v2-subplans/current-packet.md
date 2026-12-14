@@ -14,16 +14,17 @@ edges, 4,027 action declarations and 385,945 input memberships. The 130
 literal FileWrite bodies, RepoMappingManifest and selected Rustc crate-root
 binding match. Bazel reproduced Stage 0 exactly from the 319-line parameter.
 
-Installed O3 Cquery completes in 1,047.04 s with 2,799 provider omissions.
-BuildInfo omissions fall from 188 to 140 and DepInfo omissions rise from 811
-to 879. Source-target fields prove 48 of 861, with 810 original refusals and
-three shape refusals.
+Installed O3 Cquery at `3d7d70adb` completes in 1,050.09 s with 2,717 provider
+omissions, down 82 from `13560139a`. DepInfo returns to 811 and BuildInfo falls
+to 126. Of 861 source-target fields, 48 are proved, 810 hit the frozen ordinal
+entry cap and three have unproved shapes.
 
-Fresh O3 Aquery completes in 1,457.99 s and projects all BuildInfo callbacks.
-It leaves 1,073 authored Spawn recipes and eight other action fields. The first
-other refusal is CppCompile writer depth. Retained Aquery clears the previous
-seal refusal and reaches the Delete snapshot, 2,352 bytes short. The fresh
-retry and independent comparison reuse one supervised scratch.
+Fresh O3 Aquery at `13560139a` completes in 1,457.99 s with all BuildInfo
+callbacks, 1,073 authored Spawn recipe omissions and eight other action-field
+omissions. Retained Aquery after Cquery at `3d7d70adb` exits at a File body
+decoder reservation, 1,924 bytes short. The supervised scope retires and
+restores the original output root. Finish retained Aquery before the full
+configured and action-field comparison and isolated REAPI fixed point.
 
 The protected O3 self-query returned the exact Slug CLI label. Scoped configured
 Rust comparisons passed on both CLI routes. Protected cold Build produced and
