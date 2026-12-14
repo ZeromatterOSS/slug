@@ -41,7 +41,7 @@ impl RepositoryWorkspaceCommand {
     }
 
     pub(in crate::runtime) async fn bind_claimed_root(
-        self,
+        mut self,
         reservation: &Arc<RepositoryWorkspaceReservation>,
         resources: &Arc<RepositoryRootResources>,
         scope: &Arc<SourceServiceScope>,
@@ -65,19 +65,26 @@ impl RepositoryWorkspaceCommand {
             };
             observer.workspace_progress_interval(stage)
         });
+        let domain = self.mount_domain().cloned();
+        let retirement = self.retirement_observer();
+        let launcher = self.launcher().clone();
+        #[cfg(test)]
+        let process_probe = self.process_probe();
+        let physical = self.physical_phase()?;
         let producer = BootstrapLaunch::new_claimed_in_domain(
             reservation.clone(),
             resources.clone(),
             scope.clone(),
             claim,
-            self.mount_domain().cloned(),
+            domain,
             active,
         )?
-        .with_retirement_observer(self.retirement_observer());
+        .with_retirement_observer(retirement);
         #[cfg(test)]
-        let producer = producer.with_process_probe(self.process_probe());
-        let (builder, initial) =
-            process_owner::run(producer, self.launcher().platform()?, active).await?;
+        let producer = producer.with_process_probe(process_probe);
+        let platform = launcher.platform()?;
+        let (builder, initial) = process_owner::run(producer, platform, active).await?;
+        physical.finish()?;
         let command = self.bind_initialized_root(builder, initial, scope, active)?;
         #[cfg(all(test, feature = "native-probe-observer"))]
         if let Some(bootstrap) = bootstrap {

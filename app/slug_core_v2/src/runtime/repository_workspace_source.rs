@@ -63,7 +63,8 @@ impl RepositoryWorkspaceCommand {
             };
             #[cfg(all(test, feature = "native-probe-observer"))]
             let mut bootstrap = span(Stage::SourceBootstrap);
-            let launch = SourceBootstrap::new(
+            let physical = self.comparison_workspace.physical_phase(&self.resources)?;
+            let launch = match SourceBootstrap::new(
                 reservation.clone(),
                 claim,
                 self.resources.clone(),
@@ -72,16 +73,21 @@ impl RepositoryWorkspaceCommand {
                 input.opening(),
                 observer.clone(),
                 active,
-            );
-            #[cfg(all(test, feature = "native-probe-observer"))]
-            if launch.as_ref().is_err_and(PhysicalRootError::is_resource)
-                && let Some(probe) = crate::runtime::probe_observer::capture()
-            {
-                drop(bootstrap.take());
-                probe.record_backing_inventory(self.backing_inventory_for_probe(&input));
-            }
-            let launch = launch?;
-            let builder = process_owner::run(launch, self.launcher().platform()?, active).await?;
+            ) {
+                Ok(launch) => launch,
+                Err(error) => {
+                    #[cfg(all(test, feature = "native-probe-observer"))]
+                    if error.is_resource()
+                        && let Some(probe) = crate::runtime::probe_observer::capture()
+                    {
+                        drop(bootstrap.take());
+                        probe.record_backing_inventory(self.backing_inventory_for_probe(&input));
+                    }
+                    return Err(error);
+                }
+            };
+            let platform = self.launcher.platform()?;
+            let builder = process_owner::run(launch, platform, active).await?;
             #[cfg(all(test, feature = "native-probe-observer"))]
             if let Some(bootstrap) = bootstrap {
                 bootstrap.finish();
@@ -98,7 +104,8 @@ impl RepositoryWorkspaceCommand {
             #[cfg(all(test, feature = "native-probe-observer"))]
             let finalize = span(Stage::SourceFinalize);
             let launch = SourceFinalize::new(builder, state, observer)?;
-            let finalized = process_owner::run(launch, self.launcher().platform()?, active).await?;
+            let finalized = process_owner::run(launch, self.launcher.platform()?, active).await?;
+            physical.finish()?;
             #[cfg(all(test, feature = "native-probe-observer"))]
             if let Some(finalize) = finalize {
                 finalize.finish();

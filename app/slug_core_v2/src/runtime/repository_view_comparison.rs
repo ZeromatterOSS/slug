@@ -107,6 +107,22 @@ struct NativeComparisonCoverage {
 /// writer lends it only while no other operation can use its allowance.
 pub(super) struct CommandComparisonWorkspace(ResourceCredit);
 
+#[cfg(any(test, all(target_arch = "x86_64", target_pointer_width = "64")))]
+#[must_use = "complete the physical phase before using command comparisons"]
+pub(super) struct WorkspacePhysicalPhase<'a> {
+    workspace: &'a mut CommandComparisonWorkspace,
+    resources: &'a Arc<RepositoryRootResources>,
+}
+
+#[cfg(any(test, all(target_arch = "x86_64", target_pointer_width = "64")))]
+impl WorkspacePhysicalPhase<'_> {
+    pub(super) fn finish(self) -> Result<(), PhysicalRootError> {
+        // The consuming command resumes only after successful, reaped
+        // physical work. Its logical checks keep their original allowance.
+        self.workspace.resume(self.resources)
+    }
+}
+
 impl CommandComparisonWorkspace {
     pub(super) fn new(resources: &Arc<RepositoryRootResources>) -> Result<Self, PhysicalRootError> {
         resources.reserve(comparison_working_bytes(), 0, 0).map(Self)
@@ -125,7 +141,16 @@ impl CommandComparisonWorkspace {
     }
 
     #[cfg(any(test, all(target_arch = "x86_64", target_pointer_width = "64")))]
-    pub(super) fn suspend(
+    pub(super) fn physical_phase<'a>(
+        &'a mut self,
+        resources: &'a Arc<RepositoryRootResources>,
+    ) -> Result<WorkspacePhysicalPhase<'a>, PhysicalRootError> {
+        self.suspend(resources)?;
+        Ok(WorkspacePhysicalPhase { workspace: self, resources })
+    }
+
+    #[cfg(any(test, all(target_arch = "x86_64", target_pointer_width = "64")))]
+    fn suspend(
         &mut self,
         resources: &RepositoryRootResources,
     ) -> Result<(), PhysicalRootError> {
@@ -133,7 +158,7 @@ impl CommandComparisonWorkspace {
     }
 
     #[cfg(any(test, all(target_arch = "x86_64", target_pointer_width = "64")))]
-    pub(super) fn resume(
+    fn resume(
         &mut self,
         resources: &Arc<RepositoryRootResources>,
     ) -> Result<(), PhysicalRootError> {
@@ -642,9 +667,13 @@ mod tests {
 
     #[test]
     fn archive_seal_and_command_comparison_use_separate_phases() {
+        check_physical_phase(407_625);
+        check_physical_phase(374_130);
+    }
+
+    fn check_physical_phase(headroom: usize) {
         const LIMIT: usize = 512 * 1024 * 1024;
-        const HEADROOM: usize = 407_625;
-        const ARCHIVE_SEAL_CONTROL: usize = 440_320;
+        const PHYSICAL_CONTROL: usize = 440_320;
         let bank =
             RepositoryRootResources::new(RepositoryRootResourceLimits::new(LIMIT, 50, 1).unwrap())
                 .unwrap();
@@ -652,18 +681,18 @@ mod tests {
         let initial = bank.snapshot().retained_bytes;
         let mut workspace = CommandComparisonWorkspace::new(&bank).unwrap();
         let fixed = bank
-            .reserve(LIMIT - HEADROOM - bank.snapshot().retained_bytes, 0, 0)
+            .reserve(LIMIT - headroom - bank.snapshot().retained_bytes, 0, 0)
             .unwrap();
 
         assert!(matches!(
-            bank.reserve(ARCHIVE_SEAL_CONTROL, 50, 0),
+            bank.reserve(PHYSICAL_CONTROL, 50, 0),
             Err(PhysicalRootError::ResourceLimit {
                 bank: NativeResourceBank::RetainedBytes,
                 used,
                 requested,
                 limit,
-            }) if used == (LIMIT - HEADROOM) as u64
-                && requested == ARCHIVE_SEAL_CONTROL as u64
+            }) if used == (LIMIT - headroom) as u64
+                && requested == PHYSICAL_CONTROL as u64
                 && limit == LIMIT as u64
         ));
         assert!(matches!(
@@ -671,33 +700,33 @@ mod tests {
             Err(PhysicalRootError::Reservation)
         ));
 
-        workspace.suspend(&bank).unwrap();
+        let phase = workspace.physical_phase(&bank).unwrap();
         assert!(matches!(
-            workspace.loan(&bank),
+            phase.workspace.loan(&bank),
             Err(PhysicalRootError::Reservation)
         ));
         assert!(matches!(
-            workspace.resume(&foreign),
+            phase.workspace.resume(&foreign),
             Err(PhysicalRootError::Reservation)
         ));
-        let worker = bank.reserve(ARCHIVE_SEAL_CONTROL, 50, 0).unwrap();
+        let worker = bank.reserve(PHYSICAL_CONTROL, 50, 0).unwrap();
         assert!(matches!(
-            workspace.resume(&bank),
+            phase.workspace.resume(&bank),
             Err(PhysicalRootError::ResourceLimit {
                 bank: NativeResourceBank::RetainedBytes,
                 used,
                 requested,
                 limit,
-            }) if used + requested == limit + 32_695
+            }) if used + requested == limit + (PHYSICAL_CONTROL - headroom) as u64
         ));
         assert!(matches!(
-            workspace.loan(&bank),
+            phase.workspace.loan(&bank),
             Err(PhysicalRootError::Reservation)
         ));
         drop(worker);
-        workspace.resume(&bank).unwrap();
+        phase.finish().unwrap();
         workspace.loan(&bank).unwrap();
-        assert_eq!(bank.snapshot().retained_bytes, LIMIT - HEADROOM);
+        assert_eq!(bank.snapshot().retained_bytes, LIMIT - headroom);
         assert_eq!(bank.snapshot().native_fds, 0);
 
         drop(fixed);

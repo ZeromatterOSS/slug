@@ -765,6 +765,13 @@ impl RepositoryWorkspaceCommand {
     ) -> &RepositoryWorkspaceLauncher {
         &self.launcher
     }
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    pub(in crate::runtime::repository_physical_root) fn physical_phase(
+        &mut self,
+    ) -> Result<super::view_comparison::WorkspacePhysicalPhase<'_>, PhysicalRootError> {
+        self.comparison_workspace.physical_phase(&self.resources)
+    }
+
     pub(in crate::runtime) fn retirement_observer(&self) -> RepositoryWorkspaceRetirementObserver {
         RepositoryWorkspaceRetirementObserver {
             state: self._retirement.state.clone(),
@@ -1562,9 +1569,11 @@ impl RepositoryWorkspaceCommand {
         self.source_dependencies = self
             .source_dependencies
             .merge(sources.dependencies().owners(), &self.resources)?;
+        let retirement = self.retirement_observer();
+        let physical = self.comparison_workspace.physical_phase(&self.resources)?;
         let reused = if let Some((lower, producer)) = self.archive_lower.take() {
             let (lower, overlay) =
-                lower.reuse(&expected, runtime, distdirs, scope, self.launcher(), active)?;
+                lower.reuse(&expected, runtime, distdirs, scope, &self.launcher, active)?;
             overlay.map(|overlay| (lower, overlay, producer))
         } else {
             None
@@ -1577,8 +1586,8 @@ impl RepositoryWorkspaceCommand {
                     domain,
                     scope,
                     &self.resources,
-                    self.retirement_observer(),
-                    self.launcher(),
+                    retirement,
+                    &self.launcher,
                     runtime,
                     distdirs,
                     active,
@@ -1587,6 +1596,7 @@ impl RepositoryWorkspaceCommand {
             }
         };
         let (builder, outcome) = overlay.bind_root(claim, scope, active)?;
+        physical.finish()?;
         let published;
         let ledger;
         let mut comparison = if producer == self.roots[slot].reservation {
@@ -1768,15 +1778,18 @@ impl RepositoryWorkspaceCommand {
                 .mount_domain
                 .as_deref()
                 .ok_or(PhysicalRootError::Reservation)?;
+            let retirement = self.retirement_observer();
+            let physical = self.comparison_workspace.physical_phase(&self.resources)?;
             runtime.block_on(grow_bound_archive(
                 &mut progress.builder,
                 growth,
                 domain,
-                self.retirement_observer(),
-                self.launcher(),
+                retirement,
+                &self.launcher,
                 scope,
                 active,
             ))?;
+            physical.finish()?;
         }
         let initial = &self.roots[slot];
         let builder = progress.builder();

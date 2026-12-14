@@ -95,16 +95,12 @@ impl RepositoryWorkspaceCommand {
                 .as_mut()
                 .ok_or(PhysicalRootError::Reservation)?
                 .builder;
-            // This helper owns only the builder's mount transition. No command
-            // decoder can run until its reaped result is returned.
-            command.comparison_workspace.suspend(&command.resources)?;
+            let physical = command.comparison_workspace.physical_phase(&command.resources)?;
             let (pending, upper) = seal_bound_archive(
                 builder, &domain, retirement, rolling, &launcher, scope, active,
             )
             .await?;
-            // The worker releases its temporary credit before delivering the
-            // result. Restore comparison credit before any logical seal work.
-            command.comparison_workspace.resume(&command.resources)?;
+            physical.finish()?;
             if admission.builder().mode == RepositoryWorkspaceMode::Process {
                 admission.authorize_frozen_process()?;
             }
@@ -167,8 +163,11 @@ impl NativeViewFinalization {
         if let Some(growth) = self.builder().archive_growth_for(&operation)? {
             let domain = self.domain().clone();
             let retirement = self.retirement_observer();
+            let slot = self.seal_admission.slot;
+            let command = &mut self.seal_admission.command;
+            let physical = command.comparison_workspace.physical_phase(&command.resources)?;
             grow_bound_archive(
-                &mut self.seal_admission.command.roots[self.seal_admission.slot]
+                &mut command.roots[slot]
                     .progress
                     .as_mut()
                     .ok_or(PhysicalRootError::Reservation)?
@@ -181,6 +180,7 @@ impl NativeViewFinalization {
                 active,
             )
             .await?;
+            physical.finish()?;
         }
         let builder = self.builder();
         builder.check_origin(scope, active)?;
