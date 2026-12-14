@@ -585,9 +585,19 @@ fn native_process_finalization_preserves_actual_record_and_data_after_setup_auth
         &Path::new(wire::RESERVED_PREFIX).join(temporary.path().file_name().unwrap()),
         2203,
     );
+    const RETAINED_LIMIT: usize = 512 << 20;
+    const OBSERVATION_HEADROOM: usize = 28_361;
     let bank = bank();
     let baseline = bank.snapshot().retained_bytes;
-    let scope = scope(&selected);
+    let deadline = std::time::Instant::now() + Duration::from_secs(26);
+    let scope = SourceServiceScope::new_command(
+        selected.workspace().clone(),
+        deadline,
+        deadline + Duration::from_secs(1),
+        Default::default(),
+        bank.clone(),
+    )
+    .unwrap();
     let runtime = runtime();
     let command = start(selected.clone(), bank.clone(), scope.clone(), &runtime);
     let command = run(
@@ -643,11 +653,46 @@ fn native_process_finalization_preserves_actual_record_and_data_after_setup_auth
     assert_eq!(sealed.root().mode, RepositoryWorkspaceMode::Process);
     assert_eq!(bank.snapshot().backing_bytes, PROCESS_BYTES);
     {
+        use slug_workspace_v2::PathObservationOperation;
+
         use crate::runtime::repository_root_io::read_work_for_test;
 
         let root = sealed.root();
         let path =
             NormalizedAbsolutePath::new(selected.display_root().as_path().join("data")).unwrap();
+        let metadata = [
+            (path.clone(), PathObservationOperation::Lstat),
+            (
+                NormalizedAbsolutePath::new(selected.display_root().as_path().join("actual"))
+                    .unwrap(),
+                PathObservationOperation::DirectoryEntries,
+            ),
+        ]
+        .map(|(path, operation)| {
+            PathObservationDemand::new(root.anchor().namespace(), path, operation)
+        });
+        let ordinary = root.observe(&metadata, &scope, &|| true).unwrap();
+        let occupied = bank.snapshot();
+        let pressure = bank
+            .reserve(
+                RETAINED_LIMIT - occupied.retained_bytes - OBSERVATION_HEADROOM,
+                0,
+                0,
+            )
+            .unwrap();
+        let (bounded, pending) = root
+            .observe_with_archive_digests(&metadata, &scope, &|| true, None, None, None)
+            .unwrap();
+        assert_eq!(bounded, ordinary);
+        drop((bounded, pending));
+        assert_eq!(
+            bank.snapshot().retained_bytes,
+            RETAINED_LIMIT - OBSERVATION_HEADROOM,
+        );
+        assert_eq!(bank.snapshot().native_fds, occupied.native_fds);
+        drop(pressure);
+
+        // The separate packed-body decoder needs room for the content checks.
         let bytes = PathObservationDemand::new(
             root.anchor().namespace(),
             path.clone(),
@@ -743,6 +788,7 @@ fn native_process_finalization_preserves_actual_record_and_data_after_setup_auth
     assert_eq!(bytes, b"process");
     assert!(!selected.display_root().as_path().exists());
     drop(reader);
+    drop(scope);
     release(&bank, baseline);
 }
 

@@ -16,15 +16,12 @@ memberships. The installed Cargo mapper joins its guarded providers at action
 the 130 literal FileWrite bodies, RepoMappingManifest, and selected Rustc
 crate-root binding matched. Bazel reproduced Stage 0 from the 319-line parameter.
 
-Installed O3 Cquery at `bc7441b74` completes in 1,043.05 s with unchanged
-configured output. It proves 124 of 861 SourceTarget fields, down from 125
-at `ff806c295`. The 39,212 original-work visits ran out before the native
-filegroup turn. The 2,706 provider omissions include 965 CrateInfo, 815
-CcInfo, 811 DepInfo, and 115 BuildInfo. BuildInfo has 102 terminal original
-work refusals, 12 ordinal-entry refusals, and one depset-ordinal refusal.
-O3 controls keep inherited CrateInfo attempts out of SourceTarget's original
-work and reuse only authenticated BuildInfo bodies at that terminal gate.
-CcInfo now reports final refusal counts in the bounded Cquery receipt.
+Installed O3 Cquery at `a2503ba39` completes in 1,038.40 s with unchanged
+configured output and restores 125 of 861 SourceTarget fields. Original
+work still ends before the native filegroup turn. The 2,706 provider
+omissions include 965 CrateInfo, 815 CcInfo, 811 DepInfo, and 115 BuildInfo.
+CcInfo has 411 definition and 404 traversal-work refusals. BuildInfo has
+102 terminal original-work, 12 ordinal-entry, and one depset-ordinal refusal.
 
 Fresh O3 Aquery at `07c7db8ad` completes in 1,453.41 s and commits five exact
 publication roots. It reports 1,073 authored recipe omissions and eight C++
@@ -32,12 +29,11 @@ action-field omissions. Cargo build scripts account for all 126 sole mapped
 depset omissions. Retained Aquery at `ff806c295` passes Archive backing, then
 stops at a Host read with 30,260 bytes free against a 65,600-byte reservation.
 Fourteen O3 controls at `aafac130e` validate direct reads into the credited
-final Arc at that headroom. Retained Aquery at `bc7441b74` clears that read
-and refuses a physical-root observation after authorized Execute 1 returns
-903 entries. Four O3 controls preserve the observation phase, native bank
-limits, and rooted error category in redacted installed diagnostics.
-`9b6650fff` contains legacy archives in the supervised temporary parent.
-Whole typed and isolated REAPI gates remain open.
+final Arc at that headroom. Retained Aquery at `a2503ba39` clears that read
+and refuses General preflight with 28,361 bytes free against a 30,628-byte
+reservation, after authorized Execute 1 returns 903 entries. Eight O3
+controls validate the metadata quote and real finalized Process observation
+at that headroom. Whole typed and isolated REAPI gates remain open.
 
 Fourteen focused O3 checks pass at `065fc2752`. The installed first-Archive
 fixture publishes and replays a complete successor with 86,529 bytes free

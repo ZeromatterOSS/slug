@@ -29,11 +29,6 @@ impl PhysicalObservationError {
     }
 }
 
-// Descriptor, path, and stat work around the rooted batch never reads file
-// contents. Its working storage ends before the batch acquires its own buffer.
-const METADATA_SCRATCH: usize =
-    IO_SCRATCH - crate::runtime::repository_root_io::FILE_READ_BUFFER_BYTES;
-
 pub(super) struct RootedObservationCredit<'a> {
     shared_bank: Option<&'a Arc<RepositoryRootResources>>,
     _credit: ResourceCredit,
@@ -69,9 +64,12 @@ impl<'a> RootedObservationCredit<'a> {
         })
     }
 
+    // The outer phases check descriptor identity, mount flags and backing quota.
+    // Grouped Archive views reopen one fixed slot with their own descriptor credit.
+    // Directory and file reads take their buffers only inside the rooted batch.
     pub(super) fn metadata(&self) -> Result<Option<ResourceCredit>, PhysicalRootError> {
         self.shared_bank
-            .map(|bank| bank.reserve(METADATA_SCRATCH, 0, 0))
+            .map(|bank| bank.reserve(IO_METADATA_SCRATCH, 0, 0))
             .transpose()
     }
 }
@@ -177,7 +175,7 @@ mod tests {
         let control = std::mem::size_of::<SealedGeneralObservation<'_>>();
         let carried = control + std::mem::size_of::<RootedObservationCredit<'_>>();
         let middle = IO_SCRATCH + std::mem::size_of::<SourceBufferReservation>();
-        assert!(METADATA_SCRATCH < middle);
+        assert!(IO_METADATA_SCRATCH < middle);
         for shortage in [0, 1] {
             let bank = RepositoryRootResources::new(
                 RepositoryRootResourceLimits::new(LIMIT, 3, 1).unwrap(),
@@ -195,7 +193,7 @@ mod tests {
                 assert_eq!(usage.native_fds, 3);
             };
             let preflight = credit.metadata().unwrap();
-            assert_held(METADATA_SCRATCH);
+            assert_held(IO_METADATA_SCRATCH);
             drop(preflight);
             assert_held(0);
             let observation = scope.reserve_buffer(IO_SCRATCH);
@@ -204,7 +202,7 @@ mod tests {
                 assert_held(middle);
                 drop(observation);
                 let validation = credit.metadata().unwrap();
-                assert_held(METADATA_SCRATCH);
+                assert_held(IO_METADATA_SCRATCH);
                 drop(validation);
             } else {
                 assert!(matches!(
@@ -217,6 +215,53 @@ mod tests {
             drop((credit, pressure));
             assert_eq!(bank.snapshot().retained_bytes, baseline);
             assert_eq!(bank.snapshot().native_fds, 0);
+        }
+    }
+
+    #[test]
+    fn same_bank_rooted_metadata_fits_installed_headroom_and_refuses_one_short() {
+        const LIMIT: usize = 512 << 20;
+        const INSTALLED_HEADROOM: usize = 28_361;
+        assert!(INSTALLED_HEADROOM < IO_DIRECTORY_SCRATCH);
+        for control in [
+            std::mem::size_of::<(WorkspaceRead<'_>, SealedGeneralObservation<'_>)>(),
+            std::mem::size_of::<source::SealedSourceObservation<'_>>(),
+        ] {
+            let carried = control + std::mem::size_of::<RootedObservationCredit<'_>>();
+            let exact = carried + IO_METADATA_SCRATCH;
+            assert!(exact <= INSTALLED_HEADROOM);
+            for available in [INSTALLED_HEADROOM, exact, exact - 1] {
+                let bank = RepositoryRootResources::new(
+                    RepositoryRootResourceLimits::new(LIMIT, 3, 1).unwrap(),
+                )
+                .unwrap();
+                let scope = scope_in(&bank);
+                let baseline = bank.snapshot().retained_bytes;
+                let pressure = bank.reserve(LIMIT - baseline - available, 0, 0).unwrap();
+                let credit = RootedObservationCredit::new(&bank, &scope, control).unwrap();
+                assert_eq!(bank.snapshot().native_fds, 3);
+                let used = LIMIT - available + carried;
+                match credit.metadata() {
+                    Ok(Some(metadata)) if available >= exact => {
+                        assert_eq!(bank.snapshot().retained_bytes, used + IO_METADATA_SCRATCH);
+                        drop(metadata);
+                    }
+                    Err(PhysicalRootError::ResourceLimit {
+                        bank: NativeResourceBank::RetainedBytes,
+                        used,
+                        requested,
+                        limit,
+                    }) if available == exact - 1 => {
+                        assert_eq!(requested, IO_METADATA_SCRATCH as u64);
+                        assert_eq!(used + requested, limit + 1);
+                    }
+                    other => panic!("unexpected rooted metadata admission: {:?}", other.err()),
+                }
+                assert_eq!(bank.snapshot().retained_bytes, used);
+                drop((credit, pressure));
+                assert_eq!(bank.snapshot().retained_bytes, baseline);
+                assert_eq!(bank.snapshot().native_fds, 0);
+            }
         }
     }
 
