@@ -592,6 +592,15 @@ impl ResourceCredit {
         self.bytes.same_budget(&resources.bytes)
     }
 
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    pub(in crate::runtime) fn covers_retained_bytes(
+        &self,
+        resources: &RepositoryRootResources,
+        bytes: usize,
+    ) -> bool {
+        self.uses_retained_bank(resources) && self.bytes.charged_bytes() >= bytes
+    }
+
     pub(super) fn replay_slots(&self) -> ReplaySlots {
         ReplaySlots {
             fds: self.slots.fds,

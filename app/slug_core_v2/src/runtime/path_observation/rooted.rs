@@ -26,6 +26,7 @@ use crate::runtime::dice::source_service::SourceBufferReservation;
 use crate::runtime::dice::source_service::SourceBufferSite;
 use crate::runtime::dice::source_service::SourceCounter;
 use crate::runtime::dice::source_service::read_open_regular_file_after_attempt;
+use crate::runtime::repository_io::physical_roots::PhysicalObservationOutput;
 use crate::runtime::repository_physical_root::PendingArchiveDigestReceipts;
 use crate::runtime::repository_physical_root::SealedGeneralObservation;
 use crate::runtime::repository_physical_root::source::SealedSourceObservation;
@@ -225,7 +226,9 @@ pub(in crate::runtime) fn observe_rooted_at(
     active: &dyn Fn() -> bool,
     lane: &'static str,
 ) -> Result<PathObservationEpoch, RootedObservationError> {
-    observe_batch(root, anchor, demands, scope, active, None, None, None, lane)
+    observe_batch(
+        root, anchor, demands, scope, active, None, None, None, lane, None,
+    )
 }
 
 /// A separate closed entrypoint: generic RootIo callers cannot supply modeled
@@ -238,6 +241,7 @@ pub(in crate::runtime) fn observe_sealed_general(
         &mut PendingArchiveDigestReceipts<'_>,
         Option<&PathObservationEpoch>,
     )>,
+    output: Option<PhysicalObservationOutput<'_>>,
 ) -> Result<PathObservationEpoch, RootedObservationError> {
     if tracking
         .as_ref()
@@ -264,6 +268,7 @@ pub(in crate::runtime) fn observe_sealed_general(
         tracking,
         None,
         lane,
+        output,
     )
 }
 
@@ -281,6 +286,7 @@ pub(in crate::runtime) fn observe_sealed_source(
         None,
         Some(owner),
         "captured-source",
+        None,
     )
 }
 
@@ -298,6 +304,7 @@ fn observe_batch(
     )>,
     source: Option<&SealedSourceObservation<'_>>,
     lane: &'static str,
+    output: Option<PhysicalObservationOutput<'_>>,
 ) -> Result<PathObservationEpoch, RootedObservationError> {
     check(scope, active)?;
     let paths = validate_rooted_demands(anchor, demands)?;
@@ -313,7 +320,7 @@ fn observe_batch(
         add(array::<SourceBufferReservation>(rows)?, 4096)?,
     )?;
     let batch = add(paths, add(map, add(results, control)?)?)?;
-    let _batch_credit = reserve(scope, batch, SourceBufferSite::RootedObservationBatch)?;
+    let _batch_credit = scope.reserve_rooted_batch_buffer(batch, demands, output)?;
     let mut order = vector::<usize>(demands.len())?;
     order.extend(0..demands.len());
     order.sort_unstable_by(|a, b| demands[*a].cmp(&demands[*b]));

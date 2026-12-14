@@ -666,7 +666,7 @@ fn native_process_finalization_preserves_actual_record_and_data_after_setup_auth
         let before = scope.snapshot();
         let work = read_work_for_test::begin();
         let (observed, pending) = root
-            .observe_with_archive_digests(&[bytes], &scope, &|| true, Some(&first), None)
+            .observe_with_archive_digests(&[bytes], &scope, &|| true, Some(&first), None, None)
             .unwrap();
         root.publish_archive_digests(pending);
         assert_eq!(work.snapshot().digest_sha, b"process".len() as u64);
@@ -680,7 +680,7 @@ fn native_process_finalization_preserves_actual_record_and_data_after_setup_auth
         let before = scope.snapshot();
         let work = read_work_for_test::begin();
         let (replayed, _) = root
-            .observe_with_archive_digests(&demands, &scope, &|| true, Some(&first), None)
+            .observe_with_archive_digests(&demands, &scope, &|| true, Some(&first), None, None)
             .unwrap();
         assert_eq!(replayed, first);
         assert_eq!(work.snapshot().digest_payload, 0);
@@ -694,7 +694,8 @@ fn native_process_finalization_preserves_actual_record_and_data_after_setup_auth
                 &foreign_scope,
                 &|| true,
                 Some(&first),
-                None
+                None,
+                None,
             ),
             Err(PhysicalRootError::SourceService(
                 SourceServiceError::ForeignScope

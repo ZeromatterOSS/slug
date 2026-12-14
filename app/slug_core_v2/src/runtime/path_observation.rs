@@ -480,7 +480,7 @@ fn native_observation_map_bytes(rows: usize) -> Option<usize> {
 }
 
 #[cfg(target_os = "linux")]
-fn observation_arc_bytes<T>() -> Option<usize> {
+pub(super) fn observation_arc_bytes<T>() -> Option<usize> {
     let owner = std::alloc::Layout::new::<[usize; 2]>()
         .extend(std::alloc::Layout::new::<T>())
         .ok()?

@@ -8,6 +8,11 @@ use std::time::Duration;
 use std::time::Instant;
 
 use slug_workspace_v2::NormalizedAbsolutePath;
+#[cfg(target_os = "linux")]
+use slug_workspace_v2::PathObservationDemand;
+
+#[cfg(target_os = "linux")]
+use crate::runtime::repository_io::physical_roots::PhysicalObservationOutput;
 
 #[cfg(all(test, target_os = "linux"))]
 #[path = "copy_counts.rs"]
@@ -1586,6 +1591,41 @@ impl SourceServiceScope {
     pub(in crate::runtime) fn reserve_buffer_at(
         self: &Arc<Self>,
         bytes: usize,
+        site: SourceBufferSite,
+    ) -> Result<SourceBufferReservation, SourceServiceError> {
+        self.reserve_buffer_inner(bytes, 0, site)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[track_caller]
+    pub(in crate::runtime) fn reserve_rooted_batch_buffer<'a>(
+        self: &Arc<Self>,
+        bytes: usize,
+        _demands: &[PathObservationDemand],
+        output: Option<PhysicalObservationOutput<'a>>,
+    ) -> Result<
+        (SourceBufferReservation, Option<PhysicalObservationOutput<'a>>),
+        SourceServiceError,
+    > {
+        #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+        let covered = output
+            .as_ref()
+            .map_or(0, |output| output.covered_bytes(self, _demands));
+        #[cfg(not(all(target_arch = "x86_64", target_pointer_width = "64")))]
+        let covered = 0;
+        let credit =
+            self.reserve_buffer_inner(bytes, covered, SourceBufferSite::RootedObservationBatch)?;
+        Ok((credit, output))
+    }
+
+    #[cfg_attr(
+        all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"),
+        track_caller
+    )]
+    fn reserve_buffer_inner(
+        self: &Arc<Self>,
+        bytes: usize,
+        _covered: usize,
         _site: SourceBufferSite,
     ) -> Result<SourceBufferReservation, SourceServiceError> {
         let mut state = self.state();
@@ -1619,8 +1659,11 @@ impl SourceServiceScope {
             target_arch = "x86_64",
             target_pointer_width = "64"
         ))]
+        // Preserve the full independent Source live-buffer debit above. Only
+        // the bytes already paid in this global bank are removed here.
         let command_credit = match bytes
-            .checked_add(std::mem::size_of::<SourceBufferReservation>())
+            .checked_sub(_covered)
+            .and_then(|bytes| bytes.checked_add(std::mem::size_of::<SourceBufferReservation>()))
             .ok_or(SourceServiceError::Allocation)
             .and_then(|bytes| self.reserve_command_bytes(bytes))
         {

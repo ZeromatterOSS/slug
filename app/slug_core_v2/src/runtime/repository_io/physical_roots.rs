@@ -962,6 +962,45 @@ fn physical_observation_storage_bytes(
         )?)
 }
 
+/// A physical batch owns each producer's map backing and result Arc allocations
+/// through reduction. This borrow can credit only the exact producer slice.
+#[cfg(target_os = "linux")]
+#[cfg_attr(not(all(target_arch = "x86_64", target_pointer_width = "64")), allow(dead_code))]
+pub(in crate::runtime) struct PhysicalObservationOutput<'a> {
+    credit: &'a super::super::repository_physical_root::ResourceCredit,
+    scope: &'a Arc<SourceServiceScope>,
+    demands: &'a [PathObservationDemand],
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"))]
+impl PhysicalObservationOutput<'_> {
+    pub(in crate::runtime) fn covered_bytes(
+        &self,
+        scope: &Arc<SourceServiceScope>,
+        demands: &[PathObservationDemand],
+    ) -> usize {
+        if !Arc::ptr_eq(self.scope, scope) || !std::ptr::eq(self.demands, demands) {
+            return 0;
+        }
+        let Some(bank) = scope.command_resources() else {
+            return 0;
+        };
+        let rows = demands.len();
+        let bytes = (|| {
+            let map = PhysicalObservationMap::storage_bytes_for_capacity(rows)?;
+            let result = super::super::path_observation::observation_arc_bytes::<
+                PathObservationResult,
+            >()?;
+            map.checked_add(result.checked_mul(rows)?)
+        })();
+        // The batch paid the same map backing, and rounds each result Arc
+        // conservatively. The rooted sorted-map Arc wrapper remains local.
+        bytes
+            .filter(|bytes| self.credit.covers_retained_bytes(bank, *bytes))
+            .unwrap_or(0)
+    }
+}
+
 #[cfg(target_os = "linux")]
 struct PhysicalObservationRoot {
     row: RetainedRepositoryRoot,
@@ -1014,6 +1053,14 @@ impl PhysicalObservationBatch {
                     "physical observation requires original scope".into(),
                 )
             })?;
+            #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+            let output = self._credit.as_ref().map(|credit| PhysicalObservationOutput {
+                credit,
+                scope,
+                demands: &physical.demands,
+            });
+            #[cfg(not(all(target_arch = "x86_64", target_pointer_width = "64")))]
+            let output = None;
             let (epoch, receipts) = root
                 .observe_with_archive_digests(
                     &physical.demands,
@@ -1023,6 +1070,7 @@ impl PhysicalObservationBatch {
                     physical
                         .staged
                         .then_some(StagedWorkspaceRead { root, scope }),
+                    output,
                 )
                 .map_err(|error| {
                     #[cfg(any(test, feature = "repository-workspace-test-support"))]
@@ -1553,4 +1601,87 @@ fn physical_observation_storage_fits_live_frontier_without_duplicate_table() {
     assert_eq!(resources.snapshot().retained_bytes, LIMIT);
     drop((admitted, exact, parked));
     assert_eq!(resources.snapshot().retained_bytes, baseline);
+}
+
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"))]
+#[test]
+fn rooted_output_credit_keeps_local_meter_and_refuses_foreign_or_short_bank() {
+    use std::time::Duration;
+    use std::time::Instant;
+
+    use crate::runtime::dice::source_service::SourceBufferReservation;
+    use crate::runtime::repository_physical_root::RepositoryRootResourceLimits;
+    use crate::runtime::repository_physical_root::RepositoryRootResources;
+
+    const LIMIT: usize = 2 << 20;
+    const LOCAL: usize = 4096;
+    let path = NormalizedAbsolutePath::new("/rooted-output").unwrap();
+    let demands = [PathObservationDemand::new(
+        PathObservationNamespace::Materialization(PathObservationInstanceId::new(7)),
+        path.clone(),
+        PathObservationOperation::Lstat,
+    )];
+
+    for short in [0, 1] {
+        let bank = RepositoryRootResources::new(
+            RepositoryRootResourceLimits::new(LIMIT, 8, 1).unwrap(),
+        )
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let make_scope = |bank| {
+            SourceServiceScope::new_command(
+                path.clone(),
+                deadline,
+                deadline + Duration::from_secs(1),
+                Default::default(),
+                bank,
+            )
+            .unwrap()
+        };
+        let scope = make_scope(bank.clone());
+        let other_scope = make_scope(bank.clone());
+        let maps = PhysicalObservationMap::storage_bytes_for_capacity(demands.len()).unwrap();
+        let outer = bank
+            .reserve(physical_observation_storage_bytes(1, demands.len(), maps).unwrap(), 0, 0)
+            .unwrap();
+        let make_output = |credit| PhysicalObservationOutput {
+            credit,
+            scope: &scope,
+            demands: &demands,
+        };
+        let paid = make_output(&outer).covered_bytes(&scope, &demands);
+        assert!(paid > maps && paid < LOCAL);
+        assert_eq!(make_output(&outer).covered_bytes(&scope, &demands.clone()), 0);
+        assert_eq!(make_output(&outer).covered_bytes(&other_scope, &demands), 0);
+        let foreign = RepositoryRootResources::new(
+            RepositoryRootResourceLimits::new(LIMIT, 8, 1).unwrap(),
+        )
+        .unwrap();
+        let foreign = foreign.reserve(LOCAL, 0, 0).unwrap();
+        assert_eq!(make_output(&foreign).covered_bytes(&scope, &demands), 0);
+
+        let used = bank.snapshot().retained_bytes;
+        let net = LOCAL - paid + std::mem::size_of::<SourceBufferReservation>();
+        let pressure = bank.reserve(LIMIT - used - net + short, 0, 0).unwrap();
+        let credit = scope.reserve_rooted_batch_buffer(
+            LOCAL,
+            &demands,
+            Some(make_output(&outer)),
+        );
+        if short == 0 {
+            let credit = credit.unwrap();
+            assert_eq!(scope.snapshot().live_buffer_bytes, LOCAL);
+            assert_eq!(bank.snapshot().retained_bytes, LIMIT);
+            drop(credit);
+        } else {
+            assert!(matches!(
+                credit,
+                Err(SourceServiceError::RetainedBytes { used, requested, limit })
+                    if used + requested == limit + 1 && requested == net as u64
+            ));
+        }
+        assert_eq!(scope.snapshot().live_buffer_bytes, 0);
+        drop(pressure);
+        assert_eq!(bank.snapshot().retained_bytes, used);
+    }
 }

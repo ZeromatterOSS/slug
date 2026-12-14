@@ -963,7 +963,7 @@ impl RepositoryPhysicalRoot {
         scope: &Arc<SourceServiceScope>,
         active: &dyn Fn() -> bool,
     ) -> Result<PathObservationEpoch, PhysicalRootError> {
-        self.observe_inner(demands, scope, active, None, None)
+        self.observe_inner(demands, scope, active, None, None, None)
     }
 
     pub(in crate::runtime) fn observe_with_archive_digests<'root>(
@@ -973,6 +973,7 @@ impl RepositoryPhysicalRoot {
         active: &dyn Fn() -> bool,
         certificate: Option<&PathObservationEpoch>,
         stage: Option<super::repository_io::physical_roots::StagedWorkspaceRead<'_>>,
+        output: Option<super::repository_io::physical_roots::PhysicalObservationOutput<'_>>,
     ) -> Result<(PathObservationEpoch, PendingArchiveDigestReceipts<'root>), PhysicalRootError>
     {
         let mut pending = PendingArchiveDigestReceipts::new(self);
@@ -982,6 +983,7 @@ impl RepositoryPhysicalRoot {
             active,
             Some((&mut pending, certificate)),
             stage,
+            output,
         )?;
         Ok((observations, pending))
     }
@@ -1003,6 +1005,7 @@ impl RepositoryPhysicalRoot {
             Option<&PathObservationEpoch>,
         )>,
         stage: Option<super::repository_io::physical_roots::StagedWorkspaceRead<'_>>,
+        output: Option<super::repository_io::physical_roots::PhysicalObservationOutput<'_>>,
     ) -> Result<PathObservationEpoch, PhysicalRootError> {
         self.check_observation_authority(scope, active, stage)?;
         let credit = observation::RootedObservationCredit::new(
@@ -1026,7 +1029,7 @@ impl RepositoryPhysicalRoot {
         let owner = SealedGeneralObservation::new(&read, scope, active, stage)?;
         drop(preflight);
         let result =
-            super::path_observation::rooted::observe_sealed_general(&owner, demands, tracking)
+            super::path_observation::rooted::observe_sealed_general(&owner, demands, tracking, output)
                 .map_err(PhysicalRootError::Observation)?;
         let _validation = credit.metadata()?;
         let flags = read.validate()?;

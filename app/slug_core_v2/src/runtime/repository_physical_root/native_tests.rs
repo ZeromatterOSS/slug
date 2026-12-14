@@ -220,7 +220,14 @@ fn native_archive_and_process_roots_seal_same_backing_and_readers_own_last_relea
         assert!(!root.has_frozen_content_backing());
         let before = scope.snapshot().decoded_bytes;
         let (reobserved, _) = root
-            .observe_with_archive_digests(&[bytes], &scope, &|| true, Some(&observed), None)
+            .observe_with_archive_digests(
+                &[bytes],
+                &scope,
+                &|| true,
+                Some(&observed),
+                None,
+                None,
+            )
             .unwrap();
         assert_eq!(reobserved, observed);
         assert_eq!(scope.snapshot().decoded_bytes - before, BODY.len() as u64);
