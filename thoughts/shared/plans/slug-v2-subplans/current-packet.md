@@ -16,10 +16,10 @@ memberships. The installed Cargo mapper joins its guarded providers at action
 the 130 literal FileWrite bodies, RepoMappingManifest, and selected Rustc
 crate-root binding matched. Bazel reproduced Stage 0 from the 319-line parameter.
 
-Installed O3 Cquery at `c16a3e209` completes in 1,047.06 s and proves 124 of
+Installed O3 Cquery at `f774a54c3` completes in 1,053.33 s and proves 124 of
 861 SourceTarget fields. Original work ends before the native filegroup turn.
 Of 2,706 provider omissions, 965 are CrateInfo, 815 CcInfo, 811 DepInfo, and
-115 BuildInfo. The DepInfo retry uses all 743,408 traversal visits and writes
+115 BuildInfo. The DepInfo retry uses all 743,385 traversal visits and writes
 76 rows. CcInfo gets no retry work with 6,737 of 14,425 definitions occupied.
 BuildInfo has 102 terminal original-work, 12 ordinal-entry, and one
 depset-ordinal refusal. The work split at `74a0371d3` gains nine CcInfo rows
@@ -30,20 +30,18 @@ work.
 Fresh O3 Aquery at `07c7db8ad` completes in 1,453.41 s and commits five exact
 publication roots. It reports 1,073 authored recipe omissions and eight C++
 action-field omissions. Cargo build scripts account for all 126 sole mapped
-depset omissions. Retained Aquery at `ff806c295` passes Archive backing, then
-stops at a Host read with 30,260 bytes free against a 65,600-byte reservation.
-Fourteen O3 controls at `aafac130e` validate direct reads into the credited
-final Arc at that headroom. The metadata and packed-body fixes pass at
-28,361 bytes free, including nine O3 controls at `c16a3e209`. Retained Aquery
-clears that observation and stops after 424.22 s at trusted Delete 2 with
-15,606 bytes free against a 22,436-byte quote. Authorized Execute 1 returns
-903 entries. The native Delete control at `587db4446` passes at that headroom
-with the comparison decoder credit suspended. At `74a0371d3`, retained Aquery
-clears Delete mutation and capture, then refuses `CompletionScratch` after
-424.32 s with 5,895 bytes free against 7,808. Seven O3 controls verify
-completion at that headroom, the full quote for foreign bodies, and release
-of unused name-construction credit after capture. Whole typed and isolated
-REAPI gates remain open.
+depset omissions. Retained Aquery at `ff806c295` passes Archive backing before refusing Host
+read admission. Direct, credited final-Arc reads and packed comparison
+controls clear the operation at the observed headroom. At `74a0371d3`, trusted
+Delete 2 clears mutation and capture before refusing `CompletionScratch` with
+5,895 bytes free against 7,808. Seven O3 controls at `f774a54c3` verify exact
+survivor reuse, the full quote for foreign bodies, and retirement of unused
+name-construction credit. The retained replay at `f774a54c3` refuses earlier
+at `ExpectedRequest` after 424.92 s. It has 12,219 bytes free against 14,326
+for the second request reservation. Authorized Execute 1 returns 903 entries.
+The O3 request control reuses the paid exact predecessor request at that
+headroom and verifies fallback admission for independent requests and replay.
+Whole typed coverage and the isolated REAPI fixed point remain open.
 
 Fourteen focused O3 checks pass at `065fc2752`. The installed first-Archive
 fixture publishes and replays a complete successor with 86,529 bytes free
@@ -72,7 +70,11 @@ authenticates a descendant thread, and refuses a foreign close before daemon
 retirement. The Bootstrap runner now binds each client and the retiring
 daemon to the stage image. A Bazel-built O3 smoke passes cold and cleared-output
 warm REAPI builds, the Bootstrap profile check, and independent worker
-retirement. Both complete self-build stages still need their closure receipts.
+retirement. The full O3 cold self-build at `f774a54c3` takes 3,925.61 s with
+2,571 REAPI misses and zero direct-local actions. Its cleared-output replay
+refuses initial Archive root verification after 221.45 s with 9,135 bytes free
+against 22,436. Both executable observers close and scratch retires. The
+independent Stage 2 and warm fixed point remain open.
 
 The O3 archive action fixture proves a configured string mapper across
 attribute and dependency A/B/A changes. C++ controls prove native package

@@ -276,6 +276,177 @@ fn following_archive_file_snapshot_does_not_retain_compared_request_credit() {
 }
 
 #[test]
+fn trusted_delete_request_reuses_the_exact_epoch_predecessor_under_pressure() {
+    use compact_str::CompactString;
+    use slug_bzlmod_v2::GeneratedRepositoryArchiveEffect;
+    use slug_bzlmod_v2::GeneratedRepositoryArchiveFormat;
+    use slug_bzlmod_v2::RepositoryWorkspaceEntry;
+    use slug_bzlmod_v2::RepositoryWorkspaceResult;
+
+    use crate::runtime::dice::source_service::InstalledCommandClock;
+    use crate::runtime::dice::source_service::SourceServiceLimits;
+    use crate::runtime::dice::source_service::SourceWorkBudget;
+
+    const LIMIT: usize = 8 * 1024 * 1024;
+    const ROOM: usize = 12_219;
+    const REQUEST_BYTES: usize = 14_326;
+    let selected = reservation(
+        Path::new("/__slug_repositories__/trusted_delete_credit"),
+        36,
+    );
+    let bank = resources();
+    let scope = SourceServiceScope::new_installed_command(
+        selected.workspace().clone(),
+        SourceServiceLimits::default(),
+        SourceWorkBudget::staged_cquery_qualification(),
+        bank.clone(),
+        InstalledCommandClock::BootstrapConfiguredGraph,
+    )
+    .unwrap();
+    let baseline = bank.snapshot().retained_bytes;
+    // The independently constructed Bzlmod input has its own fixture credit.
+    let producer = bank.reserve(128 * 1024, 0, 0).unwrap();
+    let mut command = RepositoryWorkspaceCommand::new(
+        selected.workspace().clone(),
+        selected.lease(),
+        selected.limits(),
+        bank.clone(),
+        scope.clone(),
+        &|| true,
+    )
+    .unwrap()
+    .register_root_slot(selected.clone(), 0o755, None, &scope, &|| true)
+    .unwrap();
+    let archive = RepositoryWorkspaceOperation::Archive(
+        GeneratedRepositoryArchiveEffect::new(
+            Arc::from(["file:///tmp/trusted-delete-fixture.tar.gz".into()]),
+            Some([17; 32]),
+            "".into(),
+            GeneratedRepositoryArchiveFormat::TarGz,
+            "".into(),
+            "".into(),
+        )
+        .unwrap(),
+    );
+    let complete = |history: &RepositoryWorkspaceTranscript, operation, result, entries| {
+        history
+            .complete(
+                history.request(operation).unwrap(),
+                result,
+                RepositoryWorkspaceMode::Archive,
+                entries,
+            )
+            .unwrap()
+    };
+    let seed = |history: &RepositoryWorkspaceTranscript| {
+        let mut entries = history.current().entries().to_vec();
+        entries.extend((0..40).map(|index| {
+            RepositoryWorkspaceEntry::new(
+                format!("d{index:02}{}", "x".repeat(217)).into(),
+                0o755,
+                RepositoryWorkspaceNode::Directory,
+            )
+            .unwrap()
+        }));
+        complete(
+            history,
+            archive.clone(),
+            RepositoryWorkspaceResult::Archive([17; 32]),
+            entries,
+        )
+    };
+    let native = seed(&command.epoch().transcripts().unwrap()[0]);
+    let owned = |request: &RepositoryWorkspaceRequest| {
+        request
+            .body_covered_storage_partition()
+            .unwrap()
+            .owned_bytes()
+    };
+    let control = std::mem::size_of::<RepositoryWorkspaceRequest>();
+    let absent = CompactString::new("absent");
+    let start_bytes = owned(
+        &native
+            .request(RepositoryWorkspaceOperation::Delete(absent.clone()))
+            .unwrap(),
+    );
+    // Only the Delete spelling's owned capacity changes. Keep each component
+    // below NAME_MAX while matching the installed request allocation quote.
+    let path_bytes = REQUEST_BYTES - (start_bytes + control) + absent.capacity();
+    let mut delete = vec![b'x'; path_bytes];
+    for separator in (240..delete.len() - 1).step_by(241) {
+        delete[separator] = b'/';
+    }
+    let delete = String::from_utf8(delete).unwrap();
+    let operation = RepositoryWorkspaceOperation::Delete(delete.into());
+    let deleted = |history: &RepositoryWorkspaceTranscript| {
+        complete(
+            history,
+            operation.clone(),
+            RepositoryWorkspaceResult::Delete(false),
+            history.current().entries().to_vec(),
+        )
+    };
+    let native_next = deleted(&native);
+    let foreign = deleted(&seed(
+        &RepositoryWorkspaceTranscript::new(selected, 0o755).unwrap(),
+    ));
+    for transcript in [native, native_next] {
+        let forecast = command
+            .epoch()
+            .publish_body_covered_epoch_transition(&transcript, 0, &|| true)
+            .unwrap();
+        command
+            .epoch
+            .replace(&bank, forecast, |epoch| epoch.publish_completed(transcript))
+            .unwrap();
+    }
+
+    let current = &command.epoch().transcripts().unwrap()[0];
+    let fresh = current.request(operation.clone()).unwrap();
+    let foreign = foreign.request(operation).unwrap();
+    let replay = current.records()[1].request().clone();
+    let canonical = current.current().clone();
+    assert_eq!(fresh.index(), 2);
+    assert_eq!(fresh, foreign);
+    assert!(Arc::ptr_eq(&canonical, fresh.predecessor()));
+    assert!(!Arc::ptr_eq(&canonical, foreign.predecessor()));
+
+    for (request, room, extra_credit, exact) in [
+        (fresh.clone(), ROOM, 1, false),
+        (fresh, ROOM, 0, true),
+        (foreign, REQUEST_BYTES - 1, 0, false),
+        (replay, REQUEST_BYTES - 1, 0, false),
+    ] {
+        assert_eq!(owned(&request) + control, REQUEST_BYTES);
+        let incoming = CreditedIncomingWorkspaceRequest {
+            request,
+            _credit: bank.reserve(REQUEST_BYTES + extra_credit, 0, 0).unwrap(),
+        };
+        let pressure = bank
+            .reserve(LIMIT - bank.snapshot().retained_bytes - room, 0, 0)
+            .unwrap();
+        let result =
+            command.admit_trusted_request(incoming, REQUEST_BYTES - control, &scope, &|| true);
+        if exact {
+            let admitted = result.as_ref().ok().unwrap();
+            assert!(Arc::ptr_eq(&canonical, admitted.request.predecessor()));
+            assert_eq!(admitted._credit.retained_bytes_for_test(), REQUEST_BYTES);
+            assert_eq!(bank.snapshot().retained_bytes, LIMIT - ROOM);
+        } else {
+            assert!(matches!(result, Err(PhysicalRootError::ResourceLimitAt {
+                phase: WorkspaceAllocationPhase::ExpectedRequest,
+                bank: NativeResourceBank::RetainedBytes,
+                used, requested, limit, ..
+            }) if requested == REQUEST_BYTES as u64 && used + room as u64 == limit));
+        }
+        drop(result);
+        drop(pressure);
+    }
+    drop((canonical, command, producer));
+    assert_eq!(bank.snapshot().retained_bytes, baseline);
+}
+
+#[test]
 fn later_archive_write_receipt_only_reserves_its_owned_footprint() {
     use slug_bzlmod_v2::RepositoryWorkspaceBody;
     use slug_bzlmod_v2::RepositoryWorkspaceEntry;

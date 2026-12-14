@@ -1674,6 +1674,58 @@ impl RepositoryWorkspaceCommand {
         Ok(self)
     }
 
+    fn admit_trusted_request(
+        &mut self,
+        incoming: CreditedIncomingWorkspaceRequest,
+        expected_owned_bytes: usize,
+        scope: &Arc<SourceServiceScope>,
+        active: &dyn Fn() -> bool,
+    ) -> Result<CreditedIncomingWorkspaceRequest, PhysicalRootError> {
+        let expected_bytes = add(
+            expected_owned_bytes,
+            std::mem::size_of::<RepositoryWorkspaceRequest>(),
+        )?;
+        if incoming._credit.bytes.charged_bytes() == expected_bytes
+            && self
+                .epoch()
+                .validate_borrowed_next_request(&incoming.request)
+                .map_err(PhysicalRootError::Protocol)?
+        {
+            // The epoch admitted this operation on its exact current state.
+            // The existing request credit moves with the operation into progress.
+            self.check_scope(scope, active)?;
+            return Ok(incoming);
+        }
+
+        // Independent or replayed requests need the canonical predecessor and
+        // exact comparison of their payload and read views.
+        let expected_credit = self
+            .resources
+            .reserve(expected_bytes, 0, 0)
+            .map_err(|error| {
+                error.at_workspace_allocation(scope, WorkspaceAllocationPhase::ExpectedRequest)
+            })?;
+        let expected = self
+            .epoch()
+            .request_at(
+                incoming.request.reservation(),
+                incoming.request.index(),
+                incoming.request.operation().clone(),
+            )
+            .map_err(PhysicalRootError::Protocol)?;
+        incoming.compare_and_retire(
+            &expected,
+            &self.resources,
+            scope,
+            active,
+            &mut self.comparison_workspace,
+        )?;
+        Ok(CreditedIncomingWorkspaceRequest {
+            request: expected,
+            _credit: expected_credit,
+        })
+    }
+
     pub(in crate::runtime) fn apply_with_sources(
         mut self,
         request: RepositoryWorkspaceRequest,
@@ -1729,35 +1781,13 @@ impl RepositoryWorkspaceCommand {
             .map_err(|error| {
                 error.at_workspace_allocation(scope, WorkspaceAllocationPhase::RequestBodies)
             })?;
-        let expected_credit = self
-            .resources
-            .reserve(
-                add(
-                    partition.owned_bytes(),
-                    std::mem::size_of::<RepositoryWorkspaceRequest>(),
-                )?,
-                0,
-                0,
-            )
-            .map_err(|error| {
-                error.at_workspace_allocation(scope, WorkspaceAllocationPhase::ExpectedRequest)
-            })?;
-        let expected = self
-            .epoch()
-            .request_at(
-                incoming.request.reservation(),
-                incoming.request.index(),
-                incoming.request.operation().clone(),
-            )
-            .map_err(PhysicalRootError::Protocol)?;
-        incoming.compare_and_retire(
-            &expected,
-            &self.resources,
+        let admitted = self.admit_trusted_request(
+            incoming,
+            partition.owned_bytes(),
             scope,
             active,
-            &mut self.comparison_workspace,
         )?;
-        let request = expected;
+        let request = admitted.request;
         if !sources.dependencies().covers_state(request.predecessor()) {
             return Err(PhysicalRootError::Reservation);
         }
@@ -1898,7 +1928,7 @@ impl RepositoryWorkspaceCommand {
         };
         drop(accepted);
         // Progress owns the completed transcript and its retained credit.
-        drop(expected_credit);
+        drop(admitted._credit);
         if let Some(lease) = self.roots[slot].lease.take() {
             self.roots[slot].lease = Some(
                 lease
