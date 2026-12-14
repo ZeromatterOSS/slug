@@ -59,6 +59,7 @@ use slug_query_v2::receipt::GraphReceiptValue;
 use slug_query_v2::receipt::WrittenGraphValue;
 use starlark_map::small_map::SmallMap;
 
+use super::CppOwnerPhase;
 use super::super::aquery_file_action_fields::write_field_artifact;
 use super::super::aquery_spawn_fields::pairs;
 use super::super::configured_receipt::write_exec_group;
@@ -533,24 +534,34 @@ impl CppValues {
         row: &mut GraphReceiptRecord<'_>,
         action: u32,
         owner: &ConfiguredActionOwnerContext,
+        phase: &mut CppOwnerPhase,
     ) -> Result<(), GraphReceiptError> {
         if let Some(proof) = &mut self.coverage {
             proof.begin(self.written);
         }
         let result = (|| {
             row.field(1, |value| value.u32(action))?;
+            *phase = CppOwnerPhase::Context;
             row.field(2, |value| self.owner_context(value, owner))?;
             // The field number binds the same exact definition ordinal used
             // by primary recipes and earlier accepted owner frames. Keeping
             // the body directly under the supplement gives feature models
             // the same depth allowance as the declaration-side model.
-            self.write_owner_definitions(row)
+            self.write_owner_definitions(row, phase)?;
+            *phase = CppOwnerPhase::Frame;
+            Ok(())
         })();
         self.finish_proof(result)
     }
 
-    fn write_owner_definitions(&mut self, row: &mut GraphReceiptRecord<'_>) -> Result<(), GraphReceiptError> {
+    fn write_owner_definitions(
+        &mut self,
+        row: &mut GraphReceiptRecord<'_>,
+        phase: &mut CppOwnerPhase,
+    ) -> Result<(), GraphReceiptError> {
+        *phase = CppOwnerPhase::Definitions;
         self.write_definition_fields(row, OWNER_DEFINITION_FIELD, true)?;
+        *phase = CppOwnerPhase::FrozenAliases;
         let Some(first) = self.original_alias_prefix else {
             return Ok(());
         };
@@ -1489,7 +1500,12 @@ pub(in crate::runtime) fn owner_contexts_for_test(
         assert!(additional_owner_context(context));
         writer
             .try_supplement_within(OWNER_SUPPLEMENT, &mut remaining, |row| {
-                values.write_additional_owner(row, ordinal as u32, context)
+                values.write_additional_owner(
+                    row,
+                    ordinal as u32,
+                    context,
+                    &mut CppOwnerPhase::Frame,
+                )
             })
             .unwrap()
             .unwrap();
@@ -1658,14 +1674,18 @@ fn cpp_owner_frames_keep_declaration_depth_and_retire_a_refused_tail() {
         let mut remaining = (4096, 65_536);
         let mut values = CppValues::new().unwrap();
         add_model(&mut values, fits.clone());
-        let write_frame = |values: &mut CppValues, row: &mut GraphReceiptRecord<'_>, action| {
+        let write_frame = |values: &mut CppValues,
+                           row: &mut GraphReceiptRecord<'_>,
+                           action,
+                           phase: &mut CppOwnerPhase| {
             row.field(1, |value| value.u32(action))?;
             row.field(2, |value| value.absent())?;
-            values.write_definition_fields(row, OWNER_DEFINITION_FIELD, true)
+            values.write_owner_definitions(row, phase)
         };
+        let mut phase = CppOwnerPhase::Frame;
         writer
             .try_supplement_within(OWNER_SUPPLEMENT, &mut remaining, |row| {
-                write_frame(&mut values, row, 0)
+                write_frame(&mut values, row, 0, &mut phase)
             })
             .unwrap()
             .unwrap();
@@ -1676,11 +1696,12 @@ fn cpp_owner_frames_keep_declaration_depth_and_retire_a_refused_tail() {
             assert_eq!(
                 writer
                     .try_supplement_within(OWNER_SUPPLEMENT, &mut remaining, |row| {
-                        write_frame(&mut values, row, 1)
+                        write_frame(&mut values, row, 1, &mut phase)
                     })
                     .unwrap(),
                 refusal
             );
+            assert_eq!(phase, CppOwnerPhase::Definitions);
             assert!(remaining.0 < before.0 && remaining.1 < before.1);
         }
         let digest = writer.finish().unwrap();
@@ -2076,15 +2097,17 @@ fn cpp_original_variables_preserve_frozen_and_native_occurrences() {
         };
         for frame in frames {
             values.coverage.as_mut().unwrap().begin(values.written);
+            let mut phase = CppOwnerPhase::Frame;
             let outcome = writer.try_supplement_within(OWNER_SUPPLEMENT, &mut remaining, |row| {
                 row.field(1, |value| match frame {
                     Some(id) => values.original_ref(value, &arena.value(id).unwrap()),
                     None => values.variable_ref(value, &native),
                 })?;
-                values.write_owner_definitions(row)
+                values.write_owner_definitions(row, &mut phase)
             }).unwrap();
             if short && frame.is_some() {
                 assert_eq!(outcome, Err(GraphReceiptError::Limit(GraphReceiptLimit::Bytes)));
+                assert_eq!(phase, CppOwnerPhase::FrozenAliases);
                 assert_eq!(writer.finished_usage().unwrap(), baseline);
                 assert!(remaining.0 < 1024);
                 return writer.finish().unwrap();

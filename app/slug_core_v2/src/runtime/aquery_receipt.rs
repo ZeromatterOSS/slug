@@ -811,6 +811,8 @@ impl<'a> AqueryDeclarationReceipt<'a> {
         };
         let Some(remaining) = remaining else {
             samples.note(Omission::Other, Some(first), "cpp_compile_owner_authored_receipt_unavailable");
+            samples.cpp_owner.first_refusal =
+                Some((first, CppOwnerPhase::AuthoredReceipt, "unavailable"));
             return writer.finish();
         };
         let mut values = coverage.cpp_owner_values.take().expect("committed C++ field proofs");
@@ -823,21 +825,26 @@ impl<'a> AqueryDeclarationReceipt<'a> {
             if !pending.contains(ordinal) {
                 continue;
             }
+            samples.cpp_owner.attempted += 1;
             let owner = action.context().owner().artifact_owner();
             let bound = action.outputs().first().is_some_and(|output| {
                 self.producers.get(&(owner, output)).is_some_and(|producer| {
                     producer.ordinal == ordinal && std::ptr::eq(producer.declaration, action)
                 })
             });
+            let mut phase = CppOwnerPhase::Frame;
             let result = if bound {
                 writer.try_supplement_within(cpp_values::OWNER_SUPPLEMENT, remaining, |row| {
-                    values.write_additional_owner(row, ordinal, action.context())
+                    values.write_additional_owner(row, ordinal, action.context(), &mut phase)
                 })?
             } else {
+                phase = CppOwnerPhase::ProducerBinding;
                 Err(GraphReceiptError::Unsupported("unbound C++ action context"))
             };
             if let Err(error) = result {
-                samples.note(Omission::Other, Some(ordinal), refusal_reason(error));
+                let reason = refusal_reason(error);
+                samples.cpp_owner.first_refusal = Some((ordinal, phase, reason));
+                samples.note(Omission::Other, Some(ordinal), reason);
                 // The failed trial may have assigned uncommitted ordinals.
                 // Drop its graph here; earlier accepted frames stay bound.
                 break;
@@ -846,8 +853,10 @@ impl<'a> AqueryDeclarationReceipt<'a> {
                 samples.note_cpp(ordinal, site);
             }
             if let Some(reason) = values.recipe_omission() {
+                samples.cpp_owner.open += 1;
                 samples.note(Omission::Other, Some(ordinal), reason);
             } else {
+                samples.cpp_owner.closed += 1;
                 coverage.other -= 1;
             }
         }
@@ -960,6 +969,81 @@ impl std::fmt::Display for OmissionReason {
 
 const MAPPED_DEPSET_FAMILY_SLOTS: usize = 4;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum CppOwnerPhase {
+    AuthoredReceipt,
+    ProducerBinding,
+    Frame,
+    Context,
+    Definitions,
+    FrozenAliases,
+}
+
+impl CppOwnerPhase {
+    fn name(self) -> &'static str {
+        match self {
+            Self::AuthoredReceipt => "authored_receipt",
+            Self::ProducerBinding => "producer_binding",
+            Self::Frame => "frame",
+            Self::Context => "context",
+            Self::Definitions => "definitions",
+            Self::FrozenAliases => "frozen_aliases",
+        }
+    }
+}
+
+#[derive(Default)]
+struct CppOwnerProgress {
+    primary: u32,
+    queued: u32,
+    attempted: u32,
+    closed: u32,
+    open: u32,
+    first_refusal: Option<(u32, CppOwnerPhase, &'static str)>,
+}
+
+impl CppOwnerProgress {
+    fn observed(&self) -> bool {
+        self.primary != 0 || self.queued != 0
+    }
+
+    fn append(&self, output: &mut String) {
+        if !self.observed() {
+            return;
+        }
+        let before = output.len();
+        write!(
+            output,
+            concat!(
+                r#","cpp_owner":{{"primary":{},"queued":{},"attempted":{},"closed":{},"open":{}"#,
+                r#","first_refusal":"#,
+            ),
+            self.primary,
+            self.queued,
+            self.attempted,
+            self.closed,
+            self.open,
+        )
+        .unwrap();
+        if let Some((ordinal, phase, reason)) = self.first_refusal {
+            write!(
+                output,
+                r#"{{"ordinal":{ordinal},"phase":"{}","reason":"{reason}"}}"#,
+                phase.name(),
+            )
+            .unwrap();
+        } else {
+            output.push_str("null");
+        }
+        output.push('}');
+        // This scalar census has its own output bound and cannot evict Cargo
+        // or the existing samples. It does not enter a graph writer.
+        if output.len() - before > 256 {
+            output.truncate(before);
+        }
+    }
+}
+
 #[derive(Default)]
 struct OmissionSamples {
     rows: [Option<(Option<u32>, OmissionReason)>; SAMPLE_CATEGORIES.len()],
@@ -968,6 +1052,7 @@ struct OmissionSamples {
     mapped_depset_families: [Option<(CompactString, u32)>; MAPPED_DEPSET_FAMILY_SLOTS],
     mapped_depset_other: u32,
     cargo_manifest_inputs: cargo_manifest_inputs::Census,
+    cpp_owner: CppOwnerProgress,
     prerequisite_capture_refusal: Option<(&'static str, &'static str)>,
 }
 
@@ -1014,7 +1099,10 @@ impl OmissionSamples {
                 sample.map(|(ordinal, reason)| (ordinal, category, reason))
             })
             .collect::<Vec<_>>();
-        if samples.is_empty() && self.prerequisite_capture_refusal.is_none() {
+        if samples.is_empty()
+            && self.prerequisite_capture_refusal.is_none()
+            && !self.cpp_owner.observed()
+        {
             return;
         }
         // The whole-field refusal suppresses all other samples, so at most
@@ -1109,15 +1197,17 @@ impl OmissionSamples {
                 }
             }
         }
-        output.push_str("}}\n");
-        if output.len() - start > 2_048 {
-            if self.prerequisite_capture_refusal.is_some() {
+        if output.len() - start + "}}\n".len() > 2_048 {
+            if self.prerequisite_capture_refusal.is_some() || self.cpp_owner.observed() {
                 output.truncate(controls);
-                output.push_str(concat!(r#","samples":[]}}"#, "\n"));
+                output.push_str(r#","samples":[]"#);
             } else {
                 output.truncate(start);
+                return;
             }
         }
+        self.cpp_owner.append(output);
+        output.push_str("}}\n");
     }
 }
 
@@ -1674,11 +1764,13 @@ impl ActionFields<'_> {
             // The descriptor proof covers every definition referenced by the row.
             if let Some(reason) = cpp_values.recipe_omission() {
                 coverage.other += 1;
+                coverage.samples.cpp_owner.primary += 1;
                 coverage
                     .samples
                     .note(Omission::Other, Some(ordinal), reason);
             } else if cpp_values::additional_owner_context(context) {
                 coverage.other += 1;
+                coverage.samples.cpp_owner.queued += 1;
                 coverage.pending_cpp_owner.insert(ordinal);
             }
             if environment.inherited().iter().len() != 0 {
@@ -3242,10 +3334,25 @@ fn aquery_omission_examples_keep_first_and_encode_whole_writer_refusal() {
         samples.authored_counts[mapped] += 1;
         samples.authored_blocker_groups[mapped] += 1;
     }
+    samples.cpp_owner = CppOwnerProgress {
+        primary: 1,
+        queued: 4,
+        attempted: 3,
+        closed: 1,
+        open: 1,
+        first_refusal: Some((28, CppOwnerPhase::FrozenAliases, "visit_limit")),
+    };
     let mut output = String::new();
     samples.append(&mut output, std::iter::empty());
     let json: serde_json::Value = serde_json::from_str(&output).unwrap();
     let omissions = &json["slug_graph_omissions"];
+    assert_eq!(
+        omissions["cpp_owner"],
+        serde_json::json!({
+            "primary": 1, "queued": 4, "attempted": 3, "closed": 1, "open": 1,
+            "first_refusal": {"ordinal": 28, "phase": "frozen_aliases", "reason": "visit_limit"},
+        }),
+    );
     assert_eq!(omissions["counts"]["file_depset_origin_unknown"], 3);
     assert_eq!(
         omissions["authored_blocker_groups"],

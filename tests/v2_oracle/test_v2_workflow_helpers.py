@@ -82,6 +82,19 @@ class PublicBootstrapTest(unittest.TestCase):
             else:
                 with self.assertRaises(ValueError):
                     typed.decode_omission_samples(wire, "cquery")
+        dep_turn = dict(opened=True, candidates=8, attempted=8, written=3,
+                        work=[9, 9], definitions=[3, 6, 8])
+        detail = {"cc_info_occurrence_work_limit": 2, "dep_info_build_info_shape_or_proof_limit": 1}
+        for value in (detail, {}, {"cc_info_definition_limit": 1}, {"other": True}, {"other": 6}):
+            wire = envelope("cquery", [provider], oversize_identity_skipped=True,
+                            counts=dep_info_counts, dep_info_refusals=refusals,
+                            terminal_shapes={"dep_info": dict(dep_turn, other_refusals=value)})
+            if value == detail:
+                decoded = typed.decode_omission_samples(wire, "cquery")
+                self.assertEqual(decoded["terminal_shapes"]["dep_info"]["other_refusals"], detail)
+            else:
+                with self.assertRaises(ValueError):
+                    typed.decode_omission_samples(wire, "cquery")
         cc_info = dict(identity, source="@@rules_cc+//cc/private:cc_info.bzl",
                        name="CcInfo", count=3)
         cc_counts = dict(dep_info_counts, rows=[
@@ -324,6 +337,50 @@ class PublicBootstrapTest(unittest.TestCase):
             with self.subTest(verb=verb, wire=wire[:80]), self.assertRaises(ValueError):
                 typed.decode_omission_samples(wire, verb)
 
+    def test_cpp_owner_progress_distinguishes_committed_partial_and_unvisited_rows(self) -> None:
+        from tools.v2_oracle import typed_graph_capture as typed
+
+        def envelope(progress, *, verb="aquery", samples=()):
+            row = {"version": 1, "verb": verb, "samples": samples, "cpp_owner": progress}
+            if verb == "cquery":
+                row["oversize_identity_skipped"] = False
+            return json.dumps({"slug_graph_omissions": row}, separators=(",", ":")).encode() + b"\n"
+
+        refusal = {"ordinal": 524, "phase": "definitions", "reason": "depth_limit"}
+        partial = dict(primary=1, queued=7, attempted=3, closed=1, open=1, first_refusal=refusal)
+        unavailable = dict(partial, attempted=0, closed=0, open=0, first_refusal=dict(
+            refusal, phase="authored_receipt", reason="unavailable",
+        ))
+        complete = dict(partial, queued=2, attempted=2, first_refusal=None)
+        for progress in (partial, unavailable, complete):
+            wire = envelope(progress)
+            self.assertEqual(typed.decode_omission_samples(wire, "aquery")["cpp_owner"], progress)
+            self.assertEqual(typed.decode_sections(wire, "aquery"), ({}, {}))
+
+        for wrong in (
+            None, dict(partial, attempted=True), dict(partial, queued=8192),
+            dict(partial, closed=2), dict(partial, attempted=8), dict(partial, first_refusal=None),
+            dict(partial, first_refusal=dict(refusal, ordinal=1)),
+            dict(partial, first_refusal=dict(refusal, ordinal=8192)),
+            dict(partial, first_refusal=dict(refusal, phase="unknown")),
+            dict(partial, first_refusal=dict(refusal, reason=[])),
+            dict(partial, first_refusal=dict(refusal, phase="producer_binding")),
+            dict(unavailable, first_refusal=refusal),
+            dict(unavailable, attempted=1),
+        ):
+            with self.assertRaises(ValueError):
+                typed.decode_omission_samples(envelope(wrong), "aquery")
+        with self.assertRaises(ValueError):
+            typed.decode_omission_samples(envelope(partial, verb="cquery"), "cquery")
+        whole = {"category": "field_receipt_refusal", "ordinal": None,
+                 "family": None, "reason": "byte_limit"}
+        with self.assertRaises(ValueError):
+            typed.decode_omission_samples(envelope(partial, samples=[whole]), "aquery")
+        local = dict(whole, ordinal=32, family="RunfilesTree")
+        self.assertEqual(typed.decode_omission_samples(
+            envelope(partial, samples=[local]), "aquery",
+        )["cpp_owner"], partial)
+
     def test_terminal_provider_shapes_distinguish_attempts_from_carried_refusals(self) -> None:
         from tools.v2_oracle import typed_graph_capture as typed
 
@@ -355,6 +412,8 @@ class PublicBootstrapTest(unittest.TestCase):
             dict(shapes, cc_info=dict(cc, attempted=1)),
             dict(shapes, cc_info=dict(cc, written=1)),
             dict(shapes, cc_info=dict(cc, work=[1, 1])),
+            {"cc_info": dict(opened_cc, other_refusals={"other": 1})},
+            {"dep_info": dict(dep, other_refusals={"other": 1})},
             {"cc_info": dict(opened_cc, written=0, work=[0, 0])},
             dict(shapes, cc_info=dict(opened_cc, written=2)),
             dict(shapes, cc_info=dict(opened_cc, work=[2, 2])),

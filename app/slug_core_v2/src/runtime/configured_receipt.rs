@@ -517,6 +517,35 @@ struct TerminalShapeProgress {
     definitions: [u16; 3],
 }
 
+// Additional Rust refusals that are outside the shared CcInfo vocabulary.
+const DEP_INFO_OTHER_REASONS: [&str; 5] = [
+    "dep_info_unadmitted_payload",
+    "dep_info_extended_shape_deferred",
+    "dep_info_build_info_shape_or_proof_limit",
+    "allocator_libraries_unadmitted_payload",
+    "crate_group_unadmitted_members",
+];
+const DEP_INFO_OTHER_BUCKETS: usize =
+    sealed_crate_fields::CC_INFO_REFUSALS.len() + DEP_INFO_OTHER_REASONS.len();
+const DEP_INFO_OTHER_LOG_BYTES: usize = {
+    let groups: [&[&str]; 2] = [&sealed_crate_fields::CC_INFO_REFUSALS, &DEP_INFO_OTHER_REASONS];
+    let mut bytes = r#","other_refusals":{}"#.len();
+    let mut group = 0;
+    while group < groups.len() {
+        let mut index = 0;
+        while index < groups[group].len() {
+            bytes += groups[group][index].len() + r#","":65535"#.len();
+            index += 1;
+        }
+        group += 1;
+    }
+    bytes
+};
+
+fn dep_info_other_reasons() -> impl Iterator<Item = &'static str> {
+    sealed_crate_fields::CC_INFO_REFUSALS.into_iter().chain(DEP_INFO_OTHER_REASONS)
+}
+
 #[derive(Debug, Default)]
 struct ProviderOmissions {
     samples: Vec<OmissionSample>,
@@ -526,6 +555,7 @@ struct ProviderOmissions {
     proof_work: Option<[[usize; 3]; 3]>,
     late_rust_shape: Option<([usize; 2], sealed_crate_fields::LateIndexWork)>,
     terminal_shapes: [Option<TerminalShapeProgress>; 2],
+    terminal_dep_info_other: [u16; DEP_INFO_OTHER_BUCKETS],
     dep_info_refusals: [u32; sealed_crate_fields::DEP_INFO_REFUSALS.len()],
     cc_info_refusals: [u32; sealed_crate_fields::CC_INFO_REFUSALS.len()],
     allocator_archive_refusals: [u32; AllocatorArchiveRefusal::NAMES.len()],
@@ -535,6 +565,15 @@ struct ProviderOmissions {
 }
 
 impl ProviderOmissions {
+    fn record_terminal_dep_info_other(&mut self, reason: &'static str) {
+        let reasons = &sealed_crate_fields::DEP_INFO_REFUSALS;
+        if !reasons[..reasons.len() - 1].contains(&reason) {
+            let fallback = sealed_crate_fields::CC_INFO_REFUSALS.len() - 1;
+            let index = dep_info_other_reasons().position(|name| name == reason).unwrap_or(fallback);
+            self.terminal_dep_info_other[index] += 1;
+        }
+    }
+
     fn record_terminal_outcome(
         &mut self,
         (node, slot): (usize, usize),
@@ -786,6 +825,9 @@ impl ProviderOmissions {
         if self.terminal_shapes.iter().any(Option::is_some)
             && stderr.len() - start <= (48 << 10) - TERMINAL_SHAPES_MAX - "}}\n".len()
         {
+            // Preserve the base shape receipt if its optional detail cannot fit.
+            let detail_fits = stderr.len() - start
+                <= (48 << 10) - TERMINAL_SHAPES_MAX - DEP_INFO_OTHER_LOG_BYTES - "}}\n".len();
             stderr.push_str(r#","terminal_shapes":{"#);
             let mut separator = "";
             for (family, progress) in ["dep_info", "cc_info"]
@@ -799,7 +841,7 @@ impl ProviderOmissions {
                     stderr,
                     concat!(
                         r#"{}"{}":{{"opened":{},"candidates":{},"attempted":{},"written":{},"#,
-                        r#""work":[{},{}],"definitions":[{},{},{}]}}"#,
+                        r#""work":[{},{}],"definitions":[{},{},{}]"#,
                     ),
                     separator,
                     family,
@@ -814,6 +856,20 @@ impl ProviderOmissions {
                     capacity
                 )
                 .unwrap();
+                if family == "dep_info" && detail_fits
+                    && self.terminal_dep_info_other.iter().any(|&count| count != 0)
+                {
+                    stderr.push_str(r#","other_refusals":{"#);
+                    let mut separator = "";
+                    for (name, count) in dep_info_other_reasons().zip(self.terminal_dep_info_other) {
+                        if count != 0 {
+                            write!(stderr, r#"{separator}"{name}":{count}"#).unwrap();
+                            separator = ",";
+                        }
+                    }
+                    stderr.push('}');
+                }
+                stderr.push('}');
                 separator = ",";
             }
             stderr.push('}');
@@ -3040,6 +3096,9 @@ fn finish_terminal_shapes(
             progress.candidates += 1;
             progress.attempted += u16::from(opened);
             progress.written += u16::from(result.is_ok());
+            if family == 0 && opened && let Err(reason) = result {
+                omissions.record_terminal_dep_info_other(reason);
+            }
             omissions.record_terminal_outcome((node, slot), identity, result, unprojected);
         }
         if ranks.is_some_and(|remaining| remaining != 0) || baseline.next().is_some()
@@ -4495,6 +4554,15 @@ fn provider_omission_samples_keep_first_typed_identity_and_refusal() {
     samples.record(900, 0, &dep_info, "dep_info_configured_target_payload");
     samples.record(901, 0, &dep_info, "cc_info_definition_limit");
     samples.record(902, 0, &dep_info, "rust_info_prior_source_optional_limit");
+    for (coordinate, reason) in [
+        (920, "cc_info_occurrence_work_limit"),
+        (921, "dep_info_build_info_shape_or_proof_limit"),
+        (922, "unlisted_reason"),
+    ] {
+        samples.record_terminal_dep_info_other(reason);
+        samples.record(coordinate, 0, &dep_info, reason);
+    }
+    samples.record_terminal_dep_info_other(DEFINITION_LIMIT);
     let cc_info = ProviderIdentity::user(
         ProviderId::new("@@rules_cc+//cc/private:cc_info.bzl", "CcInfo").unwrap(),
     );
@@ -4589,7 +4657,9 @@ fn provider_omission_samples_keep_first_typed_identity_and_refusal() {
     }));
     assert_eq!(diagnostic["terminal_shapes"], serde_json::json!({
         "dep_info": {"opened": true, "candidates": 6, "attempted": 6, "written": 2,
-            "work": [23, 23], "definitions": [4, 7, 9]},
+            "work": [23, 23], "definitions": [4, 7, 9],
+            "other_refusals": {"cc_info_occurrence_work_limit": 1,
+                               "dep_info_build_info_shape_or_proof_limit": 1, "other": 1}},
         "cc_info": {"opened": false, "candidates": 7, "attempted": 0, "written": 0,
             "work": [0, 0], "definitions": [7, 7, 9]},
     }));
@@ -4617,7 +4687,7 @@ fn provider_omission_samples_keep_first_typed_identity_and_refusal() {
             "cc_info_definition_limit": 1,
             "cc_info_occurrence_ordinal_limit": 0,
             "cc_info_traversal_work_limit": 0,
-            "other": 1,
+            "other": 4,
         })
     );
     assert_eq!(

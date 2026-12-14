@@ -371,6 +371,41 @@ _AQUERY_CARGO_MANIFEST_DISPOSITIONS = (
 )
 
 
+def _validate_cpp_owner_progress(progress):
+    counts = ("primary", "queued", "attempted", "closed", "open")
+    if (not isinstance(progress, dict) or set(progress) != {*counts, "first_refusal"}
+            or any(type(progress[key]) is not int or not 0 <= progress[key] <= 8192 for key in counts)):
+        raise ValueError("invalid C++ owner progress")
+    primary, queued, attempted, closed, open_rows = (progress[key] for key in counts)
+    if not 0 < primary + queued <= 8192 or not closed + open_rows <= attempted <= queued:
+        raise ValueError("invalid C++ owner progress counts")
+    refusal = progress["first_refusal"]
+    completed = closed + open_rows
+    if refusal is None:
+        if not completed == attempted == queued:
+            raise ValueError("missing C++ owner first refusal")
+        return
+    if (not isinstance(refusal, dict) or set(refusal) != {"ordinal", "phase", "reason"}
+            or type(refusal["ordinal"]) is not int or not 0 <= refusal["ordinal"] < 8192
+            or not isinstance(refusal["phase"], str) or not isinstance(refusal["reason"], str)):
+        raise ValueError("invalid C++ owner first refusal")
+    phase, reason = refusal["phase"], refusal["reason"]
+    if phase == "authored_receipt":
+        valid = queued > 0 and attempted == 0 and reason == "unavailable"
+    else:
+        reasons = {
+            "invalid_section", "field_order", "sequence_length", "row_limit",
+            "visit_limit", "byte_limit", "depth_limit", "unsupported_field",
+        }
+        valid = (
+            completed + 1 == attempted <= refusal["ordinal"] + 1
+            and ((phase == "producer_binding" and reason == "unsupported_field")
+                 or (phase in {"frame", "context", "definitions", "frozen_aliases"} and reason in reasons))
+        )
+    if not valid:
+        raise ValueError("invalid C++ owner refusal phase or counts")
+
+
 def decode_omission_samples(stderr, verb):
     """Read bounded optional hints independently of qualification."""
     record = None
@@ -385,6 +420,8 @@ def decode_omission_samples(stderr, verb):
             raise ValueError("invalid graph omission envelope")
         record = envelope["slug_graph_omissions"]
         keys = {"version", "verb", "samples"}
+        if verb == "aquery" and isinstance(record, dict) and "cpp_owner" in record:
+            keys.add("cpp_owner")
         if verb == "aquery" and isinstance(record, dict) and "prerequisite_capture_refusal" in record:
             keys.add("prerequisite_capture_refusal")
             reason = record["prerequisite_capture_refusal"]
@@ -446,14 +483,15 @@ def decode_omission_samples(stderr, verb):
                 raise ValueError("oversized legacy graph omission diagnostics")
             if "late_rust_shape" in record:
                 _validate_late_rust_shape(record["late_rust_shape"], record.get("proof_work"))
-            if "terminal_shapes" in record:
-                _validate_terminal_shapes(record["terminal_shapes"])
             untracked = sum(
                 _validate_configured_provider_refusals(key, record[key], record.get("counts"))
                 for key in _CONFIGURED_PROVIDER_REFUSALS if key in record
             )
             if untracked and untracked > record["counts"]["outside_slots"]:
                 raise ValueError("configured provider refusals exceed untracked omissions")
+            if "terminal_shapes" in record:
+                dep_other = record.get("dep_info_refusals", {}).get("other", 0)
+                _validate_terminal_shapes(record["terminal_shapes"], dep_other)
             if "build_info_original_budget_causes" in record:
                 causes = record["build_info_original_budget_causes"]
                 total = record.get("build_info_refusals", {}).get("build_info_original_budget", 0)
@@ -469,6 +507,11 @@ def decode_omission_samples(stderr, verb):
                 _validate_provider_omission(row)
             else:
                 _validate_action_omission(row)
+        if "cpp_owner" in record:
+            if any(row["category"] == "field_receipt_refusal" and row["ordinal"] is None
+                   for row in samples):
+                raise ValueError("C++ owner progress requires committed action fields")
+            _validate_cpp_owner_progress(record["cpp_owner"])
         if verb == "aquery" and "counts" in record:
             counts = record["counts"]
             categories = {row["category"] for row in samples}
@@ -857,7 +900,7 @@ def _validate_late_rust_shape(shape, proof):
         raise ValueError("invalid late Rust rebuild refusal")
 
 
-def _validate_terminal_shapes(shapes):
+def _validate_terminal_shapes(shapes, dep_other):
     families = ("dep_info", "cc_info")
     if not isinstance(shapes, dict) or not shapes or set(shapes) - set(families):
         raise ValueError("invalid terminal provider shape families")
@@ -867,7 +910,8 @@ def _validate_terminal_shapes(shapes):
         if family not in shapes:
             continue
         row = shapes[family]
-        if not isinstance(row, dict) or set(row) != {
+        optional = {"other_refusals"} if family == "dep_info" else set()
+        if not isinstance(row, dict) or set(row) - optional != {
             "opened", "candidates", "attempted", "written", "work", "definitions",
         }:
             raise ValueError("invalid terminal provider shape row")
@@ -878,6 +922,13 @@ def _validate_terminal_shapes(shapes):
                 or not 1 <= candidates <= 32_768
                 or attempted != (candidates if opened else 0) or not 0 <= written <= attempted):
             raise ValueError("invalid terminal provider shape attempts")
+        if "other_refusals" in row:
+            detail = row["other_refusals"]
+            if (not isinstance(detail, dict) or not detail
+                    or not set(detail) <= _TERMINAL_DEP_INFO_OTHER_REASONS
+                    or any(type(count) is not int or count <= 0 for count in detail.values())
+                    or sum(detail.values()) > min(attempted - written, dep_other)):
+                raise ValueError("invalid terminal DepInfo other refusals")
         work = row["work"]
         if (not isinstance(work, list) or len(work) != 2
                 or any(type(count) is not int for count in work)):
@@ -937,6 +988,16 @@ _CONFIGURED_PROVIDER_REFUSALS = {
         "allocator_archive_native_file", "allocator_archive_ordinal_budget",
         "allocator_archive_ordinal_unavailable",
     }),
+}
+
+
+_TERMINAL_DEP_INFO_OTHER_REASONS = (
+    _CONFIGURED_PROVIDER_REFUSALS["cc_info_refusals"][1]
+    - _CONFIGURED_PROVIDER_REFUSALS["dep_info_refusals"][1]
+) | {
+    "dep_info_unadmitted_payload", "dep_info_extended_shape_deferred",
+    "dep_info_build_info_shape_or_proof_limit", "allocator_libraries_unadmitted_payload",
+    "crate_group_unadmitted_members", "other",
 }
 
 
