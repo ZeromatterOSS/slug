@@ -71,6 +71,8 @@ use super::symlink_action_equivalence::equivalent_artifact_symlinks;
 
 #[path = "aquery_authored_args.rs"]
 mod authored_args;
+#[path = "aquery_cargo_manifest_inputs.rs"]
+mod cargo_manifest_inputs;
 #[path = "aquery_cpp_features.rs"]
 mod cpp_features;
 #[path = "aquery_cpp_values.rs"]
@@ -299,7 +301,16 @@ impl<'a> AqueryDeclarationReceipt<'a> {
                             blocked[reason as usize] += 1;
                             blocker_groups[group] += 1;
                             if group == authored_args::BlockedRecipe::MappedDepset as usize {
-                                samples.note_single_mapped_depset(text_mnemonic(action));
+                                let family = text_mnemonic(action);
+                                if samples.note_single_mapped_depset(family)
+                                    && family == cargo_manifest_inputs::FAMILY
+                                {
+                                    samples.cargo_manifest_inputs.observe(
+                                        action.spawn_spec().expect("authored Spawn"),
+                                        ordinal,
+                                        &coordinate,
+                                    );
+                                }
                             }
                             if group == file_blocker {
                                 file_owners.insert(ordinal);
@@ -599,17 +610,20 @@ struct OmissionSamples {
     authored_blocker_groups: [u32; authored_args::BLOCKER_GROUPS],
     mapped_depset_families: [Option<(CompactString, u32)>; MAPPED_DEPSET_FAMILY_SLOTS],
     mapped_depset_other: u32,
+    cargo_manifest_inputs: cargo_manifest_inputs::Census,
 }
 
 impl OmissionSamples {
-    fn note_single_mapped_depset(&mut self, family: &str) {
+    fn note_single_mapped_depset(&mut self, family: &str) -> bool {
         if valid_diagnostic_family(family)
             && let Some(slot) = self.mapped_depset_families.iter_mut()
                 .find(|slot| slot.as_ref().is_none_or(|(name, _)| name.as_str() == family))
         {
             slot.get_or_insert_with(|| (family.into(), 0)).1 += 1;
+            true
         } else {
             self.mapped_depset_other += 1;
+            false
         }
     }
 
@@ -717,7 +731,13 @@ impl OmissionSamples {
                     }
                     write!(output, r#""{name}":{count}"#).unwrap();
                 }
-                write!(output, r#"}},"other":{}}}"#, self.mapped_depset_other).unwrap();
+                write!(output, r#"}},"other":{}"#, self.mapped_depset_other).unwrap();
+                let before_cargo = output.len();
+                self.cargo_manifest_inputs.append(output);
+                if output.len() - start + "}}}\n".len() > 2_048 {
+                    output.truncate(before_cargo);
+                }
+                output.push('}');
                 if output.len() - start + "}}\n".len() > 2_048 {
                     output.truncate(before_families);
                 }

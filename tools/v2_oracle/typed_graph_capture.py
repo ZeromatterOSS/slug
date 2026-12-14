@@ -298,6 +298,13 @@ _AQUERY_AUTHORED_COUNT_KEYS = (
 )
 
 
+# Wire order of map_each_depset_only.cargo.dispositions.
+_AQUERY_CARGO_MANIFEST_DISPOSITIONS = (
+    "recipe_shape", "mapper_shape", "operand_shape", "input_shape", "slot_limit",
+    "missing", "ambiguous", "root_node", "root_occurrence", "child_node", "child_occurrence",
+)
+
+
 def decode_omission_samples(stderr, verb):
     """Read bounded optional hints independently of qualification."""
     record = None
@@ -399,7 +406,8 @@ def decode_omission_samples(stderr, verb):
                 if "map_each_depset_only" in record:
                     census = record["map_each_depset_only"]
                     expected = single[_AQUERY_AUTHORED_COUNT_KEYS.index("map_each_depset")]
-                    if not isinstance(census, dict) or set(census) != {"by_family", "other"}:
+                    if (not isinstance(census, dict)
+                            or set(census) not in ({"by_family", "other"}, {"by_family", "other", "cargo"})):
                         raise ValueError("invalid mapped depset family census")
                     families, other = census["by_family"], census["other"]
                     if (not isinstance(families, dict) or len(families) > 4
@@ -409,6 +417,18 @@ def decode_omission_samples(stderr, verb):
                             or type(other) is not int or not 0 <= other <= 8192
                             or not 0 < expected == sum(families.values()) + other):
                         raise ValueError("invalid mapped depset family counts")
+                    if "cargo" in census:
+                        cargo = census["cargo"]
+                        if not isinstance(cargo, dict) or set(cargo) != {"dispositions", "native_only"}:
+                            raise ValueError("invalid Cargo manifest input census")
+                        dispositions, native_only = cargo["dispositions"], cargo["native_only"]
+                        if (not isinstance(dispositions, list)
+                                or len(dispositions) != len(_AQUERY_CARGO_MANIFEST_DISPOSITIONS)
+                                or any(type(n) is not int or not 0 <= n <= 8192 for n in dispositions)
+                                or sum(dispositions) != families.get("CargoBuildScriptRun")
+                                or type(native_only) is not int
+                                or not 0 <= native_only <= sum(dispositions[3:])):
+                            raise ValueError("invalid Cargo manifest input counts")
     return record
 
 
