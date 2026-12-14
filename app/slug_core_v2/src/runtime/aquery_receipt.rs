@@ -428,7 +428,7 @@ impl<'a> AqueryDeclarationReceipt<'a> {
 
     fn finish_fields(
         &self,
-        writer: GraphReceiptWriter,
+        mut writer: GraphReceiptWriter,
         remaining: Option<(usize, usize)>,
         evaluation: &BuildCommandEvaluation,
         coverage: &mut FieldCoverage,
@@ -438,62 +438,49 @@ impl<'a> AqueryDeclarationReceipt<'a> {
         let Some(first) = pending.first() else {
             return writer.finish();
         };
-        let Some(remaining) = remaining else {
+        let Some(mut remaining) = remaining else {
             samples.note(Omission::Other, Some(first), "cpp_compile_owner_authored_receipt_unavailable");
             return writer.finish();
         };
         let mut values = coverage.cpp_owner_values.take().expect("committed C++ field proofs");
-        let mut completed = 0;
-        let mut partial = None;
-        let mut tentative_samples = OmissionSamples::default();
-        let (digest, outcome) = writer.finish_with_optional_supplement(1, remaining, |row| {
-            row.field(1, |value| value.sequence(pending.count(), |items| {
-                for (ordinal, action) in evaluation.analyses().flat_map(|node| node.actions()).enumerate() {
-                    let ordinal = ordinal as u32;
-                    if !pending.contains(ordinal) {
-                        continue;
-                    }
-                    let owner = action.context().owner().artifact_owner();
-                    let Some(output) = action.outputs().first() else {
-                        return Err(GraphReceiptError::Unsupported("unbound C++ action context"));
-                    };
-                    if !self.producers.get(&(owner, output)).is_some_and(|producer| {
-                        producer.ordinal == ordinal && std::ptr::eq(producer.declaration, action)
-                    }) {
-                        return Err(GraphReceiptError::Unsupported("unbound C++ action context"));
-                    }
-                    items.item(|value| value.record(1, |row| {
-                        row.field(1, |value| value.u32(ordinal))?;
-                        row.field(2, |value| values.write_additional_owner(value, action.context()))
-                    }))?;
-                    for site in values.take_omission_sites() {
-                        tentative_samples.note_cpp(ordinal, site);
-                    }
-                    if let Some(reason) = values.recipe_omission() {
-                        partial.get_or_insert((ordinal, reason));
-                    } else {
-                        completed += 1;
-                    }
-                }
-                Ok(())
-            }))
-        })?;
-        if let Err(error) = outcome {
-            samples.note(Omission::Other, Some(first), refusal_reason(error));
-        } else {
-            coverage.other -= completed;
-            if let Some((ordinal, reason)) = partial {
-                samples.note(Omission::Other, Some(ordinal), reason);
+        for (ordinal, action) in evaluation
+            .analyses()
+            .flat_map(|node| node.actions())
+            .enumerate()
+        {
+            let ordinal = ordinal as u32;
+            if !pending.contains(ordinal) {
+                continue;
             }
-            for (category, sample) in samples.rows.iter_mut().zip(tentative_samples.rows) {
-                if let Some(note) = sample
-                    && category.as_ref().is_none_or(|current| note.0 < current.0)
-                {
-                    *category = Some(note);
-                }
+            let owner = action.context().owner().artifact_owner();
+            let bound = action.outputs().first().is_some_and(|output| {
+                self.producers.get(&(owner, output)).is_some_and(|producer| {
+                    producer.ordinal == ordinal && std::ptr::eq(producer.declaration, action)
+                })
+            });
+            let result = if bound {
+                writer.try_supplement_within(cpp_values::OWNER_SUPPLEMENT, &mut remaining, |row| {
+                    values.write_additional_owner(row, ordinal, action.context())
+                })?
+            } else {
+                Err(GraphReceiptError::Unsupported("unbound C++ action context"))
+            };
+            if let Err(error) = result {
+                samples.note(Omission::Other, Some(ordinal), refusal_reason(error));
+                // The failed trial may have assigned uncommitted ordinals.
+                // Drop its graph here; earlier accepted frames stay bound.
+                break;
+            }
+            for site in values.take_omission_sites() {
+                samples.note_cpp(ordinal, site);
+            }
+            if let Some(reason) = values.recipe_omission() {
+                samples.note(Omission::Other, Some(ordinal), reason);
+            } else {
+                coverage.other -= 1;
             }
         }
-        Ok(digest)
+        writer.finish()
     }
 }
 
@@ -1000,9 +987,6 @@ impl PendingActions {
         self.0[ordinal / 64] & (1 << (ordinal % 64)) != 0
     }
 
-    fn count(&self) -> usize {
-        self.0.iter().map(|word| word.count_ones() as usize).sum()
-    }
 
     fn first(&self) -> Option<u32> {
         self.0.iter().enumerate().find_map(|(index, word)| {

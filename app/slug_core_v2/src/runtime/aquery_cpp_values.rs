@@ -47,6 +47,7 @@ use slug_loading_v2::function_owner::portable_bzl_owner_witness;
 use slug_loading_v2::function_owner::portable_bzl_source_witness;
 use slug_query_v2::receipt::GraphReceiptError;
 use slug_query_v2::receipt::GraphReceiptLimit;
+use slug_query_v2::receipt::GraphReceiptRecord;
 use slug_query_v2::receipt::GraphReceiptValue;
 use slug_query_v2::receipt::WrittenGraphValue;
 use starlark_map::small_map::SmallMap;
@@ -58,6 +59,8 @@ use super::super::configured_receipt::write_label;
 use super::super::configured_receipt::write_provider_identity;
 use super::cpp_features::write_toolchain_model;
 
+pub(super) const OWNER_SUPPLEMENT: u16 = 2;
+const OWNER_DEFINITION_FIELD: u16 = 3;
 const MAX_NODES: usize = 4096;
 const MAX_SCRATCH: usize = 1 << 20;
 type Written = Result<WrittenGraphValue, GraphReceiptError>;
@@ -461,38 +464,49 @@ impl CppValues {
 
     pub(super) fn write_additional_owner(
         &mut self,
-        value: GraphReceiptValue<'_>,
+        row: &mut GraphReceiptRecord<'_>,
+        action: u32,
         owner: &ConfiguredActionOwnerContext,
-    ) -> Written {
+    ) -> Result<(), GraphReceiptError> {
         if let Some(proof) = &mut self.coverage {
             proof.begin(self.written);
         }
-        let result = value.record(1, |row| {
-            row.field(1, |value| self.owner_context(value, owner))?;
-            row.field(2, |value| self.write_definitions(value, true))
-        });
+        let result = (|| {
+            row.field(1, |value| value.u32(action))?;
+            row.field(2, |value| self.owner_context(value, owner))?;
+            // The field number binds the same exact definition ordinal used
+            // by primary recipes and earlier accepted owner frames. Keeping
+            // the body directly under the supplement gives feature models
+            // the same depth allowance as the declaration-side model.
+            self.write_definition_fields(row, OWNER_DEFINITION_FIELD, true)
+        })();
         self.finish_proof(result)
     }
 
     fn write_definitions(&mut self, value: GraphReceiptValue<'_>, owner: bool) -> Written {
-        // The supplement starts after the primary definitions and uses the
-        // same exact ordinals, including shared native and original values.
-        value.record(1, |definitions| {
-            while let Some((_, node)) = self.nodes.get_index(self.written) {
-                let node = node.clone();
-                if let Some(proof) = &mut self.coverage {
-                    proof.parent = self.written;
-                }
-                definitions.field(self.written as u16 + 1, |value| {
-                    self.definition(value, &node, owner)
-                })?;
-                self.written += 1;
-            }
-            Ok(())
-        })
+        value.record(1, |definitions| self.write_definition_fields(definitions, 1, owner))
     }
 
-    fn finish_proof(&mut self, result: Written) -> Written {
+    fn write_definition_fields(
+        &mut self,
+        row: &mut GraphReceiptRecord<'_>,
+        first_field: u16,
+        owner: bool,
+    ) -> Result<(), GraphReceiptError> {
+        while let Some((_, node)) = self.nodes.get_index(self.written) {
+            let node = node.clone();
+            if let Some(proof) = &mut self.coverage {
+                proof.parent = self.written;
+            }
+            row.field(self.written as u16 + first_field, |value| {
+                self.definition(value, &node, owner)
+            })?;
+            self.written += 1;
+        }
+        Ok(())
+    }
+
+    fn finish_proof<T>(&mut self, result: Result<T, GraphReceiptError>) -> Result<T, GraphReceiptError> {
         if result.is_ok()
             && let Some(proof) = &mut self.coverage
         {
@@ -1254,11 +1268,15 @@ pub(in crate::runtime) fn owner_contexts_for_test(
     ).unwrap();
     let mut values = CppValues::new().unwrap();
     let mut omissions = Vec::new();
-    for context in contexts {
+    let mut remaining = (16_384, 4 << 20);
+    for (ordinal, context) in contexts.iter().enumerate() {
         assert!(additional_owner_context(context));
-        writer.record(1, |row| {
-            row.field(1, |value| values.write_additional_owner(value, context))
-        }).unwrap();
+        writer
+            .try_supplement_within(OWNER_SUPPLEMENT, &mut remaining, |row| {
+                values.write_additional_owner(row, ordinal as u32, context)
+            })
+            .unwrap()
+            .unwrap();
         omissions.push(values.recipe_omission());
     }
     (writer.finish().unwrap(), omissions)
@@ -1314,6 +1332,146 @@ pub(in crate::runtime) fn check_cpp_pic_callback_for_test(
         let mut empty = BzlWitnessBudget::without_mapping_memo(0, 0);
         assert!(pinned_pic_witness(origin, function, &mut empty).is_none());
     }
+}
+
+#[test]
+fn cpp_owner_frames_keep_declaration_depth_and_retire_a_refused_tail() {
+    use slug_build_api_v2::cc_features::CcExecOs;
+    use slug_build_api_v2::cc_features::CcExpandable;
+    use slug_build_api_v2::cc_features::CcFeature;
+    use slug_build_api_v2::cc_features::CcFlagGroup;
+    use slug_build_api_v2::cc_features::CcFlagSet;
+    use slug_build_api_v2::cc_features::CcStringChunk;
+    use slug_query_v2::receipt::GraphReceiptLimits;
+    use slug_query_v2::receipt::GraphReceiptVerb;
+    use slug_query_v2::receipt::GraphReceiptWriter;
+
+    let model = |nested| {
+        let group = |expandables| CcFlagGroup {
+            expandables,
+            iterate_over: None,
+            expand_if_available: None,
+            expand_if_not_available: None,
+            expand_if_true: None,
+            expand_if_false: None,
+            expand_if_equal: None,
+        };
+        let mut contents: Box<[CcExpandable]> =
+            Box::new([CcExpandable::Flag(Box::new([CcStringChunk::Literal(
+                "-fPIC".into(),
+            )]))]);
+        for _ in 0..nested {
+            contents = Box::new([CcExpandable::Group(group(contents))]);
+        }
+        CcToolchainFeatures::new(
+            vec![CcFeature {
+                name: "supports_pic".into(),
+                enabled: true,
+                flag_sets: Box::new([CcFlagSet {
+                    actions: ["c++-compile".into()].into_iter().collect(),
+                    with_features: Default::default(),
+                    flag_groups: Box::new([group(contents)]),
+                }]),
+                env_sets: Box::new([]),
+                requires: Box::new([]),
+                implies: Box::new([]),
+                provides: Box::new([]),
+            }],
+            Vec::new(),
+            Vec::new(),
+            "tools",
+            CcExecOs::Linux,
+        )
+        .unwrap()
+    };
+    let new_writer = || {
+        GraphReceiptWriter::new(
+            GraphReceiptVerb::Aquery,
+            "cpp_owner_frame_test",
+            GraphReceiptLimits::new(1, 4096, 65_536, 16),
+        )
+        .unwrap()
+    };
+    let add_model = |values: &mut CppValues, model: CcToolchainFeatures| {
+        values.nodes.insert(
+            Key::ToolchainFeatures(model.occurrence().clone()),
+            Node::ToolchainFeatures(model),
+        );
+    };
+    let old_frame = |values: &mut CppValues, row: &mut GraphReceiptRecord<'_>| {
+        row.field(1, |value| {
+            value.sequence(1, |items| {
+                items.item(|value| {
+                    value.record(1, |row| {
+                        row.field(1, |value| value.u32(0))?;
+                        row.field(2, |value| {
+                            value.record(1, |owner| {
+                                owner.field(2, |value| values.write_definitions(value, true))
+                            })
+                        })
+                    })
+                })
+            })
+        })
+    };
+    let refusal = Err(GraphReceiptError::Limit(GraphReceiptLimit::Depth));
+    let fits = model(2);
+    let mut declarations = new_writer();
+    assert!(
+        declarations
+            .record(1, |row| {
+                row.field(1, |value| {
+                    value.record(1, |body| write_toolchain_model(body, 1, fits.model()))
+                })
+            })
+            .is_ok()
+    );
+    let mut old = new_writer();
+    let mut values = CppValues::new().unwrap();
+    add_model(&mut values, fits.clone());
+    assert_eq!(
+        old.try_supplement_within(1, &mut (4096, 65_536), |row| old_frame(&mut values, row))
+            .unwrap(),
+        refusal,
+    );
+    let digest = |attempt_refusal| {
+        let mut writer = new_writer();
+        writer
+            .record(1, |row| row.field(1, |value| value.u32(0)))
+            .unwrap();
+        let mut remaining = (4096, 65_536);
+        let mut values = CppValues::new().unwrap();
+        add_model(&mut values, fits.clone());
+        let write_frame = |values: &mut CppValues, row: &mut GraphReceiptRecord<'_>, action| {
+            row.field(1, |value| value.u32(action))?;
+            row.field(2, |value| value.absent())?;
+            values.write_definition_fields(row, OWNER_DEFINITION_FIELD, true)
+        };
+        writer
+            .try_supplement_within(OWNER_SUPPLEMENT, &mut remaining, |row| {
+                write_frame(&mut values, row, 0)
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(values.written, 1);
+        if attempt_refusal {
+            add_model(&mut values, model(3));
+            let before = remaining;
+            assert_eq!(
+                writer
+                    .try_supplement_within(OWNER_SUPPLEMENT, &mut remaining, |row| {
+                        write_frame(&mut values, row, 1)
+                    })
+                    .unwrap(),
+                refusal
+            );
+            assert!(remaining.0 < before.0 && remaining.1 < before.1);
+        }
+        let digest = writer.finish().unwrap();
+        assert_eq!(digest.rows, 1);
+        digest
+    };
+    assert_eq!(digest(true), digest(false));
 }
 
 #[test]
