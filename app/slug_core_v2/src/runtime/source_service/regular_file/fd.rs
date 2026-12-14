@@ -79,6 +79,14 @@ pub(super) fn identity(m: &Metadata) -> (u64, u64, u32, u64, i64, i64, i64, i64)
     )
 }
 
+// Keep the full Registry stack buffer on its own credited call path.
+#[inline(never)]
+fn with_registry_scratch<T>(
+    capture: impl FnOnce(&mut [u8]) -> Result<T, RegularFileError>,
+) -> Result<T, RegularFileError> {
+    capture(&mut [0u8; CHUNK_BYTES])
+}
+
 // Only the existing private Host/Registry seam injects hooks/read behavior.
 // Rooted production callers always use the concrete positional File entry above.
 #[allow(clippy::too_many_arguments)]
@@ -109,65 +117,75 @@ pub(super) fn read_open_with(
     } else {
         policy.maximum(scope)
     };
-    let (mut buffer, _read_credit) = ReadCapture::new(scope, policy, capacity)?;
-    let mut chunk = [0u8; CHUNK_BYTES];
-    loop {
-        hook(ReadPoint::BeforeRead, input);
-        scope.check()?;
-        // Registry keeps its original full chunk, including overflow rejection
-        // before any charge. Host reads its pinned length plus one EOF probe.
-        let remaining = capacity - buffer.len();
-        let requested = if !policy.is_host() {
-            CHUNK_BYTES
-        } else if remaining == 0 {
-            1
-        } else {
-            remaining.min(CHUNK_BYTES)
-        };
-        let result = read(input, &mut chunk[..requested]);
-        if policy.is_host() || result.is_ok() {
+    let mut buffer = ReadCapture::new(scope, policy, capacity)?;
+    let capture = |scratch: &mut [u8]| {
+        loop {
+            hook(ReadPoint::BeforeRead, input);
             scope.check()?;
-        }
-        let count = match result {
-            Err(e) if policy.is_host() && e.kind() == io::ErrorKind::Interrupted => {
-                continue;
+            // Registry keeps its original full chunk, including overflow rejection
+            // before any charge. Host reads its pinned length plus one EOF probe.
+            let remaining = capacity - buffer.len();
+            let requested = if !policy.is_host() {
+                CHUNK_BYTES
+            } else if remaining == 0 {
+                1
+            } else {
+                remaining.min(CHUNK_BYTES)
+            };
+            let result = read(input, buffer.read_window(scratch, requested));
+            if policy.is_host() || result.is_ok() {
+                scope.check()?;
             }
-            other => other.map_err(|error| RegularFileError::Io {
-                stage: RegularFileStage::Read,
-                error,
-                message: "scoped registry local read failed",
-            })?,
-        };
-        hook(ReadPoint::AfterRead, input);
+            let count = match result {
+                Err(e) if policy.is_host() && e.kind() == io::ErrorKind::Interrupted => {
+                    continue;
+                }
+                other => other.map_err(|error| RegularFileError::Io {
+                    stage: RegularFileStage::Read,
+                    error,
+                    message: "scoped registry local read failed",
+                })?,
+            };
+            hook(ReadPoint::AfterRead, input);
+            if policy.is_host() {
+                scope.check()?;
+            }
+            if count == 0 {
+                break;
+            }
+            if policy.is_host() && count > remaining {
+                return Err(RegularFileError::Changed { before_read: false });
+            }
+            if count > requested {
+                return Err(scope.poison(SourceServiceError::Allocation).into());
+            }
+            buffer.commit_read(scope, count, scratch)?;
+        }
+        let after = checked_io(
+            scope,
+            policy,
+            RegularFileStage::Stat,
+            "scoped registry final stat failed",
+            || input.metadata(),
+        )?;
+        if identity(&after) != identity(before)
+            || (check_links && after.nlink() != before.nlink())
+            || buffer.len() as u64 != before.len()
+        {
+            return Err(RegularFileError::Changed { before_read: false });
+        }
+        hook(ReadPoint::BeforeConversion, input);
+        validate_name()?;
+        let result = buffer.finish_with(scope, |_| {})?;
         if policy.is_host() {
             scope.check()?;
         }
-        if count == 0 {
-            break;
-        }
-        if policy.is_host() && count > remaining {
-            return Err(RegularFileError::Changed { before_read: false });
-        }
-        buffer.append(scope, &chunk[..count])?;
-    }
-    let after = checked_io(
-        scope,
-        policy,
-        RegularFileStage::Stat,
-        "scoped registry final stat failed",
-        || input.metadata(),
-    )?;
-    if identity(&after) != identity(before)
-        || (check_links && after.nlink() != before.nlink())
-        || buffer.len() as u64 != before.len()
-    {
-        return Err(RegularFileError::Changed { before_read: false });
-    }
-    hook(ReadPoint::BeforeConversion, input);
-    validate_name()?;
-    let result = buffer.finish_with(scope, |_| {})?;
+        Ok(result)
+    };
     if policy.is_host() {
-        scope.check()?;
+        capture(&mut [0u8; 1])
+    } else {
+        let _credit = scope.reserve_buffer_at(CHUNK_BYTES, SourceBufferSite::RegistryFileRead)?;
+        with_registry_scratch(capture)
     }
-    Ok(result)
 }

@@ -23,6 +23,8 @@ pub(in crate::runtime) const HOST_FILE_OBJECT_BYTES: usize = 1 << 20;
 #[cfg(all(test, target_os = "linux"))]
 pub(in crate::runtime) const KNOWN_SHAS_OBJECT_BYTES: usize = 4_749_878;
 const CHUNK_BYTES: usize = 64 << 10;
+// The allocation header and one-byte EOF probe fit in this control allowance.
+const HOST_READ_CONTROL_BYTES: usize = 64;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in crate::runtime) enum RegularFileStage {
@@ -110,13 +112,6 @@ impl ReadPolicy {
             SourceBufferSite::HostArc
         } else {
             SourceBufferSite::RegistryArc
-        }
-    }
-    fn read_site(self) -> SourceBufferSite {
-        if self.is_host() {
-            SourceBufferSite::HostFileRead
-        } else {
-            SourceBufferSite::RegistryFileRead
         }
     }
 }
@@ -207,12 +202,12 @@ impl Capture {
     }
 }
 
-// Host storage stays unpublished and uniquely owned until every slot and the
-// original file identity have been checked. Registry retains its Vec capture.
+// Host reads directly into the final allocation while it is uniquely owned.
+// The accepted prefix and original file identity control publication.
 enum ReadCapture {
     Host {
-        bytes: Arc<[std::mem::MaybeUninit<u8>]>,
-        initialized: usize,
+        bytes: Arc<[u8]>,
+        received: usize,
         lane: &'static str,
         _credit: SourceBufferReservation,
     },
@@ -223,70 +218,75 @@ impl ReadCapture {
         scope: &Arc<SourceServiceScope>,
         policy: ReadPolicy,
         capacity: usize,
-    ) -> Result<(Self, SourceBufferReservation), SourceServiceError> {
+    ) -> Result<Self, SourceServiceError> {
         if policy.is_host() {
             let size = capacity
-                .checked_add(64)
+                .checked_add(HOST_READ_CONTROL_BYTES)
                 .ok_or_else(|| scope.poison(SourceServiceError::BufferLimit))?;
             let credit = scope.reserve_buffer_at(size, policy.arc_site())?;
-            let scratch = scope.reserve_buffer_at(CHUNK_BYTES, policy.read_site())?;
             scope.check()?;
-            // Like final Arc::from, allocation is infallible. The accepted Host
-            // policy moves it earlier, after both budget reservations/checks.
-            let bytes = Arc::<[u8]>::new_uninit_slice(capacity);
+            let mut bytes = Arc::<[u8]>::new_uninit_slice(capacity);
+            Arc::get_mut(&mut bytes)
+                .expect("new Host capture is unique")
+                .fill(std::mem::MaybeUninit::new(0));
+            // SAFETY: every byte was initialized above for the Read API.
+            let bytes = unsafe { bytes.assume_init() };
             scope.check()?;
-            Ok((
-                Self::Host {
-                    bytes,
-                    initialized: 0,
-                    lane: policy.decoded_lane(),
-                    _credit: credit,
-                },
-                scratch,
-            ))
+            Ok(Self::Host {
+                bytes,
+                received: 0,
+                lane: policy.decoded_lane(),
+                _credit: credit,
+            })
         } else {
-            let capture = Capture::with_capacity(scope, policy, capacity)?;
-            let scratch = scope.reserve_buffer_at(CHUNK_BYTES, policy.read_site())?;
-            Ok((Self::Registry(capture), scratch))
+            Ok(Self::Registry(Capture::with_capacity(
+                scope, policy, capacity,
+            )?))
         }
     }
     fn len(&self) -> usize {
         match self {
-            Self::Host { initialized, .. } => *initialized,
+            Self::Host { received, .. } => *received,
             Self::Registry(capture) => capture.bytes.len(),
         }
     }
-    fn append(
+    fn read_window<'a>(&'a mut self, scratch: &'a mut [u8], length: usize) -> &'a mut [u8] {
+        match self {
+            Self::Host {
+                bytes, received, ..
+            } if *received < bytes.len() => &mut Arc::get_mut(bytes)
+                .expect("unpublished Host capture is unique")[*received..*received + length],
+            _ => &mut scratch[..length],
+        }
+    }
+    fn commit_read(
         &mut self,
         scope: &SourceServiceScope,
-        chunk: &[u8],
+        count: usize,
+        scratch: &[u8],
     ) -> Result<(), SourceServiceError> {
         match self {
-            Self::Registry(capture) => capture.append(scope, chunk),
+            Self::Registry(capture) => capture.append(scope, &scratch[..count]),
             Self::Host {
                 bytes,
-                initialized,
+                received,
                 lane,
                 ..
             } => {
-                let next = initialized.checked_add(chunk.len()).ok_or_else(|| {
+                let next = received.checked_add(count).ok_or_else(|| {
                     scope.poison(SourceServiceError::Overflow(SourceCounter::DecodedBytes))
                 })?;
                 if next > bytes.len() {
                     return Err(scope.poison(SourceServiceError::Allocation));
                 }
                 scope.charge_decoded_at(
-                    chunk.len() as u64,
+                    count as u64,
                     *lane,
                     "fallback-file-bytes",
                     bytes.len() as u64,
                     next as u64,
                 )?;
-                let slots = Arc::get_mut(bytes).expect("unpublished Host capture is unique");
-                for (slot, value) in slots[*initialized..next].iter_mut().zip(chunk) {
-                    slot.write(*value);
-                }
-                *initialized = next;
+                *received = next;
                 Ok(())
             }
         }
@@ -299,22 +299,18 @@ impl ReadCapture {
         match self {
             Self::Registry(capture) => capture.finish_with(scope, after_created),
             Self::Host {
-                bytes,
-                initialized,
                 _credit,
+                received,
+                bytes,
                 ..
             } => {
                 scope.check()?;
-                if initialized != bytes.len() {
+                if received != bytes.len() {
                     return Err(scope.poison(SourceServiceError::Allocation));
                 }
-                // SAFETY: charge-before-write initialized every slot in the
-                // exact bounded prefix; no initialized view escaped earlier.
-                // The normal reader also verified EOF/size/inode/current name.
-                let result = unsafe { bytes.assume_init() };
-                after_created(&result);
+                after_created(&bytes);
                 scope.check()?;
-                Ok(result)
+                Ok(bytes)
             }
         }
     }

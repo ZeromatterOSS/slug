@@ -95,7 +95,7 @@ fn scoped_host_regular_bytes_empty_and_maximum_keep_accounting_and_owner_domains
             (0, 0)
         );
         assert_eq!((counters.transferred_bytes, counters.written_bytes), (0, 0));
-        assert_eq!(counters.peak_buffer_bytes, length + CHUNK_BYTES + 64);
+        assert_eq!(counters.peak_buffer_bytes, length + HOST_READ_CONTROL_BYTES);
         assert_eq!(owner.copy_counts_for_test(), traffic_before);
         let weak = Arc::downgrade(&value);
         let retained = Arc::clone(&value);
@@ -109,6 +109,81 @@ fn scoped_host_regular_bytes_empty_and_maximum_keep_accounting_and_owner_domains
         assert_eq!(retained.as_ref(), bytes.as_slice());
         drop(retained);
         assert!(weak.upgrade().is_none());
+    }
+}
+
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+#[test]
+fn host_reads_into_final_arc_at_installed_retained_pressure() {
+    use crate::runtime::repository_physical_root::RepositoryRootResourceLimits;
+    use crate::runtime::repository_physical_root::RepositoryRootResources;
+
+    const LIMIT: usize = 512 << 20;
+    const HEADROOM: usize = 30_260;
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("body");
+    let expected = vec![0x5a; CHUNK_BYTES + 3];
+    std::fs::write(&path, &expected).unwrap();
+    let quote =
+        expected.len() + HOST_READ_CONTROL_BYTES + std::mem::size_of::<SourceBufferReservation>();
+
+    for available in [quote + HEADROOM, quote - 1] {
+        let resources =
+            RepositoryRootResources::new(RepositoryRootResourceLimits::new(LIMIT, 16, 1).unwrap())
+                .unwrap();
+        let baseline = resources.snapshot().retained_bytes;
+        let work = Instant::now() + Duration::from_secs(5);
+        let owner = SourceServiceScope::new_command(
+            NormalizedAbsolutePath::new("/regular-file-test").unwrap(),
+            work,
+            work + Duration::from_secs(1),
+            SourceServiceLimits::default(),
+            resources.clone(),
+        )
+        .unwrap();
+        let pressure = resources
+            .reserve(
+                LIMIT - resources.snapshot().retained_bytes - available,
+                0,
+                0,
+            )
+            .unwrap();
+        let mut windows = Vec::new();
+        let result = host_with(
+            &owner,
+            &path,
+            |_, _| {},
+            |file, destination| {
+                assert_eq!(resources.snapshot().retained_bytes, LIMIT - HEADROOM);
+                windows.push((destination.as_ptr(), destination.len()));
+                file.read(destination)
+            },
+        );
+        assert_eq!(resources.snapshot().retained_bytes, LIMIT - available);
+        assert_eq!(owner.snapshot().source_attempts, 1);
+        if available >= quote {
+            let body = result.unwrap();
+            let [first, tail, eof] = windows.as_slice() else {
+                panic!("expected two body reads and one EOF probe");
+            };
+            assert_eq!(*first, (body.as_ptr(), CHUNK_BYTES));
+            assert_eq!(tail.1, 3);
+            assert_eq!(eof.1, 1);
+            assert_eq!(owner.snapshot().decoded_bytes, expected.len() as u64);
+            assert_eq!(body.as_ref(), expected.as_slice());
+        } else {
+            assert!(matches!(
+                result,
+                Err(RegularFileError::Scope(
+                    SourceServiceError::RetainedBytes { .. }
+                ))
+            ));
+            assert!(windows.is_empty());
+            assert_eq!(owner.snapshot().decoded_bytes, 0);
+            assert_eq!(owner.snapshot().peak_buffer_bytes, 0);
+        }
+        drop((pressure, owner));
+        assert_eq!(resources.snapshot().retained_bytes, baseline);
     }
 }
 
@@ -306,15 +381,14 @@ fn scoped_host_interrupted_reads_are_bounded_and_scope_failure_wins() {
 #[test]
 fn scoped_host_conversion_overlap_and_cumulative_history_are_bounded() {
     let owner = scope(SourceServiceLimits::default());
-    let (mut capture, scratch) = ReadCapture::new(&owner, ReadPolicy::Host, 2).unwrap();
+    let mut capture = ReadCapture::new(&owner, ReadPolicy::Host, 2).unwrap();
     assert_eq!(
-        capture.append(&owner, b"abc"),
+        capture.commit_read(&owner, 3, &[]),
         Err(SourceServiceError::Allocation)
     );
     assert_eq!(capture.len(), 0);
     assert_eq!(owner.snapshot().decoded_bytes, 0);
     drop(capture);
-    drop(scratch);
     assert_eq!(owner.snapshot().live_buffer_bytes, 0);
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("body");
@@ -344,7 +418,7 @@ fn scoped_host_conversion_overlap_and_cumulative_history_are_bounded() {
     for policy in [ReadPolicy::Host, ReadPolicy::KnownShas] {
         for shortage in [0, 1] {
             let owner = scope(SourceServiceLimits {
-                live_buffer_bytes: length + CHUNK_BYTES + 64 - shortage,
+                live_buffer_bytes: length + HOST_READ_CONTROL_BYTES - shortage,
                 ..SourceServiceLimits::default()
             });
             let mut reads = 0;
@@ -363,7 +437,7 @@ fn scoped_host_conversion_overlap_and_cumulative_history_are_bounded() {
                 assert_eq!(owner.snapshot().decoded_bytes, length as u64);
                 assert_eq!(
                     owner.snapshot().peak_buffer_bytes,
-                    length + CHUNK_BYTES + 64
+                    length + HOST_READ_CONTROL_BYTES
                 );
             } else {
                 assert!(matches!(
@@ -372,7 +446,7 @@ fn scoped_host_conversion_overlap_and_cumulative_history_are_bounded() {
                 ));
                 assert_eq!(reads, 0);
                 assert_eq!(owner.snapshot().decoded_bytes, 0);
-                assert_eq!(owner.snapshot().peak_buffer_bytes, length + 64);
+                assert_eq!(owner.snapshot().peak_buffer_bytes, 0);
             }
             assert_eq!(owner.snapshot().live_buffer_bytes, 0);
         }
@@ -420,8 +494,9 @@ fn scoped_host_final_storage_refuses_partial_and_cancelled_publication() {
         assert_eq!(owner.check(), Ok(()));
     }
     let owner = scope(SourceServiceLimits::default());
-    let (mut partial, scratch) = ReadCapture::new(&owner, ReadPolicy::Host, 4).unwrap();
-    partial.append(&owner, b"ab").unwrap();
+    let mut partial = ReadCapture::new(&owner, ReadPolicy::Host, 4).unwrap();
+    partial.read_window(&mut [0; 1], 2).copy_from_slice(b"ab");
+    partial.commit_read(&owner, 2, &[]).unwrap();
     let weak = match &partial {
         ReadCapture::Host { bytes, .. } => Arc::downgrade(bytes),
         _ => unreachable!(),
@@ -430,14 +505,16 @@ fn scoped_host_final_storage_refuses_partial_and_cancelled_publication() {
         partial.finish_with(&owner, |_| panic!("partial storage escaped")),
         Err(SourceServiceError::Allocation)
     ));
-    drop(scratch);
     assert!(weak.upgrade().is_none());
     assert_eq!(owner.snapshot().live_buffer_bytes, 0);
     let owner = scope(SourceServiceLimits::default());
     owner.arm_copy_counts_for_test();
     let traffic_before = owner.copy_counts_for_test();
-    let (mut complete, scratch) = ReadCapture::new(&owner, ReadPolicy::Host, 4).unwrap();
-    complete.append(&owner, b"abcd").unwrap();
+    let mut complete = ReadCapture::new(&owner, ReadPolicy::Host, 4).unwrap();
+    complete
+        .read_window(&mut [0; 1], 4)
+        .copy_from_slice(b"abcd");
+    complete.commit_read(&owner, 4, &[]).unwrap();
     let mut published_weak = None;
     let result = complete.finish_with(&owner, |value| {
         assert_eq!(value.as_ref(), b"abcd");
@@ -445,7 +522,6 @@ fn scoped_host_final_storage_refuses_partial_and_cancelled_publication() {
         owner.cancel();
     });
     assert!(matches!(result, Err(SourceServiceError::Cancelled)));
-    drop(scratch);
     assert!(published_weak.unwrap().upgrade().is_none());
     assert_eq!(owner.snapshot().decoded_bytes, 4);
     assert_eq!(owner.snapshot().live_buffer_bytes, 0);

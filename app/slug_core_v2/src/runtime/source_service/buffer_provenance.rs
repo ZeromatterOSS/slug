@@ -18,7 +18,7 @@ code_enum!(SourceBufferSite {
     HttpDuplexParser = 6, ArchiveAddress = 7, SelectedPayload = 8,
     SelectedScratch = 9, PatchCapture = 10, PatchTarget = 11,
     SharedIoBuffer = 12, AssociationRecorder = 13,
-    HostCapture = 14, HostArc = 15, HostFileRead = 16,
+    HostCapture = 14, HostArc = 15,
     RegistryUrlLength = 20, HttpUrlLength = 21, ArchiveUrlLength = 22,
     RedirectLength = 23, DnsCardinality = 24, SelectedPayloadGrowth = 25,
     GeneratedTarParser = 26, BcrTarParser = 27, GzipInput = 28,
@@ -111,7 +111,6 @@ impl SourceBufferOrigin {
                 | S::AssociationRecorder
                 | S::HostCapture
                 | S::HostArc
-                | S::HostFileRead
                 | S::RootedObservationBatch
                 | S::RootedObservationIo
                 | S::RootedObservationLink

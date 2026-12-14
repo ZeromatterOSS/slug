@@ -148,7 +148,7 @@ fn open_fd_capture_object_and_live_credit_exact_plus_one_keep_cumulative_history
             assert_eq!(owner.snapshot().decoded_bytes, length as u64);
             assert_eq!(
                 owner.snapshot().peak_buffer_bytes,
-                length + CHUNK_BYTES + 64
+                length + HOST_READ_CONTROL_BYTES
             );
         } else {
             assert!(matches!(
@@ -165,7 +165,7 @@ fn open_fd_capture_object_and_live_credit_exact_plus_one_keep_cumulative_history
     std::fs::write(&path, b"abc").unwrap();
     for shortage in [0, 1] {
         let owner = scope(SourceServiceLimits {
-            live_buffer_bytes: 3 + CHUNK_BYTES + 64 - shortage,
+            live_buffer_bytes: 3 + HOST_READ_CONTROL_BYTES - shortage,
             ..SourceServiceLimits::default()
         });
         let input = File::open(&path).unwrap();
@@ -179,7 +179,7 @@ fn open_fd_capture_object_and_live_credit_exact_plus_one_keep_cumulative_history
                 Err(RegularFileError::Scope(SourceServiceError::BufferLimit))
             ));
             assert_eq!(owner.snapshot().decoded_bytes, 0);
-            assert_eq!(owner.snapshot().peak_buffer_bytes, 3 + 64);
+            assert_eq!(owner.snapshot().peak_buffer_bytes, 0);
         }
         assert_eq!(owner.snapshot().live_buffer_bytes, 0);
     }
