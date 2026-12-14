@@ -9,16 +9,22 @@ use starlark_map::small_map::BoundedMapError;
 use starlark_map::small_map::SmallMap;
 
 use super::AnalysisValueData;
+use crate::ActionOutputKind;
+use crate::ActionOutputMetadata;
 use crate::AnalysisArtifact;
+use crate::AnalysisConfiguredTargetKey;
 use crate::AnalysisDepset;
 use crate::AnalysisDepsetSuccessor;
+use crate::AnalysisTargetReprKind;
 use crate::AnalysisValue;
 use crate::AnalysisValueType;
 use crate::CallableParameterMode;
 use crate::CallableSourceAuthority;
 use crate::DefaultInfo;
 use crate::FilesToRunProvider;
+use crate::OutputGroupInfo;
 use crate::OwnerDependencyProviderWitnesses;
+use crate::ProviderCollection;
 use crate::ProviderIdentity;
 use crate::ProviderValue;
 use crate::RetainedArgsInputs;
@@ -331,15 +337,7 @@ fn write_dependency_values<'a>(
         }
         seen += 1;
         if let Some(providers) = providers.native_for_witness() {
-            match providers.len() {
-                0 => values.writer.tag(0)?,
-                1 => {
-                    values.writer.tag(1)?;
-                    values
-                        .default_info(providers.default_info().ok_or(WitnessError::Unsupported)?)?;
-                }
-                _ => return Err(WitnessError::Unsupported),
-            }
+            values.native_providers(providers)?;
         } else {
             let roots = roots.as_mut().ok_or(WitnessError::Unsupported)?;
             if roots.len() == roots.capacity() {
@@ -373,6 +371,35 @@ struct SourceValues<'a, 'b> {
 }
 
 impl SourceValues<'_, '_> {
+    fn native_providers(&mut self, providers: &ProviderCollection) -> Result {
+        match providers.len() {
+            0 => self.writer.tag(0),
+            1 => {
+                let default = providers.default_info().ok_or(WitnessError::Unsupported)?;
+                self.writer.tag(1)?;
+                self.default_info(default)
+            }
+            count @ (2 | 3) => {
+                let default = providers.default_info().ok_or(WitnessError::Unsupported)?;
+                let groups = providers
+                    .output_group_info()
+                    .ok_or(WitnessError::Unsupported)?;
+                if count == 3 {
+                    self.writer.tag(4)?;
+                    let coverage = providers
+                        .get(&ProviderIdentity::builtin("InstrumentedFilesInfo"))
+                        .ok_or(WitnessError::Unsupported)?;
+                    self.empty_instrumentation(coverage)?;
+                } else {
+                    self.writer.tag(3)?;
+                }
+                self.default_info(default)?;
+                self.output_groups(groups)
+            }
+            _ => Err(WitnessError::Unsupported),
+        }
+    }
+
     fn mixed_source_provider<'a>(
         &mut self,
         providers: &'a OwnerDependencyProviderWitnesses,
@@ -410,7 +437,7 @@ impl SourceValues<'_, '_> {
                 (identity, OwnerProviderWitness::Native(ProviderValue::OutputGroupInfo(info)))
                     if identity.is_builtin("OutputGroupInfo") =>
                 {
-                    groups = Some(info.groups());
+                    groups = Some(info);
                 }
                 _ => return Err(WitnessError::Unsupported),
             }
@@ -425,14 +452,46 @@ impl SourceValues<'_, '_> {
             self.default_info(info)?;
         }
         if let Some(groups) = groups {
-            // OutputGroupInfo is constructed in UTF-16 key order.
-            self.writer.count(groups.len())?;
-            for (name, files) in groups.iter() {
-                self.writer.text(name)?;
-                self.depset(files)?;
-            }
+            self.output_groups(groups)?;
         }
         Ok(original)
+    }
+
+    fn empty_instrumentation(&mut self, value: &ProviderValue) -> Result {
+        let ProviderValue::Occurrence(provider) = value else {
+            return Err(WitnessError::Unsupported);
+        };
+        if provider.original_origin().is_some()
+            || provider.files_to_run().is_some()
+            || provider.has_schema()
+            || provider.fields().len() != 2
+        {
+            return Err(WitnessError::Unsupported);
+        }
+        for name in ["instrumented_files", "metadata_files"] {
+            let value = provider
+                .fields()
+                .get(name)
+                .ok_or(WitnessError::Unsupported)?;
+            let AnalysisValueData::Depset(files) = value.0.as_ref() else {
+                return Err(WitnessError::Unsupported);
+            };
+            if !files.is_empty() {
+                return Err(WitnessError::Unsupported);
+            }
+            self.depset(files)?;
+        }
+        Ok(())
+    }
+
+    fn output_groups(&mut self, info: &OutputGroupInfo) -> Result {
+        // OutputGroupInfo is constructed in UTF-16 key order.
+        self.writer.count(info.groups().len())?;
+        for (name, files) in info.groups().iter() {
+            self.writer.text(name)?;
+            self.depset(files)?;
+        }
+        Ok(())
     }
 
     fn ordinal(&mut self, key: Key) -> Result<bool> {
@@ -461,22 +520,65 @@ impl SourceValues<'_, '_> {
         Ok(fresh)
     }
 
-    fn source(&mut self, artifact: &AnalysisArtifact) -> Result {
-        let AnalysisArtifact::Source(label) = artifact else {
-            return Err(WitnessError::Unsupported);
-        };
-        self.writer.label(label)
-    }
-
-    fn optional_source(&mut self, artifact: Option<&AnalysisArtifact>) -> Result {
-        self.writer.tag(u8::from(artifact.is_some()))?;
-        if let Some(artifact) = artifact {
-            self.source(artifact)?;
+    fn configured_key(&mut self, key: &AnalysisConfiguredTargetKey) -> Result {
+        self.writer.label(key.label())?;
+        self.writer.bytes(key.configuration())?;
+        let platform = key.toolchain_execution_platform();
+        self.writer.tag(u8::from(platform.is_some()))?;
+        if let Some(platform) = platform {
+            self.writer.label(platform)?;
         }
         Ok(())
     }
 
+    fn artifact(&mut self, artifact: &AnalysisArtifact) -> Result {
+        match artifact {
+            AnalysisArtifact::Source(label) => self.writer.label(label),
+            AnalysisArtifact::Derived { owner, output } => {
+                let kind = match output.kind() {
+                    ActionOutputKind::File => 0,
+                    ActionOutputKind::Symlink => 1,
+                    _ => return Err(WitnessError::Unsupported),
+                };
+                // Source labels begin with a byte frame, distinct from this tag.
+                self.writer.tag(kind)?;
+                self.configured_key(owner)?;
+                self.writer
+                    .bytes(output.root().configuration().canonical_bytes())?;
+                self.writer.text(output.root().path())?;
+                self.writer.text(output.path())?;
+                self.writer.tag(match output.metadata() {
+                    ActionOutputMetadata::Ordinary => 0,
+                    ActionOutputMetadata::Constant => 1,
+                })
+            }
+            AnalysisArtifact::WorkspaceStatus(_) => Err(WitnessError::Unsupported),
+        }
+    }
+
+    fn optional_artifact(&mut self, artifact: Option<&AnalysisArtifact>) -> Result {
+        self.writer.tag(u8::from(artifact.is_some()))?;
+        if let Some(artifact) = artifact {
+            self.artifact(artifact)?;
+        }
+        Ok(())
+    }
+
+    fn direct_file(&mut self, value: &AnalysisValue) -> Result {
+        let AnalysisValueData::Artifact(artifact, _) = value.0.as_ref() else {
+            return Err(WitnessError::Unsupported);
+        };
+        self.artifact(artifact)
+    }
+
     fn depset(&mut self, depset: &AnalysisDepset) -> Result {
+        self.depset_at_depth(depset, 0)
+    }
+
+    fn depset_at_depth(&mut self, depset: &AnalysisDepset, depth: usize) -> Result {
+        if depth > crate::callable_graph::CALLABLE_GRAPH_DEPTH_LIMIT {
+            return Err(WitnessError::Limit);
+        }
         self.ordinal(Key::DepsetOccurrence(
             depset.occurrence().publication_pointer(),
         ))?;
@@ -484,26 +586,39 @@ impl SourceValues<'_, '_> {
             return Ok(());
         }
         self.writer.text(depset.order().as_str())?;
-        let mut successors = depset.successors();
-        match (depset.element_type(), successors.len()) {
-            (AnalysisValueType::Empty, 0) => self.writer.tag(0),
-            (AnalysisValueType::Artifact, 1) => {
-                let Some(AnalysisDepsetSuccessor::Direct(value)) = successors.next() else {
-                    return Err(WitnessError::Unsupported);
-                };
-                let AnalysisValueData::Artifact(artifact, _) = value.0.as_ref() else {
-                    return Err(WitnessError::Unsupported);
-                };
-                self.writer.tag(1)?;
-                self.source(artifact)
-            }
-            _ => Err(WitnessError::Unsupported),
+        let successors = depset.successors();
+        if depset.element_type() == AnalysisValueType::Empty && successors.len() == 0 {
+            return self.writer.tag(0);
         }
+        if depset.element_type() != AnalysisValueType::Artifact {
+            return Err(WitnessError::Unsupported);
+        }
+        if successors.len() == 1 {
+            if let Some(AnalysisDepsetSuccessor::Direct(value)) = depset.successors().next() {
+                self.writer.tag(1)?;
+                return self.direct_file(value);
+            }
+        }
+        self.writer.tag(2)?;
+        self.writer.count(successors.len())?;
+        for successor in successors {
+            match successor {
+                AnalysisDepsetSuccessor::Direct(value) => {
+                    self.writer.tag(0)?;
+                    self.direct_file(value)?;
+                }
+                AnalysisDepsetSuccessor::Transitive(child) => {
+                    self.writer.tag(1)?;
+                    self.depset_at_depth(&child, depth + 1)?;
+                }
+            }
+        }
+        Ok(())
     }
 
     fn runfiles(&mut self, runfiles: &RetainedRunfiles) -> Result {
         self.depset(&runfiles.files)?;
-        if !runfiles.files.is_empty() || runfiles.empty_filenames.successors().len() != 0 {
+        if runfiles.empty_filenames.successors().len() != 0 {
             return Err(WitnessError::Unsupported);
         }
         for links in [&runfiles.symlinks, &runfiles.root_symlinks] {
@@ -529,7 +644,7 @@ impl SourceValues<'_, '_> {
         self.depset(info.files())?;
         self.runfiles(info.default_runfiles())?;
         self.runfiles(info.data_runfiles())?;
-        self.optional_source(info.executable())?;
+        self.optional_artifact(info.executable())?;
         self.files_to_run(info.files_to_run())
     }
 
@@ -538,7 +653,7 @@ impl SourceValues<'_, '_> {
             return Err(WitnessError::Unsupported);
         }
         self.depset(info.files())?;
-        self.optional_source(info.executable())
+        self.optional_artifact(info.executable())
     }
 
     fn native_value(&mut self, value: &AnalysisValue) -> Result {
@@ -558,11 +673,23 @@ impl SourceValues<'_, '_> {
             }
             AnalysisValueData::Artifact(artifact, _) => {
                 self.writer.tag(4)?;
-                self.source(artifact)
+                self.artifact(artifact)
             }
             AnalysisValueData::Depset(depset) => {
                 self.writer.tag(5)?;
                 self.depset(depset)
+            }
+            AnalysisValueData::ConfiguredTarget(target)
+                if target.identity().repr_kind() == AnalysisTargetReprKind::Rule =>
+            {
+                let key = target
+                    .identity()
+                    .configured()
+                    .ok_or(WitnessError::Invalid)?;
+                self.writer.tag(6)?;
+                self.configured_key(key)?;
+                // Use the same native alias domain as the original dependency.
+                self.native_providers(target.providers())
             }
             _ => Err(WitnessError::Unsupported),
         }

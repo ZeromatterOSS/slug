@@ -1,4 +1,7 @@
 use super::*;
+use crate::AnalysisConfiguredTargetKey;
+use crate::AnalysisTargetIdentity;
+use crate::ConfiguredTargetValue;
 use crate::DepsetOrder;
 use crate::ProviderCollection;
 use crate::ProviderValue;
@@ -102,6 +105,134 @@ fn source_witness_distinguishes_depset_node_and_occurrence_partitions() {
     assert!(!independent.publication_eq(&split));
     assert_ne!(witness(&shared), witness(&split));
     assert_ne!(witness(&independent), witness(&split));
+}
+
+#[test]
+fn configured_target_witness_preserves_native_provider_aliases() {
+    let source = CanonicalLabel::parse("@@//:source").unwrap();
+    let default = || DefaultInfo::from_source_file_target(source.clone(), None);
+    let providers = |default: DefaultInfo| {
+        let groups = OutputGroupInfo::new([("files", default.files().clone())]).unwrap();
+        ProviderCollection::new(vec![
+            ProviderValue::DefaultInfo(default),
+            ProviderValue::OutputGroupInfo(groups),
+        ])
+        .unwrap()
+    };
+    let admitted = providers(default());
+    let dependency = OwnerDependencyProviderWitnesses::native(admitted.clone());
+    let row = (&dependency, None);
+    let target = |providers| {
+        let key = AnalysisConfiguredTargetKey::new(
+            CanonicalLabel::parse("@@//:libc").unwrap(),
+            &b"configuration"[..],
+        );
+        AnalysisValue::tuple(vec![AnalysisValue::configured_target(
+            ConfiguredTargetValue::new(AnalysisTargetIdentity::Rule(key), providers),
+        )])
+    };
+    let shared = target(admitted);
+    let independent = target(providers(default()));
+    assert!(!publication_eq_owner_dependency_inputs(
+        std::iter::once((row, row)),
+        (&shared, &independent),
+    ));
+    let witness = |tuple: &AnalysisValue| {
+        let mut budget = WitnessBudget::new(4096, 16 << 10);
+        let mut writer = WitnessWriter::new(&mut budget, b"native-target-test-v1").unwrap();
+        write_source_dependency_values(&mut writer, std::iter::once(row), tuple)?;
+        Ok::<_, WitnessError>(writer.finish())
+    };
+    assert_ne!(witness(&shared).unwrap(), witness(&independent).unwrap());
+
+    let unsupported = ProviderCollection::new(vec![
+        ProviderValue::DefaultInfo(default()),
+        ProviderValue::Occurrence(crate::ProviderOccurrence::new(
+            ProviderIdentity::builtin("UnprovedInfo"),
+            Vec::<(&str, AnalysisValue)>::new(),
+        )),
+    ])
+    .unwrap();
+    assert_eq!(
+        witness(&target(unsupported)),
+        Err(WitnessError::Unsupported)
+    );
+}
+
+#[test]
+fn file_dag_witness_preserves_derived_owner_and_ordered_aliases() {
+    use std::sync::Arc;
+
+    use slug_configuration_v2::SlugConfiguration;
+    use slug_configuration_v2::native::host::AutoCpuToken;
+    use slug_configuration_v2::native::host::HostConversionInputs;
+    use slug_configuration_v2::native::host::HostPathFlavor;
+
+    let host = HostConversionInputs::new(
+        Some(AutoCpuToken::K8),
+        Some(HostPathFlavor::Unix),
+        None,
+        Arc::from([]),
+        Arc::from([]),
+    )
+    .unwrap();
+    let configuration = SlugConfiguration::default_target(&host).unwrap();
+    let root = crate::DerivedArtifactRoot::bin(configuration.clone()).unwrap();
+    let owner = AnalysisConfiguredTargetKey::new(
+        CanonicalLabel::parse("@@//:builder").unwrap(),
+        configuration.shared_canonical_bytes(),
+    );
+    let platform = Arc::new(CanonicalLabel::parse("@@//:executor").unwrap());
+    let value = |owner: AnalysisConfiguredTargetKey, shared| {
+        let output = crate::ActionOutput::new(root.clone(), "out", ActionOutputKind::File);
+        let build_child = || {
+            AnalysisDepset::new(
+                DepsetOrder::Default,
+                vec![
+                    AnalysisValue::artifact(AnalysisArtifact::Derived {
+                        owner: owner.clone(),
+                        output: output.clone(),
+                    }),
+                    AnalysisValue::artifact(AnalysisArtifact::Source(
+                        CanonicalLabel::parse("@@//:child").unwrap(),
+                    )),
+                ],
+                Vec::new(),
+            )
+            .unwrap()
+        };
+        let child = build_child();
+        let parent = AnalysisDepset::new(
+            DepsetOrder::Default,
+            vec![AnalysisValue::artifact(AnalysisArtifact::Source(
+                CanonicalLabel::parse("@@//:source").unwrap(),
+            ))],
+            vec![child.clone()],
+        )
+        .unwrap();
+        let sibling = if shared { child } else { build_child() };
+        AnalysisValue::tuple(vec![
+            AnalysisValue::depset(parent),
+            AnalysisValue::depset(sibling),
+        ])
+    };
+    let witness = |tuple: &AnalysisValue| {
+        let mut budget = WitnessBudget::new(4096, 1 << 20);
+        let mut writer = WitnessWriter::new(&mut budget, b"native-file-dag-test-v1").unwrap();
+        write_source_dependency_values(&mut writer, std::iter::empty(), tuple).unwrap();
+        writer.finish()
+    };
+    let shared = value(owner.clone(), true);
+    let exact = value(owner.clone(), true);
+    assert!(shared.publication_eq(&exact));
+    assert_eq!(witness(&shared), witness(&exact));
+    for changed in [
+        value(owner.clone(), false),
+        value(owner.with_toolchain_execution_platform(platform), true),
+    ] {
+        assert!(!shared.publication_eq(&changed));
+        assert_ne!(witness(&shared), witness(&changed));
+    }
 }
 
 #[test]

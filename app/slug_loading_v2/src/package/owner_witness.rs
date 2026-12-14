@@ -38,7 +38,6 @@ pub fn write_configured_rule_implementation(
         || !attached_subrules.definitions.is_empty()
         || !attached_subrules.lifted_attributes.is_empty()
         || !attached_subrules.spans.is_empty()
-        || !late_bound_attributes.is_empty()
         || !attached_aspects.is_empty()
         || build_setting_definition.is_some()
         || incoming_transition.is_some()
@@ -72,6 +71,32 @@ pub fn write_configured_rule_implementation(
     writer.count(schema.len())?;
     for attribute in &**schema {
         write_schema(writer, attribute)?;
+    }
+    if !late_bound_attributes.is_empty() {
+        // These sparse declarations are separate from the schema defaults.
+        // Use their actual schema coordinates and preserve provider groups.
+        writer.count(late_bound_attributes.len())?;
+        for LateBoundRuleAttribute {
+            schema_index,
+            identity,
+            required_providers,
+        } in &**late_bound_attributes
+        {
+            if schema.get(*schema_index as usize).is_none() {
+                return Err(WitnessError::Invalid);
+            }
+            writer.count(*schema_index as usize)?;
+            writer.text(identity.field().fragment_name())?;
+            writer.text(identity.field().field_name())?;
+            writer.text(identity.tools_repository().as_str())?;
+            writer.count(required_providers.len())?;
+            for alternatives in &**required_providers {
+                writer.count(alternatives.len())?;
+                for provider in &**alternatives {
+                    write_provider_id(writer, provider)?;
+                }
+            }
+        }
     }
     writer.count(values.len())?;
     for AttributeValue {

@@ -131,7 +131,12 @@ fn source(root: &std::path::Path, marker: &str) {
 }
 
 fn workspace() -> (PathBuf, tempfile::TempDir) {
-    let (root, archives) = assemble_callback_base_workspace();
+    prepare_callback_workspace(assemble_callback_base_workspace())
+}
+
+fn prepare_callback_workspace(
+    (root, archives): (tempfile::TempDir, tempfile::TempDir),
+) -> (PathBuf, tempfile::TempDir) {
     let root = root.keep();
     source(&root, "A");
     let exports: Vec<_> = LIBS
@@ -691,6 +696,191 @@ fn aquery_cpp_pic_callback_proves_only_the_pinned_load_owned_function() {
             check_cpp_pic_callback_for_test(runtime_callback, false);
         }
     }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn configured_owner_mixed_witness_preserves_pinned_cc_config_info() {
+    use slug_build_api_v2::OwnerDependencyProviderWitnesses;
+    use slug_build_api_v2::ProviderId;
+    use slug_build_api_v2::analysis_value::owner_witness::WitnessBudget;
+    use slug_build_api_v2::analysis_value::owner_witness::WitnessError;
+    use slug_build_api_v2::analysis_value::owner_witness::WitnessWriter;
+    use slug_build_api_v2::analysis_value::owner_witness::write_mixed_source_dependency_values;
+    use slug_build_api_v2::published_value::PublishedValueArenaBuilder;
+    use slug_build_api_v2::published_value::closed_original_graph_witness;
+    use slug_bzlmod_v2::RepositoryMaterializationPathPolicy::VerifiedSelectedRegistryArchive;
+    use slug_bzlmod_v2::RepositoryMaterializationResult;
+    use slug_bzlmod_v2::RepositoryMaterializationSuccess;
+
+    let proof = [
+        "load('@rules_cc//cc:cc_toolchain_config_lib.bzl', 'flag_group', 'flag_set')\n",
+        CALLBACK_TOOLCHAIN_PROOF,
+        r#"
+def _config_info_witness(ctx):
+    chosen_tool = tool(tool = ctx.file.payload) if ctx.file.payload else tool(path = "bin/gcc")
+    inner = flag_group(flags = ["-DPROOF=" + ctx.attr.marker])
+    outer = flag_group(flag_groups = [inner], iterate_over = "items")
+    features = [feature(name = "proof", flag_sets = [
+        flag_set(actions = ["c++-compile"], flag_groups = [outer]),
+    ])]
+    if not ctx.attr.legacy:
+        features.append(feature(name = "no_legacy_features"))
+    return [create_cc_toolchain_config_info(
+        ctx = ctx,
+        toolchain_identifier = "closed-config-info",
+        compiler = "gcc",
+        target_cpu = "k8",
+        target_libc = "local",
+        features = features,
+        action_configs = [action_config(action_name = "c++-compile", tools = [chosen_tool])],
+        tool_paths = [tool_path(name = "gcc", path = "bin/gcc")],
+    )]
+
+config_info_witness = rule(
+    implementation = _config_info_witness,
+    fragments = ["cpp"],
+    attrs = {
+        "marker": attr.string(default = "A"),
+        "payload": attr.label(allow_single_file = True),
+        "legacy": attr.bool(),
+    },
+)
+"#,
+    ]
+    .concat();
+    let (root, _archives) =
+        prepare_callback_workspace(assemble_callback_base_with_toolchain_proof(&proof));
+    let build = root.join("rules_rust/BUILD.bazel");
+    let declarations = fs::read_to_string(&build).unwrap();
+    fs::write(
+        build,
+        format!(
+            r#"load("@rules_cc//cc/private:toolchain_proof.bzl", "config_info_witness")
+{declarations}
+config_info_witness(name = "cfg_info")
+config_info_witness(name = "cfg_info_copy")
+config_info_witness(name = "cfg_info_edit", marker = "B")
+config_info_witness(name = "cfg_info_file_tool", payload = "@@//:header.h")
+config_info_witness(name = "cfg_info_legacy", legacy = True)
+config_info_witness(name = "cfg_info_legacy_copy", legacy = True)
+"#,
+        ),
+    )
+    .unwrap();
+    let runtime = test_runtime(&root).unwrap();
+    let results = [
+        "cfg_info",
+        "cfg_info_copy",
+        "cfg_info_edit",
+        "cfg_info_file_tool",
+        "cfg_info_legacy",
+        "cfg_info_legacy_copy",
+    ]
+    .map(|target| request(&runtime, &root, true, target, configured(false)).unwrap());
+    let repository = slug_identity_v2::CanonicalRepoName::new("rules_cc+").unwrap();
+    let accepted = accepted_native_snapshot(&runtime);
+    assert!(matches!(
+        accepted
+            .repository_results
+            .entry_for_repository(&repository)
+            .unwrap()
+            .result,
+        RepositoryMaterializationResult::Success(RepositoryMaterializationSuccess::Immutable {
+            path_policy: VerifiedSelectedRegistryArchive,
+            ..
+        }),
+    ));
+    let identity = ProviderId::new(
+        "@@rules_cc+//cc/private/toolchain_config:cc_toolchain_config_info.bzl",
+        "CcToolchainConfigInfo",
+    )
+    .unwrap();
+    let originals = results.each_ref().map(|result| {
+        let providers = result.providers();
+        assert_eq!(providers.len(), 3);
+        assert!(providers.default_info().unwrap().files().is_empty());
+        assert!(providers.output_group_info().is_some());
+        let original = providers
+            .user(&identity)
+            .unwrap()
+            .original_origin()
+            .unwrap();
+        let PublishedNode::Provider(provider) = original.node() else {
+            panic!("expected an ordinary frozen CcToolchainConfigInfo provider");
+        };
+        assert!(original.original_slot().is_some());
+        assert_eq!(provider.names.len(), 15);
+        original
+    });
+    assert!(originals[0].publication_eq(originals[1]));
+    assert!(!originals[0].publication_eq(originals[2]));
+
+    let snapshots = results.each_ref().map(|result| {
+        let snapshot = PublishedValueArenaBuilder::new()
+            .snapshot_owner_dependency_providers(result.providers())
+            .unwrap();
+        assert!(snapshot.requires_original_witness());
+        snapshot
+    });
+
+    const WORK: usize = 262_144;
+    const BYTES: usize = 8 << 20;
+    // Isolate the frozen alias change from independent native default/group rows.
+    let original_graph = |rows: &[&PublishedValueRef]| {
+        closed_original_graph_witness(rows, &mut WitnessBudget::new(WORK, BYTES), 4096, 1 << 20)
+    };
+    assert_ne!(
+        original_graph(&[originals[0], originals[0]]).unwrap(),
+        original_graph(&[originals[0], originals[1]]).unwrap(),
+    );
+    assert_ne!(
+        original_graph(&[originals[0]]).unwrap(),
+        original_graph(&[originals[2]]).unwrap()
+    );
+    assert!(originals[4].publication_eq(originals[5]));
+    let legacy = [
+        original_graph(&[originals[4], originals[4]]),
+        original_graph(&[originals[4], originals[5]]),
+    ];
+    assert!(legacy.iter().any(|result| *result == Err(WitnessError::Limit)));
+    assert!(legacy.iter().all(|result| matches!(result, Ok(_) | Err(WitnessError::Limit))));
+
+    let capture = |rows: &[&OwnerDependencyProviderWitnesses], work| {
+        let mut budget = WitnessBudget::new(work, BYTES);
+        let mut writer = WitnessWriter::new(&mut budget, b"pinned-cc-config-info-test")?;
+        write_mixed_source_dependency_values(
+            &mut writer,
+            rows.iter().copied().map(|row| (row, None)),
+            &AnalysisValue::tuple(Vec::new()),
+            rows.len(),
+            4096,
+            1 << 20,
+        )?;
+        let digest = writer.finish();
+        Ok::<_, WitnessError>((digest, work - budget.remaining().0))
+    };
+    let shared = [&snapshots[0], &snapshots[0]];
+    let (digest, spent) = capture(&shared, WORK).unwrap();
+    assert_eq!(capture(&shared, spent), Ok((digest, spent)));
+    assert_eq!(capture(&shared, spent - 1), Err(WitnessError::Limit));
+    assert_eq!(
+        capture(&[&snapshots[0]], WORK).unwrap().0,
+        capture(&[&snapshots[1]], WORK).unwrap().0,
+    );
+    assert_ne!(
+        digest,
+        capture(&[&snapshots[0], &snapshots[1]], WORK).unwrap().0
+    );
+    assert_ne!(
+        capture(&[&snapshots[0]], WORK).unwrap().0,
+        capture(&[&snapshots[2]], WORK).unwrap().0,
+    );
+    assert_eq!(
+        capture(&[&snapshots[3]], WORK),
+        Err(WitnessError::Unsupported)
+    );
+    drop((runtime, accepted, snapshots, results));
     fs::remove_dir_all(root).unwrap();
 }
 

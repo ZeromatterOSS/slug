@@ -253,7 +253,18 @@ fn callback_registry_sources(root: &Path) -> tempfile::TempDir {
     archives
 }
 
+const CALLBACK_TOOLCHAIN_PROOF: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../slug_analysis_v2/tests/rustc_map_each/cc_toolchain.bzl"
+));
+
 pub(super) fn assemble_callback_base_workspace() -> (tempfile::TempDir, tempfile::TempDir) {
+    assemble_callback_base_with_toolchain_proof(CALLBACK_TOOLCHAIN_PROOF)
+}
+
+fn assemble_callback_base_with_toolchain_proof(
+    toolchain_proof: &str,
+) -> (tempfile::TempDir, tempfile::TempDir) {
     let workspace = tempfile::Builder::new()
         .prefix("wp877-callback-")
         .tempdir()
@@ -274,10 +285,7 @@ pub(super) fn assemble_callback_base_workspace() -> (tempfile::TempDir, tempfile
     callback_write(
         root,
         "rules_cc/cc/private/toolchain_proof.bzl",
-        include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../slug_analysis_v2/tests/rustc_map_each/cc_toolchain.bzl"
-        )),
+        toolchain_proof,
     );
     callback_write(
         root,

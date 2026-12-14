@@ -8,6 +8,9 @@ mod external_source_fixture;
 fn aquery_verified_archive_resource_witness_changes_only_action_fields() {
     use base64::Engine;
     use sha2::Digest;
+    use slug_analysis_v2::ConfiguredAttributeDependency;
+    use slug_analysis_v2::ConfiguredEdgeKind;
+    use slug_analysis_v2::ConfiguredNodeKind;
     use slug_build_api_v2::AnalysisValueKind;
     use slug_build_api_v2::ProviderId;
     use slug_build_api_v2::RetainedArgCall;
@@ -20,6 +23,8 @@ fn aquery_verified_archive_resource_witness_changes_only_action_fields() {
     use slug_bzlmod_v2::RepositoryMaterializationPathPolicy::VerifiedSelectedRegistryArchive;
     use slug_bzlmod_v2::RepositoryMaterializationResult;
     use slug_bzlmod_v2::RepositoryMaterializationSuccess;
+    use slug_configuration_v2::CommandConfigurationOccurrence;
+    use slug_configuration_v2::NativeCommandOption;
     use slug_query_v2::AqueryScope;
 
     use crate::runtime::aquery_receipt::declarations;
@@ -73,6 +78,14 @@ fn aquery_verified_archive_resource_witness_changes_only_action_fields() {
             "arguments = [args]",
             "arguments = [args], resource_set = resources",
         );
+    // Both declarations share the same implementation and callable source.
+    // The late-bound label delivers an ordinary configured Rule Target.
+    let (_, stage_declaration) = stage.split_once("\nstage = rule").unwrap();
+    let late_stage = stage_declaration.replacen(
+        "attrs = {",
+        "attrs = {'_libc_top': attr.label(default = configuration_field(fragment = 'cpp', name = 'libc_top')), ",
+        1,
+    );
     let write_archive = |cpu: u8| {
         let callback = format!(
             "def resources(os, count):\n    return {{'cpu': {cpu}, 'memory': 8}}\n\n",
@@ -80,7 +93,9 @@ fn aquery_verified_archive_resource_witness_changes_only_action_fields() {
             "OriginInfo = provider(fields = ['items'])\n",
             "def _origin(ctx):\n    return [OriginInfo(items = [ctx.attr.value, True])]\n",
             "origin = rule(implementation = _origin, attrs = {'value': attr.string()}, provides = [OriginInfo])\n\n",
-        ) + &stage;
+        ) + &stage
+            + "\nlate_stage = rule"
+            + &late_stage;
         let encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
         let mut tar = tar::Builder::new(encoder);
         for (path, bytes) in [
@@ -118,18 +133,22 @@ fn aquery_verified_archive_resource_witness_changes_only_action_fields() {
         action_fields: String,
         authored_args: String,
     }
-    let capture = |unused: &str, payload: &str| {
+    // None selects the original declaration. Some selects the sibling with
+    // a late-bound row and indicates whether the configuration supplies its Target.
+    let capture = |unused: &str, payload: &str, late: Option<bool>| {
         fs::write(
             root.join("BUILD.bazel"),
             format!(
                 concat!(
-                    "load('@resource_probe//:callback.bzl', 'origin', 'stage')\n",
+                    "load('@resource_probe//:callback.bzl', 'origin', 'stage', 'late_stage')\n",
                     "platform(name='platform')\n",
                     "exports_files(['tool','input'])\n",
+                    "filegroup(name='everything', srcs=[':input'])\n",
                     "origin(name='model', value='{}')\n",
-                    "stage(name='one', input='input', tool='tool', source_model=':model', unused='{}')\n"
+                    "{}(name='one', input='input', tool='tool', source_model=':model', unused='{}')\n"
                 ),
                 payload,
+                if late.is_some() { "late_stage" } else { "stage" },
                 unused
             ),
         )
@@ -138,6 +157,16 @@ fn aquery_verified_archive_resource_witness_changes_only_action_fields() {
         // A fresh ordinary driver realizes the authenticated archive. No
         // materialization row, source observation, or callable is injected.
         let runtime = test_runtime(root).unwrap();
+        let configuration = if late == Some(true) {
+            vec![CommandConfigurationOccurrence::native(
+                NativeCommandOption::GrteTop,
+                Some("//:everything"),
+                false,
+            )]
+            .into()
+        } else {
+            Default::default()
+        };
         let accepted = runtime
             .build_command_with_bzlmod_inputs(
                 &targets,
@@ -145,10 +174,53 @@ fn aquery_verified_archive_resource_witness_changes_only_action_fields() {
                 BzlmodEnvironmentPolicyKey::from_bzlmod_allow_yanked_versions(None).unwrap(),
                 LockfileMode::Off,
                 &registry_urls,
-                Default::default(),
+                configuration,
             )
             .unwrap();
         let evaluation = accepted.terminal_for_test().as_ref().as_ref().unwrap();
+        let subject = evaluation
+            .analyses()
+            .find(|node| node.key().label().target().as_str() == "one")
+            .expect("selected rule");
+        let mut late_edges = subject.edges().iter().filter(|edge| {
+            matches!(edge.kind(), ConfiguredEdgeKind::Attribute { attribute, .. }
+                if attribute.as_str() == "_libc_top")
+        });
+        if late == Some(true) {
+            let edge = late_edges.next().expect("selected late-bound edge");
+            assert!(matches!(
+                edge.kind(),
+                ConfiguredEdgeKind::Attribute {
+                    index: 0,
+                    hidden: false,
+                    dependency: ConfiguredAttributeDependency::Target,
+                    ..
+                }
+            ));
+            assert_eq!(edge.target().label().to_string(), "@@//:everything");
+            let libc = evaluation
+                .analyses()
+                .find(|node| node.key() == edge.target())
+                .expect("selected configured libc target");
+            assert_eq!(libc.kind(), &ConfiguredNodeKind::Rule);
+            assert!(libc.configured_target_key().is_some());
+            assert_eq!(libc.providers().len(), 3);
+            assert!(
+                libc.providers()
+                    .contains(&slug_build_api_v2::ProviderIdentity::builtin(
+                        "InstrumentedFilesInfo"
+                    ),)
+            );
+            let default = libc.providers().default_info().unwrap();
+            assert_eq!(
+                default.file_artifacts(),
+                [slug_build_api_v2::AnalysisArtifact::Source(
+                    CanonicalLabel::parse("@@//:input").unwrap()
+                )],
+            );
+            assert!(libc.providers().output_group_info().is_some());
+        }
+        assert!(late_edges.next().is_none());
         let snapshot = accepted_native_snapshot(&runtime);
         let selected = snapshot
             .repository_results
@@ -283,17 +355,18 @@ fn aquery_verified_archive_resource_witness_changes_only_action_fields() {
                 authored_args: section("aquery_authored_args"),
             },
             symbol,
+            (function.code.source.clone(), function.code.definition),
         )
     };
 
     write_archive(2);
-    let (resource, _) = capture("first", "source A");
+    let (resource, _, _) = capture("first", "source A", None);
     write_archive(1);
-    let (a, first) = capture("first", "source A");
-    let attribute = capture("other", "source A");
-    let provider = capture("first", "source B");
-    let (restored, repeated) = capture("first", "source A");
-    for (changed_action, changed) in [attribute, provider] {
+    let (a, first, _) = capture("first", "source A", None);
+    let attribute = capture("other", "source A", None);
+    let provider = capture("first", "source B", None);
+    let (restored, repeated, _) = capture("first", "source A", None);
+    for (changed_action, changed, _) in [attribute, provider] {
         assert_eq!(a.stdout, changed_action.stdout);
         assert_eq!(a.configurations, changed_action.configurations);
         assert_eq!(a.declarations, changed_action.declarations);
@@ -322,6 +395,28 @@ fn aquery_verified_archive_resource_witness_changes_only_action_fields() {
     assert_eq!(a.declarations, resource.declarations);
     assert_ne!(a.authored_args, resource.authored_args);
     assert_ne!(a.action_fields, resource.action_fields);
+
+    let (absent, first, source) = capture("first", "source A", Some(false));
+    let (selected, foreign, foreign_source) = capture("first", "source A", Some(true));
+    let (restored, repeated, restored_source) = capture("first", "source A", Some(false));
+    assert_eq!(source, foreign_source);
+    assert_eq!(source, restored_source);
+    assert_eq!(first.name(), foreign.name());
+    assert!(
+        !first
+            .owner()
+            .stable_key()
+            .eq_part(foreign.owner().stable_key())
+    );
+    assert!(
+        !first
+            .owner()
+            .input_validity()
+            .eq_part(foreign.owner().input_validity())
+    );
+    assert_ne!(absent.authored_args, selected.authored_args);
+    assert_eq!(absent, restored);
+    assert_eq!(first, repeated);
 }
 
 fn finalize_epoch_for_test(

@@ -34,7 +34,17 @@ pub fn configured_rule_owner_witness(
 ) -> Result<[u8; 32], WitnessError> {
     budget.charge(1, 0)?;
     let (key, inputs) = configured_rule_parts(owner)?;
-    let mut writer = WitnessWriter::new(budget, b"slug-configured-rule-owner-v1")?;
+    let domain: &[u8] = if inputs
+        .implementation
+        .late_bound_rule_attributes()
+        .next()
+        .is_some()
+    {
+        b"slug-configured-rule-owner-late-bound-v1"
+    } else {
+        b"slug-configured-rule-owner-v1"
+    };
+    let mut writer = WitnessWriter::new(budget, domain)?;
     write_key(&mut writer, &key.key)?;
     write_inputs(&mut writer, inputs)?;
     Ok(writer.finish())
