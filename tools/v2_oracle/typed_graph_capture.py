@@ -543,7 +543,8 @@ def decode_crate_source_targets(stderr, expected_rows):
     counts = ("proved", "unprojected")
     fields = {"version", "verb", *counts}
     if (not isinstance(row, dict)
-            or set(row) - {"terminal_frontier", "terminal_work_transfer", "terminal_retry"} not in (
+            or set(row) - {"terminal_frontier", "terminal_work_transfer", "terminal_retry",
+                          "terminal_original_work"} not in (
                 fields, fields | {"first_gates"}, fields | {"first_gates", "origins"},
             )
             or type(row["version"]) is not int or row["version"] != 1
@@ -602,7 +603,18 @@ def decode_crate_source_targets(stderr, expected_rows):
                 or (stop == 1 and (any(gates) or original or visits or byte_count))
                 or (suffix != 3 and depsets > 2048)):
             raise ValueError("invalid CrateInfo source Target terminal retry bounds")
-    elif end - start >= 320:
+    if "terminal_original_work" in row:
+        work = row["terminal_original_work"]
+        if ("terminal_retry" not in row or not isinstance(work, list) or len(work) != 6
+                or any(type(value) is not int or value < 0 for value in work)):
+            raise ValueError("invalid CrateInfo source Target original work")
+        members, slots, ordinals, probes, committed, depsets = work
+        # The remaining debit belongs to the bitmap/provider scan. The reversible
+        # index pays one work unit before each group of at most four bucket probes.
+        if (members + slots + ordinals + depsets > original
+                or probes > 4 * ordinals or committed > slots):
+            raise ValueError("invalid CrateInfo source Target original work balance")
+    elif "terminal_retry" not in row and end - start >= 320:
         raise ValueError("oversized CrateInfo source Target census")
     return row
 

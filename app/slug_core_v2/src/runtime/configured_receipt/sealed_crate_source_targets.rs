@@ -9,6 +9,7 @@ use slug_query_v2::receipt::GraphReceiptError;
 use slug_query_v2::receipt::GraphReceiptRecord;
 use slug_query_v2::receipt::GraphReceiptWriter;
 
+use super::super::TerminalSourceWork;
 use super::super::artifact_depsets::SealedSourceArtifacts;
 use super::super::native_payloads::write_slot_fields;
 use super::Originals;
@@ -33,7 +34,9 @@ pub(super) const TERMINAL_FRAME_BYTES: usize =
         + std::mem::size_of::<[[u32; WORDS]; 2]>()
         + std::mem::size_of::<super::OriginalOrdinalCheckpoint>()
         + std::mem::size_of::<SourceOriginalGate>()
-        + std::mem::size_of::<GraphReceiptWriter>();
+        + std::mem::size_of::<GraphReceiptWriter>()
+        + std::mem::size_of::<[usize; 3]>()
+        + std::mem::size_of::<Option<usize>>();
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(usize)]
@@ -75,8 +78,9 @@ impl SealedCrateFields {
         provider: &ProviderOccurrence,
         sources: &SealedSourceArtifacts,
         artifacts_digest: &[u8; 32],
-        terminal: bool,
+        mut work: Option<&mut TerminalSourceWork>,
     ) -> Result<SourceFieldAdmission, GraphReceiptError> {
+        let terminal = work.is_some();
         let Some(origin) = provider.original_origin() else {
             return Ok(SourceFieldAdmission::OriginalUnproved(
                 SourceOriginalGate::ProviderOrigin,
@@ -122,8 +126,14 @@ impl SealedCrateFields {
                     &root,
                     SourceOriginalGate::RootOriginal,
                     &mut original_gate,
+                    work.as_deref_mut().map(|work| (work, checkpoint.frozen)),
                 )?;
-                let Some(occurrence) = originals.depset_ordinal(&set.occurrence) else {
+                let before = terminal.then(|| originals.resolver.remaining_work());
+                let occurrence = originals.depset_ordinal(&set.occurrence);
+                if let (Some(work), Some(before)) = (work.as_deref_mut(), before) {
+                    work.depset += before - originals.resolver.remaining_work();
+                }
+                let Some(occurrence) = occurrence else {
                     original_gate = SourceOriginalGate::DepsetOrdinal;
                     return Err(UNPROVED_ORIGINAL);
                 };
@@ -149,9 +159,12 @@ impl SealedCrateFields {
                                 for (entry, input) in
                                     chunk[..count].iter_mut().zip(inputs.by_ref().take(count))
                                 {
-                                    if terminal && originals.resolver.charge_terminal_work(1).is_err() {
-                                        original_gate = SourceOriginalGate::FrozenWork;
-                                        return Err(UNPROVED_ORIGINAL);
+                                    if let Some(work) = work.as_deref_mut() {
+                                        if originals.resolver.charge_terminal_work(1).is_err() {
+                                            original_gate = SourceOriginalGate::FrozenWork;
+                                            return Err(UNPROVED_ORIGINAL);
+                                        }
+                                        work.members += 1;
                                     }
                                     if input.is_transitive() {
                                         return Err(UNPROVED_SHAPE);
@@ -165,6 +178,7 @@ impl SealedCrateFields {
                                         &target,
                                         SourceOriginalGate::TargetOriginal,
                                         &mut original_gate,
+                                        work.as_deref_mut().map(|work| (work, checkpoint.frozen)),
                                     )?;
                                     let (_, files) =
                                         source_target_parts(&target).ok_or(UNPROVED_SHAPE)?;
@@ -229,8 +243,24 @@ pub(super) fn source_frozen_ordinal(
     value: &PublishedValueRef,
     unavailable: SourceOriginalGate,
     refusal: &mut SourceOriginalGate,
+    terminal: Option<(&mut TerminalSourceWork, usize)>,
 ) -> Result<u32, GraphReceiptError> {
-    *refusal = match originals.resolver.identify(value) {
+    let result = if let Some((work, checkpoint)) = terminal {
+        let (result, [slot, ordinal, probes]) =
+            originals.resolver.identify_with_terminal_work(value);
+        work.slot += slot;
+        work.ordinal += ordinal;
+        work.probes += probes;
+        // The suffix opens only after the preceding range fills. Ordinals
+        // below the frame checkpoint belong to prior committed proofs.
+        if matches!(&result, Ok(Some(ordinal)) if (ordinal.ordinal() as usize) < checkpoint) {
+            work.committed_hits += 1;
+        }
+        result
+    } else {
+        originals.resolver.identify(value)
+    };
+    *refusal = match result {
         Ok(Some(ordinal)) => return Ok(ordinal.ordinal()),
         Ok(None) => unavailable,
         Err(PublishedValueError::Limit("receipt original occurrence entries")) => {

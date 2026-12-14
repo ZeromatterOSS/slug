@@ -133,26 +133,35 @@ impl<K: Eq, const CELLS_PER_ROW: usize> ReversibleIndex<K, CELLS_PER_ROW> {
         &self,
         key: Hashed<&K>,
         mut charge: impl FnMut() -> Result<(), E>,
+        mut inspected: Option<&mut usize>,
     ) -> Result<Probe, E> {
+        let mut finish = |buckets, outcome| {
+            if let Some(inspected) = inspected.as_deref_mut() {
+                *inspected = buckets;
+            }
+            outcome
+        };
         if self.buckets.is_empty() {
-            return Ok(Probe::Empty(0));
+            return finish(0, Ok(Probe::Empty(0)));
         }
         let hash = key.hash().promote();
         let mask = self.buckets.len() - 1;
         let mut bucket = hash as usize & mask;
         let step = (hash >> 32) as usize | 1;
         for probe in 0..self.buckets.len() {
-            if probe % PROBES_PER_UNIT == 0 {
-                charge()?;
+            if probe % PROBES_PER_UNIT == 0
+                && let Err(error) = charge()
+            {
+                return finish(probe, Err(error));
             }
             let entry = self.buckets[bucket];
             if entry == 0 {
-                return Ok(Probe::Empty(bucket));
+                return finish(probe + 1, Ok(Probe::Empty(bucket)));
             }
             let position = usize::from(entry - 1);
             let row = &self.rows[position];
             if row.key.hash() == key.hash() && row.key.key() == *key.key() {
-                return Ok(Probe::Found(position));
+                return finish(probe + 1, Ok(Probe::Found(position)));
             }
             bucket = bucket.wrapping_add(step) & mask;
         }
@@ -165,7 +174,7 @@ impl<K: Eq, const CELLS_PER_ROW: usize> ReversibleIndex<K, CELLS_PER_ROW> {
         key: Hashed<&K>,
         charge: impl FnMut() -> Result<(), E>,
     ) -> Result<Option<usize>, E> {
-        Ok(match self.probe(key, charge)? {
+        Ok(match self.probe(key, charge, None)? {
             Probe::Found(position) => Some(position),
             Probe::Empty(_) => None,
         })
@@ -177,7 +186,28 @@ impl<K: Eq, const CELLS_PER_ROW: usize> ReversibleIndex<K, CELLS_PER_ROW> {
         key: Hashed<K>,
         charge: impl FnMut() -> Result<(), E>,
     ) -> Result<Entry<'_, K, CELLS_PER_ROW>, E> {
-        Ok(match self.probe(key.as_ref(), charge)? {
+        self.entry_inner(key, charge, None)
+    }
+
+    /// Return exact buckets inspected, including work before a refused charge.
+    #[doc(hidden)]
+    pub fn entry_with_probe_count<E>(
+        &mut self,
+        key: Hashed<K>,
+        charge: impl FnMut() -> Result<(), E>,
+    ) -> (Result<Entry<'_, K, CELLS_PER_ROW>, E>, usize) {
+        let mut inspected = 0;
+        let result = self.entry_inner(key, charge, Some(&mut inspected));
+        (result, inspected)
+    }
+
+    fn entry_inner<E>(
+        &mut self,
+        key: Hashed<K>,
+        charge: impl FnMut() -> Result<(), E>,
+        inspected: Option<&mut usize>,
+    ) -> Result<Entry<'_, K, CELLS_PER_ROW>, E> {
+        Ok(match self.probe(key.as_ref(), charge, inspected)? {
             Probe::Found(position) => Entry::Found(position),
             Probe::Empty(bucket) => Entry::Vacant(Vacant { index: self, key, bucket }),
         })
@@ -222,6 +252,16 @@ fn collision_append_and_reverse_truncate_respect_exact_work_and_old_ordinals() {
         assert_eq!(append(&mut table, key(i + 1), 4), Ok(Some(5)));
         assert_eq!(append(&mut table, key(i + 1), 2), Ok(Some(5)));
         table.truncate(4);
+        let (hit, inspected) = table.entry_with_probe_count(key(3), || Ok::<(), ()>(()));
+        assert!(matches!(hit, Ok(Entry::Found(3))));
+        assert_eq!(inspected, 4);
+        let mut units = 1usize;
+        let (refused, inspected) = table.entry_with_probe_count(key(i), || {
+            units = units.checked_sub(1).ok_or(())?;
+            Ok(())
+        });
+        assert!(matches!(refused, Err(())));
+        assert_eq!(inspected, 4);
         assert_eq!(append(&mut table, key(3), 1), Ok(Some(3)));
         assert_eq!(table.key(4), None);
     }

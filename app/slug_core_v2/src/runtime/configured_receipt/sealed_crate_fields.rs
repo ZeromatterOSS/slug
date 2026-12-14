@@ -1250,6 +1250,7 @@ mod tests {
                 &first,
                 SourceOriginalGate::RootOriginal,
                 &mut refusal,
+                None,
             ),
             Ok(0)
         );
@@ -1259,18 +1260,26 @@ mod tests {
                 &independent,
                 SourceOriginalGate::TargetOriginal,
                 &mut refusal,
+                None,
             )
             .is_err()
         );
         assert_eq!(refusal, SourceOriginalGate::FrozenEntries);
+        let mut work = super::super::TerminalSourceWork::default();
+        let checkpoint = originals.ordinal_checkpoint().frozen;
         assert_eq!(
             source_frozen_ordinal(
                 &mut originals,
                 &first,
                 SourceOriginalGate::TargetOriginal,
                 &mut refusal,
+                Some((&mut work, checkpoint)),
             ),
             Ok(0)
+        );
+        assert_eq!(
+            [work.slot, work.ordinal, work.probes, work.committed_hits],
+            [1, 0, 0, 1]
         );
         assert!(
             source_frozen_ordinal(
@@ -1278,6 +1287,7 @@ mod tests {
                 &missing,
                 SourceOriginalGate::TargetOriginal,
                 &mut refusal,
+                None,
             )
             .is_err()
         );
@@ -1291,6 +1301,7 @@ mod tests {
                 &first,
                 SourceOriginalGate::RootOriginal,
                 &mut refusal,
+                None,
             )
             .is_err()
         );

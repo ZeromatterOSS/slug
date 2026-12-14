@@ -443,6 +443,43 @@ impl SealedOccurrenceResolver {
         &mut self,
         value: &PublishedValueRef,
     ) -> Result<Option<SealedOccurrenceOrdinal>, PublishedValueError> {
+        self.frozen_key(value)?
+            .map(|key| self.frozen_ordinal(key))
+            .transpose()
+    }
+
+    /// Resolve once and report charged slot and ordinal work alongside the
+    /// number of terminal index buckets actually inspected.
+    #[doc(hidden)]
+    pub fn identify_with_terminal_work(
+        &mut self,
+        value: &PublishedValueRef,
+    ) -> (
+        Result<Option<SealedOccurrenceOrdinal>, PublishedValueError>,
+        [usize; 3],
+    ) {
+        let before = self.remaining_work;
+        let key = self.frozen_key(value);
+        let before_ordinal = self.remaining_work;
+        let mut probes = 0;
+        let result = key.and_then(|key| {
+            key.map(|key| self.frozen_ordinal_counted(key, Some(&mut probes)))
+                .transpose()
+        });
+        (
+            result,
+            [
+                before - before_ordinal,
+                before_ordinal - self.remaining_work,
+                probes,
+            ],
+        )
+    }
+
+    fn frozen_key(
+        &mut self,
+        value: &PublishedValueRef,
+    ) -> Result<Option<NonZeroUsize>, PublishedValueError> {
         spend_receipt_work(&mut self.remaining_work, 1)?;
         let Some(slot) = value.original_slot() else {
             return Ok(None);
@@ -556,15 +593,23 @@ impl SealedOccurrenceResolver {
             self.remaining_bytes -= retained;
             key = slots.key(value, slot)?;
         }
-        let Some(OccurrenceKey::Frozen(key)) = key else {
-            return Ok(None);
-        };
-        self.frozen_ordinal(key).map(Some)
+        Ok(match key {
+            Some(OccurrenceKey::Frozen(key)) => Some(key),
+            _ => None,
+        })
     }
 
     fn frozen_ordinal(
         &mut self,
         key: NonZeroUsize,
+    ) -> Result<SealedOccurrenceOrdinal, PublishedValueError> {
+        self.frozen_ordinal_counted(key, None)
+    }
+
+    fn frozen_ordinal_counted(
+        &mut self,
+        key: NonZeroUsize,
+        probes: Option<&mut usize>,
     ) -> Result<SealedOccurrenceOrdinal, PublishedValueError> {
         let key = Hashed::new(key);
         if let Some(index) = self.ordinals.get_index_of_hashed(key.as_ref()) {
@@ -610,9 +655,15 @@ impl SealedOccurrenceResolver {
                     return Err(PublishedValueError::Limit(limit));
                 };
                 let base = base + self.suffix_limit;
-                let index = match terminal.entry(key, || {
-                    spend_receipt_work(&mut self.remaining_work, 1)
-                })? {
+                let charge = || spend_receipt_work(&mut self.remaining_work, 1);
+                let entry = if let Some(probes) = probes {
+                    let (entry, inspected) = terminal.entry_with_probe_count(key, charge);
+                    *probes = inspected;
+                    entry
+                } else {
+                    terminal.entry(key, charge)
+                };
+                let index = match entry? {
                     TerminalEntry::Found(index) => index,
                     TerminalEntry::Vacant(entry) => entry
                         .insert(|| spend_receipt_work(&mut self.remaining_work, 2))?
@@ -699,13 +750,22 @@ fn terminal_ordinals_preserve_work_and_prior_aliases_at_large_requested_capacity
         );
         let remaining = table.remaining_work;
         table.remaining_work = 3;
+        let mut probes = 0;
         assert!(matches!(
-            table.frozen_ordinal(fresh(3)),
+            table.frozen_ordinal_counted(fresh(3), Some(&mut probes)),
             Err(PublishedValueError::Limit("receipt original occurrence work")),
         ));
+        assert_eq!(probes, 1);
         assert_eq!(table.ordinal_checkpoint(), checkpoint);
         table.remaining_work = 4;
-        assert_eq!(table.frozen_ordinal(fresh(3)).unwrap().ordinal(), 2);
+        assert_eq!(
+            table
+                .frozen_ordinal_counted(fresh(3), Some(&mut probes))
+                .unwrap()
+                .ordinal(),
+            2
+        );
+        assert_eq!(probes, 1);
         assert_eq!(table.remaining_work, 0);
         table.remaining_work = remaining - 4;
         assert_eq!(table.frozen_ordinal(fresh(2)).unwrap().ordinal(), 1);

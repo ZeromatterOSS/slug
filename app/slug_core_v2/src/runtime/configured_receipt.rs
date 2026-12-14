@@ -1875,6 +1875,36 @@ struct TerminalSourceRetry {
     spent: [usize; 3],
     // Committed depset ordinals and the packed suffix state.
     depsets: [usize; 2],
+    originals: TerminalSourceWork,
+}
+
+/// Work in existing bounded calls, including work spent on refused frames.
+#[derive(Debug, Default)]
+struct TerminalSourceWork {
+    members: usize,
+    slot: usize,
+    ordinal: usize,
+    probes: usize,
+    committed_hits: usize,
+    depset: usize,
+}
+
+impl TerminalSourceWork {
+    fn write_stderr(&self, output: &mut String) {
+        let Self {
+            members,
+            slot,
+            ordinal,
+            probes,
+            committed_hits,
+            depset,
+        } = self;
+        write!(
+            output,
+            r#","terminal_original_work":[{members},{slot},{ordinal},{probes},{committed_hits},{depset}]"#,
+        )
+        .unwrap();
+    }
 }
 
 impl TerminalSourceRetry {
@@ -2091,6 +2121,11 @@ impl CqueryGraphReceipt {
             }
             if let Some(retry) = terminal_retry {
                 retry.write_stderr(&mut stderr);
+                let before_work = stderr.len();
+                retry.originals.write_stderr(&mut stderr);
+                if stderr.len() - start + "}}\n".len() > SOURCE_CENSUS_WITH_RETRY_BYTES {
+                    stderr.truncate(before_work);
+                }
             }
             stderr.push_str("}}\n");
             debug_assert!(stderr.len() - start <= SOURCE_CENSUS_WITH_RETRY_BYTES);
@@ -2710,7 +2745,8 @@ fn finish_terminal_source_targets(
                 return Err(failure(GraphReceiptError::Unsupported("missing terminal source target provider")));
             };
             let outcome = writer.write(|writer| fields.write_selected_source_field(
-                writer, budget, (node as u32, slot as u32), provider, sources, artifacts_digest, true,
+                writer, budget, (node as u32, slot as u32), provider, sources, artifacts_digest,
+                Some(&mut retry.originals),
             ))?;
             retry.observe(&outcome);
             match outcome {
@@ -3169,7 +3205,7 @@ fn cquery_receipt(
                     provider,
                     source_artifacts,
                     &artifact_depsets.sha256,
-                    false,
+                    None,
                 )
             })? {
                 SourceFieldAdmission::Written => source_target_fields.proved += 1,
