@@ -9,21 +9,23 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 Fresh installed O3 Query at `75b8afd10` completes in 878.87 s with complete
 typed coverage. Its 20,773 nodes and 50,299 edges match pinned Bazel 9.2.
 
-At `65ec9e9d8`, pinned Bazel matches all 18,009 configured nodes, 68,901
-edges across five configurations, 4,027 action declarations, and 385,937
+At `50739c65f`, pinned Bazel matches all 18,011 configured nodes, 68,905
+edges across five configurations, 4,027 action declarations, and 385,941
 input memberships. All 130 literal FileWrite bodies and the RepoMappingManifest
-match exactly. Bazel reproduced the Stage 0 binary from the captured 319-line
+match exactly. Bazel reproduced the Stage 0 binary from its captured 319-line
 Rustc parameter. Its paired Slug crate-root proof is open.
 
-Installed O3 Cquery at that revision completes in 1,044.13 s with 2,855
-provider omissions and all 74 allocators proved. Of 65,536 work units,
-50,973 roll back. The original CcInfo admission order stays in use.
+Installed O3 Cquery completes in 1,046.24 s with 2,855 provider omissions
+and all 74 allocators proved. Of 65,536 joint work units, 51,002 roll back.
+The dense 14,443-definition capacity holds 6,435 committed definitions.
+All 188 BuildInfo omissions come from proof-work limits.
 
 Fresh O3 Aquery at `0550e7009` emits all 4,027 actions and the Rustc parameter
 and crate-root projections. It leaves 1,073 authored Spawn recipes, eight
-BuildInfo callbacks and eight other action fields. Retained Aquery at
-`65ec9e9d8` reaches archive sealing and is 32,695 bytes short of launch
-admission. Disjoint decoder and helper phases are the next check.
+BuildInfo callbacks and eight other action fields. The retained `50739c65f`
+run clears archive sealing and reaches the next archive runtime initializer,
+66,190 bytes short of launch admission. The next check shares the decoder
+release and restoration across closed physical phases.
 
 The protected O3 self-query returned the exact Slug CLI label. Scoped configured
 Rust comparisons passed on both CLI routes. Protected cold Build produced and
