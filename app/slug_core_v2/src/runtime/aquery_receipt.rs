@@ -81,6 +81,16 @@ pub(super) use cpp_values::owner_contexts_for_test;
 mod plain_file_owner;
 #[path = "aquery_runfiles_dag.rs"]
 mod runfiles_dag;
+#[path = "aquery_rustc_mapper.rs"]
+mod rustc_mapper;
+#[cfg(all(
+    test,
+    feature = "installed-cquery-diagnostic",
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+pub(in crate::runtime) use rustc_mapper::{PinnedFileMapper, pinned_file_mapper};
 #[path = "aquery_spawn_resource_witness.rs"]
 mod resource_witness;
 
@@ -823,30 +833,11 @@ impl RustcCrateRootProjection {
 }
 
 fn pinned_rustc_crate_root_mapper(code: &slug_build_api_v2::CallableCode) -> bool {
-    // rules_rust 0.73.0 archive 2d0c8b967b619d5717be8210f52a24c5aa624e3229a38dc4071712db1dd522f2.
     // DefP::signature_span covers the name through the last parameter.
-    const SOURCE_SHA256: [u8; 32] = [
-        0xa7, 0x71, 0x25, 0x08, 0xf5, 0x0e, 0x59, 0x52, 0xf3, 0xf5, 0x1e, 0x33, 0xc9, 0x8a, 0xcb,
-        0xe8, 0xba, 0x39, 0x55, 0x4e, 0x9c, 0x6f, 0x6e, 0xdc, 0x26, 0xf1, 0x68, 0x20, 0xd7, 0xc2,
-        0xa9, 0xe4,
-    ];
-    let source = code.source.data();
-    let Ok(label) = CanonicalLabel::parse("@@rules_rust+//rust/private:rustc.bzl") else {
-        return false;
-    };
     code.name == "_get_crate_root_path"
         && code.definition.start == 133_272
         && code.definition.end == 133_297
-        && source.root.label == label
-        && source.root.source.archive_coordinate()
-            == Some((
-                label.package().repo(),
-                std::path::Path::new("rust/private/rustc.bzl"),
-            ))
-        && source
-            .reachable
-            .iter()
-            .any(|row| row.identity == source.root && row.source_digest == SOURCE_SHA256)
+        && rustc_mapper::pinned_rustc_source(&code.source)
 }
 
 fn rustc_crate_root_producer(

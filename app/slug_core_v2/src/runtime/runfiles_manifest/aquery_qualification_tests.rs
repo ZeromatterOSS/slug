@@ -70,6 +70,394 @@ fn selected_spawn<'a>(
 }
 
 #[cfg(feature = "installed-cquery-diagnostic")]
+fn pinned_rules_rust_file_mapper_inventory(
+    evaluation: &BuildCommandEvaluation,
+) -> Result<serde_json::Value, &'static str> {
+    use slug_build_api_v2::ActionOutputKind;
+    use slug_build_api_v2::AnalysisArtifact;
+    use slug_build_api_v2::AnalysisValueKind;
+    use slug_build_api_v2::RetainedArgCall;
+    use slug_build_api_v2::RetainedArgsInputs;
+    use slug_build_api_v2::RetainedCommandLineSegment;
+    use slug_build_api_v2::RetainedVectorSource;
+
+    use crate::runtime::aquery_receipt::PinnedFileMapper;
+    use crate::runtime::aquery_receipt::pinned_file_mapper;
+
+    let owner = CanonicalLabel::parse("@@//app/slug_cli_v2:slug").unwrap();
+    let mut candidates = evaluation
+        .analyses()
+        .flat_map(|configured| configured.actions())
+        .filter(|action| {
+            same_label(action.context().owner().label(), &owner)
+                && action
+                    .spawn_spec()
+                    .is_some_and(|spawn| spawn.mnemonic() == "Rustc")
+        });
+    let action = candidates.next().ok_or("missing_root_rustc")?;
+    if candidates.next().is_some() {
+        return Err("ambiguous_root_rustc");
+    }
+    let selected =
+        ConfiguredSpawnActionView::from_configured_action(action).map_err(|_| "root_rustc_view")?;
+    let spawn = selected.spec();
+
+    const MAX_RECIPE_ROWS: usize = 4096;
+    let mut remaining = MAX_RECIPE_ROWS;
+    let mut stdlib = None;
+    let mut output_dir = None;
+    for (segment_ordinal, segment) in spawn.command_line().segments().iter().enumerate() {
+        remaining = remaining.checked_sub(1).ok_or("recipe_limit")?;
+        let RetainedCommandLineSegment::ArgsSnapshot(snapshot) = segment else {
+            continue;
+        };
+        for (call_ordinal, call) in snapshot.recipe().calls().iter().enumerate() {
+            remaining = remaining.checked_sub(1).ok_or("recipe_limit")?;
+            let RetainedArgCall::AddAll(vector) = call else {
+                continue;
+            };
+            let RetainedVectorSource::Mapped { inputs, mapper, .. } = vector.source() else {
+                continue;
+            };
+            let options = vector.options();
+            match pinned_file_mapper(mapper.published_callable()) {
+                Some(PinnedFileMapper::Dirname)
+                    if options.before_each.as_deref() == Some("-L") && options.uniquify =>
+                {
+                    if !matches!(
+                        inputs,
+                        RetainedArgsInputs::Depset(_) | RetainedArgsInputs::PublishedDepset(_)
+                    ) || inputs.is_empty()
+                    {
+                        return Err("stdlib_operand_shape");
+                    }
+                    if stdlib
+                        .replace((segment_ordinal, call_ordinal, inputs))
+                        .is_some()
+                    {
+                        return Err("ambiguous_stdlib_callback");
+                    }
+                }
+                Some(PinnedFileMapper::OutDir)
+                    if options.format_each.as_deref() == Some("--out-dir=%s") =>
+                {
+                    if options.expand_directories {
+                        return Err("out_dir_expands_directories");
+                    }
+                    let RetainedArgsInputs::Sequence(operands) = inputs else {
+                        return Err("out_dir_operand_shape");
+                    };
+                    let [operand] = operands.as_ref() else {
+                        return Err("out_dir_operand_shape");
+                    };
+                    let AnalysisValueKind::Artifact(AnalysisArtifact::Derived { owner, output }) =
+                        operand.kind()
+                    else {
+                        return Err("out_dir_operand_shape");
+                    };
+                    if owner != &selected.owner().artifact_owner()
+                        || output.kind() != ActionOutputKind::File
+                        || !spawn.outputs().contains(output)
+                    {
+                        return Err("out_dir_output_binding");
+                    }
+                    if output_dir
+                        .replace([segment_ordinal, call_ordinal])
+                        .is_some()
+                    {
+                        return Err("ambiguous_out_dir_callback");
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let (segment, call, inputs) = stdlib.ok_or("missing_stdlib_callback")?;
+    check_pinned_rust_std_bindings(evaluation, &selected, inputs, [segment, call], output_dir)
+}
+
+#[cfg(feature = "installed-cquery-diagnostic")]
+fn check_pinned_rust_std_bindings(
+    evaluation: &BuildCommandEvaluation,
+    selected: &ConfiguredSpawnActionView<'_>,
+    inputs: &slug_build_api_v2::RetainedArgsInputs,
+    dirname: [usize; 2],
+    out_dir: Option<[usize; 2]>,
+) -> Result<serde_json::Value, &'static str> {
+    use slug_build_api_v2::AnalysisDepset;
+    use slug_build_api_v2::AnalysisValue;
+    use slug_build_api_v2::AnalysisValueKind;
+    use slug_build_api_v2::AnalysisValueType;
+    use slug_build_api_v2::RetainedArgsInputs;
+    use slug_build_api_v2::published_value::PublishedNode;
+
+    fn files(value: &AnalysisValue) -> Option<&AnalysisDepset> {
+        match value.kind() {
+            AnalysisValueKind::Depset(files)
+                if files.element_type() == AnalysisValueType::Artifact =>
+            {
+                Some(files)
+            }
+            _ => None,
+        }
+    }
+
+    let toolchain_type = CanonicalLabel::parse("@@rules_rust+//rust:toolchain_type").unwrap();
+    let mut scope = selected
+        .context()
+        .toolchain()
+        .ok_or("missing_toolchain_scope")?
+        .rows()
+        .iter()
+        .filter(|row| same_label(row.requested().label(), &toolchain_type));
+    let toolchain = scope
+        .next()
+        .and_then(|row| row.selected())
+        .ok_or("missing_rust_toolchain")?;
+    if scope.next().is_some() {
+        return Err("ambiguous_rust_toolchain");
+    }
+    let provider = toolchain.info();
+    if !provider.identity().is_builtin("ToolchainInfo") {
+        return Err("toolchain_provider_type");
+    }
+    let std = provider.field("rust_std").ok_or("missing_rust_std")?;
+    let provider_files = files(std).ok_or("rust_std_type")?;
+    let (mapped, original) = match inputs {
+        RetainedArgsInputs::PublishedDepset(input) => (input.depset(), Some(input.original())),
+        RetainedArgsInputs::Depset(input) => (input, None),
+        RetainedArgsInputs::Sequence(_) => return Err("stdlib_operand_shape"),
+    };
+
+    // Obtain the exact native declared route before any flattening. Leave
+    // physical node identity and the independently guarded sealed row visible.
+    let same_provider_occurrence = mapped.shares_occurrence_with(provider_files);
+    let same_provider_files = same_pinned_stdlib_file_slots(mapped, provider_files);
+    let declared = pinned_stdlib_declared_input(selected.spec().inputs(), provider_files);
+    let owner = evaluation
+        .analyses()
+        .find(|owner| owner.configured_target_key() == Some(selected.owner()))
+        .ok_or("missing_configured_owner")?;
+    let sealed = match original.map(|original| (original, original.node())) {
+        Some((original, PublishedNode::Depset(set))) => {
+            let successors = original
+                .arena()
+                .depset_inputs(set)
+                .map_err(|_| "sealed_slots")?;
+            if successors.len() <= 128 && successors.iter().all(|edge| !edge.is_transitive()) {
+                "direct"
+            } else {
+                "other_depset"
+            }
+        }
+        Some((_, PublishedNode::Native(_))) => "native",
+        Some(_) => "other",
+        None => "absent",
+    };
+    let same_provider_descriptor = original
+        .zip(std.original_origin())
+        .is_some_and(|(mapped, provider)| mapped.same_original(provider));
+    let mut declaration = None;
+    let input_refusal = match declared.as_ref() {
+        Ok((route, node)) => {
+            let same_occurrence = mapped.shares_occurrence_with(node);
+            let ordered_files_equal = same_pinned_stdlib_file_slots(mapped, node);
+            declaration = Some(serde_json::json!({
+                "source": route.source,
+                "transitive_slots": route.path(),
+                "member_slots": node.successors().len(),
+                "same_occurrence": same_occurrence,
+                "ordered_files_equal": ordered_files_equal,
+            }));
+            (!same_occurrence || !ordered_files_equal).then_some("declared_slots")
+        }
+        Err(reason) => Some(*reason),
+    };
+    // These are separate actual siblings of the retained selected ToolchainInfo.
+    let paths_rejected = provider.field("rust_std_paths").is_some_and(|paths| {
+        matches!(paths.kind(), AnalysisValueKind::Depset(paths)
+            if paths.element_type() == AnalysisValueType::String)
+            && files(paths).is_none()
+    });
+    let containing_set_rejected = provider
+        .field("all_files")
+        .and_then(files)
+        .is_some_and(|all_files| !mapped.shares_occurrence_with(all_files));
+    let refusal = if !same_provider_occurrence {
+        Some("provider_occurrence")
+    } else if !same_provider_files {
+        Some("provider_slots")
+    } else if input_refusal.is_some() {
+        input_refusal
+    } else if !paths_rejected || !containing_set_rejected {
+        Some("toolchain_sibling_controls")
+    } else {
+        out_dir.is_none().then_some("missing_out_dir_callback")
+    };
+    Ok(serde_json::json!({
+        "matched": refusal.is_none(),
+        "refusal": refusal,
+        "dirname": dirname,
+        "out_dir": out_dir,
+        "sealed_shape": sealed,
+        "same_provider_occurrence": same_provider_occurrence,
+        "same_provider_files": same_provider_files,
+        "same_provider_descriptor": same_provider_descriptor,
+        "mapped_slots": mapped.successors().len(),
+        "provider_slots": provider_files.successors().len(),
+        "owner_actions": owner.actions().len(),
+        "owner_providers": owner.providers().len(),
+        "input_sources": selected.spec().inputs().sources().len(),
+        "tool_sources": selected.spec().tools().sources().len(),
+        "declared_input": declaration,
+        "string_sibling_rejected": paths_rejected,
+        "containing_file_sibling_rejected": containing_set_rejected,
+    }))
+}
+
+#[cfg(feature = "installed-cquery-diagnostic")]
+fn same_pinned_stdlib_file_slots(
+    left: &slug_build_api_v2::AnalysisDepset,
+    right: &slug_build_api_v2::AnalysisDepset,
+) -> bool {
+    use slug_build_api_v2::ActionOutputKind;
+    use slug_build_api_v2::AnalysisArtifact;
+
+    use crate::runtime::file_depset_graph::NativeFileSlot;
+    use crate::runtime::file_depset_graph::native_file_slot;
+
+    let (left_slots, right_slots) = (left.successors(), right.successors());
+    left.order() == right.order()
+        && left.element_type() == right.element_type()
+        && left.depth() == right.depth()
+        && left_slots.len() == right_slots.len()
+        && (1..=128).contains(&left_slots.len())
+        && left_slots.zip(right_slots).all(|(left, right)| {
+            match (
+                native_file_slot(left, "stdlib File"),
+                native_file_slot(right, "stdlib File"),
+            ) {
+                (Ok(NativeFileSlot::Direct(left)), Ok(NativeFileSlot::Direct(right))) => {
+                    left == right
+                        && match left {
+                            AnalysisArtifact::Source(_) => true,
+                            AnalysisArtifact::Derived { output, .. } => {
+                                output.kind() == ActionOutputKind::File
+                            }
+                            AnalysisArtifact::WorkspaceStatus(_) => false,
+                        }
+                }
+                _ => false,
+            }
+        })
+}
+
+#[cfg(feature = "installed-cquery-diagnostic")]
+struct PinnedStdlibInputRoute {
+    source: u32,
+    slots: [u32; 16],
+    depth: usize,
+}
+
+#[cfg(feature = "installed-cquery-diagnostic")]
+impl PinnedStdlibInputRoute {
+    fn path(&self) -> &[u32] {
+        &self.slots[..self.depth]
+    }
+}
+
+#[cfg(feature = "installed-cquery-diagnostic")]
+fn pinned_stdlib_declared_input(
+    inputs: &slug_build_api_v2::ArtifactInputs,
+    expected: &slug_build_api_v2::AnalysisDepset,
+) -> Result<(PinnedStdlibInputRoute, slug_build_api_v2::AnalysisDepset), &'static str> {
+    use slug_build_api_v2::AnalysisDepsetNodeIdentity;
+    use slug_build_api_v2::AnalysisDepsetSuccessor;
+    use slug_build_api_v2::ArtifactInputSource;
+    use starlark_map::small_map::SmallMap;
+
+    const MAX_NODES: usize = 1024;
+    const MAX_WORK: usize = 8192;
+    const MAX_SCRATCH: usize = 128 << 10;
+    // A root stores (None, input-source ordinal). Descendants store
+    // (parent node ordinal, raw parent successor slot).
+    type Nodes = SmallMap<AnalysisDepsetNodeIdentity, (Option<u32>, u32)>;
+
+    let sources = inputs.sources();
+    if sources.len() > 32
+        || !Nodes::storage_bytes_for_capacity(MAX_NODES).is_some_and(|n| n <= MAX_SCRATCH)
+    {
+        return Err("input_src_limit");
+    }
+    let mut nodes = Nodes::with_capacity(MAX_NODES);
+    let register = |nodes: &mut Nodes, key, parent, slot| {
+        if !nodes.contains_key(&key) {
+            if nodes.len() == MAX_NODES {
+                return Err("input_node_limit");
+            }
+            nodes.insert(key, (parent, slot));
+        }
+        Ok(())
+    };
+    for (source, root) in sources.iter().enumerate() {
+        if let ArtifactInputSource::Depset(root) = root {
+            register(
+                &mut nodes,
+                root.retained_depset().node_identity(),
+                None,
+                source as u32,
+            )?;
+        }
+    }
+    let mut ordinal = 0;
+    let mut work = MAX_WORK;
+    while let Some((key, _)) = nodes.get_index(ordinal) {
+        let depset = key.depset().clone();
+        work = work.checked_sub(1).ok_or("input_visit_limit")?;
+        if depset.shares_occurrence_with(expected) {
+            let mut slots = [0; 16];
+            let mut depth = 0;
+            let mut hop = ordinal;
+            let source = loop {
+                let (_, &(parent, slot)) = nodes.get_index(hop).expect("registered input route");
+                let Some(parent) = parent else {
+                    break slot;
+                };
+                *slots.get_mut(depth).ok_or("input_route_depth_limit")? = slot;
+                depth += 1;
+                hop = parent as usize;
+            };
+            slots[..depth].reverse();
+            return Ok((
+                PinnedStdlibInputRoute {
+                    source,
+                    slots,
+                    depth,
+                },
+                depset,
+            ));
+        }
+        let slots = depset.successors();
+        // An implicit direct row has no transitive slots to open.
+        if !depset.has_implicit_direct_successors() {
+            work = work.checked_sub(slots.len()).ok_or("input_visit_limit")?;
+            for (slot, successor) in slots.enumerate() {
+                if let AnalysisDepsetSuccessor::Transitive(child) = successor {
+                    register(
+                        &mut nodes,
+                        child.node_identity(),
+                        Some(ordinal as u32),
+                        slot as u32,
+                    )?;
+                }
+            }
+        }
+        ordinal += 1;
+    }
+    Err("input_occurrence_absent")
+}
+
+#[cfg(feature = "installed-cquery-diagnostic")]
 #[test]
 #[ignore = "requires the installed qualification launcher and pinned offline Bazel fixture"]
 fn installed_lalrpop_declared_edge_matches_bazel() {
@@ -225,13 +613,25 @@ fn installed_production_generated_edges() {
                 .as_bool()
                 .expect("compare_file_write_fields must be a boolean")
         });
+    let inspect_pinned_mapper =
+        fixture
+            .get("inspect_pinned_rust_file_mapper")
+            .is_some_and(|value| {
+                value
+                    .as_bool()
+                    .expect("inspect_pinned_rust_file_mapper must be a boolean")
+            });
     let crate_root = fixture
         .get("rustc_crate_root")
         .map(rustc_crate_root::Fixture::read)
         .transpose()
         .unwrap();
     assert!(
-        bootstrap || !(compare_manifest || compare_file_write || crate_root.is_some()),
+        bootstrap
+            || !(compare_manifest
+                || compare_file_write
+                || crate_root.is_some()
+                || inspect_pinned_mapper),
         "action fields require the bootstrap profile"
     );
     let mut bazel_crate_root = crate_root
@@ -330,6 +730,11 @@ fn installed_production_generated_edges() {
         } else {
             serde_json::json!({"matched": false, "error": "complete edge pairing unavailable"})
         };
+    }
+    if inspect_pinned_mapper {
+        report["pinned_rust_file_mapper_inventory"] =
+            pinned_rules_rust_file_mapper_inventory(evaluation)
+                .unwrap_or_else(|reason| serde_json::json!({"matched": false, "refusal": reason}));
     }
     println!("\nSLUG_GENERATED_EDGE_REPORT {report}");
     if let Some(error) = error {
