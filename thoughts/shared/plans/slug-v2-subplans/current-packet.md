@@ -32,8 +32,10 @@ stops at a Host read with 30,260 bytes free against a 65,600-byte reservation.
 Fourteen O3 controls at `aafac130e` validate direct reads into the credited
 final Arc at that headroom. Retained Aquery at `bc7441b74` clears that read
 and refuses a physical-root observation after authorized Execute 1 returns
-903 entries. `9b6650fff` contains legacy archives in the supervised temporary
-parent. Whole typed and isolated REAPI gates remain open.
+903 entries. Four O3 controls preserve the observation phase, native bank
+limits, and rooted error category in redacted installed diagnostics.
+`9b6650fff` contains legacy archives in the supervised temporary parent.
+Whole typed and isolated REAPI gates remain open.
 
 Fourteen focused O3 checks pass at `065fc2752`. The installed first-Archive
 fixture publishes and replays a complete successor with 86,529 bytes free

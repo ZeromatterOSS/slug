@@ -1073,13 +1073,7 @@ impl PhysicalObservationBatch {
                     output,
                 )
                 .map_err(|error| {
-                    #[cfg(any(test, feature = "repository-workspace-test-support"))]
-                    report_physical_observation_refusal(&error);
-                    native_root_observation_error(error, || {
-                        RepositorySessionError::NativeWorkspace(
-                            "physical root observation refused".into(),
-                        )
-                    })
+                    native_root_observation_error(NativeRootObservationOwner::General, error)
                 })?;
             epochs.push(epoch);
             pending.push(receipts);
@@ -1132,51 +1126,6 @@ impl PhysicalObservationBatch {
             root.publish_archive_digests(receipts);
         }
     }
-}
-#[cfg(all(
-    any(test, feature = "repository-workspace-test-support"),
-    target_os = "linux"
-))]
-fn report_physical_observation_refusal(
-    error: &crate::runtime::repository_physical_root::PhysicalRootError,
-) {
-    use crate::runtime::path_observation::rooted::RootedObservationError as O;
-    use crate::runtime::repository_physical_root::PhysicalRootError as E;
-    let (category, errno) = match error {
-        E::Io(error) => ("io", error.raw_os_error()),
-        E::Reservation => ("reservation", None),
-        E::Mode => ("mode", None),
-        E::Backing => ("backing", None),
-        E::RootIdentity => ("root_identity", None),
-        E::Snapshot => ("snapshot", None),
-        E::UnsupportedOperation => ("unsupported_operation", None),
-        E::Mutation(_) => ("mutation", None),
-        E::Protocol(_) => ("protocol", None),
-        E::Resource | E::ResourceLimit { .. } | E::ResourceLimitAt { .. } => ("resource", None),
-        E::SourceService(_) => ("source_service", None),
-        #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
-        E::XzArchiveRetained(_) => ("source_service", None),
-        E::Inactive => ("inactive", None),
-        E::Observation(error) => match error {
-            O::UnauthorizedDemand(_) => ("observation_unauthorized", None),
-            O::DuplicateDemand => ("observation_duplicate", None),
-            O::Bound => ("observation_bound", None),
-            O::Unstable => ("observation_unstable", None),
-            O::Inactive => ("observation_inactive", None),
-            O::RootIo(error) => ("observation_root_io", error.raw_os_error()),
-            O::SourceService(_) => ("observation_source_service", None),
-            O::Epoch(_) => ("observation_epoch", None),
-        },
-    };
-    let source_service = match error {
-        E::SourceService(error) | E::Observation(O::SourceService(error)) => Some(*error),
-        #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
-        E::XzArchiveRetained(origin) => Some(origin.error),
-        _ => None,
-    };
-    eprintln!(
-        "physical observation refused: category={category} errno={errno:?} source_service={source_service:?}"
-    );
 }
 fn row_matches_result(
     row: &RetainedRepositoryRoot,

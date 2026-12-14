@@ -144,6 +144,8 @@ pub(super) enum RepositorySessionError {
     NativeObservation(super::path_observation::PathObservationKernelError),
     NativeWorkspace(Arc<str>),
     #[cfg(target_os = "linux")]
+    NativeRootObservation(NativeRootObservationRefusal),
+    #[cfg(target_os = "linux")]
     NativeStorageLimit {
         stage: RepositoryStorageStage,
         bank: super::repository_physical_root::NativeResourceBank,
@@ -463,20 +465,135 @@ fn native_comparison_error(
 }
 
 #[cfg(target_os = "linux")]
-fn native_root_observation_error(
-    error: super::repository_physical_root::PhysicalRootError,
-    fallback: impl FnOnce() -> RepositorySessionError,
-) -> RepositorySessionError {
-    use super::path_observation::rooted::RootedObservationError;
-    use super::repository_physical_root::PhysicalRootError;
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum NativeRootObservationOwner {
+    General,
+    Source,
+}
 
-    match error {
-        PhysicalRootError::SourceService(cause)
-        | PhysicalRootError::Observation(RootedObservationError::SourceService(cause)) => {
-            RepositorySessionError::SourceService(cause)
+#[cfg(target_os = "linux")]
+#[derive(Debug, Eq, PartialEq)]
+pub(super) struct NativeRootObservationRefusal {
+    pub(super) owner: NativeRootObservationOwner,
+    pub(super) phase: super::repository_physical_root::PhysicalObservationPhase,
+    pub(super) cause: NativeRootObservationCause,
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Debug, Eq, PartialEq)]
+pub(super) enum NativeRootObservationCause {
+    Io {
+        kind: std::io::ErrorKind,
+        errno: Option<i32>,
+    },
+    Reservation,
+    Mode,
+    Backing,
+    RootIdentity,
+    Snapshot,
+    UnsupportedOperation,
+    Mutation,
+    Protocol,
+    Resource,
+    ResourceLimit {
+        allocation: Option<super::repository_physical_root::WorkspaceAllocationPhase>,
+        bank: super::repository_physical_root::NativeResourceBank,
+        used: u64,
+        requested: u64,
+        limit: u64,
+    },
+    Inactive,
+    UnauthorizedDemand,
+    DuplicateDemand,
+    Bound,
+    Unstable,
+    RootedInactive,
+    RootedIo {
+        kind: std::io::ErrorKind,
+        errno: Option<i32>,
+    },
+    Epoch,
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    XzArchiveRetained,
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn native_root_observation_error(
+    owner: NativeRootObservationOwner,
+    refusal: super::repository_physical_root::PhysicalObservationError,
+) -> RepositorySessionError {
+    use NativeRootObservationCause as Cause;
+
+    use super::path_observation::rooted::RootedObservationError as O;
+    use super::repository_physical_root::PhysicalRootError as E;
+
+    // Native IO, mutation and epoch errors can own path spellings. Carry
+    // only fixed categories, OS error numbers and the original bank limits.
+    let cause = match refusal.error {
+        E::SourceService(cause) | E::Observation(O::SourceService(cause)) => {
+            return RepositorySessionError::SourceService(cause);
         }
-        _ => fallback(),
-    }
+        E::Io(error) => Cause::Io {
+            kind: error.kind(),
+            errno: error.raw_os_error(),
+        },
+        E::Reservation => Cause::Reservation,
+        E::Mode => Cause::Mode,
+        E::Backing => Cause::Backing,
+        E::RootIdentity => Cause::RootIdentity,
+        E::Snapshot => Cause::Snapshot,
+        E::UnsupportedOperation => Cause::UnsupportedOperation,
+        E::Mutation(_) => Cause::Mutation,
+        E::Protocol(_) => Cause::Protocol,
+        E::Resource => Cause::Resource,
+        E::ResourceLimit {
+            bank,
+            used,
+            requested,
+            limit,
+        } => Cause::ResourceLimit {
+            allocation: None,
+            bank,
+            used,
+            requested,
+            limit,
+        },
+        E::ResourceLimitAt {
+            phase,
+            bank,
+            used,
+            requested,
+            limit,
+            ..
+        } => Cause::ResourceLimit {
+            allocation: Some(phase),
+            bank,
+            used,
+            requested,
+            limit,
+        },
+        E::Inactive => Cause::Inactive,
+        E::Observation(error) => match error {
+            O::UnauthorizedDemand(_) => Cause::UnauthorizedDemand,
+            O::DuplicateDemand => Cause::DuplicateDemand,
+            O::Bound => Cause::Bound,
+            O::Unstable => Cause::Unstable,
+            O::Inactive => Cause::RootedInactive,
+            O::RootIo(error) => Cause::RootedIo {
+                kind: error.kind(),
+                errno: error.raw_os_error(),
+            },
+            O::Epoch(_) => Cause::Epoch,
+            O::SourceService(_) => unreachable!(),
+        },
+        #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+        E::XzArchiveRetained(_) => Cause::XzArchiveRetained,
+    };
+    RepositorySessionError::NativeRootObservation(NativeRootObservationRefusal {
+        owner,
+        phase: refusal.phase,
+        cause,
+    })
 }
 
 #[allow(dead_code)]

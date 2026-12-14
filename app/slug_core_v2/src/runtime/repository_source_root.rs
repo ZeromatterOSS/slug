@@ -238,22 +238,31 @@ impl RepositorySourceRoot {
         active: &dyn Fn() -> bool,
         certificate: Option<&PathObservationEpoch>,
         stage: Option<StagedSourceRead<'_>>,
-    ) -> Result<PathObservationEpoch, PhysicalRootError> {
-        self.check_observation_scope(scope, active, stage)?;
+    ) -> Result<PathObservationEpoch, PhysicalObservationError> {
+        use PhysicalObservationPhase as Phase;
+
+        use crate::runtime::path_observation::rooted;
+
+        self.check_observation_scope(scope, active, stage)
+            .map_err(PhysicalObservationError::at(Phase::Authority))?;
         let credit = observation::RootedObservationCredit::new(
             &self.resources,
             scope,
             std::mem::size_of::<SealedSourceObservation<'_>>(),
-        )?;
-        let preflight = credit.metadata()?;
-        self.validate_backing()?;
-        let io = RootIo::new(&self.file, limits(self.reservation())?)?;
-        use crate::runtime::path_observation::rooted;
-        let certified = certificate.filter(|_| {
-            self.verification_frames.is_some()
-                && self.frozen_archive_quota.is_some()
-                && mount_lease::readonly::check_readonly(&self.file).is_ok()
-        });
+        )
+        .map_err(PhysicalObservationError::at(Phase::Custody))?;
+        let (preflight, io, certified) = (|| -> Result<_, PhysicalRootError> {
+            let preflight = credit.metadata()?;
+            self.validate_backing()?;
+            let io = RootIo::new(&self.file, limits(self.reservation())?)?;
+            let certified = certificate.filter(|_| {
+                self.verification_frames.is_some()
+                    && self.frozen_archive_quota.is_some()
+                    && mount_lease::readonly::check_readonly(&self.file).is_ok()
+            });
+            Ok((preflight, io, certified))
+        })()
+        .map_err(PhysicalObservationError::at(Phase::Preflight))?;
         drop(preflight);
         let result = if let Some(certificate) = certified {
             rooted::observe_sealed_source(
@@ -269,13 +278,18 @@ impl RepositorySourceRoot {
         } else {
             rooted::observe_rooted_at(&io, &self.anchor, demands, scope, active, "captured-source")
         }
-        .map_err(PhysicalRootError::Observation)?;
-        let _validation = credit.metadata()?;
-        self.validate_backing()?;
-        if certified.is_some() {
-            mount_lease::readonly::check_readonly(&self.file).map_err(PhysicalRootError::mount)?;
-        }
-        self.check_observation_scope(scope, active, stage)?;
+        .map_err(PhysicalRootError::Observation)
+        .map_err(PhysicalObservationError::at(Phase::Read))?;
+        (|| -> Result<_, PhysicalRootError> {
+            let _validation = credit.metadata()?;
+            self.validate_backing()?;
+            if certified.is_some() {
+                mount_lease::readonly::check_readonly(&self.file)
+                    .map_err(PhysicalRootError::mount)?;
+            }
+            self.check_observation_scope(scope, active, stage)
+        })()
+        .map_err(PhysicalObservationError::at(Phase::Recheck))?;
         Ok(result)
     }
     pub(in crate::runtime) fn open_member(

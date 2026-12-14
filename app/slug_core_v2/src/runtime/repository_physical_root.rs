@@ -83,6 +83,8 @@ mod initialize;
 mod materialization;
 pub(in crate::runtime) use materialization::SealedWorkspaceMaterialization;
 mod observation;
+pub(in crate::runtime) use observation::PhysicalObservationError;
+pub(in crate::runtime) use observation::PhysicalObservationPhase;
 mod read_view;
 use read_view::ReadRootFile;
 use read_view::WorkspaceRead;
@@ -988,6 +990,7 @@ impl RepositoryPhysicalRoot {
         active: &dyn Fn() -> bool,
     ) -> Result<PathObservationEpoch, PhysicalRootError> {
         self.observe_inner(demands, scope, active, None, None, None)
+            .map_err(|error| error.error)
     }
 
     pub(in crate::runtime) fn observe_with_archive_digests<'root>(
@@ -998,7 +1001,7 @@ impl RepositoryPhysicalRoot {
         certificate: Option<&PathObservationEpoch>,
         stage: Option<super::repository_io::physical_roots::StagedWorkspaceRead<'_>>,
         output: Option<super::repository_io::physical_roots::PhysicalObservationOutput<'_>>,
-    ) -> Result<(PathObservationEpoch, PendingArchiveDigestReceipts<'root>), PhysicalRootError>
+    ) -> Result<(PathObservationEpoch, PendingArchiveDigestReceipts<'root>), PhysicalObservationError>
     {
         let mut pending = PendingArchiveDigestReceipts::new(self);
         let observations = self.observe_inner(
@@ -1030,19 +1033,27 @@ impl RepositoryPhysicalRoot {
         )>,
         stage: Option<super::repository_io::physical_roots::StagedWorkspaceRead<'_>>,
         output: Option<super::repository_io::physical_roots::PhysicalObservationOutput<'_>>,
-    ) -> Result<PathObservationEpoch, PhysicalRootError> {
-        self.check_observation_authority(scope, active, stage)?;
+    ) -> Result<PathObservationEpoch, PhysicalObservationError> {
+        use PhysicalObservationPhase as Phase;
+
+        self.check_observation_authority(scope, active, stage)
+            .map_err(PhysicalObservationError::at(Phase::Authority))?;
         let credit = observation::RootedObservationCredit::new(
             &self.resources,
             scope,
             std::mem::size_of::<(WorkspaceRead<'_>, SealedGeneralObservation<'_>)>(),
-        )?;
-        let preflight = credit.metadata()?;
-        let read = self.read_view()?;
-        let flags = read.validate()?;
-        if stage.is_some() {
-            mount_lease::readonly::validate_flags(flags).map_err(PhysicalRootError::mount)?;
-        }
+        )
+        .map_err(PhysicalObservationError::at(Phase::Custody))?;
+        let (preflight, read, flags) = (|| -> Result<_, PhysicalRootError> {
+            let preflight = credit.metadata()?;
+            let read = self.read_view()?;
+            let flags = read.validate()?;
+            if stage.is_some() {
+                mount_lease::readonly::validate_flags(flags).map_err(PhysicalRootError::mount)?;
+            }
+            Ok((preflight, read, flags))
+        })()
+        .map_err(PhysicalObservationError::at(Phase::Preflight))?;
         // Only the consuming finalizer can authorize a Process backing. A
         // read-only detached view alone cannot qualify either mode.
         let tracking = tracking.filter(|_| {
@@ -1050,17 +1061,22 @@ impl RepositoryPhysicalRoot {
                 && mount_lease::readonly::validate_flags(flags).is_ok()
         });
         let tracked = tracking.is_some();
-        let owner = SealedGeneralObservation::new(&read, scope, active, stage)?;
+        let owner = SealedGeneralObservation::new(&read, scope, active, stage)
+            .map_err(PhysicalObservationError::at(Phase::Preflight))?;
         drop(preflight);
         let result =
             super::path_observation::rooted::observe_sealed_general(&owner, demands, tracking, output)
-                .map_err(PhysicalRootError::Observation)?;
-        let _validation = credit.metadata()?;
-        let flags = read.validate()?;
-        if tracked || stage.is_some() {
-            mount_lease::readonly::validate_flags(flags).map_err(PhysicalRootError::mount)?;
-        }
-        self.check_observation_authority(scope, active, stage)?;
+                .map_err(PhysicalRootError::Observation)
+                .map_err(PhysicalObservationError::at(Phase::Read))?;
+        (|| -> Result<_, PhysicalRootError> {
+            let _validation = credit.metadata()?;
+            let flags = read.validate()?;
+            if tracked || stage.is_some() {
+                mount_lease::readonly::validate_flags(flags).map_err(PhysicalRootError::mount)?;
+            }
+            self.check_observation_authority(scope, active, stage)
+        })()
+        .map_err(PhysicalObservationError::at(Phase::Recheck))?;
         Ok(result)
     }
 

@@ -9,6 +9,8 @@ use slug_bzlmod_v2::RepositorySourceSnapshotReservation;
 
 use super::reservations::NativeSelectionDomain;
 use super::*;
+use crate::runtime::repository_physical_root::PhysicalObservationError;
+use crate::runtime::repository_physical_root::PhysicalObservationPhase;
 use crate::runtime::repository_physical_root::RepositoryRootResources;
 use crate::runtime::repository_physical_root::ResourceCredit;
 
@@ -335,7 +337,12 @@ impl RepositoryMaterializer {
         };
         row.root
             .check_observation_scope(scope, &|| self.session_is_active(token), stage)
-            .map_err(|error| native_root_observation_error(error, refusal))?;
+            .map_err(PhysicalObservationError::at(
+                PhysicalObservationPhase::Authority,
+            ))
+            .map_err(|error| {
+                native_root_observation_error(NativeRootObservationOwner::Source, error)
+            })?;
         Ok(stage)
     }
 
@@ -544,7 +551,9 @@ impl SourceObservationBatch {
                         certificate,
                         stage,
                     )
-                    .map_err(|error| native_root_observation_error(error, refusal))?,
+                    .map_err(|error| {
+                        native_root_observation_error(NativeRootObservationOwner::Source, error)
+                    })?,
             );
         }
         Ok(epochs)

@@ -5,6 +5,30 @@ use slug_bzlmod_v2::RepositoryWorkspaceNode;
 
 use super::*;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::runtime) enum PhysicalObservationPhase {
+    Authority,
+    Custody,
+    Preflight,
+    Read,
+    Recheck,
+    Selection,
+}
+
+#[derive(Debug)]
+pub(in crate::runtime) struct PhysicalObservationError {
+    pub(in crate::runtime) phase: PhysicalObservationPhase,
+    pub(in crate::runtime) error: PhysicalRootError,
+}
+
+impl PhysicalObservationError {
+    pub(in crate::runtime) fn at(
+        phase: PhysicalObservationPhase,
+    ) -> impl FnOnce(PhysicalRootError) -> Self {
+        move |error| Self { phase, error }
+    }
+}
+
 // Descriptor, path, and stat work around the rooted batch never reads file
 // contents. Its working storage ends before the batch acquires its own buffer.
 const METADATA_SCRATCH: usize =

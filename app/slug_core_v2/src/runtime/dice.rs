@@ -1088,7 +1088,6 @@ fn fmt_repository_session_diagnostic(
                 | "physical path escapes anchor"
                 | "physical path exceeds root bounds"
                 | "physical observation requires original scope"
-                | "physical root observation refused"
                 | "mixed native observation epoch refused"
                 | "physical observation association changed"
                 | "physical observation lacks command scope"
@@ -1126,6 +1125,14 @@ fn fmt_repository_session_diagnostic(
         E::InvalidRetainedRoot(_) => "invalid_retained_root",
         E::NativeObservation(_) => "native_observation",
         E::NativeWorkspace(_) => "native_workspace",
+        #[cfg(target_os = "linux")]
+        E::NativeRootObservation(refusal) => {
+            return write!(
+                f,
+                "repository session failed (root_observation owner={:?} phase={:?} cause={:?})",
+                refusal.owner, refusal.phase, refusal.cause
+            );
+        }
         #[cfg(target_os = "linux")]
         E::NativeStorageLimit { .. } => unreachable!(),
         #[cfg(target_os = "linux")]
@@ -12668,6 +12675,79 @@ mod tests {
             drop((charge, held));
             assert_eq!(resources.snapshot().retained_bytes, baseline);
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn installed_root_observation_keeps_typed_phases_and_redacts_payloads() {
+        use crate::runtime::path_observation::rooted::RootedObservationError as O;
+        use crate::runtime::repository_io::NativeRootObservationOwner;
+        use crate::runtime::repository_io::RepositorySessionError;
+        use crate::runtime::repository_io::native_root_observation_error;
+        use crate::runtime::repository_physical_root::NativeResourceBank;
+        use crate::runtime::repository_physical_root::PhysicalObservationError;
+        use crate::runtime::repository_physical_root::PhysicalObservationPhase as Phase;
+        use crate::runtime::repository_physical_root::PhysicalRootError as E;
+        use crate::runtime::repository_physical_root::WorkspaceAllocationPhase;
+
+        let general = |phase, error| {
+            native_root_observation_error(
+                NativeRootObservationOwner::General,
+                PhysicalObservationError { phase, error },
+            )
+        };
+        let detail = |error| {
+            installed_repository_step_detail(&NativeDemandSessionError::Repository(error))
+                .to_string()
+        };
+        assert_eq!(
+            detail(general(
+                Phase::Custody,
+                E::ResourceLimit {
+                    bank: NativeResourceBank::NativeDescriptors,
+                    used: 15,
+                    requested: 3,
+                    limit: 16,
+                },
+            )),
+            "repository session failed (root_observation owner=General phase=Custody cause=ResourceLimit { allocation: None, bank: NativeDescriptors, used: 15, requested: 3, limit: 16 })",
+        );
+        assert_eq!(
+            detail(general(
+                Phase::Recheck,
+                E::ResourceLimitAt {
+                    phase: WorkspaceAllocationPhase::FinalizationBacking,
+                    bank: NativeResourceBank::RetainedBytes,
+                    used: 98,
+                    requested: 3,
+                    limit: 100,
+                    archive_input: None,
+                },
+            )),
+            "repository session failed (root_observation owner=General phase=Recheck cause=ResourceLimit { allocation: Some(FinalizationBacking), bank: RetainedBytes, used: 98, requested: 3, limit: 100 })",
+        );
+        assert_eq!(
+            detail(general(
+                Phase::Read,
+                E::Observation(O::RootIo(std::io::Error::other(
+                    "/private/untrusted-sentinel"
+                ))),
+            )),
+            "repository session failed (root_observation owner=General phase=Read cause=RootedIo { kind: Other, errno: None })",
+        );
+        assert_eq!(
+            detail(general(Phase::Read, E::Observation(O::Unstable))),
+            "repository session failed (root_observation owner=General phase=Read cause=Unstable)",
+        );
+        let source = source_service::SourceServiceError::RetainedBytes {
+            used: 9,
+            requested: 2,
+            limit: 10,
+        };
+        assert_eq!(
+            general(Phase::Read, E::Observation(O::SourceService(source))),
+            RepositorySessionError::SourceService(source),
+        );
     }
 
     #[cfg(all(

@@ -241,7 +241,12 @@ impl SelectedSourceSnapshots {
                     return Err(refusal());
                 }
                 if !ViewComparison::source_state_equal_once(root.state(), expected, scope, &active)
-                    .map_err(|error| native_root_observation_error(error, refusal))?
+                    .map_err(PhysicalObservationError::at(
+                        PhysicalObservationPhase::Selection,
+                    ))
+                    .map_err(|error| {
+                        native_root_observation_error(NativeRootObservationOwner::Source, error)
+                    })?
                 {
                     return Err(refusal());
                 }

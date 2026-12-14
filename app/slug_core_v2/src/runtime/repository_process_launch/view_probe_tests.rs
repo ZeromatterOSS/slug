@@ -697,9 +697,10 @@ fn native_process_finalization_preserves_actual_record_and_data_after_setup_auth
                 None,
                 None,
             ),
-            Err(PhysicalRootError::SourceService(
-                SourceServiceError::ForeignScope
-            ))
+            Err(crate::runtime::repository_physical_root::PhysicalObservationError {
+                phase: crate::runtime::repository_physical_root::PhysicalObservationPhase::Authority,
+                error: PhysicalRootError::SourceService(SourceServiceError::ForeignScope),
+            })
         ));
         let (entry, _, _) = root.canonical_file("data").unwrap();
         assert!(root.archive_digest_receipt(entry).is_none());
