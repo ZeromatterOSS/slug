@@ -652,6 +652,7 @@ _CONFIGURED_PROVIDER_REFUSALS = {
         "build_info_synthetic_ordinal", "build_info_ordinal_entries",
         "build_info_depset_ordinal", "build_info_native_node_ordinal",
         "build_info_transitive_deferred", "build_info_compile_data_dag",
+        "build_info_terminal_work_limit",
         "selected_build_info_prior_optional_limit", "selected_build_info_late_row_limit",
         "selected_build_info_late_visit_limit", "selected_build_info_late_byte_limit",
         "selected_build_info_late_depth_limit", "cc_info_configuration_unavailable",

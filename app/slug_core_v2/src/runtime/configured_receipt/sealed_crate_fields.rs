@@ -30,6 +30,7 @@ use super::write_crate_label;
 #[path = "sealed_build_info.rs"]
 mod build_info;
 pub(super) use build_info::BuildInfoRefusal;
+pub(super) const BUILD_INFO_TERMINAL_WORK_LIMIT: &str = "build_info_terminal_work_limit";
 #[path = "sealed_cc_info.rs"]
 mod cc_info;
 pub(super) use cc_info::DEFINITION_LIMIT;
@@ -365,9 +366,32 @@ impl SealedCrateFields {
         &mut self,
         writer: &mut GraphReceiptWriter,
         budget: &mut (usize, usize),
+        coordinate: (u32, usize),
+        provider: &ProviderOccurrence,
+        configs: &mut ReceiptConfigurations,
+    ) -> Result<Result<(), &'static str>, GraphReceiptError> {
+        self.write_build_info(writer, budget, coordinate, provider, configs, false)
+    }
+
+    pub(super) fn write_terminal_build_info_work(
+        &mut self,
+        writer: &mut GraphReceiptWriter,
+        budget: &mut (usize, usize),
+        coordinate: (u32, usize),
+        provider: &ProviderOccurrence,
+        configs: &mut ReceiptConfigurations,
+    ) -> Result<Result<(), &'static str>, GraphReceiptError> {
+        self.write_build_info(writer, budget, coordinate, provider, configs, true)
+    }
+
+    fn write_build_info(
+        &mut self,
+        writer: &mut GraphReceiptWriter,
+        budget: &mut (usize, usize),
         (node, slot): (u32, usize),
         provider: &ProviderOccurrence,
         configs: &mut ReceiptConfigurations,
+        use_residual: bool,
     ) -> Result<Result<(), &'static str>, GraphReceiptError> {
         const UNPROVED: GraphReceiptError =
             GraphReceiptError::Unsupported("selected_build_info_late_unproved");
@@ -386,13 +410,29 @@ impl SealedCrateFields {
         let before = writer.finished_usage()?;
         let slot = u32::try_from(slot).map_err(|_| GraphReceiptError::Limit(GraphReceiptLimit::Rows))?;
         let mut refusal = BuildInfoRefusal::Schema;
-        let result = writer.try_record_within(11, *budget, |row| {
+        let prepaid = if use_residual {
+            build_info::AdmittedBuildInfoBody::capture_from_residual(
+                originals, origin, &mut refusal, &mut budget.0,
+            ).and_then(|body| body.map(Some).ok_or(UNPROVED))
+        } else {
+            Ok(None)
+        };
+        let result = prepaid.and_then(|prepaid| writer.try_record_within(11, *budget, |row| {
             super::native_payloads::write_slot_fields(row, node, slot, |value| {
-                let body = build_info::AdmittedBuildInfoBody::capture(originals, origin, &mut refusal)?
-                    .ok_or(UNPROVED)?;
+                let body = match prepaid {
+                    Some(body) => body,
+                    None => build_info::AdmittedBuildInfoBody::capture(originals, origin, &mut refusal)?
+                        .ok_or(UNPROVED)?,
+                };
                 body.write(value, configs)
             })
-        });
+        }));
+        let result = match result {
+            // Prepaid capture ran outside the trial. Keep its limit in the
+            // same optional refusal lane as capture inside the writer.
+            Err(GraphReceiptError::Limit(limit)) if use_residual => Ok(Err(limit)),
+            result => result,
+        };
         if !matches!(result, Ok(Ok(()))) {
             originals.discard_ordinals_after(checkpoint);
         }
@@ -409,7 +449,14 @@ impl SealedCrateFields {
                 GraphReceiptLimit::Bytes => "selected_build_info_late_byte_limit",
                 GraphReceiptLimit::Depth => "selected_build_info_late_depth_limit",
             })),
-            Err(UNPROVED) => Ok(Err(refusal.reason())),
+            Err(UNPROVED) => {
+                let reason = refusal.reason();
+                Ok(Err(if use_residual && BuildInfoRefusal::is_work_refusal(reason) {
+                    BUILD_INFO_TERMINAL_WORK_LIMIT
+                } else {
+                    reason
+                }))
+            }
             Err(GraphReceiptError::Unsupported(
                 reason @ (super::CC_INFO_CONFIGURATION_UNAVAILABLE | super::CC_INFO_CONFIGURATION_WORK_LIMIT),
             )) => Ok(Err(reason)),
@@ -1568,7 +1615,55 @@ mod tests {
                 .unwrap(),
             Ok(())
         );
-        assert_eq!(retried.finish().unwrap(), direct.finish().unwrap());
+        let wire = direct.finish().unwrap();
+        assert_eq!(retried.finish().unwrap(), wire);
+
+        let run_terminal = |visits| {
+            let mut originals = Originals::new().unwrap();
+            originals.resolver = SealedOccurrenceResolver::with_reserved_ordinal_frontier(
+                1, CC_ORIGINALS, MAX_REPLAY_WORK, MAX_SCRATCH,
+            ).unwrap();
+            let mut fields = SealedCrateFields(Some(originals), None);
+            let mut configs = ReceiptConfigurations::default();
+            let mut writer = writer();
+            let mut remaining = (visits, budget.1);
+            let pending = fields.write_selected_build_info(&mut writer, 7, 3, &provider, &mut configs)
+                .unwrap().unwrap_err();
+            assert_eq!(pending.retry(), Some(BuildInfoRetry::OrdinalEntries));
+            let originals = fields.0.as_mut().unwrap();
+            while originals.build_info.probe(16) {}
+            let early = fields.write_selected_build_info(&mut writer, 8, 3, &provider, &mut configs)
+                .unwrap().unwrap_err();
+            assert_eq!(early, BuildInfoRefusal::ProviderWork);
+            assert!(early.retry().is_none());
+            let late = fields.write_late_build_info(&mut writer, &mut remaining, (7, 3), &provider, &mut configs)
+                .unwrap();
+            assert_eq!(late, Err(early.reason()));
+            let result = fields.write_terminal_build_info_work(
+                &mut writer, &mut remaining, (7, 3), &provider, &mut configs,
+            ).unwrap();
+            let originals = fields.0.as_mut().unwrap();
+            assert!(!originals.build_info.probe(16));
+            (writer.finish().unwrap(), remaining, result, originals.resolver.ordinal_checkpoint())
+        };
+        let (ample, remaining, result, _) = run_terminal(256);
+        assert_eq!(ample, wire);
+        assert_eq!(result, Ok(()));
+        let shape = 256 - remaining.0 - budget.0;
+        assert!(shape > 0);
+
+        let (exact, remaining, result, count) = run_terminal(shape + budget.0);
+        assert_eq!((exact, remaining, result, count), (wire, (0, 0), Ok(()), 3));
+        let (short, remaining, result, count) = run_terminal(shape + budget.0 - 1);
+        assert_eq!(short.rows, 0);
+        assert_eq!(remaining, (budget.0 - 1, budget.1));
+        assert_eq!(result, Err("selected_build_info_late_visit_limit"));
+        assert_eq!(count, 0);
+        let (short, remaining, result, count) = run_terminal(shape - 1);
+        assert_eq!(short.rows, 0);
+        assert_eq!(remaining, (shape - 1, budget.1));
+        assert_eq!(result, Err(BUILD_INFO_TERMINAL_WORK_LIMIT));
+        assert_eq!(count, 0);
     }
 
     #[test]

@@ -90,6 +90,12 @@ impl BuildInfoRefusal {
         }
     }
 
+    pub(in crate::runtime::configured_receipt) fn is_work_refusal(reason: &str) -> bool {
+        [Self::ProviderWork, Self::CompileDataWork]
+            .into_iter()
+            .any(|refusal| refusal.reason() == reason)
+    }
+
     pub(in crate::runtime::configured_receipt) const NAMES: [&str; Self::CompileDataDag as usize + 1] = [
         "build_info_missing_original",
         "build_info_provider_work",
@@ -313,6 +319,20 @@ impl AdmittedBuildInfoBody {
             )?
                 .map(|body| Self { body, dag }))
         })
+    }
+
+    pub(super) fn capture_from_residual(
+        originals: &mut Originals,
+        build: &PublishedValueRef,
+        refusal: &mut BuildInfoRefusal,
+        remaining_visits: &mut usize,
+    ) -> Result<Option<Self>, GraphReceiptError> {
+        // The terminal attempt borrows the remaining joint visits. Retire
+        // its actual shape debit before quoting any emitted record.
+        std::mem::swap(&mut originals.build_info.probes, remaining_visits);
+        let result = Self::capture(originals, build, refusal);
+        std::mem::swap(&mut originals.build_info.probes, remaining_visits);
+        result
     }
 
     pub(super) fn write(
