@@ -807,6 +807,19 @@ impl<T, M> Depset<T, M> {
         matches!(owner.successors(), DenseSuccessors::Leaves(_))
     }
 
+    pub(crate) fn interleaved_external_blocks(
+        &self,
+    ) -> Option<impl Iterator<Item = impl Iterator<Item = Self> + '_> + '_> {
+        let (store, range) = self.canonical_row();
+        let start = range.start as usize;
+        let blocks = store
+            .successors()
+            .interleaved_external_blocks(start..start + range.len as usize)?;
+        Some(
+            blocks.map(move |block| block.map(move |index| store.external_depsets()[index].dupe())),
+        )
+    }
+
     pub fn depth(&self) -> usize {
         self.node().depth
     }

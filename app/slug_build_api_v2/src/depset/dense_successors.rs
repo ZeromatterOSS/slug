@@ -1,5 +1,6 @@
 //! Successor indexes are implicit when each child array is referenced in slot order.
 use std::mem::size_of_val;
+use std::ops::Range;
 
 use super::DenseSuccessor;
 
@@ -89,6 +90,48 @@ impl DenseSuccessors {
         }
     }
 
+    /// Borrow the existing block cursor. Iterating a block's indices reads
+    /// the mask, so the caller can pay for that read before entering it.
+    pub(super) fn interleaved_external_blocks(
+        &self,
+        range: Range<usize>,
+    ) -> Option<impl Iterator<Item = impl Iterator<Item = usize> + '_> + '_> {
+        let Self::Interleaved { blocks, .. } = self else {
+            return None;
+        };
+        debug_assert!(range.end <= self.len());
+        let first = range.start / BLOCK_LEN;
+        let end = if range.is_empty() {
+            first
+        } else {
+            range.end.div_ceil(BLOCK_LEN)
+        };
+        Some(
+            blocks[first..end]
+                .iter()
+                .enumerate()
+                .map(move |(index, block)| {
+                    let base = (first + index) * BLOCK_LEN;
+                    let low = range.start.saturating_sub(base);
+                    let high = (range.end - base).min(BLOCK_LEN);
+                    let mut unread = None;
+                    std::iter::from_fn(move || {
+                        let pending = unread.get_or_insert_with(|| {
+                            !block.mask & (u64::MAX << low) & (u64::MAX >> (BLOCK_LEN - high))
+                        });
+                        if *pending == 0 {
+                            return None;
+                        }
+                        let offset = pending.trailing_zeros() as usize;
+                        *pending &= *pending - 1;
+                        let earlier_leaves = block.leaves_before as usize
+                            + (block.mask & ((1u64 << offset) - 1)).count_ones() as usize;
+                        Some(base + offset - earlier_leaves)
+                    })
+                }),
+        )
+    }
+
     pub(super) fn at(&self, index: usize) -> DenseSuccessor {
         debug_assert!(index < self.len());
         match self {
@@ -117,7 +160,7 @@ mod tests {
     fn successor_storage_keeps_ordinals_and_explicit_aliases() {
         let mut leaves = 0;
         let mut external = 0;
-        let mixed = (0..131)
+        let mixed: Vec<_> = (0..131)
             .map(|index| {
                 if index % 3 == 0 {
                     let next = DenseSuccessor::Leaf(leaves);
@@ -127,9 +170,28 @@ mod tests {
                     let next = DenseSuccessor::External(external);
                     external += 1;
                     next
-                }
-            })
+                })
             .collect();
+        let interleaved = DenseSuccessors::new(mixed.clone());
+        for span in [3..3, 4..61, 61..130, 64..128, 0..131] {
+            let expected = mixed[span.clone()].iter().filter_map(|entry| match *entry {
+                DenseSuccessor::External(slot) => Some(slot as usize),
+                _ => None,
+            });
+            let actual = interleaved
+                .interleaved_external_blocks(span)
+                .unwrap()
+                .flatten();
+            assert!(actual.eq(expected));
+        }
+        for explicit in [
+            vec![DenseSuccessor::Leaf(0), DenseSuccessor::Local(0)],
+            vec![DenseSuccessor::External(0), DenseSuccessor::External(0)],
+        ] {
+            let explicit = DenseSuccessors::new(explicit);
+            assert!(explicit.interleaved_external_blocks(0..2).is_none());
+        }
+
         for (entries, records) in [
             (vec![], 0),
             (vec![DenseSuccessor::Leaf(0), DenseSuccessor::Leaf(1)], 0),

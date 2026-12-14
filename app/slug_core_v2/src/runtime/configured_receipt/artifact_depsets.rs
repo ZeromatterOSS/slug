@@ -298,12 +298,41 @@ impl ArtifactDepsets {
             self.bypassed_direct_slots += successors.len() as u64;
             return Ok((id as u32, proof));
         }
+        let mut height = 1;
+        let mut native_leaves = true;
+        if !deferred
+            && successors.len() > 1
+            && let Some(blocks) = depset.certified_file_child_blocks()
+        {
+            let mut children = 0;
+            for block in blocks {
+                // The block read covers its first logical child encounter.
+                debit(&mut self.work, 1)?;
+                for (index, child) in block.enumerate() {
+                    if index != 0 {
+                        debit(&mut self.work, 1)?;
+                    }
+                    let (_, proof) = self.visit(&child, depth + 1, true)?;
+                    height = height.max(usize::from(proof.height) + 1);
+                    native_leaves &= proof.native_leaves.expect("checked native provenance");
+                    children += 1;
+                }
+            }
+            self.bypassed_direct_slots += (successors.len() - children) as u64;
+            let proof = Proof {
+                occurrence,
+                height: u8::try_from(height).expect("bounded depset height"),
+                native_leaves: Some(native_leaves),
+                definition: Definition::Structural,
+                selected_source: false,
+            };
+            *self.nodes.get_mut(&key).expect("registered depset") = proof;
+            return Ok((id as u32, proof));
+        }
         debit(&mut self.work, successors.len())?;
         if deferred {
             self.bypassed_direct_slots -= successors.len() as u64;
         }
-        let mut height = 1;
-        let mut native_leaves = true;
         let singleton = successors.len() == 1;
         let mut definition = if successors.len() == 0 && depset.is_empty() {
             Definition::Empty
@@ -1140,6 +1169,110 @@ fn ordinary_wide_direct_depset_registers_without_rescanning_its_definition() {
             .to_string()
             .contains("definition rows 0/1, bypassed direct slots 406")
     );
+}
+
+#[test]
+fn native_output_group_mixed_files_admit_only_mask_blocks_and_ordered_children() {
+    use slug_build_api_v2::AnalysisDepsetGraphInput as Input;
+    use slug_build_api_v2::AnalysisDepsetGraphNode as GraphNode;
+    use slug_build_api_v2::AnalysisDepsetGraphRow as GraphRow;
+    use slug_build_api_v2::AnalysisValue;
+    use slug_build_api_v2::OutputGroupInfo;
+    use slug_build_api_v2::WorkspaceStatusArtifacts;
+    use slug_workspace_v2::NormalizedAbsolutePath;
+
+    let source = |name: &str| {
+        AnalysisValue::artifact(AnalysisArtifact::Source(
+            CanonicalLabel::parse(name).unwrap(),
+        ))
+    };
+    let node = |depth, slots, inspected| {
+        GraphNode::new(
+            AnalysisDepsetOccurrence::new(),
+            DepsetOrder::Default,
+            depth,
+            GraphRow::Successors(slots),
+        )
+        .with_evaluator_file_successors(inspected)
+    };
+    let child = |name| {
+        AnalysisDepset::from_local_graph(vec![node(1, vec![Input::Direct(source(name))], true)])
+            .unwrap()
+            .pop()
+            .unwrap()
+    };
+    let first = child("@@//pkg:t1");
+    let second = child("@@//pkg:t2");
+    let parent = |certified: bool, reversed: bool, bad: bool| {
+        let status =
+            WorkspaceStatusArtifacts::new(NormalizedAbsolutePath::new("/workspace").unwrap());
+        let slots = (0..128)
+            .map(|index| match index {
+                2 if !reversed => Input::External(first.clone()),
+                65 if !reversed => Input::External(second.clone()),
+                2 => Input::External(second.clone()),
+                65 => Input::External(first.clone()),
+                70 if bad => Input::Direct(AnalysisValue::artifact(
+                    AnalysisArtifact::WorkspaceStatus(status.stable().clone()),
+                )),
+                _ => Input::Direct(source(&format!("@@//pkg:file{index}"))),
+            })
+            .collect();
+        AnalysisDepset::from_local_graph(vec![node(2, slots, certified)])
+            .unwrap()
+            .pop()
+            .unwrap()
+    };
+    let trusted = parent(true, false, false);
+    let ordinary = parent(false, false, false);
+    let bad = parent(true, false, true);
+    assert!(trusted.certified_file_child_blocks().is_some());
+    assert!(ordinary.certified_file_child_blocks().is_none());
+    assert!(bad.certified_file_child_blocks().is_none());
+
+    let capture = |root: &AnalysisDepset, work| {
+        let mut registry = ArtifactDepsets::with_limit(4).unwrap();
+        registry.work = work;
+        let provider = OutputGroupInfo::new([("files", root.clone())]).unwrap();
+        let mut groups = CqueryReceiptSection::new(
+            "source_groups_test",
+            GraphReceiptLimits::new(1, 32, 1024, 12),
+        )
+        .unwrap();
+        assert!(
+            super::write_output_group_roots(&mut groups.writer, &mut registry, 0, 0, &provider,)
+                .unwrap()
+        );
+        let registration = work - registry.work;
+        let artifact_digest = registry
+            .finish(&mut ReceiptConfigurations::default())
+            .unwrap();
+        (registration, [groups.finish().unwrap(), artifact_digest])
+    };
+    let (trusted_work, trusted_digest) = capture(&trusted, MAX_WORK);
+    let (ordinary_work, ordinary_digest) = capture(&ordinary, MAX_WORK);
+    assert_eq!(ordinary_work - trusted_work, 126);
+    assert_eq!(trusted_digest, ordinary_digest);
+    assert_ne!(
+        trusted_digest,
+        capture(&parent(true, true, false), MAX_WORK).1
+    );
+
+    let mut registry = ArtifactDepsets::with_limit(4).unwrap();
+    registry.work = trusted_work - 1;
+    assert_eq!(
+        registry.admit_native_roots([Some(&trusted)]),
+        Err(GraphReceiptError::Limit(GraphReceiptLimit::Visits)),
+    );
+    let mut registry = ArtifactDepsets::with_limit(4).unwrap();
+    registry.work = trusted_work;
+    assert_eq!(
+        registry.admit_native_roots([Some(&trusted)]).unwrap(),
+        Some([Some(0)])
+    );
+    assert_eq!(registry.work, 0);
+    let mut registry = ArtifactDepsets::with_limit(4).unwrap();
+    assert_eq!(registry.admit_native_roots([Some(&bad)]).unwrap(), None);
 }
 
 #[test]

@@ -1440,6 +1440,20 @@ impl AnalysisDepset {
         self.has_evaluator_file_successors() && self.has_implicit_direct_successors()
     }
 
+    /// Borrow transitive successors in original order, using one cursor per
+    /// existing interleaved mask block. The producer certified the skipped
+    /// direct slots as native Files. Starting a block reads its mask.
+    #[doc(hidden)]
+    pub fn certified_file_child_blocks(
+        &self,
+    ) -> Option<impl Iterator<Item = impl Iterator<Item = Self> + '_> + '_> {
+        if !self.has_evaluator_file_successors() {
+            return None;
+        }
+        let blocks = self.0.interleaved_external_blocks()?;
+        Some(blocks.map(|block| block.map(Self)))
+    }
+
     pub fn depth(&self) -> usize {
         self.0.depth()
     }
