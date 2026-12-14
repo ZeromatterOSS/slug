@@ -8,6 +8,13 @@ mod external_source_fixture;
 fn aquery_verified_archive_resource_witness_changes_only_action_fields() {
     use base64::Engine;
     use sha2::Digest;
+    use slug_build_api_v2::AnalysisValueKind;
+    use slug_build_api_v2::RetainedArgCall;
+    use slug_build_api_v2::RetainedArgsInputs;
+    use slug_build_api_v2::RetainedCommandLineSegment;
+    use slug_build_api_v2::RetainedVectorSource;
+    use slug_build_api_v2::published_value::FunctionOwnerDomain;
+    use slug_build_api_v2::published_value::FunctionSymbolName;
     use slug_build_api_v2::published_value::PublishedNode;
     use slug_bzlmod_v2::RepositoryMaterializationPathPolicy::VerifiedSelectedRegistryArchive;
     use slug_bzlmod_v2::RepositoryMaterializationResult;
@@ -27,12 +34,6 @@ fn aquery_verified_archive_resource_witness_changes_only_action_fields() {
             + "bazel_dep(name='resource_probe', version='1.0.0')\n",
     )
     .unwrap();
-    fs::write(
-        root.join("BUILD.bazel"),
-        "load('@resource_probe//:callback.bzl', 'stage')\nplatform(name='platform')\nexports_files(['tool','input'])\nstage(name='one', input='input', tool='tool')\n",
-    )
-    .unwrap();
-
     let registry = root.join("registry");
     let selected = registry.join("modules/resource_probe/1.0.0");
     fs::create_dir_all(&selected).unwrap();
@@ -50,11 +51,24 @@ fn aquery_verified_archive_resource_witness_changes_only_action_fields() {
     let targets = ["//:one", "//:input"].map(|label| TargetPattern::parse(label).unwrap());
     let repository = slug_identity_v2::CanonicalRepoName::new("resource_probe+").unwrap();
 
-    let stage = external_source_fixture::DEFS.replace(
-        "arguments = [args]",
-        "arguments = [args], resource_set = resources",
-    );
-    let capture = |cpu: u8| {
+    let stage = external_source_fixture::DEFS
+        .replace(
+            "    args.add('parameter')",
+            concat!(
+                "    def mapper(value):\n",
+                "        return value\n",
+                "    args.add_all(['archive_mapper_literal'], map_each=mapper, allow_closure=True)"
+            ),
+        )
+        .replace(
+            "'input': attr.label",
+            "'unused': attr.string(), 'input': attr.label",
+        )
+        .replace(
+            "arguments = [args]",
+            "arguments = [args], resource_set = resources",
+        );
+    let write_archive = |cpu: u8| {
         let callback = format!(
             "def resources(os, count):\n    return {{'cpu': {cpu}, 'memory': 8}}\n\n{stage}"
         );
@@ -83,6 +97,30 @@ fn aquery_verified_archive_resource_witness_changes_only_action_fields() {
                 "integrity": integrity,
             })
             .to_string(),
+        )
+        .unwrap();
+    };
+
+    #[derive(Debug, PartialEq, Eq)]
+    struct Evidence {
+        stdout: String,
+        configurations: String,
+        declarations: String,
+        action_fields: String,
+        authored_args: String,
+    }
+    let capture = |unused: &str| {
+        fs::write(
+            root.join("BUILD.bazel"),
+            format!(
+                concat!(
+                    "load('@resource_probe//:callback.bzl', 'stage')\n",
+                    "platform(name='platform')\n",
+                    "exports_files(['tool','input'])\n",
+                    "stage(name='one', input='input', tool='tool', unused='{}')\n"
+                ),
+                unused
+            ),
         )
         .unwrap();
 
@@ -126,6 +164,46 @@ fn aquery_verified_archive_resource_witness_changes_only_action_fields() {
             Some((&repository, Path::new("callback.bzl"))),
         );
 
+        let mut args = spawn
+            .command_line()
+            .segments()
+            .iter()
+            .filter_map(|segment| match segment {
+                RetainedCommandLineSegment::ArgsSnapshot(args) => Some(args),
+                RetainedCommandLineSegment::LiteralRun(_) => None,
+            });
+        let [RetainedArgCall::AddAll(vector)] = args.next().unwrap().recipe().calls() else {
+            panic!("expected one authored AddAll call");
+        };
+        assert!(args.next().is_none());
+        let RetainedVectorSource::Mapped {
+            inputs: RetainedArgsInputs::Sequence(inputs),
+            mapper,
+            ..
+        } = vector.source()
+        else {
+            panic!("expected a retained mapped sequence");
+        };
+        let [input] = inputs.as_ref() else {
+            panic!("expected one authored mapper operand");
+        };
+        assert!(matches!(
+            input.kind(),
+            AnalysisValueKind::String("archive_mapper_literal")
+        ));
+        let callback = mapper.published_callable();
+        assert!(callback.original_slot().is_some());
+        let PublishedNode::Function(function) = callback.node() else {
+            panic!("expected the actual frozen Args callback");
+        };
+        assert_eq!(
+            function.code.source.data().root.source.archive_coordinate(),
+            Some((&repository, Path::new("callback.bzl"))),
+        );
+        let symbol = function.symbol.clone();
+        assert_eq!(symbol.owner().domain(), FunctionOwnerDomain::ConfiguredRule);
+        assert!(matches!(symbol.name(), FunctionSymbolName::Local(_)));
+
         let receipt = declarations(evaluation).unwrap();
         let mut fields = receipt.action_fields();
         let output = render_aquery_text_with_fields(
@@ -137,35 +215,76 @@ fn aquery_verified_archive_resource_witness_changes_only_action_fields() {
             Some(&mut fields),
         )
         .unwrap();
+        assert!(output.contains("archive_mapper_literal"));
         let terminal = receipt.terminal_json(fields, evaluation).unwrap();
-        assert!(
-            terminal.contains(r#""spawn_resources_unprojected":0"#),
-            "{terminal}"
+        let rows = terminal
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .collect::<Vec<_>>();
+        let coverage = rows
+            .iter()
+            .find_map(|row| row.get("slug_graph_coverage"))
+            .unwrap();
+        assert_eq!(coverage["spawn_resources_unprojected"].as_u64(), Some(0));
+        assert_eq!(
+            coverage["spawn_recipe_details_unprojected"].as_u64(),
+            Some(1)
         );
+        let omissions = rows
+            .iter()
+            .find_map(|row| row.get("slug_graph_omissions"))
+            .unwrap();
+        assert_eq!(omissions["counts"]["map_each_sequence"].as_u64(), Some(1));
         let section = |name| {
-            terminal
-                .lines()
-                .find_map(|line| {
-                    let json: serde_json::Value = serde_json::from_str(line).unwrap();
-                    let row = json.get("slug_graph_receipt")?;
-                    (row["section"].as_str() == Some(name))
-                        .then(|| row["sha256"].as_str().unwrap().to_owned())
-                })
+            rows.iter()
+                .filter_map(|row| row.get("slug_graph_receipt"))
+                .find(|row| row["section"].as_str() == Some(name))
+                .and_then(|row| row["sha256"].as_str())
                 .unwrap_or_else(|| panic!("missing {name}"))
+                .to_owned()
         };
         (
-            output,
-            section("aquery_declarations"),
-            section("aquery_action_fields"),
+            Evidence {
+                stdout: output,
+                configurations: section("configurations"),
+                declarations: section("aquery_declarations"),
+                action_fields: section("aquery_action_fields"),
+                authored_args: section("aquery_authored_args"),
+            },
+            symbol,
         )
     };
 
-    let a = capture(1);
-    let b = capture(2);
-    assert_eq!(a.0, b.0);
-    assert_eq!(a.1, b.1);
-    assert_ne!(a.2, b.2);
-    assert_eq!(a, capture(1));
+    write_archive(2);
+    let (resource, _) = capture("first");
+    write_archive(1);
+    // These three commands change only the unused configured attribute.
+    let (a, first) = capture("first");
+    let (b, changed) = capture("other");
+    let (restored, repeated) = capture("first");
+    assert_eq!(a, b);
+    assert_eq!(a, restored);
+    assert_eq!(first.name(), changed.name());
+    assert!(
+        first
+            .owner()
+            .stable_key()
+            .eq_part(changed.owner().stable_key())
+    );
+    assert!(
+        !first
+            .owner()
+            .input_validity()
+            .eq_part(changed.owner().input_validity())
+    );
+    assert!(first.owner() != changed.owner());
+    assert!(first == repeated);
+
+    assert_eq!(a.stdout, resource.stdout);
+    assert_eq!(a.configurations, resource.configurations);
+    assert_eq!(a.declarations, resource.declarations);
+    assert_eq!(a.authored_args, resource.authored_args);
+    assert_ne!(a.action_fields, resource.action_fields);
 }
 
 fn finalize_epoch_for_test(
