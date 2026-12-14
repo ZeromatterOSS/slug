@@ -678,46 +678,82 @@ struct LinkLane {
     extended: bool,
 }
 
+#[derive(Clone, Copy)]
 struct PrefixLinkCapture {
     slots: [u16; PREFIX_LINK_SLOTS],
-    len: u8,
     required_prefix: u16,
+    unknown: u16,
+    len: u8,
 }
 
 impl PrefixLinkCapture {
     fn new(count: usize) -> Option<Self> {
-        (2..=PREFIX_LINK_SLOTS).contains(&count).then_some(Self {
+        if !(2..=PREFIX_LINK_SLOTS).contains(&count) {
+            return None;
+        }
+        Some(Self {
             slots: [0; PREFIX_LINK_SLOTS],
-            len: 0,
             required_prefix: 0,
+            unknown: ((1u32 << count) - 1) as u16,
+            len: count as u8,
         })
     }
 
-    fn push(capture: &mut Option<Self>, start: usize, id: u32, transitive: bool) {
-        if id as usize >= start {
-            *capture = None;
-        } else if let Some(capture) = capture {
+    fn remember(capture: &mut Option<Self>, slot: usize, start: usize, id: u32, transitive: bool) {
+        if let Some(capture) = capture
+            && (id as usize) < start
+        {
             let id = id as u16;
-            capture.slots[usize::from(capture.len)] =
-                id | if transitive { TRANSITIVE_LINK } else { 0 };
-            capture.len += 1;
+            capture.slots[slot] = id | if transitive { TRANSITIVE_LINK } else { 0 };
+            capture.unknown &= !(1 << slot);
             capture.required_prefix = capture.required_prefix.max(id + 1);
         }
     }
 
-    fn slots(&self) -> &[u16] {
-        &self.slots[..usize::from(self.len)]
+    fn saved(&self) -> u32 {
+        (u32::from(self.len) - self.unknown.count_ones()).saturating_sub(1)
     }
+
+    fn complete(&self) -> Option<&[u16]> {
+        (self.unknown == 0).then(|| &self.slots[..usize::from(self.len)])
+    }
+}
+
+/// Keep the ordinary ordered iterator. A memo hit only accesses its unchecked
+/// coordinates, in that same order.
+fn unproved_links<T>(
+    mut remaining: Option<u16>,
+    mut all: impl Iterator<Item = (usize, T)>,
+    mut get: impl FnMut(usize) -> Option<T>,
+) -> impl Iterator<Item = Result<(usize, T), GraphReceiptError>> {
+    std::iter::from_fn(move || match &mut remaining {
+        None => all.next().map(Ok),
+        Some(0) => None,
+        Some(mask) => {
+            let slot = mask.trailing_zeros() as usize;
+            *mask &= *mask - 1;
+            Some(get(slot).map(|edge| (slot, edge)).ok_or(INVALID))
+        }
+    })
 }
 
 struct PrefixLinkProof {
     key: PublishedValueIdentity,
-    lane: LinkLane,
-    tag: u16,
     links: PrefixLinkCapture,
+    kind: u8,
 }
 
+const _: () = assert!(
+    size_of::<PrefixLinkProof>()
+        <= size_of::<(PublishedValueIdentity, LinkLane, u16, [u16; PREFIX_LINK_SLOTS], u8, u16)>()
+);
+
 impl PrefixLinkProof {
+    fn kind(lane: LinkLane, tag: u16) -> Option<u8> {
+        let tag = u8::try_from(tag).ok().filter(|&tag| tag < 64)?;
+        Some(tag | (u8::from(lane.rust) << 6) | (u8::from(lane.extended) << 7))
+    }
+
     fn bucket(key: &PublishedValueIdentity) -> usize {
         Hashed::new(key).hash().promote() as usize & (PREFIX_LINK_ENTRIES - 1)
     }
@@ -1205,18 +1241,32 @@ impl CcInfos {
         tag: u16,
         capture: Option<PrefixLinkCapture>,
     ) {
-        if let Some(links) = capture
+        if let Some(links) = capture.filter(|links| links.saved() != 0)
+            && let Some(kind) = PrefixLinkProof::kind(lane, tag)
             && let Some(memo) = &mut self.prefix_links
         {
-            // Every slot refers to the committed prefix preceding the trial.
-            // This fact owns no trial identity, alias ordinal or writer state.
+            // Only populated links name the committed prefix. The unknown
+            // mask owns no trial identity, alias ordinal or writer state.
             memo[PrefixLinkProof::bucket(key)] = Some(PrefixLinkProof {
                 key: key.clone(),
-                lane,
-                tag,
                 links,
+                kind,
             });
         }
+    }
+
+    fn prefix_link_proof(
+        &self,
+        key: &PublishedValueIdentity,
+        lane: LinkLane,
+        tag: u16,
+        start: usize,
+    ) -> Option<&PrefixLinkCapture> {
+        let proof = self.prefix_links.as_ref()?[PrefixLinkProof::bucket(key)].as_ref()?;
+        (proof.key == *key
+            && proof.kind == PrefixLinkProof::kind(lane, tag)?
+            && usize::from(proof.links.required_prefix) <= start)
+            .then_some(&proof.links)
     }
 
     fn committed_links(
@@ -1226,12 +1276,7 @@ impl CcInfos {
         tag: u16,
         start: usize,
     ) -> Option<&[u16]> {
-        let proof = self.prefix_links.as_ref()?[PrefixLinkProof::bucket(key)].as_ref()?;
-        (proof.key == *key
-            && proof.lane == lane
-            && proof.tag == tag
-            && usize::from(proof.links.required_prefix) <= start)
-            .then(|| proof.links.slots())
+        self.prefix_link_proof(key, lane, tag, start)?.complete()
     }
 
     fn use_prefix_link_proof(
@@ -1240,15 +1285,14 @@ impl CcInfos {
         lane: LinkLane,
         tag: u16,
         start: usize,
-    ) -> Result<bool, &'static str> {
-        let Some(links) = self.committed_links(key, lane, tag, start) else {
-            return Ok(false);
+    ) -> Result<Option<PrefixLinkCapture>, &'static str> {
+        let Some(links) = self.prefix_link_proof(key, lane, tag, start).copied() else {
+            return Ok(None);
         };
-        let saved = links.len() as u32 - 1;
         take_work(&self.work, 1)?;
         self.prefix_link_reuse[0] += 1;
-        self.prefix_link_reuse[1] += saved;
-        Ok(true)
+        self.prefix_link_reuse[1] += links.saved();
+        Ok(Some(links))
     }
 
     fn terminal_definition_frontier(&self) -> bool {
@@ -1690,15 +1734,19 @@ impl CcInfos {
                             // proof (including CrateGroup member closure).
                             // Ordinary typed edge rows have no such work.
                             let cacheable = tag < RUST_DEP_INFO;
-                            if cacheable
-                                && admit!(self.use_prefix_link_proof(key, link_lane, tag, start))
-                            {
+                            let prior = if cacheable {
+                                admit!(self.use_prefix_link_proof(key, link_lane, tag, start))
+                            } else {
+                                None
+                            };
+                            if prior.is_some_and(|links| links.unknown == 0) {
                                 index += 1;
                                 continue;
                             }
                             let edges = arena.edges(range).map_err(|_| INVALID)?;
+                            let unknown = prior.map(|links| links.unknown);
                             let mut prefix_links = if cacheable {
-                                self.start_link_capture(edges.len())
+                                prior.or_else(|| self.start_link_capture(edges.len()))
                             } else {
                                 None
                             };
@@ -1708,7 +1756,10 @@ impl CcInfos {
                                 }
                                 _ => None,
                             };
-                            for (slot, edge) in edges.iter().enumerate() {
+                            for edge in unproved_links(unknown, edges.iter().enumerate(), |slot| {
+                                edges.get(slot)
+                            }) {
+                                let (slot, edge) = edge?;
                                 let child = arena.resolve(edge).map_err(|_| INVALID)?;
                                 if populated_dictionary(&child)? {
                                     if env_slot != Some(slot) {
@@ -1732,12 +1783,22 @@ impl CcInfos {
                                 // An earlier refusal can decide later eligibility.
                                 let terminal_child = terminal
                                     && matches!((tag, declared_slot), (RUST_ALIAS, 0) | (RUST_VARIANT, 1..=4));
-                                let child = admit!(self.add_with_fit(
+                                let child = match self.add_with_fit(
                                     Node::Sealed(child.identity()),
                                     None,
                                     terminal_child,
-                                ));
-                                PrefixLinkCapture::push(&mut prefix_links, start, child, false);
+                                ) {
+                                    Ok(child) => child,
+                                    Err(reason) => {
+                                        self.remember_prefix_links(
+                                            key, link_lane, tag, prefix_links,
+                                        );
+                                        return Ok(Err(reason));
+                                    }
+                                };
+                                PrefixLinkCapture::remember(
+                                    &mut prefix_links, slot, start, child, false,
+                                );
                                 if tag == RUST_CRATE_GROUP
                                     && !self.ordinals[child as usize].group_members_proved()
                                 {
@@ -1753,20 +1814,36 @@ impl CcInfos {
                             self.remember_prefix_links(key, link_lane, tag, prefix_links);
                         }
                         Form::Set(set) => {
-                            if admit!(self.use_prefix_link_proof(key, link_lane, DEPSET_LINKS, start)) {
+                            let prior = admit!(
+                                self.use_prefix_link_proof(key, link_lane, DEPSET_LINKS, start)
+                            );
+                            if prior.is_some_and(|links| links.unknown == 0) {
                                 index += 1;
                                 continue;
                             }
                             let inputs = arena.depset_inputs(set).map_err(|_| INVALID)?;
-                            let mut prefix_links = self.start_link_capture(inputs.len());
-                            for edge in inputs.iter() {
+                            let unknown = prior.map(|links| links.unknown);
+                            let mut prefix_links =
+                                prior.or_else(|| self.start_link_capture(inputs.len()));
+                            for edge in unproved_links(unknown, inputs.iter().enumerate(), |slot| {
+                                inputs.get(slot)
+                            }) {
+                                let (slot, edge) = edge?;
                                 let child = arena.resolve(edge.edge()).map_err(|_| INVALID)?;
                                 if populated_dictionary(&child)? {
                                     return Ok(Err(child_role));
                                 }
-                                let id = admit!(self.add(Node::Sealed(child.identity())));
-                                PrefixLinkCapture::push(
-                                    &mut prefix_links, start, id, edge.is_transitive(),
+                                let id = match self.add(Node::Sealed(child.identity())) {
+                                    Ok(id) => id,
+                                    Err(reason) => {
+                                        self.remember_prefix_links(
+                                            key, link_lane, DEPSET_LINKS, prefix_links,
+                                        );
+                                        return Ok(Err(reason));
+                                    }
+                                };
+                                PrefixLinkCapture::remember(
+                                    &mut prefix_links, slot, start, id, edge.is_transitive(),
                                 );
                             }
                             self.remember_prefix_links(key, link_lane, DEPSET_LINKS, prefix_links);
@@ -3071,6 +3148,11 @@ fn committed_prefix_links_keep_order_across_parent_rollback_and_ordinal_reuse() 
         2,
         &[transitive(a_set), direct(a), transitive(b_set), direct(a)],
     );
+    let mixed = set(
+        &mut draft,
+        2,
+        &[transitive(b_set), direct(a), direct(c), transitive(a_set)],
+    );
     let fresh = set(&mut draft, 1, &[direct(c), direct(d)]);
     let provider = |draft: &mut PublishedValueArenaBuilder, first, second| {
         let identity =
@@ -3102,8 +3184,10 @@ fn committed_prefix_links_keep_order_across_parent_rollback_and_ordinal_reuse() 
     };
     let seed = provider(&mut draft, a_set, b_set);
     let failed = provider(&mut draft, shared, fresh);
+    let failed_mixed = provider(&mut draft, mixed, fresh);
     let replacement = provider(&mut draft, a_set, b_set);
     let reuse = provider(&mut draft, shared, empty);
+    let reuse_mixed = provider(&mut draft, mixed, empty);
     let swapped = provider(&mut draft, reordered, empty);
     for index in 0..=swapped.index() {
         draft
@@ -3120,11 +3204,16 @@ fn committed_prefix_links_keep_order_across_parent_rollback_and_ordinal_reuse() 
         extended: false,
     };
     let mut trial = PrefixLinkCapture::new(2);
-    PrefixLinkCapture::push(&mut trial, 2, 1, false);
-    PrefixLinkCapture::push(&mut trial, 2, 2, true);
-    assert!(trial.is_none());
+    PrefixLinkCapture::remember(&mut trial, 0, 2, 1, false);
+    PrefixLinkCapture::remember(&mut trial, 1, 2, 2, true);
+    assert_eq!(trial.unwrap().saved(), 0);
 
-    let run = |memo: bool| {
+    let run = |memo: bool, partial: bool| {
+        let (shared, failed, reuse, saved) = if partial {
+            (mixed, failed_mixed, reuse_mixed, 2)
+        } else {
+            (shared, failed, reuse, 3)
+        };
         let mut joint = CcInfos::new().unwrap();
         assert!(joint.prefix_links.is_some());
         if !memo {
@@ -3177,31 +3266,32 @@ fn committed_prefix_links_keep_order_across_parent_rollback_and_ordinal_reuse() 
                     .unwrap()
                     .unwrap() as u16
             };
-            assert_eq!(
-                joint.committed_links(&key(shared), lane, DEPSET_LINKS, start),
-                Some(
-                    [
-                        id(b_set) | TRANSITIVE_LINK,
-                        id(a),
-                        id(a_set) | TRANSITIVE_LINK,
-                        id(a)
-                    ]
-                    .as_slice()
-                )
-            );
+            let proof = joint.prefix_link_proof(&key(shared), lane, DEPSET_LINKS, start).unwrap();
+            if partial {
+                assert_eq!(proof.unknown, 1 << 2);
+                assert_eq!(proof.slots[..4], [
+                    id(b_set) | TRANSITIVE_LINK, id(a), 0, id(a_set) | TRANSITIVE_LINK,
+                ]);
+                assert!(proof.complete().is_none());
+                assert!(joint.definition_index(Node::Sealed(key(c))).unwrap().is_none());
+            } else {
+                assert_eq!(proof.complete(), Some([
+                    id(b_set) | TRANSITIVE_LINK, id(a), id(a_set) | TRANSITIVE_LINK, id(a),
+                ].as_slice()));
+            }
             assert!(
                 joint
-                    .committed_links(&key(shared), lane, DEPSET_LINKS, 0)
+                    .prefix_link_proof(&key(shared), lane, DEPSET_LINKS, 0)
                     .is_none()
             );
             assert!(
                 joint
-                    .committed_links(&key(reordered), lane, DEPSET_LINKS, start)
+                    .prefix_link_proof(&key(reordered), lane, DEPSET_LINKS, start)
                     .is_none()
             );
             assert!(
                 joint
-                    .committed_links(
+                    .prefix_link_proof(
                         &key(shared),
                         LinkLane {
                             rust: false,
@@ -3214,7 +3304,7 @@ fn committed_prefix_links_keep_order_across_parent_rollback_and_ordinal_reuse() 
             );
             assert!(
                 joint
-                    .committed_links(
+                    .prefix_link_proof(
                         &key(shared),
                         LinkLane {
                             extended: true,
@@ -3240,29 +3330,31 @@ fn committed_prefix_links_keep_order_across_parent_rollback_and_ordinal_reuse() 
             write(&mut joint, &mut originals, &mut writer, reuse),
             Ok(())
         );
-        assert_eq!(joint.prefix_link_reuse, if memo { [1, 3] } else { [0, 0] });
+        assert_eq!(joint.prefix_link_reuse, if memo { [1, saved] } else { [0, 0] });
         if memo {
             let prior = joint.work.replace(0);
-            assert_eq!(
+            assert!(matches!(
                 joint.use_prefix_link_proof(&key(shared), lane, DEPSET_LINKS, start),
                 Err(WALK_WORK),
-            );
+            ));
             joint.work.set(prior);
-            assert_eq!(joint.prefix_link_reuse, [1, 3]);
+            assert_eq!(joint.prefix_link_reuse, [1, saved]);
         }
         joint.definition_limit = MAX_NODES;
         assert_eq!(
             write(&mut joint, &mut originals, &mut writer, swapped),
             Ok(())
         );
-        assert_eq!(joint.prefix_link_reuse, if memo { [1, 3] } else { [0, 0] });
+        assert_eq!(joint.prefix_link_reuse, if memo { [1, saved] } else { [0, 0] });
         (writer.finish().unwrap(), joint.proof_work()[0])
     };
 
-    let (cached, spent) = run(true);
-    let (uncached, full) = run(false);
-    assert_eq!(cached, uncached);
-    assert_eq!(full - spent, 3);
+    for (partial, saved) in [(false, 3), (true, 2)] {
+        let (cached, spent) = run(true, partial);
+        let (uncached, full) = run(false, partial);
+        assert_eq!(cached, uncached);
+        assert_eq!(full - spent, saved);
+    }
 }
 
 #[test]
