@@ -411,6 +411,18 @@ pub struct GraphReceiptRecord<'a> {
 }
 
 impl GraphReceiptRecord<'_> {
+    /// Check room for a final bytes field and this record's ending in an
+    /// optional trial. The caller separately debits any extra preparation work.
+    pub fn can_end_with_bytes_field(&self, bytes: usize, work_visits: usize) -> bool {
+        // Field tag + typed bytes tag/length + final EndRecord.
+        const FRAMING: usize = 3 + 1 + size_of::<u64>() + 1;
+        let (visits, visit_limit) = self.writer.visit_usage();
+        let (used_bytes, byte_limit) = self.writer.encoded_byte_usage();
+        self.writer.failure.is_none()
+            && work_visits.saturating_add(2) <= visit_limit - visits
+            && bytes.saturating_add(FRAMING) <= byte_limit - used_bytes
+    }
+
     pub fn field(
         &mut self,
         tag: u16,
@@ -735,6 +747,43 @@ fn multiple_optional_supplements_keep_their_order_and_charge_refusals() {
         Ok(Err(GraphReceiptError::Limit(GraphReceiptLimit::Visits))),
     );
     assert_eq!(short.finish().unwrap(), plain);
+}
+
+#[test]
+fn optional_final_bytes_field_preserves_prefix_at_its_exact_budget() {
+    let base = || {
+        GraphReceiptWriter::new(
+            GraphReceiptVerb::Aquery,
+            "optional_suffix",
+            GraphReceiptLimits::new(1, 64, 1024, 4),
+        )
+        .unwrap()
+    };
+    let write = |budget, suffix| {
+        let mut writer = base();
+        let mut wrote = false;
+        let mut remaining = budget;
+        writer
+            .try_supplement_within(1, &mut remaining, |row| {
+                row.field(1, |value| value.u32(0))?;
+                if suffix && row.can_end_with_bytes_field(4, 7) {
+                    row.field(2, |value| value.bytes(&[0; 4]))?;
+                    wrote = true;
+                }
+                Ok(())
+            })
+            .unwrap()
+            .unwrap();
+        (writer.finish().unwrap(), wrote)
+    };
+    let bare = base().finish().unwrap();
+    let (plain, _) = write((64, 1024), false);
+    let (full, _) = write((64, 1024), true);
+    let visits = full.visits - bare.visits + 7;
+    let bytes = full.encoded_bytes - bare.encoded_bytes;
+    assert_eq!(write((visits, bytes), true), (full, true));
+    assert_eq!(write((visits - 1, bytes), true), (plain, false));
+    assert_eq!(write((visits, bytes - 1), true), (plain, false));
 }
 
 fn count_bytes(count: usize) -> [u8; 8] {

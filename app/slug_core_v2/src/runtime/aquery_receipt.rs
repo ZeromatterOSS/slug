@@ -197,35 +197,46 @@ impl<'a> AqueryDeclarationReceipt<'a> {
         }
     }
 
-    fn try_rust_dirname_owner(
+    fn try_rust_file_mapper_owner(
         &self,
         authored: &mut GraphReceiptWriter,
         remaining: &mut (usize, usize),
         ordinal: u32,
         action: &ConfiguredAction,
-    ) -> Result<bool, GraphReceiptError> {
+    ) -> Result<(bool, Option<[u32; 2]>), GraphReceiptError> {
         let Some(primary) = action.outputs().first() else {
-            return Ok(false);
+            return Ok((false, None));
         };
-        if remaining.0 == 0 || remaining.1 == 0
-            || !self.producers.get(&(action.context().owner().artifact_owner(), primary))
-                .is_some_and(|producer| producer.ordinal == ordinal && std::ptr::eq(producer.declaration, action))
-        {
-            return Ok(false);
+        if remaining.0 == 0 || remaining.1 == 0 {
+            return Ok((false, None));
         }
-        let Ok(view) = slug_analysis_v2::ConfiguredSpawnActionView::from_configured_action(action) else {
-            return Ok(false);
+        let owner = action.context().owner().artifact_owner();
+        if !self.producers.get(&(owner.clone(), primary)).is_some_and(|producer| {
+            producer.ordinal == ordinal && std::ptr::eq(producer.declaration, action)
+        }) {
+            return Ok((false, None));
+        }
+        let Ok(view) = slug_analysis_v2::ConfiguredSpawnActionView::from_configured_action(action)
+        else {
+            return Ok((false, None));
         };
-        let Ok(frame) = rust_dirname_owner::admit(&view, &mut remaining.0) else {
-            return Ok(false);
+        let Ok(frame) = rust_dirname_owner::admit(&view, &owner, &mut remaining.0) else {
+            return Ok((false, None));
         };
         let coordinate =
             |artifact: &AnalysisArtifact| declared_artifact_coordinate(&self.producers, artifact);
-        Ok(authored.try_supplement_within(
-            rust_dirname_owner::SUPPLEMENT,
-            remaining,
-            |row| frame.write(row, ordinal, &coordinate),
-        )?.is_ok())
+        let mut out_dir_work = 0;
+        let mut out_dir = None;
+        let written = authored
+            .try_supplement_within(rust_dirname_owner::SUPPLEMENT, remaining, |row| {
+                out_dir = frame.write(row, ordinal, &coordinate, &mut out_dir_work)?;
+                Ok(())
+            })?
+            .is_ok();
+        // The final field checked this work against the actual trial residual
+        // in addition to its own wire visits and bytes.
+        remaining.0 -= out_dir_work;
+        Ok((written, out_dir.filter(|_| written)))
     }
 
     pub(super) fn terminal_json(
@@ -390,7 +401,7 @@ impl<'a> AqueryDeclarationReceipt<'a> {
                 {
                     // The selected mapper operand is partial evidence. Other
                     // callbacks and owner slots still require independent proof.
-                    self.try_rust_dirname_owner(&mut authored, &mut remaining, ordinal, action)?;
+                    self.try_rust_file_mapper_owner(&mut authored, &mut remaining, ordinal, action)?;
                 }
                 output.push_str(&authored.finish()?.terminal_json(GraphReceiptVerb::Aquery, authored_args::SECTION)?);
             }
@@ -514,7 +525,7 @@ pub(super) fn file_depset_owner_for_test(
     target_arch = "x86_64",
     target_pointer_width = "64"
 ))]
-pub(in crate::runtime) fn check_pinned_dirname_owner(
+pub(in crate::runtime) fn check_pinned_file_mapper_owner(
     evaluation: &BuildCommandEvaluation,
     action: &ConfiguredAction,
 ) -> Result<(), &'static str> {
@@ -530,8 +541,14 @@ pub(in crate::runtime) fn check_pinned_dirname_owner(
     ).map_err(|_| "pinned_stdlib_writer")?;
     writer.record(1, |row| row.field(1, |value| value.u32(ordinal)))
         .map_err(|_| "pinned_stdlib_base")?;
-    match declarations.try_rust_dirname_owner(&mut writer, &mut (16_000, 65_000), ordinal, action) {
-        Ok(true) => Ok(()),
+    match declarations.try_rust_file_mapper_owner(
+        &mut writer,
+        &mut (16_000, 65_000),
+        ordinal,
+        action,
+    ) {
+        Ok((true, Some([2, 4]))) => Ok(()),
+        Ok((true, _)) => Err("pinned_out_dir_supplement"),
         _ => Err("pinned_stdlib_supplement"),
     }
 }

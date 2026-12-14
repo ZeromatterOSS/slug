@@ -1,4 +1,4 @@
-//! One closed rules_rust stdlib dirname operand, before Spawn inputs are flattened.
+//! Closed rules_rust File mapper operands from the original Rustc Args.
 
 use std::sync::LazyLock;
 
@@ -6,14 +6,17 @@ use slug_analysis_v2::ConfigurationKind;
 use slug_analysis_v2::ConfiguredSpawnActionView;
 use slug_analysis_v2::ConfiguredTargetKey;
 use slug_analysis_v2::ConfiguredToolchainContextRow;
+use slug_build_api_v2::ActionOutput;
 use slug_build_api_v2::ActionOutputKind;
 use slug_build_api_v2::AnalysisArtifact;
+use slug_build_api_v2::AnalysisConfiguredTargetKey;
 use slug_build_api_v2::AnalysisDepset;
 use slug_build_api_v2::AnalysisValueKind;
 use slug_build_api_v2::AnalysisValueType;
 use slug_build_api_v2::RetainedArgCall;
 use slug_build_api_v2::RetainedArgsInputs;
 use slug_build_api_v2::RetainedCommandLineSegment;
+use slug_build_api_v2::RetainedVectorOptions;
 use slug_build_api_v2::RetainedVectorSource;
 use slug_build_api_v2::SpawnSpec;
 use slug_build_api_v2::published_value::PublishedNode;
@@ -31,6 +34,7 @@ use super::super::configured_receipt::write_label;
 use super::super::file_depset_graph::NativeFileSlot;
 use super::super::file_depset_graph::native_file_slot;
 use super::plain_file_owner::FileOwnerFrame;
+use super::rustc_mapper::MAX_MAPPER_SOURCE_ROWS;
 use super::rustc_mapper::PinnedFileMapper;
 use super::rustc_mapper::pinned_file_mapper;
 
@@ -58,7 +62,7 @@ pub(in crate::runtime) fn selected_bootstrap_rustc(
         })
 }
 
-pub(super) struct RustDirnameOwner<'a> {
+pub(super) struct RustFileMapperOwner<'a> {
     files: FileOwnerFrame,
     route: PinnedStdlibInputRoute,
     toolchain: &'a ConfiguredToolchainContextRow,
@@ -67,6 +71,71 @@ pub(super) struct RustDirnameOwner<'a> {
     mapped: &'a AnalysisDepset,
     args_original: &'a PublishedValueRef,
     provider_original: Option<&'a PublishedValueRef>,
+    out_dir: Option<OutDirOperand<'a>>,
+}
+
+struct OutDirOperand<'a> {
+    position: [u32; 2],
+    artifact: &'a AnalysisArtifact,
+    original: &'a PublishedValueRef,
+    mapper: &'a PublishedValueRef,
+}
+
+fn out_dir_options(options: &RetainedVectorOptions) -> bool {
+    options.arg_name.is_none()
+        && options.format_each.as_deref() == Some("--out-dir=%s")
+        && options.before_each.is_none()
+        && options.join_with.is_none()
+        && options.format_joined.is_none()
+        && options.omit_if_empty
+        && !options.uniquify
+        && !options.expand_directories
+        && options.terminate_with.is_none()
+}
+
+fn is_primary_file(
+    artifact: &AnalysisArtifact,
+    expected_owner: &AnalysisConfiguredTargetKey,
+    primary: &ActionOutput,
+) -> bool {
+    matches!(artifact, AnalysisArtifact::Derived { owner, output }
+        if owner == expected_owner && output == primary && output.kind() == ActionOutputKind::File)
+}
+
+fn out_dir_operand<'a>(
+    inputs: &'a RetainedArgsInputs,
+    expected_owner: &AnalysisConfiguredTargetKey,
+    primary: &ActionOutput,
+    position: [u32; 2],
+    mapper: &'a PublishedValueRef,
+) -> Option<OutDirOperand<'a>> {
+    let RetainedArgsInputs::Sequence(operands) = inputs else {
+        return None;
+    };
+    let [operand] = operands.as_ref() else {
+        return None;
+    };
+    let AnalysisValueKind::Artifact(artifact) = operand.kind() else {
+        return None;
+    };
+    if !is_primary_file(artifact, expected_owner, primary) {
+        return None;
+    }
+    let original = operand.original_origin()?;
+    let PublishedNode::Native(atom) = original.node() else {
+        return None;
+    };
+    if original.original_slot().is_none()
+        || !matches!(atom.value().kind(), AnalysisValueKind::Artifact(exact) if exact == artifact)
+    {
+        return None;
+    }
+    Some(OutDirOperand {
+        position,
+        artifact,
+        original,
+        mapper,
+    })
 }
 
 fn charge(remaining: &mut usize, amount: usize) -> Result<(), GraphReceiptError> {
@@ -78,8 +147,9 @@ fn charge(remaining: &mut usize, amount: usize) -> Result<(), GraphReceiptError>
 
 pub(super) fn admit<'a>(
     spawn: &ConfiguredSpawnActionView<'a>,
+    owner: &AnalysisConfiguredTargetKey,
     remaining: &mut usize,
-) -> Result<RustDirnameOwner<'a>, GraphReceiptError> {
+) -> Result<RustFileMapperOwner<'a>, GraphReceiptError> {
     let toolchains = spawn.context().toolchain().ok_or(BINDING)?.rows();
     charge(remaining, toolchains.len())?;
     let mut requested = toolchains.iter().enumerate().filter(|(_, row)| {
@@ -102,6 +172,9 @@ pub(super) fn admit<'a>(
 
     let mut call_budget = MAX_RECIPE_VISITS;
     let mut bound = None;
+    let mut out_dir = None;
+    let mut ambiguous_out_dir = false;
+    let primary = spawn.spec().outputs().first().ok_or(BINDING)?;
     for (segment, args) in spawn.spec().command_line().segments().iter().enumerate() {
         charge(&mut call_budget, 1)?;
         charge(remaining, 1)?;
@@ -114,15 +187,25 @@ pub(super) fn admit<'a>(
             let RetainedArgCall::AddAll(vector) = operation else {
                 continue;
             };
-            let RetainedVectorSource::Mapped {
-                inputs: RetainedArgsInputs::PublishedDepset(input),
-                mapper,
-                ..
-            } = vector.source()
-            else {
+            let RetainedVectorSource::Mapped { inputs, mapper, .. } = vector.source() else {
                 continue;
             };
             let options = vector.options();
+            if !ambiguous_out_dir
+                && out_dir_options(options)
+                && let Some(operand) = out_dir_operand(
+                    inputs,
+                    owner,
+                    primary,
+                    [segment as u32, call as u32],
+                    mapper.published_callable(),
+                )
+            {
+                ambiguous_out_dir = out_dir.replace(operand).is_some();
+            }
+            let RetainedArgsInputs::PublishedDepset(input) = inputs else {
+                continue;
+            };
             if options.before_each.as_deref() != Some("-L")
                 || !options.uniquify
                 || !options.omit_if_empty
@@ -138,7 +221,7 @@ pub(super) fn admit<'a>(
             }
             // The only potentially deep callable check here is bounded to 256
             // source authority rows. Never execute a callback in the receipt.
-            charge(remaining, 256)?;
+            charge(remaining, MAX_MAPPER_SOURCE_ROWS)?;
             if pinned_file_mapper(mapper.published_callable()) != Some(PinnedFileMapper::Dirname) {
                 continue;
             }
@@ -175,7 +258,7 @@ pub(super) fn admit<'a>(
     } else {
         input_id + 1
     };
-    Ok(RustDirnameOwner {
+    Ok(RustFileMapperOwner {
         files: FileOwnerFrame::new(segment, call, args_key),
         route,
         toolchain,
@@ -184,16 +267,18 @@ pub(super) fn admit<'a>(
         mapped,
         args_original: input.original(),
         provider_original: std.original_origin(),
+        out_dir: if ambiguous_out_dir { None } else { out_dir },
     })
 }
 
-impl RustDirnameOwner<'_> {
+impl RustFileMapperOwner<'_> {
     pub(super) fn write(
         self,
         row: &mut GraphReceiptRecord<'_>,
         action: u32,
         coordinate: &impl Fn(&AnalysisArtifact) -> Option<(u32, u32)>,
-    ) -> Result<(), GraphReceiptError> {
+        out_dir_work: &mut usize,
+    ) -> Result<Option<[u32; 2]>, GraphReceiptError> {
         if self.mapped.successors().any(|slot| {
             matches!(native_file_slot(slot, "Rust stdlib File"),
                 Ok(NativeFileSlot::Direct(file @ AnalysisArtifact::Derived { .. })) if coordinate(file).is_none())
@@ -233,7 +318,7 @@ impl RustDirnameOwner<'_> {
         // AddAll options above. Descriptor IDs are local to this proof and
         // include the original leaf aliases across both guarded roots.
         type Descriptors = SmallMap<PublishedValueIdentity, ()>;
-        const MAX_DESCRIPTORS: usize = 2 * (MAX_SLOTS + 1);
+        const MAX_DESCRIPTORS: usize = 2 * (MAX_SLOTS + 1) + 1;
         if !Descriptors::storage_bytes_for_capacity(MAX_DESCRIPTORS)
             .is_some_and(|bytes| bytes <= 32 << 10)
         {
@@ -248,7 +333,36 @@ impl RustDirnameOwner<'_> {
             Some(root) => {
                 value.present(|value| write_descriptor(value, root, self.mapped, &mut descriptors))
             }
-        })
+        })?;
+        let Some(operand) = self.out_dir else {
+            return Ok(None);
+        };
+        const OUT_DIR_BYTES: usize = 5 * size_of::<u32>();
+        const OUT_DIR_WORK: usize = 1 + MAX_MAPPER_SOURCE_ROWS;
+        if !row.can_end_with_bytes_field(OUT_DIR_BYTES, OUT_DIR_WORK) {
+            return Ok(None);
+        }
+        // Preserve the dirname frame even if the optional callable is foreign.
+        *out_dir_work = OUT_DIR_WORK;
+        if coordinate(operand.artifact) != Some((action, 0))
+            || pinned_file_mapper(operand.mapper) != Some(PinnedFileMapper::OutDir)
+        {
+            return Ok(None);
+        }
+        let [segment, call] = operand.position;
+        let descriptor = descriptor_ordinal(&mut descriptors, operand.original);
+        // Field 9 binds the pinned OutDir recipe to its exact Args position,
+        // owning action and output slot, and shared File descriptor domain.
+        row.field(9, |value| {
+            value.bytes_parts([
+                &segment.to_be_bytes(),
+                &call.to_be_bytes(),
+                &action.to_be_bytes(),
+                &0_u32.to_be_bytes(),
+                &descriptor.to_be_bytes(),
+            ])
+        })?;
+        Ok(Some(operand.position))
     }
 }
 
@@ -270,21 +384,25 @@ fn write_key(
     })
 }
 
+fn descriptor_ordinal(
+    ids: &mut SmallMap<PublishedValueIdentity, ()>,
+    value: &PublishedValueRef,
+) -> u32 {
+    let key = value.identity();
+    if let Some(id) = ids.get_index_of(&key) {
+        return id as u32;
+    }
+    let ordinal = ids.len() as u32;
+    ids.insert(key, ());
+    ordinal
+}
+
 fn write_descriptor(
     value: GraphReceiptValue<'_>,
     root: &PublishedValueRef,
     native: &AnalysisDepset,
     ids: &mut SmallMap<PublishedValueIdentity, ()>,
 ) -> Result<WrittenGraphValue, GraphReceiptError> {
-    fn ordinal(ids: &mut SmallMap<PublishedValueIdentity, ()>, value: &PublishedValueRef) -> u32 {
-        let key = value.identity();
-        if let Some(id) = ids.get_index_of(&key) {
-            return id as u32;
-        }
-        let ordinal = ids.len() as u32;
-        ids.insert(key, ());
-        ordinal
-    }
     let PublishedNode::Depset(set) = root.node() else {
         return Err(BINDING);
     };
@@ -301,7 +419,7 @@ fn write_descriptor(
         return Err(BINDING);
     }
     value.record(1, |row| {
-        row.field(1, |value| value.u32(ordinal(ids, root)))?;
+        row.field(1, |value| value.u32(descriptor_ordinal(ids, root)))?;
         row.field(2, |value| value.sequence(slots.len(), |items| {
             for (slot, native_slot) in slots.iter().zip(native.successors()) {
                 if slot.is_transitive() {
@@ -319,7 +437,7 @@ fn write_descriptor(
                 if !matches!(atom.kind(), AnalysisValueKind::Artifact(file) if file == native_file) {
                     return Err(BINDING);
                 }
-                items.item(|value| value.u32(ordinal(ids, &leaf)))?;
+                items.item(|value| value.u32(descriptor_ordinal(ids, &leaf)))?;
             }
             Ok(())
         }))
@@ -328,6 +446,67 @@ fn write_descriptor(
 
 fn exact_stdlib_binding(expected: &AnalysisDepset, candidate: &AnalysisDepset) -> bool {
     expected.shares_occurrence_with(candidate) && same_pinned_stdlib_file_slots(expected, candidate)
+}
+
+#[test]
+fn pinned_out_dir_requires_exact_options_and_primary_file() {
+    let root = crate::runtime::configured_output::test_root();
+    let owner = |label| {
+        AnalysisConfiguredTargetKey::new(
+            CanonicalLabel::parse(label).unwrap(),
+            root.configuration().canonical_bytes(),
+        )
+    };
+    let local = owner("@@//:owner");
+    let primary = ActionOutput::new(root.clone(), "same/primary", ActionOutputKind::File);
+    let sibling = ActionOutput::new(root.clone(), "same/sibling", ActionOutputKind::File);
+    let directory = ActionOutput::new(root.clone(), "same/primary", ActionOutputKind::Directory);
+    let file = |owner, output| AnalysisArtifact::Derived { owner, output };
+    assert!(is_primary_file(
+        &file(local.clone(), primary.clone()),
+        &local,
+        &primary
+    ));
+    assert!(!is_primary_file(
+        &file(owner("@@//:foreign"), primary.clone()),
+        &local,
+        &primary
+    ));
+    assert!(!is_primary_file(
+        &file(local.clone(), sibling),
+        &local,
+        &primary
+    ));
+    assert!(!is_primary_file(
+        &file(local.clone(), directory.clone()),
+        &local,
+        &directory
+    ));
+
+    let options = RetainedVectorOptions {
+        arg_name: None,
+        format_each: Some("--out-dir=%s".into()),
+        before_each: None,
+        join_with: None,
+        format_joined: None,
+        omit_if_empty: true,
+        uniquify: false,
+        expand_directories: false,
+        terminate_with: None,
+    };
+    assert!(out_dir_options(&options));
+    assert!(!out_dir_options(&RetainedVectorOptions {
+        expand_directories: true,
+        ..options.clone()
+    }));
+    assert!(!out_dir_options(&RetainedVectorOptions {
+        uniquify: true,
+        ..options.clone()
+    }));
+    assert!(!out_dir_options(&RetainedVectorOptions {
+        format_each: Some("--out-dir %s".into()),
+        ..options
+    }));
 }
 
 #[test]

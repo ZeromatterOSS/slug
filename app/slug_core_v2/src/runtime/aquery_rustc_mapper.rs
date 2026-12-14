@@ -26,7 +26,7 @@ const SOURCE_SHA256: [u8; 32] = [
 const SOURCE_MEMBER: &str = "rust/private/rustc.bzl";
 static SOURCE_LABEL: LazyLock<CanonicalLabel> =
     LazyLock::new(|| CanonicalLabel::parse("@@rules_rust+//rust/private:rustc.bzl").unwrap());
-const MAX_MAPPER_SOURCE_ROWS: usize = 256;
+pub(super) const MAX_MAPPER_SOURCE_ROWS: usize = 256;
 
 pub(super) fn pinned_rustc_source(authority: &CallableSourceAuthority) -> bool {
     let root = authority.data();

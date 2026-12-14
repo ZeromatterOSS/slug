@@ -101,7 +101,7 @@ fn pinned_rules_rust_file_mapper_inventory(
     let selected =
         ConfiguredSpawnActionView::from_configured_action(action).map_err(|_| "root_rustc_view")?;
     let spawn = selected.spec();
-    crate::runtime::aquery_receipt::check_pinned_dirname_owner(evaluation, action)?;
+    crate::runtime::aquery_receipt::check_pinned_file_mapper_owner(evaluation, action)?;
 
     const MAX_RECIPE_ROWS: usize = 4096;
     let mut remaining = MAX_RECIPE_ROWS;
