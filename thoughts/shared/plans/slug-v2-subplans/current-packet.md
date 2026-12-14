@@ -14,16 +14,16 @@ edges, 4,027 action declarations and 385,945 input memberships. The 130
 literal FileWrite bodies, RepoMappingManifest and selected Rustc crate-root
 binding match. Bazel reproduced Stage 0 exactly from the 319-line parameter.
 
-Installed O3 Cquery at `208c6fd4e` completes in 1,044.62 s with 2,706 provider
-omissions and 102 terminal BuildInfo work refusals. Actual-probe accounting
-admits 12 more SourceTarget fields, reaching 60 of 861. Terminal work reaches
-27,042 visits before the next refusal. Packed occupancy is 2,072.
+Installed O3 Cquery at `07c7db8ad` completes in 1,043.84 s with 2,706 provider
+omissions and 60 of 861 SourceTarget fields. Ordinal resolution uses 21,023
+of 26,871 terminal work units. One rebuild of the populated suffix accounts
+for about 10,750 units. Packed depset occupancy is 2,072.
 
-Fresh O3 Aquery at `7d9d1bc5e` completes in 1,458.83 s with
-1,073 authored recipe omissions and eight C++ action-field omissions. All 126
-sole mapped-depset omissions are Cargo build-script actions. Retained Aquery
-at `208c6fd4e` clears Delete and reaches a 96,164-byte I/O reservation on the
-next first Archive operation with 86,529 bytes free. The supervised run
+Fresh O3 Aquery at `07c7db8ad` completes in 1,453.41 s and commits five exact
+publication roots. It reports 1,073 authored recipe omissions and eight C++
+action-field omissions. Cargo build scripts account for all 126 sole mapped
+depset omissions. Retained Aquery reaches finalization verification with
+93,696 bytes free against a 96,316-byte reservation. The supervised run
 restores the output root. Whole typed and isolated REAPI gates remain open.
 
 Fourteen focused O3 checks pass at `065fc2752`. The installed first-Archive
