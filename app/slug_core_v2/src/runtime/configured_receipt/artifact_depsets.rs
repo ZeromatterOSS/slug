@@ -6,6 +6,7 @@ use slug_build_api_v2::AnalysisArtifact;
 use slug_build_api_v2::AnalysisConfiguredTargetKey;
 use slug_build_api_v2::AnalysisDepset;
 use slug_build_api_v2::AnalysisDepsetNodeIdentity;
+#[cfg(test)]
 use slug_build_api_v2::AnalysisDepsetOccurrence;
 use slug_build_api_v2::AnalysisDepsetSuccessor;
 use slug_build_api_v2::AnalysisValueKind;
@@ -27,6 +28,10 @@ use super::ReceiptConfigurations;
 use super::ReceiptResult;
 use super::Written;
 use super::label_components;
+use super::super::file_depset_graph::FileOccurrenceOrdinals;
+use super::super::file_depset_graph::NativeFileSlot;
+use super::super::file_depset_graph::file_occurrence_ordinal;
+use super::super::file_depset_graph::native_file_slot;
 #[path = "artifact_text_atoms.rs"]
 mod text_atoms;
 use text_atoms::TextAtoms;
@@ -65,7 +70,6 @@ struct Proof {
 const _: () = assert!(MAX_HEIGHT <= u8::MAX as usize && std::mem::size_of::<Proof>() == 8);
 
 type Nodes = SmallMap<AnalysisDepsetNodeIdentity, Proof>;
-type Occurrences = SmallMap<AnalysisDepsetOccurrence, ()>;
 
 /// Read-only coordinates of completed definitions from selected source rows.
 pub(super) struct SealedSourceArtifacts(Nodes);
@@ -79,7 +83,7 @@ impl SealedSourceArtifacts {
 
 fn registry_storage(nodes: usize) -> Option<usize> {
     Nodes::storage_bytes_for_capacity(nodes)?
-        .checked_add(Occurrences::storage_bytes_for_capacity(nodes)?)
+        .checked_add(FileOccurrenceOrdinals::storage_bytes_for_capacity(nodes)?)
 }
 
 fn registry_capacity() -> usize {
@@ -112,7 +116,7 @@ fn prepare_append<K, V>(
 /// Only local first-encounter ordinals are emitted.
 pub(super) struct ArtifactDepsets {
     nodes: Nodes,
-    occurrences: Occurrences,
+    occurrences: FileOccurrenceOrdinals,
     max_nodes: usize,
     work: usize,
     // At most MAX_WORK rows, each with a dense u32 successor count.
@@ -138,7 +142,7 @@ impl ArtifactDepsets {
             .ok_or(GraphReceiptError::Limit(GraphReceiptLimit::Bytes))?;
         Ok(Self {
             nodes: Nodes::with_capacity(max_nodes),
-            occurrences: Occurrences::with_capacity(max_nodes),
+            occurrences: FileOccurrenceOrdinals::with_capacity(max_nodes),
             max_nodes,
             work: MAX_WORK,
             bypassed_direct_slots: 0,
@@ -251,16 +255,12 @@ impl ArtifactDepsets {
             if id == self.max_nodes {
                 return Err(GraphReceiptError::Limit(GraphReceiptLimit::Rows));
             }
-            let occurrence = depset.occurrence();
-            let occurrence = match self.occurrences.get_index_of(&occurrence) {
-                Some(id) => id,
-                None => {
-                    let id = self.occurrences.len();
-                    prepare_append(&mut self.occurrences, &mut self.work)?;
-                    self.occurrences.insert(occurrence, ());
-                    id
-                }
-            } as u32;
+            let occurrence = file_occurrence_ordinal(
+                &mut self.occurrences,
+                self.max_nodes,
+                depset.occurrence(),
+                |ordinals| prepare_append(ordinals, &mut self.work),
+            )?;
             prepare_append(&mut self.nodes, &mut self.work)?;
             self.nodes.insert(
                 key.clone(),
@@ -427,21 +427,13 @@ impl ArtifactDepsets {
                 row.field(2, |value| {
                     value.sequence(successors.len(), |items| {
                         for successor in successors {
-                            items.item(|value| match successor {
-                                AnalysisDepsetSuccessor::Direct(leaf) => {
-                                    let AnalysisValueKind::Artifact(artifact) = leaf.kind() else {
-                                        return Err(GraphReceiptError::Unsupported(
-                                            "non-artifact provider depset leaf",
-                                        ));
-                                    };
-                                    write_definition_artifact(
-                                        value,
-                                        artifact,
-                                        configurations,
-                                        &mut texts,
-                                    )
+                            items.item(|value| match native_file_slot(
+                                successor, "non-artifact provider depset leaf",
+                            )? {
+                                NativeFileSlot::Direct(artifact) => {
+                                    write_definition_artifact(value, artifact, configurations, &mut texts)
                                 }
-                                AnalysisDepsetSuccessor::Transitive(child) => {
+                                NativeFileSlot::Transitive(child) => {
                                     let id = self
                                         .nodes
                                         .get_index_of(&child.node_identity())

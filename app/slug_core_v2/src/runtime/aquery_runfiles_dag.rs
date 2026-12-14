@@ -3,9 +3,6 @@
 use slug_build_api_v2::AnalysisArtifact;
 use slug_build_api_v2::AnalysisDepset;
 use slug_build_api_v2::AnalysisDepsetNodeIdentity;
-use slug_build_api_v2::AnalysisDepsetOccurrence;
-use slug_build_api_v2::AnalysisDepsetSuccessor;
-use slug_build_api_v2::AnalysisValueKind;
 use slug_build_api_v2::Depset;
 use slug_build_api_v2::DepsetOrder;
 use slug_build_api_v2::DepsetSuccessor;
@@ -18,6 +15,11 @@ use slug_query_v2::receipt::GraphReceiptValue;
 use slug_query_v2::receipt::GraphReceiptWriter;
 use slug_query_v2::receipt::WrittenGraphValue;
 use starlark_map::small_map::SmallMap;
+
+use super::super::file_depset_graph::FileOccurrenceOrdinals;
+use super::super::file_depset_graph::NativeFileSlot;
+use super::super::file_depset_graph::file_occurrence_ordinal;
+use super::super::file_depset_graph::native_file_slot;
 
 // Leave room for all three precharged usize indexes under MAX_SCRATCH.
 const MAX_NODES: usize = 15_360;
@@ -70,7 +72,7 @@ pub(super) struct RunfilesDag {
     // and symlink keys cannot release an allocation and reuse its address.
     // Only first-encounter ordinals enter the receipt.
     nodes: SmallMap<NodeKey, Node>,
-    file_occurrences: SmallMap<AnalysisDepsetOccurrence, ()>,
+    file_occurrences: FileOccurrenceOrdinals,
     symlink_occurrences: SmallMap<usize, ()>,
 }
 
@@ -94,7 +96,7 @@ fn add_id<K: Eq + std::hash::Hash, V>(
 impl RunfilesDag {
     pub(super) fn new() -> Result<Self, GraphReceiptError> {
         SmallMap::<NodeKey, Node>::storage_bytes_for_capacity(MAX_NODES)
-            .zip(SmallMap::<AnalysisDepsetOccurrence, ()>::storage_bytes_for_capacity(MAX_NODES))
+            .zip(FileOccurrenceOrdinals::storage_bytes_for_capacity(MAX_NODES))
             .and_then(|(nodes, file_occurrences)| nodes.checked_add(file_occurrences))
             .zip(SmallMap::<usize, ()>::storage_bytes_for_capacity(
                 MAX_SYMLINK_OCCURRENCES,
@@ -162,11 +164,8 @@ impl RunfilesDag {
                 })?;
                 row.field(4, |value| match &node {
                     Node::Files(files) => {
-                        let id = add_id(
-                            &mut self.file_occurrences,
-                            MAX_NODES,
-                            files.occurrence(),
-                            (),
+                        let id = file_occurrence_ordinal(
+                            &mut self.file_occurrences, MAX_NODES, files.occurrence(), |_| Ok(()),
                         )?;
                         value.present(|value| value.u32(id))
                     }
@@ -192,18 +191,9 @@ impl RunfilesDag {
         match node {
             Node::Files(files) => {
                 for successor in files.successors() {
-                    items.item(|value| match successor {
-                        AnalysisDepsetSuccessor::Direct(file) => {
-                            let AnalysisValueKind::Artifact(file) = file.kind() else {
-                                return Err(GraphReceiptError::Unsupported(
-                                    "runfiles DAG File leaf",
-                                ));
-                            };
-                            write_direct(value, |value| artifact(value, file))
-                        }
-                        AnalysisDepsetSuccessor::Transitive(child) => {
-                            self.write_child(value, Node::Files(child))
-                        }
+                    items.item(|value| match native_file_slot(successor, "runfiles DAG File leaf")? {
+                        NativeFileSlot::Direct(file) => write_direct(value, |value| artifact(value, file)),
+                        NativeFileSlot::Transitive(child) => self.write_child(value, Node::Files(child)),
                     })?;
                 }
             }

@@ -38,6 +38,7 @@ mod cquery_starlark;
 mod demands;
 pub mod dice;
 mod events;
+mod file_depset_graph;
 mod file_write_aquery_text;
 mod file_write_identity;
 mod generated_repository_definition;

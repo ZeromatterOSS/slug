@@ -264,21 +264,38 @@ impl GraphReceiptWriter {
     pub fn finish_with_optional_supplement(
         mut self,
         tag: u16,
-        remaining: (usize, usize),
+        mut remaining: (usize, usize),
         fields: impl FnOnce(&mut GraphReceiptRecord<'_>) -> Result<(), GraphReceiptError>,
     ) -> Result<(GraphReceiptDigest, Result<(), GraphReceiptError>), GraphReceiptError> {
-        let mut trial = self.optional_trial(remaining)?;
+        let outcome = self.try_supplement_within(tag, &mut remaining, fields)?;
+        Ok((self.finish()?, outcome))
+    }
+
+    /// Attempt one typed supplement without finalizing ordinary rows. The
+    /// shared optional allowance pays visits and bytes even on refusal.
+    /// External shape work and ordinal tables belong to the caller.
+    pub fn try_supplement_within(
+        &mut self,
+        tag: u16,
+        remaining: &mut (usize, usize),
+        fields: impl FnOnce(&mut GraphReceiptRecord<'_>) -> Result<(), GraphReceiptError>,
+    ) -> Result<Result<(), GraphReceiptError>, GraphReceiptError> {
+        let mut trial = self.optional_trial(*remaining)?;
         let outcome = (|| {
             trial.visit()?;
             trial.write(&[&[Wire::Supplement as u8]])?;
             let depth = trial.child_depth(0)?;
             trial.write_record(tag, depth, fields)
         })();
+        *remaining = (
+            remaining.0 - (trial.visits - self.visits),
+            remaining.1 - (trial.encoded_bytes - self.encoded_bytes),
+        );
         if outcome.is_ok() {
             trial.limits = self.limits;
-            self = trial;
+            *self = trial;
         }
-        Ok((self.finish()?, outcome))
+        Ok(outcome)
     }
 
     fn optional_trial(&self, remaining: (usize, usize)) -> Result<Self, GraphReceiptError> {
@@ -671,6 +688,53 @@ fn optional_supplement_preserves_base_rows_and_exact_residual() {
         }),
         Ok((plain, Err(refusal))),
     );
+}
+
+#[test]
+fn multiple_optional_supplements_keep_their_order_and_charge_refusals() {
+    let base = || {
+        let mut writer = GraphReceiptWriter::new(
+            GraphReceiptVerb::Aquery,
+            "supplement_order_test",
+            GraphReceiptLimits::new(1, 64, 2048, 16),
+        ).unwrap();
+        writer.record(1, |row| row.field(1, |value| value.text("ordinary"))).unwrap();
+        writer
+    };
+    let one = |row: &mut GraphReceiptRecord<'_>| row.field(1, |value| value.text("A"));
+    let two = |row: &mut GraphReceiptRecord<'_>| row.field(1, |value| value.text("B"));
+    let plain = base().finish().unwrap();
+    let (single, result) = base().finish_with_optional_supplement(1, (64, 1024), one).unwrap();
+    assert_eq!(result, Ok(()));
+    let cost = (single.visits - plain.visits, single.encoded_bytes - plain.encoded_bytes);
+
+    let mut normal = base();
+    let mut remaining = (cost.0 * 2, cost.1 * 2);
+    assert_eq!(normal.try_supplement_within(1, &mut remaining, one), Ok(Ok(())));
+    assert_eq!(normal.try_supplement_within(2, &mut remaining, two), Ok(Ok(())));
+    let expected = normal.finish().unwrap();
+    assert_eq!(remaining, (0, 0));
+    assert_eq!(expected.rows, plain.rows);
+
+    let mut retried = base();
+    let mut remaining = (cost.0 * 3, cost.1 * 3);
+    let refusal = GraphReceiptError::Unsupported("unproved owner");
+    assert_eq!(retried.try_supplement_within(1, &mut remaining, one), Ok(Ok(())));
+    assert_eq!(retried.try_supplement_within(3, &mut remaining, |row| {
+        two(row)?;
+        Err(refusal)
+    }), Ok(Err(refusal)));
+    assert!(remaining.0 < cost.0 * 2 && remaining.1 < cost.1 * 2);
+    assert_eq!(retried.try_supplement_within(2, &mut remaining, two), Ok(Ok(())));
+    assert_eq!(retried.finish().unwrap(), expected);
+
+    let mut short = base();
+    let mut remaining = (cost.0 - 1, cost.1);
+    assert_eq!(
+        short.try_supplement_within(1, &mut remaining, one),
+        Ok(Err(GraphReceiptError::Limit(GraphReceiptLimit::Visits))),
+    );
+    assert_eq!(short.finish().unwrap(), plain);
 }
 
 fn count_bytes(count: usize) -> [u8; 8] {
