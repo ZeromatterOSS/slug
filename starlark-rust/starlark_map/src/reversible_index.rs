@@ -14,27 +14,31 @@ struct Row<K> {
 
 /// A reserved insertion-order index. Clearing a suffix clears each slot only
 /// after removing all later insertions that might depend on that slot.
-pub struct ReversibleIndex<K, const CELLS_PER_ROW: usize> {
+pub struct ReversibleIndex<K, const CELLS_PER_ROW: usize, const CELLS_PER_WORD: usize = 1> {
     rows: Vec<Row<K>>,
-    buckets: Vec<u16>,
+    // The default keeps one cell per physical record. A caller may choose a
+    // wider record so each initialization write establishes several empty cells.
+    buckets: Vec<[u16; CELLS_PER_WORD]>,
 }
 
 /// An exact match or a vacancy scoped to the inspected key and table.
-pub enum Entry<'a, K, const CELLS_PER_ROW: usize> {
+pub enum Entry<'a, K, const CELLS_PER_ROW: usize, const CELLS_PER_WORD: usize = 1> {
     /// The insertion-order position of the existing key.
     Found(usize),
     /// The first empty bucket on this key's probe path.
-    Vacant(Vacant<'a, K, CELLS_PER_ROW>),
+    Vacant(Vacant<'a, K, CELLS_PER_ROW, CELLS_PER_WORD>),
 }
 
 /// An absent prehashed key with its exact destination in the reserved table.
-pub struct Vacant<'a, K, const CELLS_PER_ROW: usize> {
-    index: &'a mut ReversibleIndex<K, CELLS_PER_ROW>,
+pub struct Vacant<'a, K, const CELLS_PER_ROW: usize, const CELLS_PER_WORD: usize = 1> {
+    index: &'a mut ReversibleIndex<K, CELLS_PER_ROW, CELLS_PER_WORD>,
     key: Hashed<K>,
     bucket: usize,
 }
 
-impl<K, const CELLS_PER_ROW: usize> Vacant<'_, K, CELLS_PER_ROW> {
+impl<K, const CELLS_PER_ROW: usize, const CELLS_PER_WORD: usize>
+    Vacant<'_, K, CELLS_PER_ROW, CELLS_PER_WORD>
+{
     /// Recover the key without adding a row, for example to try another tier.
     pub fn into_key(self) -> Hashed<K> {
         self.key
@@ -48,12 +52,14 @@ impl<K, const CELLS_PER_ROW: usize> Vacant<'_, K, CELLS_PER_ROW> {
             return Ok(None);
         }
         admit()?;
-        debug_assert_eq!(self.index.buckets[self.bucket], 0);
+        let cell =
+            &mut self.index.buckets[self.bucket / CELLS_PER_WORD][self.bucket % CELLS_PER_WORD];
+        debug_assert_eq!(*cell, 0);
         self.index.rows.push(Row {
             key: self.key,
             bucket: self.bucket as u16,
         });
-        self.index.buckets[self.bucket] = (position + 1) as u16;
+        *cell = (position + 1) as u16;
         Ok(Some(position))
     }
 }
@@ -63,9 +69,14 @@ enum Probe {
     Empty(usize),
 }
 
-impl<K: Eq, const CELLS_PER_ROW: usize> ReversibleIndex<K, CELLS_PER_ROW> {
+impl<K: Eq, const CELLS_PER_ROW: usize, const CELLS_PER_WORD: usize>
+    ReversibleIndex<K, CELLS_PER_ROW, CELLS_PER_WORD>
+{
     /// Maximum rows with this load bound and its compact slot representation.
-    pub const MAX_CAPACITY: usize = if CELLS_PER_ROW >= 2 {
+    pub const MAX_CAPACITY: usize = if CELLS_PER_ROW >= 2
+        && CELLS_PER_WORD.is_power_of_two()
+        && CELLS_PER_WORD <= MAX_BUCKETS
+    {
         MAX_BUCKETS / CELLS_PER_ROW
     } else {
         0
@@ -84,17 +95,71 @@ impl<K: Eq, const CELLS_PER_ROW: usize> ReversibleIndex<K, CELLS_PER_ROW> {
             .filter(|&count| count <= MAX_BUCKETS)
     }
 
-    /// Bucket initialization work and exact requested allocation bytes.
+    fn word_count(buckets: usize) -> Option<usize> {
+        if CELLS_PER_WORD == 0 {
+            return None;
+        }
+        Some(buckets.div_ceil(CELLS_PER_WORD))
+    }
+
+    /// Physical zero writes and exact requested allocation bytes.
     pub fn quote(capacity: usize) -> Option<(usize, usize)> {
-        let buckets = Self::bucket_count(capacity)?;
-        let bytes = capacity.checked_mul(size_of::<Row<K>>())?
-            .checked_add(buckets.checked_mul(size_of::<u16>())?)?;
-        Some((buckets, bytes))
+        let words = Self::word_count(Self::bucket_count(capacity)?)?;
+        let bytes = capacity
+            .checked_mul(size_of::<Row<K>>())?
+            .checked_add(words.checked_mul(size_of::<[u16; CELLS_PER_WORD]>())?)?;
+        Some((words, bytes))
+    }
+
+    /// Number of power-of-two bucket geometries that selection inspects.
+    pub fn geometry_count(maximum: usize) -> Option<usize> {
+        let buckets = Self::bucket_count(maximum)?;
+        Some(if buckets == 0 {
+            0
+        } else {
+            buckets.trailing_zeros() as usize
+        })
+    }
+
+    /// Pick the most usable ordered rows after the admitted initialization.
+    /// The caller has prepaid `geometry_count(maximum)` selection visits.
+    #[doc(hidden)]
+    pub fn useful_capacity(
+        maximum: usize,
+        bytes: usize,
+        work: usize,
+        setup_work: usize,
+        work_per_row: usize,
+    ) -> Option<usize> {
+        if work_per_row == 0 {
+            return None;
+        }
+        let mut best = 0;
+        for power in 1..=Self::geometry_count(maximum)? {
+            let buckets = 1usize << power;
+            let words = Self::word_count(buckets)?;
+            if words > setup_work {
+                continue;
+            }
+            let index_bytes = words.checked_mul(size_of::<[u16; CELLS_PER_WORD]>())?;
+            let Some(row_bytes) = bytes.checked_sub(index_bytes) else {
+                continue;
+            };
+            let Some(row_work) = work.checked_sub(words) else {
+                continue;
+            };
+            let usable = maximum
+                .min(buckets / CELLS_PER_ROW)
+                .min(row_bytes / size_of::<Row<K>>())
+                .min(row_work / work_per_row);
+            best = best.max(usable);
+        }
+        Some(best)
     }
 
     /// Allocate exclusively the capacity covered by the caller's quote.
     pub fn try_new(capacity: usize) -> Option<Self> {
-        let count = Self::bucket_count(capacity)?;
+        let count = Self::word_count(Self::bucket_count(capacity)?)?;
         let mut buckets = Vec::new();
         buckets.try_reserve_exact(count).ok()?;
         if buckets.capacity() != count {
@@ -105,7 +170,7 @@ impl<K: Eq, const CELLS_PER_ROW: usize> ReversibleIndex<K, CELLS_PER_ROW> {
         if rows.capacity() != capacity {
             return None;
         }
-        buckets.resize(count, 0);
+        buckets.resize(count, [0; CELLS_PER_WORD]);
         Some(Self { rows, buckets })
     }
 
@@ -145,16 +210,21 @@ impl<K: Eq, const CELLS_PER_ROW: usize> ReversibleIndex<K, CELLS_PER_ROW> {
             return finish(0, Ok(Probe::Empty(0)));
         }
         let hash = key.hash().promote();
-        let mask = self.buckets.len() - 1;
+        let cells = if CELLS_PER_WORD == 1 {
+            self.buckets.len()
+        } else {
+            Self::bucket_count(self.rows.capacity()).expect("reserved reversible capacity")
+        };
+        let mask = cells - 1;
         let mut bucket = hash as usize & mask;
         let step = (hash >> 32) as usize | 1;
-        for probe in 0..self.buckets.len() {
+        for probe in 0..cells {
             if probe % PROBES_PER_UNIT == 0
                 && let Err(error) = charge()
             {
                 return finish(probe, Err(error));
             }
-            let entry = self.buckets[bucket];
+            let entry = self.buckets[bucket / CELLS_PER_WORD][bucket % CELLS_PER_WORD];
             if entry == 0 {
                 return finish(probe + 1, Ok(Probe::Empty(bucket)));
             }
@@ -185,7 +255,7 @@ impl<K: Eq, const CELLS_PER_ROW: usize> ReversibleIndex<K, CELLS_PER_ROW> {
         &mut self,
         key: Hashed<K>,
         charge: impl FnMut() -> Result<(), E>,
-    ) -> Result<Entry<'_, K, CELLS_PER_ROW>, E> {
+    ) -> Result<Entry<'_, K, CELLS_PER_ROW, CELLS_PER_WORD>, E> {
         self.entry_inner(key, charge, None)
     }
 
@@ -195,7 +265,10 @@ impl<K: Eq, const CELLS_PER_ROW: usize> ReversibleIndex<K, CELLS_PER_ROW> {
         &mut self,
         key: Hashed<K>,
         charge: impl FnMut() -> Result<(), E>,
-    ) -> (Result<Entry<'_, K, CELLS_PER_ROW>, E>, usize) {
+    ) -> (
+        Result<Entry<'_, K, CELLS_PER_ROW, CELLS_PER_WORD>, E>,
+        usize,
+    ) {
         let mut inspected = 0;
         let result = self.entry_inner(key, charge, Some(&mut inspected));
         (result, inspected)
@@ -206,7 +279,7 @@ impl<K: Eq, const CELLS_PER_ROW: usize> ReversibleIndex<K, CELLS_PER_ROW> {
         key: Hashed<K>,
         charge: impl FnMut() -> Result<(), E>,
         inspected: Option<&mut usize>,
-    ) -> Result<Entry<'_, K, CELLS_PER_ROW>, E> {
+    ) -> Result<Entry<'_, K, CELLS_PER_ROW, CELLS_PER_WORD>, E> {
         Ok(match self.probe(key.as_ref(), charge, inspected)? {
             Probe::Found(position) => Entry::Found(position),
             Probe::Empty(bucket) => Entry::Vacant(Vacant { index: self, key, bucket }),
@@ -217,7 +290,8 @@ impl<K: Eq, const CELLS_PER_ROW: usize> ReversibleIndex<K, CELLS_PER_ROW> {
     pub fn truncate(&mut self, length: usize) {
         while self.rows.len() > length {
             let row = self.rows.pop().unwrap();
-            self.buckets[usize::from(row.bucket)] = 0;
+            let bucket = usize::from(row.bucket);
+            self.buckets[bucket / CELLS_PER_WORD][bucket % CELLS_PER_WORD] = 0;
         }
     }
 }
@@ -265,4 +339,100 @@ fn collision_append_and_reverse_truncate_respect_exact_work_and_old_ordinals() {
         assert_eq!(append(&mut table, key(3), 1), Ok(Some(3)));
         assert_eq!(table.key(4), None);
     }
+}
+
+#[test]
+fn packed_bucket_geometry_preserves_bytes_and_prefers_usable_rows() {
+    type Legacy = ReversibleIndex<u64, 2>;
+    type Packed = ReversibleIndex<u64, 2, 4>;
+
+    let (writes, bytes) = Packed::quote(8).unwrap();
+    assert_eq!((writes, bytes), (4, Legacy::quote(8).unwrap().1));
+    assert_eq!(Packed::geometry_count(8), Some(4));
+    assert_eq!(Packed::geometry_count(Packed::MAX_CAPACITY), Some(16));
+    assert_eq!(Packed::useful_capacity(8, bytes, 44, 4, 5), Some(8));
+    assert_eq!(Packed::useful_capacity(8, bytes - 1, 44, 4, 5), Some(7));
+    assert_eq!(Packed::useful_capacity(8, bytes, 43, 4, 5), Some(7));
+    assert_eq!(Packed::useful_capacity(8, bytes, 44, 3, 5), Some(4));
+    // Treat geometry visits as already charged, as in the resolver. At the
+    // observed order of work, more advertised cells would reduce usable rows.
+    let work = 43_417;
+    let setup = 21_700;
+    assert_eq!(
+        Legacy::useful_capacity(Legacy::MAX_CAPACITY, 1 << 20, work, setup, 5),
+        Some(5_406)
+    );
+    assert_eq!(
+        Packed::useful_capacity(Packed::MAX_CAPACITY, 1 << 20, work, setup, 5),
+        Some(7_864)
+    );
+    assert_eq!(Packed::quote(7_864).unwrap().0, 4_096);
+    assert_eq!(Packed::quote(8_193).unwrap().0, 8_192);
+}
+
+#[test]
+fn packed_geometry_matches_exhaustive_useful_capacity() {
+    type Index = ReversibleIndex<u64, 2, 4>;
+    for maximum in [0, 1, 3, 8, 13, 32] {
+        for work in [0, 4, 7, 44, 125] {
+            for bytes in [0, 31, 59, 127, 1_024] {
+                let setup = work / 2;
+                let expected = (1..=maximum)
+                    .rev()
+                    .find(|&rows| {
+                        let (init, storage) = Index::quote(rows).unwrap();
+                        storage <= bytes && init <= setup && init + 5 * rows <= work
+                    })
+                    .unwrap_or(0);
+                assert_eq!(
+                    Index::useful_capacity(maximum, bytes, work, setup, 5),
+                    Some(expected)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn packed_bucket_collisions_cross_words_and_rollback_exactly() {
+    use crate::StarlarkHashValue;
+
+    let mut table = ReversibleIndex::<u32, 2, 4>::try_new(8).unwrap();
+    // Same hash means the exact same probe path. Choose a start and stride
+    // that exercise different words and wrap the logical bucket boundary.
+    let hash = StarlarkHashValue::new_unchecked(1_267);
+    assert_eq!(hash.promote() & 15, 15);
+    assert_eq!(((hash.promote() >> 32) | 1) & 15, 1);
+    let key = |value| Hashed::new_unchecked(hash, value);
+    for value in 0..5 {
+        let Entry::Vacant(entry) = table.entry(key(value), || Ok::<_, ()>(())).unwrap() else {
+            panic!("fresh colliding key");
+        };
+        assert_eq!(
+            entry.insert(|| Ok::<_, ()>(())).unwrap(),
+            Some(value as usize)
+        );
+    }
+    let (result, probes) = table.entry_with_probe_count(key(4), || Ok::<_, ()>(()));
+    assert!(matches!(result, Ok(Entry::Found(4))));
+    assert_eq!(probes, 5);
+    let mut work = 1usize;
+    let (result, probes) = table.entry_with_probe_count(key(4), || {
+        work = work.checked_sub(1).ok_or(())?;
+        Ok(())
+    });
+    assert!(matches!(result, Err(())));
+    assert_eq!(probes, 4);
+    table.truncate(2);
+    assert_eq!(table.find(key(4).as_ref(), || Ok::<_, ()>(())), Ok(None));
+    assert_eq!(table.find(key(1).as_ref(), || Ok::<_, ()>(())), Ok(Some(1)));
+    let Entry::Vacant(entry) = table.entry(key(4), || Ok::<_, ()>(())).unwrap() else {
+        panic!("rolled-back key must leave a vacancy");
+    };
+    assert_eq!(entry.insert(|| Err::<(), _>(())), Err(()));
+    assert_eq!(table.len(), 2);
+    let Entry::Vacant(entry) = table.entry(key(4), || Ok::<_, ()>(())).unwrap() else {
+        panic!("refused append must leave the vacancy");
+    };
+    assert_eq!(entry.insert(|| Ok::<_, ()>(())).unwrap(), Some(2));
 }

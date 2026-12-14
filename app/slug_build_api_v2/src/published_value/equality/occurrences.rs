@@ -12,7 +12,10 @@ use starlark_map::small_map::SmallMap;
 use super::*;
 
 type NodeKey = (usize, u32);
-type TerminalOrdinals = ReversibleIndex<NonZeroUsize, 2>;
+type TerminalOrdinals = ReversibleIndex<NonZeroUsize, 2, 4>;
+// A new terminal original needs a slot read, the packed suffix lookup, one
+// terminal probe group, and two units for its append and possible rollback.
+const MIN_SOURCE_ORDINAL_WORK: usize = 5;
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 enum OccurrenceKey {
@@ -287,23 +290,22 @@ impl SealedOccurrenceResolver {
             return Ok(());
         };
         let maximum = maximum.min(TerminalOrdinals::MAX_CAPACITY);
-        let probes = (usize::BITS - maximum.leading_zeros()) as usize;
-        let Some(init_work) = setup_work.saturating_sub(prior_work).checked_sub(probes) else {
+        let geometry_work = TerminalOrdinals::geometry_count(maximum).ok_or(INVALID)?;
+        let Some(init_work) = setup_work
+            .saturating_sub(prior_work)
+            .checked_sub(geometry_work)
+        else {
             return Ok(());
         };
-        let mut capacity = 0;
-        let mut above = maximum.checked_add(1).ok_or(INVALID)?;
-        while above - capacity > 1 {
-            spend_receipt_work(&mut self.remaining_work, 1)?;
-            let candidate = capacity + (above - capacity) / 2;
-            if TerminalOrdinals::quote(candidate)
-                .is_some_and(|(init, storage)| init <= init_work && storage <= bytes)
-            {
-                capacity = candidate;
-            } else {
-                above = candidate;
-            }
-        }
+        spend_receipt_work(&mut self.remaining_work, geometry_work)?;
+        let capacity = TerminalOrdinals::useful_capacity(
+            maximum,
+            bytes,
+            self.remaining_work.saturating_sub(prior_work),
+            init_work,
+            MIN_SOURCE_ORDINAL_WORK,
+        )
+        .ok_or(INVALID)?;
         if capacity != 0 {
             let (init, retained) = TerminalOrdinals::quote(capacity).ok_or(INVALID)?;
             spend_receipt_work(&mut self.remaining_work, init)?;
@@ -753,10 +755,13 @@ fn terminal_ordinals_preserve_work_and_prior_aliases_at_large_requested_capacity
         assert!(table.remaining_work() >= prior_work.div_ceil(2));
         let capacity = table.terminal_ordinals.as_ref().unwrap().capacity();
         assert!(capacity > 1 && capacity < RETAINED_FACT_LIMIT);
+        let (initialization, storage) = TerminalOrdinals::quote(capacity).unwrap();
+        let geometry = TerminalOrdinals::geometry_count(TerminalOrdinals::MAX_CAPACITY).unwrap();
         assert_eq!(
-            table.remaining_bytes,
-            headroom - TerminalOrdinals::quote(capacity).unwrap().1,
+            table.remaining_work(),
+            prior_work - geometry - initialization
         );
+        assert_eq!(table.remaining_bytes, headroom - storage);
         let remaining = table.remaining_work;
         table.remaining_work = 3;
         let mut probes = 0;
