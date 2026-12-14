@@ -34,8 +34,15 @@ encoding derives its quote from actual buffer capacities and body length.
 At `8e5cd46e8`, 17 focused O3 checks and 75 Python workflow checks pass.
 Packed comparison releases its decoder before encoding a replacement. The
 strict Build join verifies the exact publication set from ordinary Aquery,
-including validation, alias backing, and Runfiles constituents. Exact consumed
-prerequisite membership and hidden executor custody are open.
+including validation, alias backing, and Runfiles constituents. At `1d913d300`
+the strict join also checks the exact consumed producer set. Full installed
+fit for that proof remains open.
+
+At `c5a630e40`, finalization verifies with 93,696 bytes available and matches
+the digest at compact-buffer headroom. The pinned O3 selected fixture completes
+Query and Generate with 903 entries. NativeLink worker custody detects a
+renamed Cargo image after retirement and admits the unexecuted control. Outer
+Slug executor custody remains open.
 
 The O3 archive action fixture proves a configured string mapper across
 attribute and dependency A/B/A changes. C++ controls prove native package
