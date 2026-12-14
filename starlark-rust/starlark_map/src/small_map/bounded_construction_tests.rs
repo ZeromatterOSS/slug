@@ -27,6 +27,57 @@ enum Refusal {
 }
 
 #[test]
+fn growing_only_ordered_rows_pays_overlap_and_keeps_tombstone_index() {
+    use crate::vec_map::VecMap;
+
+    const BASE: usize = 64;
+    let mut map = SmallMap::with_capacity(BASE);
+    for key in 0..BASE {
+        map.insert(Colliding(key), key);
+    }
+    assert_eq!(map.shift_remove(&Colliding(8)), Some(8));
+    let index_address = std::ptr::from_ref(map.index.as_deref().unwrap());
+    let probe = |map: &SmallMap<Colliding, usize>| {
+        let mut charged = 0;
+        map.index.as_deref().unwrap().charge_lookup_probe(&mut |work, bytes| {
+            assert_eq!(bytes, 0);
+            charged = work;
+            Ok::<_, Refusal>(())
+        }).unwrap();
+        charged
+    };
+    let tombstone_probe = probe(&map);
+    assert!(tombstone_probe > crate::hashbrown_table::fresh_insert_work(map.len()));
+    let old_bytes = VecMap::<Colliding, usize>::checked_backing_bytes(BASE).unwrap();
+    let peak = VecMap::<Colliding, usize>::checked_backing_bytes(BASE + 1).unwrap();
+    let denied_copy = |_| -> Result<(), Refusal> {
+        panic!("replacement has no byte admission")
+    };
+    let one_short = map.try_grow_reserved_ordered_rows(BASE + 1, peak - 1, denied_copy);
+    assert_eq!(one_short, Ok(None));
+    assert_eq!(map.try_grow_reserved_ordered_rows(BASE + 1, peak, |work| {
+        assert_eq!(work, BASE - 1);
+        Err(Refusal::Work)
+    }), Err(BoundedMapError::Operation(Refusal::Work)));
+    assert_eq!(map.capacity(), BASE);
+    assert_eq!(map.try_grow_reserved_ordered_rows(BASE + 1, peak, |work| {
+        assert_eq!(work, BASE - 1);
+        Ok::<_, Refusal>(())
+    }), Ok(Some(peak - old_bytes)));
+    assert_eq!(map.capacity(), BASE + 1);
+    assert_eq!(std::ptr::from_ref(map.index.as_deref().unwrap()), index_address);
+    assert_eq!(probe(&map), tombstone_probe);
+    for (position, key) in (0..BASE).filter(|&key| key != 8).enumerate() {
+        assert_eq!(map.get_index_of(&Colliding(key)), Some(position));
+        assert_eq!(map.get_index(position), Some((&Colliding(key), &key)));
+    }
+    map.prepare_reserved_append(|_| Ok::<_, Refusal>(())).unwrap();
+    map.insert_unique_unchecked(Colliding(BASE), BASE);
+    assert_eq!(map.pop(), Some((Colliding(BASE), BASE)));
+    assert_eq!(map.get_index_of(&Colliding(BASE)), None);
+}
+
+#[test]
 fn fallible_unique_rows_admit_storage_before_callbacks_and_stop_on_error() {
     let count = NO_INDEX_THRESHOLD + 1;
     let visited = Cell::new(0);

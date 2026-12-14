@@ -84,6 +84,7 @@ pub struct SealedOccurrenceResolver {
     ordinals: SmallMap<NonZeroUsize, ()>,
     ordinal_suffix: Option<SmallMap<NonZeroUsize, ()>>,
     suffix_limit: usize,
+    suffix_growth: Option<NonZeroUsize>,
     slots: usize,
     arena_limit: usize,
     ordinal_limit: usize,
@@ -101,6 +102,15 @@ fn spend_receipt_work(remaining: &mut usize, work: usize) -> Result<(), Publishe
 }
 
 impl SealedOccurrenceResolver {
+    // Allowed ordinal maxima are bounded by RETAINED_FACT_LIMIT.
+    const SPENT_SUFFIX_GROWTH: NonZeroUsize = NonZeroUsize::MAX;
+
+    /// Inline growth control. Callers with an aggregate scratch cap account
+    /// for this independently of the resolver's index and decoder byte limit.
+    #[doc(hidden)]
+    pub const SUFFIX_GROWTH_CONTROL_BYTES: usize =
+        std::mem::size_of::<Option<NonZeroUsize>>();
+
     /// `entries` bounds both the guarded arenas and distinct frozen identities.
     /// `work` covers lookup, slot initialization, and original decoder visits.
     /// `bytes` covers both fixed indexes and overlapping decode storage.
@@ -139,6 +149,7 @@ impl SealedOccurrenceResolver {
             ordinals: SmallMap::with_capacity(ordinals),
             ordinal_suffix: None,
             suffix_limit: 0,
+            suffix_growth: None,
             slots: 0,
             arena_limit: arenas,
             ordinal_limit: arenas,
@@ -177,6 +188,26 @@ impl SealedOccurrenceResolver {
             return Err(PublishedValueError::Invalid("receipt original occurrence frontier"));
         }
         self.suffix_limit = entries;
+        Ok(())
+    }
+
+    /// Permit one attempt to grow the ordinal suffix within its existing index.
+    /// The prior frontier stays in use until a distinct ordinal exhausts it.
+    #[doc(hidden)]
+    pub fn allow_late_ordinal_suffix_growth(
+        &mut self,
+        maximum: usize,
+    ) -> Result<(), PublishedValueError> {
+        let invalid = || PublishedValueError::Invalid("receipt original occurrence frontier");
+        let maximum = NonZeroUsize::new(maximum).ok_or_else(invalid)?;
+        if self.suffix_limit == 0
+            || self.suffix_growth.is_some()
+            || maximum.get() <= self.suffix_limit
+            || self.ordinal_limit.checked_add(maximum.get()).is_none_or(|total| total > RETAINED_FACT_LIMIT)
+        {
+            return Err(invalid());
+        }
+        self.suffix_growth = Some(maximum);
         Ok(())
     }
 
@@ -416,7 +447,26 @@ impl SealedOccurrenceResolver {
             return Ok(SealedOccurrenceOrdinal((base + index) as u32));
         }
         if suffix.len() == self.suffix_limit {
-            return Err(PublishedValueError::Limit(limit));
+            if let Some(maximum) = self.suffix_growth
+                && maximum != Self::SPENT_SUFFIX_GROWTH
+            {
+                self.suffix_growth = Some(Self::SPENT_SUFFIX_GROWTH);
+                let added = suffix.try_grow_reserved_ordered_rows(
+                    maximum.get(),
+                    self.remaining_bytes,
+                    |work| spend_receipt_work(&mut self.remaining_work, work),
+                ).map_err(|error| match error {
+                    BoundedMapError::Operation(error) => error,
+                    _ => PublishedValueError::Limit("receipt original occurrence bytes"),
+                })?;
+                if let Some(added) = added {
+                    self.remaining_bytes -= added;
+                    self.suffix_limit = suffix.capacity();
+                }
+            }
+            if suffix.len() == self.suffix_limit {
+                return Err(PublishedValueError::Limit(limit));
+            }
         }
         Self::append_ordinal(suffix, key, &mut self.remaining_work)
             .map(|index| SealedOccurrenceOrdinal((base + index) as u32))
@@ -470,6 +520,56 @@ fn lazy_late_ordinal_suffix_keeps_old_headroom_and_rolls_back_exactly() {
     assert_eq!(table.frozen_ordinal(fresh(1)).unwrap().ordinal(), 0);
     assert_eq!(table.frozen_ordinal(fresh(5)).unwrap().ordinal(), 1);
     assert_eq!(table.frozen_ordinal(fresh(3)).unwrap().ordinal(), 2);
+}
+
+#[test]
+fn paid_ordinal_growth_keeps_exact_ids_on_refusal_and_rollback() {
+    const PREFIX: usize = 2;
+    const SUFFIX: usize = 64;
+    let fresh = |index| NonZeroUsize::new(index + 1).unwrap();
+    let limit = PREFIX + SUFFIX;
+    let filled = || {
+        let mut table = SealedOccurrenceResolver::new(PREFIX, 4096, 65_536).unwrap();
+        table.allow_late_ordinal_suffix(SUFFIX).unwrap();
+        for index in 0..limit {
+            assert_eq!(table.frozen_ordinal(fresh(index)).unwrap().ordinal(), index as u32);
+        }
+        table
+    };
+    let mut table = filled();
+    let checkpoint = table.ordinal_checkpoint();
+    assert_eq!(
+        table.frozen_ordinal(fresh(limit)),
+        Err(PublishedValueError::Limit("receipt original occurrence entries")),
+    );
+    table.allow_late_ordinal_suffix_growth(SUFFIX + 1).unwrap();
+    let before_bytes = table.remaining_bytes;
+    assert_eq!(table.frozen_ordinal(fresh(PREFIX)).unwrap().ordinal(), PREFIX as u32);
+    assert_eq!(table.remaining_bytes, before_bytes);
+    let before_work = table.remaining_work;
+    assert!(SmallMap::<NonZeroUsize, ()>::same_reserved_index_capacity(SUFFIX, SUFFIX + 1));
+    let bytes = SmallMap::<NonZeroUsize, ()>::storage_bytes_for_capacity;
+    assert_eq!(table.frozen_ordinal(fresh(limit)).unwrap().ordinal(), limit as u32);
+    assert_eq!(table.remaining_bytes, before_bytes - (bytes(SUFFIX + 1).unwrap() - bytes(SUFFIX).unwrap()));
+    assert_eq!(table.remaining_work, before_work - 1 - SUFFIX);
+    assert_eq!(
+        table.frozen_ordinal(fresh(limit + 1)),
+        Err(PublishedValueError::Limit("receipt original occurrence entries")),
+    );
+    table.discard_ordinals_after(checkpoint);
+    assert_eq!(table.frozen_ordinal(fresh(PREFIX)).unwrap().ordinal(), PREFIX as u32);
+    assert_eq!(table.frozen_ordinal(fresh(limit + 1)).unwrap().ordinal(), limit as u32);
+    assert!(table.allow_late_ordinal_suffix_growth(SUFFIX + 2).is_err());
+
+    let mut refused = filled();
+    refused.allow_late_ordinal_suffix_growth(SUFFIX + 1).unwrap();
+    let headroom = std::mem::replace(&mut refused.remaining_bytes, 0);
+    let entries = Err(PublishedValueError::Limit("receipt original occurrence entries"));
+    assert_eq!(refused.frozen_ordinal(fresh(limit)), entries);
+    refused.remaining_bytes = headroom;
+    assert!(refused.allow_late_ordinal_suffix_growth(SUFFIX + 1).is_err());
+    assert_eq!(refused.frozen_ordinal(fresh(limit)), entries);
+    assert_eq!(refused.frozen_ordinal(fresh(PREFIX)).unwrap().ordinal(), PREFIX as u32);
 }
 
 #[derive(Default)]

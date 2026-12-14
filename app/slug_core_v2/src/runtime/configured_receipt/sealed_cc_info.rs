@@ -522,8 +522,8 @@ fn build_info_bucket(alias: u32) -> usize {
     alias as usize % BUILD_INFO_BUCKETS
 }
 
-const FROZEN_ORIGINALS: usize = CC_ORIGINALS + RUST_ORIGINAL_SUFFIX;
-const _: () = assert!(FROZEN_ORIGINALS < ALIAS_SYNTHETIC as usize);
+pub(super) const PACKED_FROZEN_ORIGINALS: usize = ALIAS_SYNTHETIC as usize - 1;
+const _: () = assert!(CC_ORIGINALS + RUST_ORIGINAL_SUFFIX <= PACKED_FROZEN_ORIGINALS);
 const _: () = assert!(MAX_SYNTHETIC < ALIAS_SYNTHETIC as usize);
 const _: () = assert!(MAX_DEPSET_OCCURRENCES <= DEPSET_MASK as usize);
 
@@ -542,7 +542,7 @@ impl Definition {
                 }
                 ALIAS_SYNTHETIC | (ordinal + 1)
             }
-            Some(ordinal) if (ordinal as usize) < FROZEN_ORIGINALS => ordinal + 1,
+            Some(ordinal) if (ordinal as usize) < PACKED_FROZEN_ORIGINALS => ordinal + 1,
             Some(_) => return Err(INVALID),
         };
         let depset = match depset {
@@ -2235,7 +2235,7 @@ fn joint_definition_storage_keeps_exact_keys_through_the_late_index_frontier() {
 #[cfg(test)]
 #[test]
 fn packed_definition_ordinals_keep_the_existing_wire_domain() {
-    let last_frozen = FROZEN_ORIGINALS as u32 - 1;
+    let last_frozen = PACKED_FROZEN_ORIGINALS as u32 - 1;
     let last_synthetic = SYNTHETIC_ORIGINAL_BIT | (MAX_SYNTHETIC as u32 - 1);
     let last_depset = PACKED_DEPSET_OCCURRENCES as u32 - 1;
     for alias in [

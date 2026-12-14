@@ -292,6 +292,13 @@ impl SealedCrateFields {
         Ok(())
     }
 
+    pub(super) fn allow_terminal_original_ordinal_growth(&mut self) -> Result<(), GraphReceiptError> {
+        self.open_late_ordinals()?;
+        self.0.as_mut().expect("early BuildInfo has original proof state")
+            .resolver.allow_late_ordinal_suffix_growth(cc_info::PACKED_FROZEN_ORIGINALS - CC_ORIGINALS)
+            .map_err(descriptor_error)
+    }
+
     pub(super) fn proof_work(&self) -> [usize; 3] {
         let original = self
             .0
@@ -785,6 +792,7 @@ impl Originals {
                     .checked_sub(depsets)?
                     .checked_sub(file_nodes)?
                     .checked_sub(std::mem::size_of::<DepsetOrdinalSuffix>())?
+                    .checked_sub(SealedOccurrenceResolver::SUFFIX_GROWTH_CONTROL_BYTES)?
                     .checked_sub(MAX_SOURCE_FRAME_BYTES)?
                     .checked_sub(build_info::Budget::scratch_bytes()?)
             })

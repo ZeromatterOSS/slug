@@ -2341,6 +2341,12 @@ fn finish_pending_build_infos(
 ) -> ReceiptResult<()> {
     let invalid = || CqueryReceiptFailure::section(PROVIDER_IDENTITY_SECTION, PendingBuildInfos::INVALID);
     for &pass in passes {
+        if pass == TerminalBuildInfoPass::EarlyWork
+            && pending.refusals[..pending.len].iter().any(|&code| code & BUILD_INFO_EARLY_WORK != 0)
+        {
+            fields.allow_terminal_original_ordinal_growth()
+                .map_err(|cause| CqueryReceiptFailure::section(PROVIDER_IDENTITY_SECTION, cause))?;
+        }
         let mut analyses = evaluation.analyses();
         let mut next = 0;
         for (&row, refusal) in pending.rows[..pending.len].iter().zip(&mut pending.refusals[..pending.len]) {

@@ -170,6 +170,10 @@ impl Index {
             .checked_add(self.table.len())
     }
 
+    pub(super) fn reserved_capacity(&self) -> usize {
+        self.full_capacity_high_water
+    }
+
     pub(super) fn has_spare_capacity(&self) -> bool {
         self.table.len() < self.table.capacity()
     }

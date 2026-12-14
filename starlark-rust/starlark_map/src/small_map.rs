@@ -695,6 +695,55 @@ impl<K, V> SmallMap<K, V> {
         Ok(())
     }
 
+    /// Grow only the ordered backing while the existing index covers the result.
+    /// `headroom` pays the complete new backing during its overlap with the
+    /// old one. Return its retained increment after the old backing retires.
+    #[doc(hidden)]
+    pub fn try_grow_reserved_ordered_rows<E>(
+        &mut self,
+        requested: usize,
+        headroom: usize,
+        charge_copy: impl FnOnce(usize) -> Result<(), E>,
+    ) -> Result<Option<usize>, BoundedMapError<E>> {
+        let Some(index) = &self.index else {
+            return Ok(None);
+        };
+        let old_capacity = self.entries.capacity();
+        let maximum = requested.min(index.reserved_capacity());
+        if maximum <= old_capacity {
+            return Ok(None);
+        }
+        let mut fits = old_capacity;
+        let mut above = maximum.checked_add(1).ok_or(BoundedMapError::SizeOverflow)?;
+        while above - fits > 1 {
+            let candidate = fits + (above - fits) / 2;
+            if VecMap::<K, V>::checked_backing_bytes(candidate).is_some_and(|bytes| bytes <= headroom) {
+                fits = candidate;
+            } else {
+                above = candidate;
+            }
+        }
+        if fits == old_capacity {
+            return Ok(None);
+        }
+        let old_bytes = VecMap::<K, V>::checked_backing_bytes(old_capacity)
+            .ok_or(BoundedMapError::SizeOverflow)?;
+        let new_bytes = VecMap::<K, V>::checked_backing_bytes(fits)
+            .ok_or(BoundedMapError::SizeOverflow)?;
+        let retained = new_bytes.checked_sub(old_bytes).ok_or(BoundedMapError::SizeOverflow)?;
+        charge_copy(self.entries.len()).map_err(BoundedMapError::Operation)?;
+        let entries = VecMap::try_with_capacity(fits).map_err(|error| match error {
+            Vec2AllocationError::SizeOverflow => BoundedMapError::SizeOverflow,
+            Vec2AllocationError::AllocationFailed => BoundedMapError::AllocationFailed,
+        })?;
+        let old_entries = mem::replace(&mut self.entries, entries);
+        for (key, value) in old_entries.into_iter_hashed() {
+            // The unchanged index names these same insertion-order positions.
+            self.entries.insert_hashed_unique_unchecked(key, value);
+        }
+        Ok(Some(retained))
+    }
+
     /// Current map capacity.
     #[inline]
     pub fn capacity(&self) -> usize {
