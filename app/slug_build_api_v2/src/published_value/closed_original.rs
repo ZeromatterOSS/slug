@@ -2,6 +2,8 @@
 use std::mem::size_of;
 
 use starlark_map::Hashed;
+use starlark_map::reversible_index::Entry;
+use starlark_map::reversible_index::ReversibleIndex;
 use starlark_map::small_map::BoundedMapError;
 use starlark_map::small_map::SmallMap;
 
@@ -20,10 +22,16 @@ use crate::published_value::PublishedValueRef;
 use crate::published_value::SealedOccurrenceResolver;
 
 type Result<T = ()> = std::result::Result<T, WitnessError>;
-type Descriptors = SmallMap<PublishedValueIdentity, u32>;
+type WideDescriptors = SmallMap<PublishedValueIdentity, u32>;
+type PackedIndex = ReversibleIndex<PublishedValueIdentity, 2, 4>;
 
-struct Registry {
-    descriptors: Descriptors,
+struct PackedDescriptors {
+    index: PackedIndex,
+    aliases: Vec<u32>,
+}
+
+struct Registry<D> {
+    descriptors: D,
     primary: Vec<u32>,
     resolver: SealedOccurrenceResolver,
 }
@@ -54,7 +62,32 @@ pub fn closed_original_graph_witness(
     descriptors: usize,
     scratch_bytes: usize,
 ) -> Result<[u8; 32]> {
-    let mut registry = Registry::new(budget, descriptors, scratch_bytes)?;
+    if prefer_packed_descriptors(descriptors) {
+        write_graph::<PackedDescriptors>(roots, budget, descriptors, scratch_bytes)
+    } else {
+        write_graph::<WideDescriptors>(roots, budget, descriptors, scratch_bytes)
+    }
+}
+
+fn prefer_packed_descriptors(count: usize) -> bool {
+    PackedDescriptors::quote(count)
+        .zip(WideDescriptors::quote(count))
+        .is_some_and(|((packed_work, packed), (wide_work, wide))| {
+            packed_work < wide_work
+                && packed
+                    .checked_add(size_of::<Registry<PackedDescriptors>>())
+                    .zip(wide.checked_add(size_of::<Registry<WideDescriptors>>()))
+                    .is_some_and(|(packed, wide)| packed <= wide)
+        })
+}
+
+fn write_graph<D: DescriptorIndex>(
+    roots: &[&PublishedValueRef],
+    budget: &mut WitnessBudget,
+    descriptors: usize,
+    scratch_bytes: usize,
+) -> Result<[u8; 32]> {
+    let mut registry = Registry::<D>::new(budget, descriptors, scratch_bytes)?;
     let mut wire = WitnessWriter::new(budget, b"slug-closed-original-graph-v1")?;
     wire.count(roots.len())?;
     for &root in roots {
@@ -75,13 +108,131 @@ pub fn closed_original_graph_witness(
     Ok(wire.finish())
 }
 
-impl Registry {
+// Insert only after the corresponding frozen original has a paid ordinal.
+// Both layouts expose descriptor rows in first encounter order.
+trait DescriptorIndex: Sized {
+    fn quote(count: usize) -> Option<(usize, usize)>;
+
+    fn allocate(count: usize, budget: &mut WitnessBudget) -> Result<Self>;
+
+    fn ordinal(
+        &mut self,
+        key: Hashed<PublishedValueIdentity>,
+        limit: usize,
+        budget: &mut WitnessBudget,
+        identify: impl FnOnce(&mut WitnessBudget) -> Result<u32>,
+    ) -> Result<(u32, Option<usize>)>;
+
+    fn row(&self, position: usize) -> Option<(&PublishedValueIdentity, u32)>;
+}
+
+impl DescriptorIndex for WideDescriptors {
+    fn quote(count: usize) -> Option<(usize, usize)> {
+        Self::fresh_reservation_quote(count)
+    }
+
+    fn allocate(count: usize, budget: &mut WitnessBudget) -> Result<Self> {
+        Self::try_with_capacity_bounded(count, &mut |work, _| budget.charge(work, 0))
+            .map_err(map_error)
+    }
+
+    fn ordinal(
+        &mut self,
+        key: Hashed<PublishedValueIdentity>,
+        limit: usize,
+        budget: &mut WitnessBudget,
+        identify: impl FnOnce(&mut WitnessBudget) -> Result<u32>,
+    ) -> Result<(u32, Option<usize>)> {
+        if let Some(prior) = self
+            .get_hashed_bounded(
+                key.hash(),
+                |candidate| Ok(candidate == key.key()),
+                |work, _| budget.charge(work, 0),
+            )
+            .map_err(map_error)?
+        {
+            return Ok((*prior, None));
+        }
+        let position = self.len();
+        if position == limit {
+            return Err(WitnessError::Limit);
+        }
+        let alias = identify(budget)?;
+        self.try_insert_unique_hashed_bounded(key, alias, |work, bytes| {
+            if bytes != 0 {
+                return Err(WitnessError::Limit);
+            }
+            budget.charge(work, 0)
+        })
+        .map_err(map_error)?;
+        Ok((alias, Some(position)))
+    }
+
+    fn row(&self, position: usize) -> Option<(&PublishedValueIdentity, u32)> {
+        self.get_index(position).map(|(key, &alias)| (key, alias))
+    }
+}
+
+impl DescriptorIndex for PackedDescriptors {
+    fn quote(count: usize) -> Option<(usize, usize)> {
+        let (work, bytes) = PackedIndex::quote(count)?;
+        Some((
+            work,
+            bytes.checked_add(count.checked_mul(size_of::<u32>())?)?,
+        ))
+    }
+
+    fn allocate(count: usize, budget: &mut WitnessBudget) -> Result<Self> {
+        let (work, _) = Self::quote(count).ok_or(WitnessError::Limit)?;
+        budget.charge(work, 0)?;
+        let index = PackedIndex::try_new(count).ok_or(WitnessError::Limit)?;
+        let mut aliases = Vec::new();
+        aliases
+            .try_reserve_exact(count)
+            .map_err(|_| WitnessError::Limit)?;
+        if aliases.capacity() != count {
+            return Err(WitnessError::Limit);
+        }
+        Ok(Self { index, aliases })
+    }
+
+    fn ordinal(
+        &mut self,
+        key: Hashed<PublishedValueIdentity>,
+        limit: usize,
+        budget: &mut WitnessBudget,
+        identify: impl FnOnce(&mut WitnessBudget) -> Result<u32>,
+    ) -> Result<(u32, Option<usize>)> {
+        match self.index.entry(key, || budget.charge(1, 0))? {
+            Entry::Found(position) => Ok((self.aliases[position], None)),
+            Entry::Vacant(entry) => {
+                if self.aliases.len() == limit {
+                    return Err(WitnessError::Limit);
+                }
+                let alias = identify(budget)?;
+                // Pay the ordered entry and its associated alias before append.
+                let position = entry
+                    .insert(|| budget.charge(2, 0))?
+                    .ok_or(WitnessError::Limit)?;
+                debug_assert_eq!(position, self.aliases.len());
+                self.aliases.push(alias);
+                Ok((alias, Some(position)))
+            }
+        }
+    }
+
+    fn row(&self, position: usize) -> Option<(&PublishedValueIdentity, u32)> {
+        Some((self.index.key(position)?, self.aliases[position]))
+    }
+}
+
+impl<D: DescriptorIndex> Registry<D> {
     fn new(budget: &mut WitnessBudget, count: usize, scratch: usize) -> Result<Self> {
         if count > NODE_LIMIT {
             return Err(WitnessError::Limit);
         }
-        let decoder = Descriptors::storage_bytes_for_capacity(count)
-            .and_then(|bytes| bytes.checked_add(count.checked_mul(size_of::<u32>())?))
+        let decoder = D::quote(count)
+            .and_then(|(_, bytes)| bytes.checked_add(count.checked_mul(size_of::<u32>())?))
             .and_then(|bytes| bytes.checked_add(size_of::<Self>()))
             .and_then(|bytes| scratch.checked_sub(bytes))
             .ok_or(WitnessError::Limit)?;
@@ -91,10 +242,7 @@ impl Registry {
         budget.charge(init_work, scratch)?;
         let resolver = SealedOccurrenceResolver::new(count, budget.remaining().0, decoder)
             .map_err(original_error)?;
-        let descriptors = Descriptors::try_with_capacity_bounded(count, &mut |work, _bytes| {
-            budget.charge(work, 0)
-        })
-        .map_err(map_error)?;
+        let descriptors = D::allocate(count, budget)?;
         let mut primary = Vec::new();
         primary
             .try_reserve_exact(count)
@@ -111,50 +259,36 @@ impl Registry {
 
     fn ordinal(&mut self, budget: &mut WitnessBudget, original: &PublishedValueRef) -> Result<u32> {
         budget.charge(1, 0)?;
-        let key = Hashed::new(original.identity());
-        if let Some(prior) = self
-            .descriptors
-            .get_hashed_bounded(
-                key.hash(),
-                |candidate| Ok(candidate == key.key()),
-                |work, _| budget.charge(work, 0),
-            )
-            .map_err(map_error)?
-        {
-            return Ok(*prior);
-        }
-        let at = self.descriptors.len();
-        if at == self.primary.capacity() {
-            return Err(WitnessError::Limit);
-        }
-        // Do not create an occurrence from a synthetic or unproved slot.
-        // Keep the resolver's limit aligned with the caller before doing
-        // work, and report the actual debit even on a refusal.
-        let remaining = budget.remaining().0;
-        self.resolver
-            .charge_terminal_work(self.resolver.remaining_work().saturating_sub(remaining))
-            .map_err(original_error)?;
-        let before = self.resolver.remaining_work();
-        let occurrence = self.resolver.identify(original);
-        budget.charge(before - self.resolver.remaining_work(), 0)?;
-        let alias = occurrence
-            .map_err(original_error)?
-            .ok_or(WitnessError::Unsupported)?
-            .ordinal();
-        let index = alias as usize;
-        if index > self.primary.len() {
-            return Err(WitnessError::Invalid);
-        }
-        self.descriptors
-            .try_insert_unique_hashed_bounded(key, alias, |work, bytes| {
-                if bytes != 0 {
-                    return Err(WitnessError::Limit);
+        let primary = &mut self.primary;
+        let resolver = &mut self.resolver;
+        let (alias, position) = self.descriptors.ordinal(
+            Hashed::new(original.identity()),
+            primary.capacity(),
+            budget,
+            |budget| {
+                // Align the decoder with the caller and settle its actual work,
+                // including refusals before the descriptor append.
+                let remaining = budget.remaining().0;
+                resolver
+                    .charge_terminal_work(resolver.remaining_work().saturating_sub(remaining))
+                    .map_err(original_error)?;
+                let before = resolver.remaining_work();
+                let occurrence = resolver.identify(original);
+                budget.charge(before - resolver.remaining_work(), 0)?;
+                let alias = occurrence
+                    .map_err(original_error)?
+                    .ok_or(WitnessError::Unsupported)?
+                    .ordinal();
+                if alias as usize > primary.len() {
+                    return Err(WitnessError::Invalid);
                 }
-                budget.charge(work, 0)
-            })
-            .map_err(map_error)?;
-        if index == self.primary.len() {
-            self.primary.push(at as u32);
+                Ok(alias)
+            },
+        )?;
+        if let Some(position) = position
+            && alias as usize == primary.len()
+        {
+            primary.push(position as u32);
         }
         Ok(alias)
     }
@@ -162,7 +296,7 @@ impl Registry {
     fn primary(&self, ordinal: usize) -> Result<&PublishedValueRef> {
         let index = *self.primary.get(ordinal).ok_or(WitnessError::Invalid)? as usize;
         self.descriptors
-            .get_index(index)
+            .row(index)
             .map(|(key, _)| key.value())
             .ok_or(WitnessError::Invalid)
     }
@@ -207,7 +341,7 @@ impl Registry {
     fn validate_alternates(&mut self, budget: &mut WitnessBudget) -> Result {
         let definitions = self.primary.len();
         let mut next = 0;
-        while let Some((candidate, &alias)) = self.descriptors.get_index(next) {
+        while let Some((candidate, alias)) = self.descriptors.row(next) {
             budget.charge(1, 0)?;
             let first = self.primary(alias as usize)?;
             if !first.same_original(candidate.value()) {
@@ -327,4 +461,13 @@ fn compare_provider(
         compare_text(budget, left, right)?;
     }
     Ok(())
+}
+
+#[test]
+fn descriptor_reservation_keeps_the_wide_lane() {
+    assert!(!prefer_packed_descriptors(16));
+    assert!(prefer_packed_descriptors(128));
+    assert!(prefer_packed_descriptors(4096));
+    assert!(!prefer_packed_descriptors(PackedIndex::MAX_CAPACITY + 1));
+    assert!(WideDescriptors::quote(NODE_LIMIT).is_some());
 }

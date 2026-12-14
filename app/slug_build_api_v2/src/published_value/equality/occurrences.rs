@@ -1165,6 +1165,31 @@ mod tests {
         assert_eq!(witness(&local).unwrap(), witness(&imported).unwrap());
         assert_ne!(witness(&local).unwrap(), witness(&split).unwrap());
         assert_eq!(witness(&changed), Err(WitnessError::Unsupported));
+
+        const WORK: usize = 4096;
+        const BYTES: usize = 64 << 10;
+        let packed = |root: &PublishedValueRef, budget: &mut WitnessBudget| {
+            closed_original_graph_witness(&[root], budget, 128, 24 << 10)
+        };
+        for root in [&local, &imported, &split, &changed] {
+            assert_eq!(
+                packed(root, &mut WitnessBudget::new(WORK, BYTES)),
+                witness(root),
+            );
+        }
+        let mut ample = WitnessBudget::new(WORK, BYTES);
+        let digest = packed(&imported, &mut ample).unwrap();
+        let work = WORK - ample.remaining().0;
+        let bytes = BYTES - ample.remaining().1;
+        let mut exact = WitnessBudget::new(work, bytes);
+        assert_eq!(packed(&imported, &mut exact), Ok(digest));
+        assert_eq!(exact.remaining(), (0, 0));
+        for (work, bytes) in [(work - 1, bytes), (work, bytes - 1)] {
+            assert_eq!(
+                packed(&imported, &mut WitnessBudget::new(work, bytes)),
+                Err(WitnessError::Limit),
+            );
+        }
     }
 
     #[test]

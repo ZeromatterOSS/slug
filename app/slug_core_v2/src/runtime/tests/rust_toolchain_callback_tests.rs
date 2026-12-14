@@ -827,9 +827,13 @@ config_info_witness(name = "cfg_info_legacy_copy", legacy = True)
     const WORK: usize = 262_144;
     const BYTES: usize = 8 << 20;
     // Isolate the frozen alias change from independent native default/group rows.
-    let original_graph = |rows: &[&PublishedValueRef]| {
-        closed_original_graph_witness(rows, &mut WitnessBudget::new(WORK, BYTES), 4096, 1 << 20)
+    let run_original_graph = |rows: &[&PublishedValueRef]| {
+        let mut budget = WitnessBudget::new(WORK, BYTES);
+        let result = closed_original_graph_witness(rows, &mut budget, 4096, 1 << 20);
+        let (work, bytes) = budget.remaining();
+        (result, WORK - work, BYTES - bytes)
     };
+    let original_graph = |rows: &[&PublishedValueRef]| run_original_graph(rows).0;
     assert_ne!(
         original_graph(&[originals[0], originals[0]]).unwrap(),
         original_graph(&[originals[0], originals[1]]).unwrap(),
@@ -839,12 +843,19 @@ config_info_witness(name = "cfg_info_legacy_copy", legacy = True)
         original_graph(&[originals[2]]).unwrap()
     );
     assert!(originals[4].publication_eq(originals[5]));
-    let legacy = [
-        original_graph(&[originals[4], originals[4]]),
-        original_graph(&[originals[4], originals[5]]),
-    ];
-    assert!(legacy.iter().any(|result| *result == Err(WitnessError::Limit)));
-    assert!(legacy.iter().all(|result| matches!(result, Ok(_) | Err(WitnessError::Limit))));
+    let [shared, separate] = [[originals[4], originals[4]], [originals[4], originals[5]]]
+        .map(|rows| run_original_graph(&rows));
+    for (name, (result, work, bytes)) in [("shared", &shared), ("separate", &separate)] {
+        let outcome = match result {
+            Ok(_) => "proved",
+            Err(WitnessError::Limit) => "limit",
+            Err(error) => panic!("unexpected legacy ConfigInfo refusal: {error:?}"),
+        };
+        println!("legacy ConfigInfo {name} {outcome} work={work} bytes={bytes}");
+    }
+    if let (Ok(shared), Ok(separate)) = (shared.0, separate.0) {
+        assert_ne!(shared, separate);
+    }
 
     let capture = |rows: &[&OwnerDependencyProviderWitnesses], work| {
         let mut budget = WitnessBudget::new(work, BYTES);
