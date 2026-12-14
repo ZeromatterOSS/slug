@@ -26,6 +26,7 @@ use slug_build_api_v2::CallableDefinitionSpan;
 use slug_build_api_v2::CallableParameterMode;
 use slug_build_api_v2::DepsetOrder;
 use slug_build_api_v2::ProviderIdentity;
+use slug_build_api_v2::RetainedCppFragment;
 use slug_build_api_v2::analysis_value::AnalysisProjectionIdentity;
 use slug_build_api_v2::cc_features::CcFeatureOccurrence;
 use slug_build_api_v2::cc_features::CcToolchainFeatures;
@@ -210,6 +211,7 @@ enum Key {
     Depset(AnalysisDepsetNodeIdentity),
     Header(CcHeaderInfoOccurrence),
     ToolchainFeatures(CcFeatureOccurrence),
+    CppFragment(RetainedCppFragment),
     Original(PublishedValueIdentity),
 }
 
@@ -220,6 +222,8 @@ enum Node {
     Depset(AnalysisDepset),
     Header(CcHeaderInfo),
     ToolchainFeatures(CcToolchainFeatures),
+    DeclaredCppFragment(u32),
+    IndependentCppFragment(RetainedCppFragment),
     Original(PublishedValueRef),
 }
 
@@ -442,11 +446,20 @@ impl CppValues {
         variables: &CcToolchainVariables,
         context: &AnalysisValue,
         input_roles: [&ArtifactInputs; 5],
+        declaration_fragment: Option<(u32, &RetainedCppFragment)>,
     ) -> Written {
         if let Some(proof) = &mut self.coverage {
             proof.begin(self.written);
         }
         let result = value.record(1, |row| {
+            let fragment = declaration_fragment
+                .map(|(action, fragment)| {
+                    self.node_id(
+                        Key::CppFragment(fragment.clone()),
+                        Node::DeclaredCppFragment(action),
+                    )
+                })
+                .transpose()?;
             row.field(1, |value| self.variable_ref(value, variables))?;
             row.field(2, |value| self.value(value, context))?;
             row.field(3, |value| {
@@ -457,7 +470,13 @@ impl CppValues {
                     Ok(())
                 })
             })?;
-            row.field(4, |value| self.write_definitions(value, false))
+            row.field(4, |value| self.write_definitions(value, false))?;
+            if let Some(id) = fragment {
+                // This action's exact declaration fragment shares the graph
+                // occurrence, even if an earlier row provided its body.
+                row.field(5, |value| value.u32(id))?;
+            }
+            Ok(())
         });
         self.finish_proof(result)
     }
@@ -630,6 +649,14 @@ impl CppValues {
     }
 
     fn node_ref(&mut self, value: GraphReceiptValue<'_>, key: Key, node: Node) -> Written {
+        let id = self.node_id(key, node)?;
+        if let Some(proof) = &mut self.coverage {
+            proof.reference(id as usize);
+        }
+        value.record(1, |row| row.field(1, |value| value.u32(id)))
+    }
+
+    fn node_id(&mut self, key: Key, node: Node) -> Result<u32, GraphReceiptError> {
         let id = match self.nodes.get_index_of(&key) {
             Some(id) => {
                 if let Node::Variable(new) = &node {
@@ -655,10 +682,7 @@ impl CppValues {
                 id
             }
         };
-        if let Some(proof) = &mut self.coverage {
-            proof.reference(id);
-        }
-        value.record(1, |row| row.field(1, |value| value.u32(id as u32)))
+        Ok(id as u32)
     }
 
     fn variable_ref(
@@ -745,6 +769,11 @@ impl CppValues {
             }
             Kind::CcToolchainVariables(vars) => self.variable_ref(value, vars),
             Kind::CcHeaderInfo(header) => self.header_ref(value, header),
+            Kind::CppFragment(fragment) => self.node_ref(
+                value,
+                Key::CppFragment(fragment.clone()),
+                Node::IndependentCppFragment(fragment.clone()),
+            ),
             Kind::Depset(depset) => self.depset_ref(value, depset.clone()),
             // Typed omission marker for values without a registered codec here.
             kind => {
@@ -768,6 +797,14 @@ impl CppValues {
             Node::Header(header) => self.header(value, header),
             Node::ToolchainFeatures(features) => value.record(18, |row| {
                 write_toolchain_model(row, 1, features.model())
+            }),
+            Node::DeclaredCppFragment(action) => value.record(21, |row| {
+                // The authenticated CppCompile declaration's field 9 owns
+                // the fragment occurrence and canonical configuration.
+                row.field(1, |value| value.u32(*action))
+            }),
+            Node::IndependentCppFragment(fragment) => value.record(22, |row| {
+                row.field(1, |value| value.bytes(super::cpp_fragment_configuration(fragment)))
             }),
             Node::Original(origin) if owner => self.original_definition(value, origin),
             Node::Original(origin) => self.omit_original(value, origin),
@@ -1231,6 +1268,7 @@ fn cpp_value_omissions_record_first_sites_during_existing_definition_walk() {
                             &vars,
                             context,
                             [&empty, cache_key, &empty, &empty, &empty],
+                            None,
                         )
                     })
                 })
@@ -1475,6 +1513,129 @@ fn cpp_owner_frames_keep_declaration_depth_and_retire_a_refused_tail() {
 }
 
 #[test]
+fn cpp_fragments_share_only_exact_declared_occurrences_across_owner_rows() {
+    use std::sync::Arc;
+
+    use slug_build_api_v2::cc_variables::CcVariablesModel;
+    use slug_build_api_v2::published_value::PublishedOriginalBinding;
+    use slug_build_api_v2::published_value::PublishedRootSlot;
+    use slug_build_api_v2::published_value::PublishedValueArena;
+    use slug_build_api_v2::published_value::PublishedValueArenaBuilder;
+    use slug_configuration_v2::CppFragmentProjection;
+    use slug_configuration_v2::HostPathFlavor;
+    use slug_configuration_v2::SlugConfiguration;
+    use slug_configuration_v2::native::host::AutoCpuToken;
+    use slug_configuration_v2::native::host::HostConversionInputs;
+    use slug_query_v2::receipt::GraphReceiptLimits;
+    use slug_query_v2::receipt::GraphReceiptVerb;
+    use slug_query_v2::receipt::GraphReceiptWriter;
+
+    #[derive(Debug)]
+    struct Originals;
+    impl PublishedOriginalBinding for Originals {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+        fn root_count(&self) -> usize {
+            1
+        }
+        fn imported_arenas(&self) -> &[PublishedValueArena] {
+            &[]
+        }
+    }
+
+    let host = HostConversionInputs::new(
+        Some(AutoCpuToken::K8),
+        Some(HostPathFlavor::Unix),
+        None,
+        Arc::from([]),
+        Arc::from([]),
+    )
+    .unwrap();
+    let fragment = RetainedCppFragment::new(
+        CppFragmentProjection::new(SlugConfiguration::default_target(&host).unwrap()).unwrap(),
+    );
+    let independent = RetainedCppFragment::new(fragment.projection().clone());
+    assert_ne!(fragment, independent);
+    assert_eq!(
+        super::cpp_fragment_configuration(&fragment),
+        super::cpp_fragment_configuration(&independent)
+    );
+
+    let digest = |declared: &RetainedCppFragment, captured: &RetainedCppFragment| {
+        let mut values = CppValues::new().unwrap();
+        let mut writer = GraphReceiptWriter::new(
+            GraphReceiptVerb::Aquery,
+            "cpp_fragment_owner_test",
+            GraphReceiptLimits::new(1, 8192, 1 << 20, 16),
+        )
+        .unwrap();
+        let vars = CcToolchainVariables::new(CcVariablesModel {
+            kind: CcVariablesKind::Map,
+            occurrence: CcVariablesOccurrence::new(),
+            parent: None,
+            locals: Box::new([]),
+            cache: Box::new([]),
+        });
+        let empty = ArtifactInputs::new(Vec::new());
+        writer
+            .record(1, |row| {
+                row.field(1, |value| {
+                    values.write(
+                        value,
+                        &vars,
+                        &AnalysisValue::none(),
+                        [&empty; 5],
+                        Some((524, declared)),
+                    )
+                })
+            })
+            .unwrap();
+        let found = |values: &CppValues, value: &RetainedCppFragment| {
+            values.nodes.get_index_of(&Key::CppFragment(value.clone()))
+        };
+        let declared_id = found(&values, declared).unwrap();
+        assert!(matches!(
+            values.nodes.get_index(declared_id),
+            Some((_, Node::DeclaredCppFragment(524)))
+        ));
+
+        let mut arena = PublishedValueArenaBuilder::new();
+        let id = arena.reserve().unwrap();
+        let atom = arena
+            .native_atom(AnalysisValue::cpp_fragment(captured.clone()))
+            .unwrap();
+        arena.set_node(id, PublishedNode::Native(atom)).unwrap();
+        arena
+            .set_original_slot(id, PublishedRootSlot::new(0).unwrap())
+            .unwrap();
+        let original = arena.seal(Arc::new(Originals)).unwrap().value(id).unwrap();
+        values.coverage.as_mut().unwrap().begin(values.written);
+        writer
+            .try_supplement_within(OWNER_SUPPLEMENT, &mut (4096, 1 << 20), |row| {
+                row.field(1, |value| value.u32(524))?;
+                row.field(2, |value| values.original_ref(value, &original))?;
+                values.write_definition_fields(row, OWNER_DEFINITION_FIELD, true)
+            })
+            .unwrap()
+            .unwrap();
+        values.coverage.as_mut().unwrap().finish(values.written);
+        assert_eq!(values.recipe_omission(), None);
+        let captured_id = found(&values, captured).unwrap();
+        assert_eq!(captured_id == declared_id, captured == declared);
+        if captured != declared {
+            assert!(
+                matches!(values.nodes.get_index(captured_id), Some((_, Node::IndependentCppFragment(value))) if captured == value)
+            );
+        }
+        writer.finish().unwrap()
+    };
+    let shared = digest(&fragment, &fragment.clone());
+    assert_eq!(shared, digest(&independent, &independent));
+    assert_ne!(shared, digest(&fragment, &independent));
+}
+
+#[test]
 fn cpp_owner_feature_models_keep_native_aliases_across_sealed_rows() {
     use std::sync::Arc;
 
@@ -1623,7 +1784,7 @@ fn cpp_values_reuses_independently_lowered_empty_variables() {
         for (tag, root) in [(1, &first), (2, second)] {
             writer.record(tag, |row| {
                 row.field(1, |value| {
-                    values.write(value, root, &AnalysisValue::none(), [&empty_inputs; 5])
+                    values.write(value, root, &AnalysisValue::none(), [&empty_inputs; 5], None)
                 })
             })?;
         }
@@ -1705,7 +1866,7 @@ fn cpp_values_digest_tracks_shared_aliases_and_typed_cache_entries() {
             writer
                 .record(ordinal, |row| {
                     row.field(1, |value| {
-                        values.write(value, &vars, &context, [&empty_inputs; 5])
+                        values.write(value, &vars, &context, [&empty_inputs; 5], None)
                     })
                 })
                 .unwrap();

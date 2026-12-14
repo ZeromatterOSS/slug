@@ -1144,19 +1144,30 @@ impl ActionFields<'_> {
         view: ConfiguredCppCompileActionView<'_>,
         options: &[CompactString],
     ) {
+        let producers = self.producers.clone();
         let mut cpp_values = self.cpp_values.take();
         self.record(|writer, ordinal, coverage| {
+            let action = view.action();
+            let owner = view.owner().artifact_owner();
+            if !action.outputs().first().is_some_and(|output| {
+                producers.get(&(owner, output)).is_some_and(|producer| {
+                    producer.ordinal == ordinal && producer.slot == 0
+                        && std::ptr::eq(producer.declaration, action)
+                })
+            }) {
+                return Err(GraphReceiptError::Unsupported("unbound C++ fragment declaration"));
+            }
             if cpp_values.is_none() {
                 cpp_values = Some(cpp_values::CppValues::new()?);
             }
             let CppCompileData {
                 construction:
                     CppCompileConstruction {
-                        // The joined declaration row encodes these four values.
+                        // The joined declaration row encodes these values.
                         source: _,
                         outputs: _,
                         feature_configuration: _,
-                        toolchain_cpp: _,
+                        toolchain_cpp,
                         action_name,
                         mandatory_spawn_inputs,
                         cache_key_inputs,
@@ -1223,6 +1234,7 @@ impl ActionFields<'_> {
                             builtin_inputs,
                             additional_prunable_inputs,
                         ],
+                        Some((ordinal, toolchain_cpp)),
                     )
                 })?;
                 // The declaration's artifact-owner projection does not carry
@@ -1573,18 +1585,20 @@ pub(super) fn declarations(
     })
 }
 
+fn cpp_fragment_configuration(fragment: &RetainedCppFragment) -> &Arc<[u8]> {
+    fragment
+        .projection()
+        .configuration_ref()
+        .canonical_bytes_backing()
+}
+
 fn write_cpp_fragment<'a>(
     value: GraphReceiptValue<'_>,
     fragment: &'a RetainedCppFragment,
     fragments: &mut CppFragments<'a>,
     configurations: &mut ReceiptConfigurations,
 ) -> Result<WrittenGraphValue, GraphReceiptError> {
-    let config = configurations.register(
-        fragment
-            .projection()
-            .configuration_ref()
-            .canonical_bytes_backing(),
-    )?;
+    let config = configurations.register(cpp_fragment_configuration(fragment))?;
     // The retained action owns the borrowed occurrence for the whole receipt.
     // Only first-encounter ordinals and exact configuration IDs are serialized.
     let occurrence = match fragments.get_index_of(&fragment) {
