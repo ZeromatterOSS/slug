@@ -731,6 +731,7 @@ impl RepositoryWorkspaceProgress {
         final_state_storage: Option<seal::FinalizedStateStorage>,
         scope: &Arc<SourceServiceScope>,
         active: &dyn Fn() -> bool,
+        workspace: &mut CommandComparisonWorkspace,
     ) -> Result<Arc<RepositoryPhysicalRoot>, PhysicalRootError> {
         self.check_scope(scope)?;
         check(scope, active)?;
@@ -749,6 +750,7 @@ impl RepositoryWorkspaceProgress {
             final_state_storage,
             scope,
             active,
+            Some(workspace),
         )
     }
 
@@ -757,11 +759,11 @@ impl RepositoryWorkspaceProgress {
         realization: &RepositoryWorkspaceRealization,
         scope: &Arc<SourceServiceScope>,
         active: &dyn Fn() -> bool,
-        workspace: Option<&mut CommandComparisonWorkspace>,
+        mut workspace: Option<&mut CommandComparisonWorkspace>,
     ) -> Result<Arc<RepositoryPhysicalRoot>, PhysicalRootError> {
         self.check_scope(scope)?;
         let resources = &self.builder.resources;
-        let mut comparison = match workspace {
+        let mut comparison = match workspace.as_deref_mut() {
             Some(workspace) => {
                 ViewComparison::with_command_workspace(resources, scope, active, workspace)?
             }
@@ -791,7 +793,7 @@ impl RepositoryWorkspaceProgress {
             .canonicalized_for(self.transcript())
             .map_err(PhysicalRootError::Protocol)?;
         drop(comparison);
-        self.seal_canonical(canonical, _realization_credit, scope, active)
+        self.seal_canonical(canonical, _realization_credit, scope, active, workspace)
     }
 
     pub(super) fn seal(
@@ -806,7 +808,7 @@ impl RepositoryWorkspaceProgress {
             .transcript()
             .realize_for_seal(consumed_records)
             .map_err(PhysicalRootError::Protocol)?;
-        self.seal_canonical(realization, _realization_credit, scope, active)
+        self.seal_canonical(realization, _realization_credit, scope, active, None)
     }
 
     fn realization_credit(&self) -> Result<ResourceCredit, PhysicalRootError> {
@@ -847,6 +849,7 @@ impl RepositoryWorkspaceProgress {
         realization_credit: ResourceCredit,
         scope: &Arc<SourceServiceScope>,
         active: &dyn Fn() -> bool,
+        workspace: Option<&mut CommandComparisonWorkspace>,
     ) -> Result<Arc<RepositoryPhysicalRoot>, PhysicalRootError> {
         struct SealInput {
             // The realization borrows full historical allocations through its
@@ -868,6 +871,7 @@ impl RepositoryWorkspaceProgress {
             None,
             scope,
             active,
+            workspace,
         )
     }
 

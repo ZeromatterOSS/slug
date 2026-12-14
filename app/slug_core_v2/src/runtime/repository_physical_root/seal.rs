@@ -8,6 +8,7 @@ use slug_bzlmod_v2::source_preparation::WorkspaceSourceDigestVerification;
 use slug_workspace_v2::FileContentDigest;
 
 use super::archive_digests::ArchiveFileEvidence;
+use super::view_comparison::CommandComparisonWorkspace;
 use super::*;
 use crate::runtime::repository_root_io::RootedFrame;
 pub(super) use crate::runtime::repository_root_io::unchanged;
@@ -92,6 +93,42 @@ impl FinalizedStateStorage {
     }
 }
 
+struct SealVerificationWorking<'a> {
+    _io: ResourceCredit,
+    _decoder: Option<&'a mut CommandComparisonWorkspace>,
+}
+
+fn admit_verification_working<'a>(
+    resources: &Arc<RepositoryRootResources>,
+    scope: &SourceServiceScope,
+    workspace: Option<&'a mut CommandComparisonWorkspace>,
+) -> Result<SealVerificationWorking<'a>, PhysicalRootError> {
+    // This synchronous scan compares one immutable body to its rooted read.
+    // A writer can lend its paid decoder after the history comparison ends.
+    let decoder = workspace
+        .map(|workspace| workspace.loan(resources))
+        .transpose()?;
+    let bytes = add(
+        IO_SCRATCH,
+        std::mem::size_of::<WorkspaceSourceDigestVerification<'_>>(),
+    )?;
+    let bytes = if decoder.is_some() {
+        bytes
+    } else {
+        add(bytes, RepositoryWorkspaceBody::decode_scratch_bytes())?
+    };
+    let io = resources.reserve(bytes, 3, 0).map_err(|error| {
+        error.at_workspace_allocation(
+            scope,
+            WorkspaceAllocationPhase::FinalizationVerificationWorking,
+        )
+    })?;
+    Ok(SealVerificationWorking {
+        _io: io,
+        _decoder: decoder,
+    })
+}
+
 pub(super) fn seal(
     mut builder: RepositoryPhysicalRootBuilder,
     realization: &RepositoryWorkspaceRealization,
@@ -100,6 +137,7 @@ pub(super) fn seal(
     final_state_storage: Option<FinalizedStateStorage>,
     scope: &Arc<SourceServiceScope>,
     active: &dyn Fn() -> bool,
+    workspace: Option<&mut CommandComparisonWorkspace>,
 ) -> Result<Arc<RepositoryPhysicalRoot>, PhysicalRootError> {
     builder.check_origin(scope, active)?;
     if realization.reservation().as_ref() != builder.reservation.as_ref()
@@ -151,15 +189,11 @@ pub(super) fn seal(
         .ok_or(PhysicalRootError::Reservation)?;
     builder
         .credit
-        .grow_bytes(add(retained_state, anchor_bound)?)?;
-    let _scratch = builder.resources.reserve(
-        add(
-            add(IO_SCRATCH, RepositoryWorkspaceBody::decode_scratch_bytes())?,
-            std::mem::size_of::<WorkspaceSourceDigestVerification<'_>>(),
-        )?,
-        3,
-        0,
-    )?;
+        .grow_bytes(add(retained_state, anchor_bound)?)
+        .map_err(|error| {
+            error.at_workspace_allocation(scope, WorkspaceAllocationPhase::FinalizationRootStorage)
+        })?;
+    let _working = admit_verification_working(&builder.resources, scope, workspace)?;
     let (identity, flags) = builder.sealable_backing()?;
     if identity != builder.identity {
         return Err(PhysicalRootError::RootIdentity);
@@ -215,7 +249,13 @@ pub(super) fn seal(
         RepositoryMount::SealedArchiveOverlay { backing, credit } => {
             builder
                 .credit
-                .grow_bytes(std::mem::size_of::<SealedArchiveBacking>())?;
+                .grow_bytes(std::mem::size_of::<SealedArchiveBacking>())
+                .map_err(|error| {
+                    error.at_workspace_allocation(
+                        scope,
+                        WorkspaceAllocationPhase::FinalizationRootStorage,
+                    )
+                })?;
             (ReadRootFile::archive(builder.file, credit)?, Some(backing))
         }
         RepositoryMount::ArchiveOverlay(_)
@@ -419,6 +459,61 @@ fn same_kind(expected: &RepositoryWorkspaceNode, actual: &libc::stat) -> bool {
 #[cfg(test)]
 #[path = "verification_tests.rs"]
 mod verification_tests;
+
+#[test]
+fn seal_verification_uses_paid_command_decoder_without_a_second_debit() {
+    const LIMIT: usize = 512 * 1024 * 1024;
+    const SHORTAGE: usize = 773;
+    let bank =
+        RepositoryRootResources::new(RepositoryRootResourceLimits::new(LIMIT, 3, 1).unwrap())
+            .unwrap();
+    let scope = super::tests::scope();
+    let baseline = bank.snapshot().retained_bytes;
+    let mut workspace = CommandComparisonWorkspace::new(&bank).unwrap();
+    let io_bytes = IO_SCRATCH + std::mem::size_of::<WorkspaceSourceDigestVerification<'_>>();
+    let full_bytes = io_bytes + RepositoryWorkspaceBody::decode_scratch_bytes();
+
+    {
+        let _bare = admit_verification_working(&bank, &scope, None).unwrap();
+        assert_eq!(
+            bank.snapshot().retained_bytes,
+            baseline + 2 * RepositoryWorkspaceBody::decode_scratch_bytes() + full_bytes
+        );
+        assert_eq!(bank.snapshot().native_fds, 3);
+    }
+    let pressure = bank
+        .reserve(
+            LIMIT - full_bytes + SHORTAGE - bank.snapshot().retained_bytes,
+            0,
+            0,
+        )
+        .unwrap();
+    let used = bank.snapshot().retained_bytes;
+    assert!(matches!(
+        admit_verification_working(&bank, &scope, None),
+        Err(PhysicalRootError::ResourceLimit {
+            bank: NativeResourceBank::RetainedBytes,
+            used,
+            requested,
+            limit,
+        }) if requested == full_bytes as u64 && used + requested == limit + SHORTAGE as u64
+    ));
+    let foreign = super::tests::resources();
+    assert!(matches!(
+        admit_verification_working(&foreign, &scope, Some(&mut workspace)),
+        Err(PhysicalRootError::Reservation)
+    ));
+    {
+        let _borrowed = admit_verification_working(&bank, &scope, Some(&mut workspace)).unwrap();
+        assert_eq!(bank.snapshot().retained_bytes, used + io_bytes);
+        assert_eq!(bank.snapshot().native_fds, 3);
+    }
+    assert_eq!(bank.snapshot().retained_bytes, used);
+    assert_eq!(bank.snapshot().native_fds, 0);
+    workspace.loan(&bank).unwrap();
+    drop((pressure, workspace));
+    assert_eq!(bank.snapshot().retained_bytes, baseline);
+}
 
 #[test]
 fn final_state_rows_follow_both_owners_and_refuse_equal_foreign_state() {

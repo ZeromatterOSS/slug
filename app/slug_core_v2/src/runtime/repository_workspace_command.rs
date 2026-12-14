@@ -2376,6 +2376,7 @@ impl MaterializationSealAdmission {
                 retained.final_state_storage.clone(),
                 scope,
                 active,
+                &mut command.comparison_workspace,
             )?;
             let shared = retained
                 .final_state_storage

@@ -256,6 +256,8 @@ pub(in crate::runtime) enum WorkspaceAllocationPhase {
     ArchiveDecode,
     ArchiveProjectionDecode,
     FinalizationDependencies,
+    FinalizationRootStorage,
+    FinalizationVerificationWorking,
     FinalizedViewDependencies,
     ProcessSpawnActions(crate::runtime::repository_process_wire::RunMode),
     ProcessCapture(crate::runtime::repository_process_wire::RunMode),
@@ -800,7 +802,16 @@ impl RepositoryPhysicalRootBuilder {
         active: &dyn Fn() -> bool,
     ) -> Result<Arc<RepositoryPhysicalRoot>, PhysicalRootError> {
         let dependencies = NativeReadViewDependencies::empty(&self.resources, 0)?;
-        seal::seal(self, realization, dependencies, None, None, scope, active)
+        seal::seal(
+            self,
+            realization,
+            dependencies,
+            None,
+            None,
+            scope,
+            active,
+            None,
+        )
     }
     fn seal_with_dependencies(
         self,
@@ -809,7 +820,16 @@ impl RepositoryPhysicalRootBuilder {
         scope: &Arc<SourceServiceScope>,
         active: &dyn Fn() -> bool,
     ) -> Result<Arc<RepositoryPhysicalRoot>, PhysicalRootError> {
-        seal::seal(self, realization, dependencies, None, None, scope, active)
+        seal::seal(
+            self,
+            realization,
+            dependencies,
+            None,
+            None,
+            scope,
+            active,
+            None,
+        )
     }
     fn seal_with_body_coverage(
         self,
@@ -819,6 +839,7 @@ impl RepositoryPhysicalRootBuilder {
         final_state_storage: Option<seal::FinalizedStateStorage>,
         scope: &Arc<SourceServiceScope>,
         active: &dyn Fn() -> bool,
+        workspace: Option<&mut view_comparison::CommandComparisonWorkspace>,
     ) -> Result<Arc<RepositoryPhysicalRoot>, PhysicalRootError> {
         seal::seal(
             self,
@@ -828,6 +849,7 @@ impl RepositoryPhysicalRootBuilder {
             final_state_storage,
             scope,
             active,
+            workspace,
         )
     }
 }
