@@ -252,7 +252,7 @@ impl RepositorySourceRoot {
         )
         .map_err(PhysicalObservationError::at(Phase::Custody))?;
         let (preflight, io, certified) = (|| -> Result<_, PhysicalRootError> {
-            let preflight = credit.metadata()?;
+            let preflight = credit.fd_metadata()?;
             self.validate_backing()?;
             let io = RootIo::new(&self.file, limits(self.reservation())?)?;
             let certified = certificate.filter(|_| {
@@ -281,7 +281,7 @@ impl RepositorySourceRoot {
         .map_err(PhysicalRootError::Observation)
         .map_err(PhysicalObservationError::at(Phase::Read))?;
         (|| -> Result<_, PhysicalRootError> {
-            let _validation = credit.metadata()?;
+            let _validation = credit.fd_metadata()?;
             self.validate_backing()?;
             if certified.is_some() {
                 mount_lease::readonly::check_readonly(&self.file)

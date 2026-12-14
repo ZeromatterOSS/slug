@@ -186,16 +186,16 @@ fn archive_upper_quota((bytes, inodes): (u64, u64)) -> bool {
     inodes == ARCHIVE_INODES && FrozenArchiveQuota::round_bytes(bytes) == bytes
 }
 // Three temporary descriptors are positively counted in the separate native
-// bank. Mount and quota checks use the metadata allowance. Directory and
-// file readers add the buffers they hold. Kernel RAM is separate.
-const IO_METADATA_SCRATCH: usize = 4 * 4096
-    + 4096
-    + 3 * std::mem::size_of::<File>()
+// bank. FD-only mount and quota checks use the fixed metadata controls.
+const IO_FD_METADATA_SCRATCH: usize = 3 * std::mem::size_of::<File>()
     + 3 * std::mem::size_of::<libc::stat>()
     + std::mem::size_of::<libc::statx>()
     + std::mem::size_of::<libc::statfs>()
     + std::mem::size_of::<libc::statvfs>()
     + 1024;
+// Path operations add their path workspaces, and directory/file readers add
+// the buffers they hold. Kernel RAM is separate.
+const IO_METADATA_SCRATCH: usize = 5 * 4096 + IO_FD_METADATA_SCRATCH;
 const IO_DIRECTORY_SCRATCH: usize =
     IO_METADATA_SCRATCH + super::repository_root_io::DIRECTORY_READ_BUFFER_BYTES;
 const IO_SCRATCH: usize = IO_DIRECTORY_SCRATCH + super::repository_root_io::FILE_READ_BUFFER_BYTES;
@@ -1049,7 +1049,7 @@ impl RepositoryPhysicalRoot {
         )
         .map_err(PhysicalObservationError::at(Phase::Custody))?;
         let (preflight, read, flags) = (|| -> Result<_, PhysicalRootError> {
-            let preflight = credit.metadata()?;
+            let preflight = credit.fd_metadata()?;
             let read = self.read_view()?;
             let flags = read.validate()?;
             if stage.is_some() {
@@ -1073,7 +1073,7 @@ impl RepositoryPhysicalRoot {
                 .map_err(PhysicalRootError::Observation)
                 .map_err(PhysicalObservationError::at(Phase::Read))?;
         (|| -> Result<_, PhysicalRootError> {
-            let _validation = credit.metadata()?;
+            let _validation = credit.fd_metadata()?;
             let flags = read.validate()?;
             if tracked || stage.is_some() {
                 mount_lease::readonly::validate_flags(flags).map_err(PhysicalRootError::mount)?;

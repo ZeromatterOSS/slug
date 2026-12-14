@@ -485,8 +485,9 @@ fn native_archive_stage_reads_exact_prior_generation_under_successor_scope() {
 
     let workspace = tempfile::tempdir().unwrap();
     let normalized = NormalizedAbsolutePath::new(workspace.path()).unwrap();
+    const RETAINED_LIMIT: usize = 128 * 1024 * 1024;
     let bank = RepositoryRootResources::new(
-        RepositoryRootResourceLimits::new(128 * 1024 * 1024, 512, 4 * ARCHIVE).unwrap(),
+        RepositoryRootResourceLimits::new(RETAINED_LIMIT, 512, 4 * ARCHIVE).unwrap(),
     )
     .unwrap();
     let deadline = Instant::now() + Duration::from_secs(26);
@@ -689,7 +690,7 @@ fn native_archive_stage_reads_exact_prior_generation_under_successor_scope() {
         actor.observe_native(token, [
             demands[1].clone(),
             demands[0].clone(),
-            same_root_other_operation,
+            same_root_other_operation.clone(),
             demands[0].clone(),
         ]),
         Err(RepositorySessionError::NativeWorkspace(reason))
@@ -704,6 +705,28 @@ fn native_archive_stage_reads_exact_prior_generation_under_successor_scope() {
         before_duplicate.decoded_bytes
     );
     assert_eq!(bank.snapshot().retained_bytes, retained_before_duplicate);
+    let metadata = actor
+        .observe_native(token, [same_root_other_operation.clone()])
+        .unwrap();
+    // Leave the whole batch no more than the recorded preflight headroom.
+    // The actor tables and carried control are also paid inside this budget.
+    const PREFLIGHT_HEADROOM: usize = 16_903;
+    let pressure = bank
+        .reserve(
+            RETAINED_LIMIT - bank.snapshot().retained_bytes - PREFLIGHT_HEADROOM,
+            0,
+            0,
+        )
+        .unwrap();
+    assert_eq!(
+        bank.snapshot().retained_bytes,
+        RETAINED_LIMIT - PREFLIGHT_HEADROOM
+    );
+    let tight = actor
+        .observe_native(token, [same_root_other_operation])
+        .unwrap();
+    assert_eq!(tight, metadata);
+    drop((tight, metadata, pressure));
     let observed = actor.observe_native(token, demands.clone()).unwrap();
     for (demand, path) in demands.iter().zip([&first_path, &second_path]) {
         assert!(matches!(
