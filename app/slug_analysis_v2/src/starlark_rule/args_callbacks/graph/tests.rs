@@ -223,6 +223,138 @@ fn restored_depset_member_import_preserves_a_child_also_captured_locally() {
     assert!(!capture(true, false).publication_eq(&capture(false, true)));
 }
 
+#[test]
+fn regional_source_members_keep_exact_frozen_anchors() {
+    use slug_build_api_v2::AnalysisDepsetOccurrence;
+    use slug_build_api_v2::AnalysisTargetIdentity;
+    use slug_build_api_v2::AnalysisValue;
+    use slug_build_api_v2::ConfiguredTargetValue;
+    use slug_build_api_v2::DefaultInfo;
+    use slug_build_api_v2::DepsetOrder;
+    use slug_build_api_v2::ProviderCollection;
+    use slug_build_api_v2::ProviderId;
+    use slug_build_api_v2::ProviderValue;
+    use slug_build_api_v2::published_value::SealedOccurrenceResolver;
+    use slug_identity_v2::CanonicalLabel;
+    use slug_loading_v2::provider::StarlarkDepsetSuccessorGen;
+    use slug_loading_v2::provider::alloc_starlark_depset_parts;
+    use slug_loading_v2::provider::alloc_starlark_user_provider;
+    use starlark::values::tuple::AllocTuple;
+
+    use crate::analysis_value::AnalysisValueMaterializer;
+
+    let capture = |regional| {
+        let module = Module::new();
+        let heap = module.frozen_heap();
+        let label = CanonicalLabel::parse("@@//pkg:source").unwrap();
+        let default = DefaultInfo::from_source_file_target(label.clone(), None);
+        let source = ConfiguredTargetValue::new(
+            AnalysisTargetIdentity::null(label),
+            ProviderCollection::from_values(vec![ProviderValue::DefaultInfo(default)], false)
+                .unwrap(),
+        );
+        let mut materializer = AnalysisValueMaterializer::new(heap);
+        let first = AnalysisValue::configured_target(source.clone());
+        let independent = AnalysisValue::configured_target(source);
+        let first = materializer.value(&first).unwrap();
+        let independent = materializer.value(&independent).unwrap();
+        assert!(!first.to_value().ptr_eq(independent.to_value()));
+        drop(materializer);
+        let targets = |target| {
+            alloc_starlark_depset_parts(
+                heap,
+                DepsetOrder::Default,
+                Some("Target".into()),
+                AnalysisDepsetOccurrence::new(),
+                None,
+                1,
+                vec![StarlarkDepsetSuccessorGen::Direct(target)],
+            )
+        };
+        let unrelated = heap.alloc(AllocTuple(
+            (0..32)
+                .map(|i| heap.alloc(AllocTuple([i])))
+                .collect::<Vec<_>>(),
+        ));
+        let outer = alloc_starlark_user_provider(
+            heap,
+            ProviderId::new("@@//:providers.bzl", "Sources").unwrap(),
+            true,
+            [
+                ("decoy".into(), unrelated),
+                ("first".into(), targets(first)),
+                ("second".into(), targets(first)),
+                ("third".into(), targets(independent)),
+            ],
+        );
+        let mut lowerer = AnalysisValueLowerer::default();
+        let mut publisher = super::super::Publisher::new(&module);
+        if regional {
+            publisher.track_retention_regions().unwrap();
+        }
+        let id = publisher
+            .capture_provider(outer.to_value(), &mut lowerer, 0)
+            .unwrap();
+        let draft = if regional {
+            publisher.seal_regions(&mut lowerer, &[&[id]]).unwrap()
+        } else {
+            publisher.seal(&mut lowerer).unwrap()
+        };
+        drop(lowerer);
+        let module = module.freeze().unwrap();
+        let frozen =
+            super::super::FrozenPublisher::from_draft(draft, module.owned_extra_value().unwrap())
+                .unwrap();
+        let provider = frozen.published(id).unwrap();
+        let PublishedNode::Provider(row) = provider.node() else {
+            panic!("source fixture provider");
+        };
+        ["first", "second", "third"].map(|name| {
+            let arena = provider.arena();
+            let edge = arena
+                .edges(row.values)
+                .unwrap()
+                .get(row.names.field_index(name).unwrap())
+                .unwrap();
+            let depset = arena.resolve(edge).unwrap();
+            let PublishedNode::Depset(row) = depset.node() else {
+                panic!("source fixture depset");
+            };
+            let input = depset
+                .arena()
+                .depset_inputs(row)
+                .unwrap()
+                .iter()
+                .next()
+                .unwrap();
+            assert!(!input.is_transitive());
+            let member = depset.arena().resolve(input.edge()).unwrap();
+            assert!(matches!(member.node(), PublishedNode::FileTarget(target)
+                if target.compact_source_files().is_some()));
+            [depset, member]
+        })
+    };
+
+    let anchored = |value: &slug_build_api_v2::published_value::PublishedValueRef| {
+        value
+            .arena()
+            .originals()
+            .anchored_occurrence(value.original_slot().unwrap())
+    };
+    let dense = capture(false);
+    assert!(dense.iter().flatten().all(|value| anchored(value).is_none()));
+    let regional = capture(true);
+    assert!(regional.iter().flatten().all(|value| anchored(value).is_some()));
+    let mut resolver = SealedOccurrenceResolver::new(8, 6, 16 << 10).unwrap();
+    let [a, b, c] =
+        regional.map(|pair| pair.map(|value| resolver.identify(&value).unwrap().unwrap()));
+    assert_ne!(a[0], b[0]);
+    assert_ne!(b[0], c[0]);
+    assert_eq!(a[1], b[1]);
+    assert_ne!(a[1], c[1]);
+    assert_eq!(resolver.remaining_work(), 0);
+}
+
 #[tokio::test]
 async fn restored_provider_depset_is_reused_as_a_transitive_successor() {
     for (expression, element_type) in [("'source'", "string"), ("Leaf(value='source')", "struct")] {

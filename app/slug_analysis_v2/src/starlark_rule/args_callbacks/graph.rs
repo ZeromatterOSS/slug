@@ -592,16 +592,28 @@ impl<'v> PublicationBuilder<'v> {
     ) -> Result<PublishedNodeId, String> {
         let slot = self.roots.len();
         let id = self.value(value, lowerer, depth)?;
-        if self.roots.len() > slot
-            && !matches!(
-                self.graph.node(id).map_err(|e| e.to_string())?,
+        if self.roots.len() > slot {
+            let node = self.graph.node(id).map_err(|e| e.to_string())?;
+            let retain = match node {
                 PublishedNode::Function(_)
-                    | PublishedNode::Intrinsic(_)
-                    | PublishedNode::ProviderConstructor(_)
-                    | PublishedNode::RawProviderConstructor { .. }
-            )
-        {
-            self.omit_original_anchor(slot, id, carrier)?;
+                | PublishedNode::Intrinsic(_)
+                | PublishedNode::ProviderConstructor(_)
+                | PublishedNode::RawProviderConstructor { .. } => true,
+                // Regional source-membership receipts request individual
+                // occurrences across the provider DAG. The producer's
+                // frozen tuple supplies exact aliases without a prefix scan.
+                PublishedNode::FileTarget(target) => {
+                    self.original_witnesses.is_some() && target.compact_source_files().is_some()
+                }
+                PublishedNode::Depset(set) => {
+                    self.original_witnesses.is_some()
+                        && set.element_type == slug_build_api_v2::AnalysisValueType::ConfiguredTarget
+                }
+                _ => false,
+            };
+            if !retain {
+                self.omit_original_anchor(slot, id, carrier)?;
+            }
         }
         Ok(id)
     }
