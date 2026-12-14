@@ -43,23 +43,28 @@ impl RepositoryWorkspaceBody {
         &self,
         callback: impl FnOnce(&mut dyn FnMut(usize, &[u8]) -> bool) -> R,
     ) -> R {
-        match &self.0 {
-            Repr::Packed(data) if data.logical != 0 => {
-                prepared_packed_range_comparison(data, callback)
-            }
-            _ => forward_range_comparison(self, callback),
+        if let Some(bytes) = self.contiguous_logical_bytes() {
+            return borrowed_range_comparison(bytes, callback);
         }
+        let Repr::Packed(data) = &self.0 else {
+            unreachable!("raw body already supplied its bytes")
+        };
+        prepared_packed_range_comparison(data, callback)
     }
 }
 
-// Keep callback frames out of the public dispatcher, including Raw/empty
-// branches. Empty Packed retains the ordinary single-range behavior.
+// Keep callback frames out of the dispatcher and the decoder's stack frame.
 #[inline(never)]
-fn forward_range_comparison<R>(
-    body: &RepositoryWorkspaceBody,
+fn borrowed_range_comparison<R>(
+    expected: &[u8],
     callback: impl FnOnce(&mut dyn FnMut(usize, &[u8]) -> bool) -> R,
 ) -> R {
-    let mut compare = |offset: usize, bytes: &[u8]| body.range_eq(offset, bytes);
+    let mut compare = |offset: usize, bytes: &[u8]| {
+        expected
+            .get(offset..)
+            .and_then(|tail| tail.get(..bytes.len()))
+            == Some(bytes)
+    };
     callback(&mut compare)
 }
 

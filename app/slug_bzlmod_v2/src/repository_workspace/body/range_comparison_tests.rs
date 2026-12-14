@@ -242,3 +242,36 @@ fn prefetched_ranges_keep_exact_bytes_across_stripes_fallback_and_unwind() {
     assert!(stopped.is_err());
     assert!(!credit.get());
 }
+
+#[test]
+fn contiguous_packed_bytes_require_one_payload_with_no_compressed_blocks() {
+    let short = build(b"process");
+    assert!(short.raw_arc().is_none());
+    assert_eq!(
+        short.contiguous_logical_bytes(),
+        Some(b"process".as_slice())
+    );
+    let witness = work::begin();
+    short.with_range_comparison(|compare| {
+        assert!(compare(2, b"oc"));
+        assert!(!compare(2, b"co"));
+        assert!(compare(short.len(), b""));
+        assert!(!compare(usize::MAX, b"a"));
+    });
+    assert_eq!(witness.snapshot(), work::Snapshot::default());
+    drop(witness);
+    assert_eq!(build(&[]).contiguous_logical_bytes(), Some([].as_slice()));
+    assert!(build(&mixed()).contiguous_logical_bytes().is_none());
+    let noise = noise(CHUNK);
+    let one_payload = noise.repeat(BLOCKS_PER_PAYLOAD);
+    assert_eq!(
+        build(&one_payload).contiguous_logical_bytes(),
+        Some(one_payload.as_slice()),
+    );
+    let multiple = build(&noise.repeat(BLOCKS_PER_PAYLOAD + 1));
+    assert_eq!(
+        multiple.native_storage_bytes(),
+        multiple.retained_storage_bytes()
+    );
+    assert!(multiple.contiguous_logical_bytes().is_none());
+}

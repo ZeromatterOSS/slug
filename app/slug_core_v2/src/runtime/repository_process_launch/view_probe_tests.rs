@@ -660,6 +660,24 @@ fn native_process_finalization_preserves_actual_record_and_data_after_setup_auth
         let root = sealed.root();
         let path =
             NormalizedAbsolutePath::new(selected.display_root().as_path().join("data")).unwrap();
+        let (_, packed, _) = root.canonical_file("data").unwrap();
+        assert!(packed.raw_arc().is_none());
+        assert_eq!(
+            packed.contiguous_logical_bytes(),
+            Some(b"process".as_slice())
+        );
+        let bytes = PathObservationDemand::new(
+            root.anchor().namespace(),
+            path.clone(),
+            slug_workspace_v2::PathObservationOperation::FileBytes,
+        );
+        let digest = PathObservationDemand::new(
+            root.anchor().namespace(),
+            path.clone(),
+            slug_workspace_v2::PathObservationOperation::FileDigest,
+        );
+        let demands = [bytes.clone(), digest];
+        let first = root.observe(&demands, &scope, &|| true).unwrap();
         let metadata = [
             (path.clone(), PathObservationOperation::Lstat),
             (
@@ -685,26 +703,20 @@ fn native_process_finalization_preserves_actual_record_and_data_after_setup_auth
             .unwrap();
         assert_eq!(bounded, ordinary);
         drop((bounded, pending));
+
+        // This full fresh content observation has no room for the packed
+        // decoder. The ordinary bytes, digest, and exact name still agree.
+        let (bounded, pending) = root
+            .observe_with_archive_digests(&demands, &scope, &|| true, None, None, None)
+            .unwrap();
+        assert_eq!(bounded, first);
+        drop((bounded, pending));
         assert_eq!(
             bank.snapshot().retained_bytes,
             RETAINED_LIMIT - OBSERVATION_HEADROOM,
         );
         assert_eq!(bank.snapshot().native_fds, occupied.native_fds);
         drop(pressure);
-
-        // The separate packed-body decoder needs room for the content checks.
-        let bytes = PathObservationDemand::new(
-            root.anchor().namespace(),
-            path.clone(),
-            slug_workspace_v2::PathObservationOperation::FileBytes,
-        );
-        let digest = PathObservationDemand::new(
-            root.anchor().namespace(),
-            path,
-            slug_workspace_v2::PathObservationOperation::FileDigest,
-        );
-        let demands = [bytes.clone(), digest];
-        let first = root.observe(&demands, &scope, &|| true).unwrap();
 
         // The sole receipt producer is the certified FileBytes read. The
         // blind observation above also includes FileDigest, but earns none.

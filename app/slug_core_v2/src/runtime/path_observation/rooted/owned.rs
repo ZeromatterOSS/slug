@@ -73,7 +73,7 @@ pub(super) fn verify_with_frame(
             .refuse_decoded_object_at(lane, operation_name, body.len() as u64)
             .into());
     }
-    let _decode = if body.raw_arc().is_none() && sealed.is_none() {
+    let _decode = if body.contiguous_logical_bytes().is_none() && sealed.is_none() {
         Some(reserve(
             scope,
             slug_bzlmod_v2::RepositoryWorkspaceBody::decode_scratch_bytes(),

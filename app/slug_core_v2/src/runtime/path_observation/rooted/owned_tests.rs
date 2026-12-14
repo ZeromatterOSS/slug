@@ -538,3 +538,39 @@ fn packed_owned_kernel_materializes_only_file_bytes_with_independent_history_cha
     assert!(weak_returned.upgrade().is_none());
     assert_eq!(resources.snapshot().decoded_bytes, charged);
 }
+
+#[test]
+fn stored_packed_short_body_rejects_changed_bytes_at_the_same_length() {
+    let fixture = Fixture::new(Arc::from(b"process".as_slice()));
+    let mut builder = slug_bzlmod_v2::RepositoryWorkspaceBodyBuilder::new(7).unwrap();
+    builder
+        .append(&fixture.body, &mut |_| Ok::<_, ()>(()))
+        .unwrap();
+    let expected = builder.finish().unwrap();
+    assert!(expected.raw_arc().is_none());
+    assert_eq!(
+        expected.contiguous_logical_bytes(),
+        Some(fixture.body.as_ref())
+    );
+    fs::write(fixture.path(), b"changed").unwrap();
+
+    let resources = scope(SourceServiceLimits::default());
+    for operation in [
+        PathObservationOperation::FileBytes,
+        PathObservationOperation::FileDigest,
+    ] {
+        assert!(matches!(
+            owned::verify(
+                &fixture.root(),
+                Path::new("file"),
+                &expected,
+                0o644,
+                operation,
+                &resources,
+                &|| true,
+            ),
+            Err(RootedObservationError::Unstable)
+        ));
+    }
+    assert_eq!(resources.snapshot().live_buffer_bytes, 0);
+}

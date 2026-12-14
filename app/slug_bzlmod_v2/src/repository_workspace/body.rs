@@ -180,6 +180,22 @@ impl RepositoryWorkspaceBody {
             _ => None,
         }
     }
+    /// Borrow one contiguous logical region when no block needs decoding.
+    /// A Packed payload may supply the bytes without becoming a Raw Arc.
+    pub fn contiguous_logical_bytes(&self) -> Option<&[u8]> {
+        match &self.0 {
+            Repr::Raw { bytes, .. } => Some(bytes),
+            Repr::Packed(data) if data.logical == 0 => Some(&[]),
+            Repr::Packed(data) => {
+                let [payload] = data.payloads.as_ref() else {
+                    return None;
+                };
+                // A closed block is stored compressed only if strictly shorter.
+                // Matching the total length proves this payload is all raw blocks.
+                (payload.len() == data.logical).then_some(payload.as_ref())
+            }
+        }
+    }
     pub fn ptr_eq(&self, other: &Self) -> bool {
         match (&self.0, &other.0) {
             (Repr::Raw { bytes: a, .. }, Repr::Raw { bytes: b, .. }) => Arc::ptr_eq(a, b),
