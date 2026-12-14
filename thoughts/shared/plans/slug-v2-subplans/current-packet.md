@@ -14,19 +14,19 @@ edges, 4,027 action declarations and 385,945 input memberships. The 130
 literal FileWrite bodies, RepoMappingManifest and selected Rustc crate-root
 binding match. Bazel reproduced Stage 0 exactly from the 319-line parameter.
 
-Installed O3 Cquery at `13cce68e6` completes in 1,049.72 s with 2,718 provider
-omissions. The 117 BuildInfo budget refusals all occur in terminal original
-proofs. Source-target coverage stays at 48 of 861 despite transferring 41,246
-unused artifact visits. Capture the terminal outcomes and packed occupancy.
+Installed O3 Cquery at `f1fd7f5fc` completes in 1,043.61 s with 2,719 provider
+omissions. All 118 BuildInfo budget refusals occur in terminal original proofs.
+Source-target coverage stays at 48 of 861. The first terminal field writes
+three 64-member chunks before exhausting original work. Packed occupancy is
+2,061, leaving 2,034 slots. Regional frozen anchors shorten the proof path.
 
 Fresh O3 Aquery at `7d9d1bc5e` completes in 1,458.83 s with
 1,073 authored recipe omissions and eight C++ action-field omissions. All 126
 sole mapped-depset omissions are Cargo build-script actions. Retained Aquery
-at `13cce68e6` passes the previous rooted observation failure and stops at the
-2,883,584-byte archive packing reservation with 1,544,992 bytes available.
-The installed O3 mount-group fixture passes at that same occupancy with
-row-sized plan allocation. The supervised run restores the output root.
-Whole typed and isolated REAPI gates remain open.
+at `f1fd7f5fc` clears archive packing and stops at the 87,548-byte rooted read
+reservation with 18,565 bytes free. The supervised run restores the output
+root. O3 rooted capture verifies metadata and a fresh digest at that
+headroom. Whole typed and isolated REAPI gates remain open.
 
 The O3 archive action fixture proves a configured string mapper across
 attribute and dependency A/B/A changes. C++ controls prove native package
