@@ -34,6 +34,7 @@ pub(super) const BUILD_INFO_TERMINAL_WORK_LIMIT: &str = "build_info_terminal_wor
 #[path = "sealed_cc_info.rs"]
 mod cc_info;
 pub(super) use cc_info::DEFINITION_LIMIT;
+pub(super) use cc_info::WALK_WORK as SHAPE_WORK_LIMIT;
 #[path = "sealed_crate_source_targets.rs"]
 mod source_targets;
 pub(super) use source_targets::SourceFieldAdmission;
@@ -234,6 +235,23 @@ impl SealedCrateFields {
             .expect("admitted joint proof")
             .open_rust_definition_suffix()?;
         self.open_late_ordinals()
+    }
+
+    pub(super) fn with_terminal_shape_work<T>(
+        &mut self,
+        allowance: usize,
+        run: impl FnOnce(&mut Self, bool) -> T,
+    ) -> Result<(T, usize), GraphReceiptError> {
+        if allowance == 0 || self.1.is_none() || self.optional_writer_exhausted() {
+            return Ok((run(self, false), 0));
+        }
+        self.begin_extended_rust()?;
+        let previous = self.1.as_mut().expect("admitted joint proof")
+            .begin_terminal_shape_work(allowance);
+        let result = run(self, true);
+        let used = self.1.as_mut().expect("admitted joint proof")
+            .finish_terminal_shape_work(allowance, previous);
+        Ok((result, used))
     }
 
     pub(super) fn open_remaining_rust_definitions(&mut self) -> bool {

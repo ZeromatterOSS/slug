@@ -66,7 +66,7 @@ const MAX_WORK: usize = 65_536;
 const MAX_SCRATCH: usize = 1 << 20;
 const INVALID: GraphReceiptError = GraphReceiptError::Unsupported("invalid sealed CcInfo");
 const UNADMITTED: &str = "cc_info_unadmitted_payload";
-const WALK_WORK: &str = "cc_info_traversal_work_limit";
+pub(in crate::runtime::configured_receipt) const WALK_WORK: &str = "cc_info_traversal_work_limit";
 const PROVED_NO_FIT: &str = "sealed definition frontier already proved";
 pub(in crate::runtime::configured_receipt) const DEFINITION_LIMIT: &str =
     "cc_info_definition_limit";
@@ -706,7 +706,7 @@ impl WriterRefusal {
 
 // The narrower sticky refusal pays for the memo's optional allocation handle.
 const _: () = assert!(
-    size_of::<Option<WriterRefusal>>() + size_of::<Option<Box<DefinitionFits>>>()
+    size_of::<Option<WriterRefusal>>() + size_of::<Option<Box<DefinitionFits>>>() + size_of::<bool>()
         <= size_of::<Option<&str>>()
 );
 
@@ -833,6 +833,7 @@ pub(super) struct CcInfos {
     rust_shape_reserved: usize,
     writer_refusal: Option<WriterRefusal>,
     definition_fits: Option<Box<DefinitionFits>>,
+    terminal_shape_work: bool,
 }
 
 pub(super) fn check_definition_scratch(
@@ -956,6 +957,21 @@ impl CcInfos {
         Ok(())
     }
 
+    pub(super) fn begin_terminal_shape_work(&mut self, allowance: usize) -> usize {
+        debug_assert!(!self.terminal_shape_work);
+        debug_assert!(self.late.is_some());
+        debug_assert_eq!(self.rust_shape_reserved, 0);
+        self.definition_limit = self.ordinals.capacity();
+        self.terminal_shape_work = true;
+        self.work.replace(allowance)
+    }
+
+    pub(super) fn finish_terminal_shape_work(&mut self, allowance: usize, previous: usize) -> usize {
+        debug_assert!(self.terminal_shape_work);
+        self.terminal_shape_work = false;
+        allowance - self.work.replace(previous)
+    }
+
     pub(super) fn open_remaining_rust_definitions(&mut self) -> bool {
         let capacity = self.ordinals.capacity();
         if self.late.is_none()
@@ -1055,6 +1071,7 @@ impl CcInfos {
             rust_shape_reserved: 0,
             writer_refusal: None,
             definition_fits: None,
+            terminal_shape_work: false,
         };
         joint.admit_definition_fits(0, 0);
         Ok(joint)
@@ -1743,12 +1760,24 @@ impl CcInfos {
                     Form::BuildInfo => {
                         // Capture one body inside the tentative residual
                         // frame. Only sealed configuration IDs are usable.
-                        let body = AdmittedBuildInfoBody::capture(
-                            originals,
-                            original,
-                            &mut BuildInfoRefusal::Schema,
-                        )?
-                        .ok_or(GraphReceiptError::Unsupported(UNPROVED_BUILD_INFO))?;
+                        let mut refusal = BuildInfoRefusal::Schema;
+                        let body = if self.terminal_shape_work {
+                            let mut left = self.work.get();
+                            let body = AdmittedBuildInfoBody::capture_from_residual(
+                                originals, original, &mut refusal, &mut left,
+                            );
+                            self.work.set(left);
+                            body?
+                        } else {
+                            AdmittedBuildInfoBody::capture(originals, original, &mut refusal)?
+                        };
+                        let body = body.ok_or_else(|| GraphReceiptError::Unsupported(
+                            if self.terminal_shape_work && BuildInfoRefusal::is_work_refusal(refusal.reason()) {
+                                WALK_WORK
+                            } else {
+                                UNPROVED_BUILD_INFO
+                            }
+                        ))?;
                         value.record(RUST_BUILD_INFO, |row| {
                             row.field(1, |value| body.write(value, configs))
                         })
@@ -2188,7 +2217,22 @@ fn late_dep_info_reverse_bfs_preserves_exact_shared_definitions_under_pressure()
     );
     let dependent = rust(&mut builder, dependent_set, empty);
     let unsupported_dependent = rust(&mut builder, dependent_set, invalid);
-    let original_count = unsupported_dependent.index() + 1;
+    let nested_build = provider(&mut builder, "BuildInfo", BUILD_INFO_FIELDS,
+        [empty, none, none, none, none, none, none]);
+    let variant_id = ProviderIdentity::user(ProviderId::new(PROVIDERS_SOURCE, "DepVariantInfo").unwrap());
+    let variant = provider(
+        &mut builder,
+        "DepVariantInfo",
+        schema(&variant_id).unwrap().1.try_into().unwrap(),
+        [nested_build, none, none, none, none],
+    );
+    let with_build = depset(
+        &mut builder,
+        AnalysisValueType::Struct,
+        &[PublishedDepsetInput::direct(PublishedEdge::Local(variant))],
+    );
+    let terminal = rust(&mut builder, with_build, empty);
+    let original_count = terminal.index() + 1;
     for index in 0..original_count {
         builder
             .set_original_slot(
@@ -2449,6 +2493,68 @@ fn late_dep_info_reverse_bfs_preserves_exact_shared_definitions_under_pressure()
     assert_eq!(writer.finished_usage().unwrap(), committed);
     assert_eq!(write(&mut joint, &mut writer, 1, &parent), Ok(()));
     assert_eq!(joint.definition_count(), capacity);
+
+    let terminal = arena.value(terminal).unwrap();
+    let run_terminal = |wire_limit, joint_visits, loan, exhaust_build_info| {
+        let mut joint = CcInfos::with_reserved_rust_definitions().unwrap();
+        joint.open_rust_definition_suffix().unwrap();
+        let mut originals = Originals::new().unwrap();
+        if exhaust_build_info {
+            while originals.build_info.probe(16) {}
+        }
+        let mut configurations = ReceiptConfigurations::default();
+        let mut writer = GraphReceiptWriter::new(
+            GraphReceiptVerb::Cquery,
+            "terminal_dep_info_residual",
+            GraphReceiptLimits::new(8, wire_limit, 65_536, 12),
+        ).unwrap();
+        writer.record(1, |row| row.field(1, |value| value.u32(7))).unwrap();
+        let (wire, shape) = super::super::terminal_dep_info_visit_budget(joint_visits, writer.visit_usage());
+        let mut budget = (wire, 65_536);
+        let previous = if loan {
+            take_work(&joint.work, MAX_WORK).unwrap();
+            Some(joint.begin_terminal_shape_work(shape))
+        } else {
+            None
+        };
+        let result = joint.write_selected(
+            &mut originals, &mut writer, &mut configurations, &mut budget, (3, 1), &terminal,
+        ).unwrap();
+        let spent = previous.map_or(0, |previous| joint.finish_terminal_shape_work(shape, previous));
+        if loan {
+            assert_eq!(joint.work.get(), 0);
+            assert!(!originals.build_info.probe(16));
+        }
+        let checkpoint = originals.resolver.ordinal_checkpoint();
+        let remaining = joint_visits - spent - (wire - budget.0);
+        (writer.finish().unwrap(), result, spent, remaining, checkpoint)
+    };
+    let (wire, result, _, _, _) = run_terminal(8_192, 8_192, false, false);
+    assert_eq!(result, Ok(()));
+    let (prefix, result, _, _, checkpoint) = run_terminal(8_192, 8_192, false, true);
+    assert_eq!(result, Err(UNPROVED_BUILD_INFO));
+    assert_eq!(checkpoint, 0);
+    let (ample, result, shape, _, _) = run_terminal(wire.visits, 8_192, true, true);
+    assert_eq!(ample, wire);
+    assert_eq!(result, Ok(()));
+    assert!(shape > 16);
+
+    let exact_joint = wire.visits - prefix.visits + shape;
+    let (exact, result, exact_shape, remaining, _) =
+        run_terminal(wire.visits, exact_joint, true, true);
+    assert_eq!((exact, result, exact_shape, remaining), (wire, Ok(()), shape, 0));
+    let (short, result, spent, remaining, checkpoint) =
+        run_terminal(wire.visits, exact_joint - 1, true, true);
+    assert_eq!(short, prefix);
+    assert_eq!(result, Err(WALK_WORK));
+    assert_eq!(remaining + spent, exact_joint - 1);
+    assert_eq!(checkpoint, 0);
+    let (short, result, spent, remaining, checkpoint) =
+        run_terminal(wire.visits - 1, exact_joint - 1, true, true);
+    assert_eq!(short, prefix);
+    assert_eq!(result, Err("cc_info_receipt_visit_limit"));
+    assert_eq!(remaining + spent, exact_joint - 1);
+    assert_eq!(checkpoint, 0);
 }
 
 #[cfg(test)]

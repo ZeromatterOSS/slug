@@ -58,6 +58,7 @@ use sealed_crate_fields::AllocatorArchiveRefusal;
 use sealed_crate_fields::BuildInfoRefusal;
 use sealed_crate_fields::BuildInfoRetry;
 use sealed_crate_fields::DEFINITION_LIMIT;
+use sealed_crate_fields::SHAPE_WORK_LIMIT;
 use sealed_crate_fields::MAX_PENDING_BUILD_INFOS;
 use sealed_crate_fields::is_allocator_archive;
 use sealed_crate_fields::is_build_info;
@@ -144,6 +145,38 @@ impl PendingBuildInfos {
         self.rows[..self.len].iter().filter_map(move |&row| {
             (row & BUILD_INFO_LATE_TAG == retry as u16).then_some((row & !BUILD_INFO_LATE_TAG) as usize)
         })
+    }
+}
+
+// The DepInfo coordinates share the existing BuildInfo pending quote.
+const TERMINAL_DEP_INFO_ROWS: usize =
+    (LATE_BUILD_INFO_PROOF_STORAGE - std::mem::size_of::<PendingBuildInfos>()
+        - std::mem::size_of::<[usize; 3]>()) / std::mem::size_of::<u16>();
+
+struct TerminalDepInfos {
+    rows: [u16; TERMINAL_DEP_INFO_ROWS],
+    len: usize,
+}
+
+const _: () = assert!(
+    std::mem::size_of::<(PendingBuildInfos, TerminalDepInfos, [usize; 2])>()
+        <= LATE_BUILD_INFO_PROOF_STORAGE
+);
+
+impl TerminalDepInfos {
+    const DEFINITION_REFUSAL: u16 = 1 << (u16::BITS - 1);
+
+    fn new() -> Self {
+        Self { rows: [0; TERMINAL_DEP_INFO_ROWS], len: 0 }
+    }
+
+    fn push(&mut self, node: usize, reason: &'static str) -> bool {
+        debug_assert!(node < TOPOLOGY_NODES);
+        debug_assert!(matches!(reason, DEFINITION_LIMIT | SHAPE_WORK_LIMIT));
+        let Some(row) = self.rows.get_mut(self.len) else { return false };
+        *row = node as u16 | if reason == DEFINITION_LIMIT { Self::DEFINITION_REFUSAL } else { 0 };
+        self.len += 1;
+        true
     }
 }
 
@@ -2124,6 +2157,80 @@ fn finish_pending_build_infos(
     Ok(())
 }
 
+fn terminal_dep_info_visit_budget(remaining: usize, (used, limit): (usize, usize)) -> (usize, usize) {
+    let wire = remaining.min(limit - used);
+    (wire, remaining - wire)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finish_terminal_dep_infos(
+    pending: &TerminalDepInfos,
+    [baseline_end, primary_end]: [usize; 2],
+    evaluation: &CqueryCommandEvaluation,
+    writer: &mut CqueryReceiptSection,
+    fields: &mut sealed_crate_fields::SealedCrateFields,
+    configurations: &mut ReceiptConfigurations,
+    budget: &mut (usize, usize),
+    source_writer_exhausted: bool,
+    omissions: &mut ProviderOmissions,
+    unprojected: &mut usize,
+) -> ReceiptResult<()> {
+    if pending.len == 0 {
+        return Ok(());
+    }
+    let wrap = |error| CqueryReceiptFailure::section(PROVIDER_IDENTITY_SECTION, error);
+    let (_, bytes) = writer.writer.finished_usage().map_err(wrap)?;
+    // Reserve every visit the provider wire section could still emit.
+    // The transactional writer and the shape walk use disjoint residuals.
+    let (wire, mut shape) = terminal_dep_info_visit_budget(budget.0, writer.writer.visit_usage());
+    let (rows, row_limit) = writer.writer.row_usage();
+    if source_writer_exhausted || budget.1 == 0 || wire == 0 || rows == row_limit
+        || bytes == writer.writer.encoded_byte_usage().1
+    {
+        shape = 0;
+    }
+    let mut wire_budget = (wire, budget.1);
+    let (result, shape_used) = fields.with_terminal_shape_work(shape, |fields, opened| {
+        let mut baseline = pending.rows[..baseline_end].iter().rev().peekable();
+        let mut primary = pending.rows[baseline_end..primary_end].iter().peekable();
+        let mut final_round = pending.rows[primary_end..pending.len].iter().peekable();
+        for (node, analysis) in evaluation.analyses().enumerate().rev() {
+            let matches = |&&row: &&u16| usize::from(row & !TerminalDepInfos::DEFINITION_REFUSAL) == node;
+            let Some(&row) = baseline.next_if(matches)
+                .or_else(|| primary.next_if(matches))
+                .or_else(|| final_round.next_if(matches))
+            else {
+                continue;
+            };
+            let prior = if row & TerminalDepInfos::DEFINITION_REFUSAL == 0 { SHAPE_WORK_LIMIT } else { DEFINITION_LIMIT };
+            let (slot, (identity, provider)) = analysis.providers().iter().enumerate()
+                .find(|(_, (identity, _))| selected_rust_payload_kind(identity) == Some(0))
+                .ok_or_else(|| wrap(GraphReceiptError::Unsupported("invalid terminal DepInfo coordinate")))?;
+            let ProviderValue::Occurrence(provider) = provider else {
+                return Err(wrap(GraphReceiptError::Unsupported("invalid terminal DepInfo original")));
+            };
+            let result = if opened {
+                writer.write(|writer| fields.write_selected_link_payload(
+                    writer, node as u32, slot, provider, configurations, &mut wire_budget,
+                ))?
+            } else {
+                Err(prior)
+            };
+            match result {
+                Ok(()) => *unprojected -= 1,
+                Err(reason) => omissions.record(node, slot, identity, reason),
+            }
+        }
+        if baseline.next().is_some() || primary.next().is_some() || final_round.next().is_some() {
+            return Err(wrap(GraphReceiptError::Unsupported("unresolved terminal DepInfo coordinate")));
+        }
+        Ok(())
+    }).map_err(wrap)?;
+    budget.0 -= shape_used + wire - wire_budget.0;
+    budget.1 = wire_budget.1;
+    result
+}
+
 fn cquery_receipt(
     evaluation: &CqueryCommandEvaluation,
     completed_shapes: &mut Option<CrateInfoShapes>,
@@ -2170,6 +2277,7 @@ fn cquery_receipt(
     // Each selected node has at most one exact CrateInfo provider slot.
     let mut source_pending = [0u64; TOPOLOGY_NODES.div_ceil(64)];
     let mut build_info_pending = PendingBuildInfos::new();
+    let mut terminal_dep_infos = TerminalDepInfos::new();
     let mut allocator_archive_pending = [0; TOPOLOGY_NODES.div_ceil(64)];
     let mut source_target_fields = (0, 0);
     let mut has_sealed_rust_payload = false;
@@ -2485,11 +2593,14 @@ fn cquery_receipt(
                         mark_pending(&mut extended[rust_kind.expect("selected Rust payload")], node);
                         has_extended = true;
                     }
+                    Err(SHAPE_WORK_LIMIT) if dep_info && rust_kind == Some(0)
+                        && terminal_dep_infos.push(node, SHAPE_WORK_LIMIT) => {}
                     Err(reason) => provider_omissions.record(node, slot, identity, reason),
                 }
             }
         }
     }
+    let terminal_dep_baseline = terminal_dep_infos.len;
     let mut source_writer_exhausted = false;
     if let Some(source_artifacts) = source_artifacts
         && !sealed_crate_fields.optional_writer_exhausted()
@@ -2598,6 +2709,8 @@ fn cquery_receipt(
                 extended[kind][node / 64] &= !(1 << (node % 64));
                 match result {
                     Ok(()) => provider_payloads_unprojected -= 1,
+                    Err(SHAPE_WORK_LIMIT) if kind == 0
+                        && terminal_dep_infos.push(node, SHAPE_WORK_LIMIT) => {}
                     Err(reason) => provider_omissions.record(node, slot, identity, reason),
                 }
             }
@@ -2631,6 +2744,7 @@ fn cquery_receipt(
             }
         }
     }
+    let terminal_dep_primary = terminal_dep_infos.len;
     let mut build_info_writer_exhausted = source_writer_exhausted;
     write_pending_build_infos(
         &mut build_info_pending,
@@ -2741,6 +2855,9 @@ fn cquery_receipt(
                 };
                 match result {
                     Ok(()) => provider_payloads_unprojected -= 1,
+                    Err(reason @ (DEFINITION_LIMIT | SHAPE_WORK_LIMIT))
+                        if selected_rust_payload_kind(identity) == Some(0)
+                            && terminal_dep_infos.push(node, reason) => {}
                     Err(reason) => provider_omissions.record(node, slot, identity, reason),
                 }
             }
@@ -2769,6 +2886,18 @@ fn cquery_receipt(
         &mut provider_payloads_unprojected,
     )?;
     provider_omissions.late_rust_shape = sealed_crate_fields.late_rust_shape();
+    finish_terminal_dep_infos(
+        &terminal_dep_infos,
+        [terminal_dep_baseline, terminal_dep_primary],
+        evaluation,
+        &mut provider_identities,
+        &mut sealed_crate_fields,
+        &mut configurations,
+        &mut link_payload_budget,
+        source_writer_exhausted,
+        &mut provider_omissions,
+        &mut provider_payloads_unprojected,
+    )?;
     let provider_identities = provider_identities.finish()?;
     provider_omissions.proof_work = Some(proof_work);
     Ok(CqueryGraphReceipt {
