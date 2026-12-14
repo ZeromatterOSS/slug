@@ -503,7 +503,7 @@ def decode_crate_source_targets(stderr, expected_rows):
     start = 0 if stderr.startswith(prefix) else stderr.find(b"\n" + prefix) + 1
     if not stderr.startswith(prefix, start):
         return None
-    end = stderr.find(b"\n", start, start + 256)
+    end = stderr.find(b"\n", start, start + 320)
     if end < 0 or stderr.find(b"\n" + prefix, end) != -1:
         raise ValueError("duplicate or oversized CrateInfo source Target census")
     envelope = json.loads(stderr[start:end], object_pairs_hook=_unique_object)
@@ -513,7 +513,9 @@ def decode_crate_source_targets(stderr, expected_rows):
     counts = ("proved", "unprojected")
     fields = {"version", "verb", *counts}
     if (not isinstance(row, dict)
-            or set(row) not in (fields, fields | {"first_gates"}, fields | {"first_gates", "origins"})
+            or set(row) - {"terminal_frontier"} not in (
+                fields, fields | {"first_gates"}, fields | {"first_gates", "origins"},
+            )
             or type(row["version"]) is not int or row["version"] != 1
             or row["verb"] != "cquery" or type(expected_rows) is not int
             or not 1 <= expected_rows <= _CRATE_SHAPE_MAX_ROWS
@@ -535,6 +537,16 @@ def decode_crate_source_targets(stderr, expected_rows):
                     or any(type(count) is not int or count < 0 for count in origins)
                     or not 0 < sum(origins) == gates["original"]):
                 raise ValueError("invalid CrateInfo source Target original gates")
+    if "terminal_frontier" in row:
+        frontier = row["terminal_frontier"]
+        # Frozen identities, frontier capacity, unspent original visits and bytes.
+        bounds = (131_072, 131_072, 262_144, 3 << 20)
+        if ("first_gates" not in row or not isinstance(frontier, list)
+                or len(frontier) != len(bounds)
+                or any(type(value) is not int or not 0 <= value <= limit
+                       for value, limit in zip(frontier, bounds))
+                or not 0 < frontier[0] <= frontier[1]):
+            raise ValueError("invalid CrateInfo source Target terminal frontier")
     return row
 
 

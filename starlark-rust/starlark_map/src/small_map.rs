@@ -292,6 +292,12 @@ impl<K, V> SmallMap<K, V> {
             .is_some_and(|(before, after)| before == after)
     }
 
+    /// Initialization work and backing storage for a fresh capacity reservation.
+    #[doc(hidden)]
+    pub fn fresh_reservation_quote(count: usize) -> Option<(usize, usize)> {
+        Self::fresh_allocation(count)
+    }
+
     /// Backing storage for a fresh capacity reservation, excluding key/value payloads.
     #[doc(hidden)]
     pub fn storage_bytes_for_capacity(count: usize) -> Option<usize> {
@@ -330,7 +336,9 @@ impl<K, V> SmallMap<K, V> {
         Ok(())
     }
 
-    fn find_hashed_bounded<E>(
+    /// Find the insertion-order index while paying the same probes as a value lookup.
+    #[doc(hidden)]
+    pub fn find_hashed_bounded<E>(
         &self,
         hash: StarlarkHashValue,
         mut keys_equal: impl FnMut(&K) -> Result<bool, E>,

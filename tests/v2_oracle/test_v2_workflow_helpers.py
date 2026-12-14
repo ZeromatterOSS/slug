@@ -346,6 +346,11 @@ class PublicBootstrapTest(unittest.TestCase):
                                      shape=3_768, selected_file=6_000),
                     origins=[10_000, 10_000, 996, 1, 1, 1, 1])
         self.assertEqual(typed.decode_crate_source_targets(source_census(wide), 32_768), wide)
+        terminal = dict(wide, terminal_frontier=[15_872, 16_384, 262_144, 3 << 20])
+        terminal_line = source_census(terminal)
+        self.assertEqual(typed.decode_crate_source_targets(terminal_line, 32_768), terminal)
+        self.assertEqual(typed.decode_sections(evidence + terminal_line, "cquery"),
+                         typed.decode_sections(evidence, "cquery"))
         for invalid, rows in (
             (source_census(dict(original, origins=[0, 0, 0, True, 0, 0, 0])), 2),
             (source_census(dict(original, origins=[0, 0, 0, 0, 0, 0, 0])), 2),
@@ -355,6 +360,10 @@ class PublicBootstrapTest(unittest.TestCase):
             (source_census(dict(classified, first_gates=dict(gates, original=True))), 2),
             (source_census(dict(classified, first_gates=dict(gates, selected_file=0))), 2),
             (source_census(dict(classified, first_gates=dict(gates, selected_file=0, writer_limit=2))), 2),
+            (source_census(dict(source_targets, terminal_frontier=terminal["terminal_frontier"])), 2),
+            (source_census(dict(original, terminal_frontier=[2, 1, 0, 0])), 2),
+            (source_census(dict(original, terminal_frontier=[1, 2, True, 0])), 2),
+            (source_census(dict(original, terminal_frontier=[1, 2, 0, (3 << 20) + 1])), 2),
             (source_line + source_line, 2),
             (source_line.rstrip() + b" " * 256 + b"\n", 2),
             (source_line.replace(b'"proved":1', b'"proved":1,"proved":1'), 2),

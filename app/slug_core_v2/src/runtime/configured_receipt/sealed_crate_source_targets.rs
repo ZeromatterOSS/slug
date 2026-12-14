@@ -6,6 +6,7 @@ use slug_build_api_v2::published_value::PublishedNode;
 use slug_build_api_v2::published_value::PublishedValueError;
 use slug_build_api_v2::published_value::PublishedValueRef;
 use slug_query_v2::receipt::GraphReceiptError;
+use slug_query_v2::receipt::GraphReceiptRecord;
 use slug_query_v2::receipt::GraphReceiptWriter;
 
 use super::super::artifact_depsets::SealedSourceArtifacts;
@@ -26,6 +27,13 @@ const UNPROVED_SELECTED_FILE: GraphReceiptError =
     GraphReceiptError::Unsupported("unproved CrateInfo source Target selected File");
 const WORDS: usize = 5;
 const CHUNK: usize = 64;
+pub(super) const TERMINAL_FRAME_BYTES: usize =
+    std::mem::size_of::<[[[u8; 4]; WORDS]; CHUNK]>()
+        + std::mem::size_of::<[[u32; 6]; 2]>()
+        + std::mem::size_of::<[[u32; WORDS]; 2]>()
+        + std::mem::size_of::<super::OriginalOrdinalCheckpoint>()
+        + std::mem::size_of::<SourceOriginalGate>()
+        + std::mem::size_of::<GraphReceiptWriter>();
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(usize)]
@@ -67,6 +75,7 @@ impl SealedCrateFields {
         provider: &ProviderOccurrence,
         sources: &SealedSourceArtifacts,
         artifacts_digest: &[u8; 32],
+        terminal: bool,
     ) -> Result<SourceFieldAdmission, GraphReceiptError> {
         let Some(origin) = provider.original_origin() else {
             return Ok(SourceFieldAdmission::OriginalUnproved(
@@ -106,7 +115,7 @@ impl SealedCrateFields {
         let checkpoint = originals.ordinal_checkpoint();
         let usage = writer.finished_usage()?;
         let mut original_gate = SourceOriginalGate::RootOriginal;
-        let result = writer.try_record_within(FRAME_TAG, *budget, |row| {
+        let write = |row: &mut GraphReceiptRecord<'_>| {
             write_slot_fields(row, node, provider_slot, |value| {
                 let frozen = source_frozen_ordinal(
                     originals,
@@ -140,6 +149,10 @@ impl SealedCrateFields {
                                 for (entry, input) in
                                     chunk[..count].iter_mut().zip(inputs.by_ref().take(count))
                                 {
+                                    if terminal && originals.resolver.charge_terminal_work(1).is_err() {
+                                        original_gate = SourceOriginalGate::FrozenWork;
+                                        return Err(UNPROVED_ORIGINAL);
+                                    }
                                     if input.is_transitive() {
                                         return Err(UNPROVED_SHAPE);
                                     }
@@ -181,22 +194,34 @@ impl SealedCrateFields {
                     })
                 })
             })
-        });
+        };
+        let result = if terminal {
+            writer.try_supplement_within(FRAME_TAG, budget, write)
+        } else {
+            writer.try_record_within(FRAME_TAG, *budget, write)
+                .map(|outcome| outcome.map_err(GraphReceiptError::Limit))
+        };
         if !matches!(result, Ok(Ok(()))) {
             originals.discard_ordinals_after(checkpoint);
         }
         match result {
             Ok(Ok(())) => {
-                let (visits, bytes) = writer.finished_usage()?;
-                budget.0 -= visits - usage.0;
-                budget.1 -= bytes - usage.1;
+                if !terminal {
+                    let (visits, bytes) = writer.finished_usage()?;
+                    budget.0 -= visits - usage.0;
+                    budget.1 -= bytes - usage.1;
+                }
                 Ok(SourceFieldAdmission::Written)
             }
-            Ok(Err(_)) => Ok(SourceFieldAdmission::Limit),
-            Err(UNPROVED_ORIGINAL) => Ok(SourceFieldAdmission::OriginalUnproved(original_gate)),
-            Err(UNPROVED_SHAPE) => Ok(SourceFieldAdmission::ShapeUnproved),
-            Err(UNPROVED_SELECTED_FILE) => Ok(SourceFieldAdmission::SelectedFileUnproved),
-            Err(cause) => Err(cause),
+            Ok(Err(GraphReceiptError::Limit(_))) => Ok(SourceFieldAdmission::Limit),
+            Ok(Err(UNPROVED_ORIGINAL)) | Err(UNPROVED_ORIGINAL) => {
+                Ok(SourceFieldAdmission::OriginalUnproved(original_gate))
+            }
+            Ok(Err(UNPROVED_SHAPE)) | Err(UNPROVED_SHAPE) => Ok(SourceFieldAdmission::ShapeUnproved),
+            Ok(Err(UNPROVED_SELECTED_FILE)) | Err(UNPROVED_SELECTED_FILE) => {
+                Ok(SourceFieldAdmission::SelectedFileUnproved)
+            }
+            Ok(Err(cause)) | Err(cause) => Err(cause),
         }
     }
 }

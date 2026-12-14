@@ -63,6 +63,16 @@ const MAX_SOURCE_PROBES: usize = 8_192;
 const MAX_SOURCE_ENCODED_BYTES: usize = 512 << 10;
 const MAX_SOURCE_FRAME_BYTES: usize =
     MAX_SOURCE_MEMBERS_PER_FIELD * std::mem::size_of::<SourceTarget>();
+// The direct-capture Vec has retired before the optional membership bitmap
+// and streaming chunk are live together.
+const _: () = assert!(
+    std::mem::size_of::<super::PendingProofs>()
+        + std::mem::size_of::<Option<Vec<u64>>>()
+        + std::mem::size_of::<bool>()
+        + std::mem::size_of::<Option<[usize; 4]>>()
+        + source_targets::TERMINAL_FRAME_BYTES
+        <= MAX_SOURCE_FRAME_BYTES,
+);
 
 #[derive(Default)]
 pub(super) struct SealedCrateFields(Option<Originals>, Option<cc_info::CcInfos>);
@@ -297,6 +307,31 @@ impl SealedCrateFields {
         self.0.as_mut().expect("early BuildInfo has original proof state")
             .resolver.allow_late_ordinal_suffix_growth(cc_info::PACKED_FROZEN_ORIGINALS - CC_ORIGINALS)
             .map_err(descriptor_error)
+    }
+
+    pub(super) fn begin_terminal_source_targets(&mut self) -> Result<bool, GraphReceiptError> {
+        self.open_late_ordinals()?;
+        let originals = self.0.as_mut().expect("admitted original proof");
+        let credit = originals.build_info.retire_for_source_targets()
+            .expect("terminal source phase entered once");
+        drop(self.1.take());
+        match originals.resolver.extend_final_ordinals(
+            slug_build_api_v2::published_value::RETAINED_FACT_LIMIT,
+            credit,
+        ) {
+            Ok(()) => Ok(true),
+            Err(PublishedValueError::Limit(_)) => Ok(false),
+            Err(error) => Err(descriptor_error(error)),
+        }
+    }
+
+    pub(super) fn terminal_source_frontier(&self) -> [usize; 4] {
+        self.0.as_ref().expect("admitted original proof").resolver.terminal_frontier()
+    }
+
+    pub(super) fn charge_terminal_source_work(&mut self, work: usize) -> bool {
+        self.0.as_mut().expect("admitted original proof").resolver
+            .charge_terminal_work(work).is_ok()
     }
 
     pub(super) fn proof_work(&self) -> [usize; 3] {
@@ -793,6 +828,7 @@ impl Originals {
                     .checked_sub(file_nodes)?
                     .checked_sub(std::mem::size_of::<DepsetOrdinalSuffix>())?
                     .checked_sub(SealedOccurrenceResolver::SUFFIX_GROWTH_CONTROL_BYTES)?
+                    .checked_sub(SealedOccurrenceResolver::TERMINAL_ORDINAL_CONTROL_BYTES)?
                     .checked_sub(MAX_SOURCE_FRAME_BYTES)?
                     .checked_sub(build_info::Budget::scratch_bytes()?)
             })
@@ -1270,6 +1306,29 @@ mod tests {
             }
             let arena = builder.seal(Arc::new(Anchors(anchors))).unwrap();
             let mut originals = Originals::new().unwrap();
+            if anchors == [7, 8, 9] && labels[0] == labels[1] {
+                // Two configured Target descriptions have the same source
+                // body but separately allocated frozen originals. The first
+                // must keep its packed ordinal across the terminal tier.
+                let root = arena.value(root).unwrap();
+                let first = arena.value(left).unwrap();
+                let independent = arena.value(right).unwrap();
+                let mut short = SealedOccurrenceResolver::new(1, 4096, 16 << 10).unwrap();
+                short.allow_late_ordinal_suffix(1).unwrap();
+                let ordinal = |proof: &mut SealedOccurrenceResolver, value: &PublishedValueRef| {
+                    proof.identify(value).map(|id| id.map(|id| id.ordinal()))
+                };
+                assert_eq!(ordinal(&mut short, &root), Ok(Some(0)));
+                assert_eq!(ordinal(&mut short, &first), Ok(Some(1)));
+                assert!(matches!(
+                    ordinal(&mut short, &independent),
+                    Err(PublishedValueError::Limit("receipt original occurrence entries")),
+                ));
+                short.extend_final_ordinals(16, 0).unwrap();
+                assert_eq!(ordinal(&mut short, &independent), Ok(Some(2)));
+                assert_eq!(ordinal(&mut short, &first), Ok(Some(1)));
+                assert_eq!(ordinal(&mut short, &root), Ok(Some(0)));
+            }
             let before = originals.resolver.remaining_work();
             let evidence = originals
                 .capture_source_targets(&arena.value(root).unwrap())

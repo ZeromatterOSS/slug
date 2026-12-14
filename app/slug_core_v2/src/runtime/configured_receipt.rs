@@ -1789,6 +1789,7 @@ fn write_crate_info_fields<'a>(
 
 #[derive(Debug, Default)]
 struct SourceTargetFields {
+    terminal: Option<[usize; 4]>,
     pending: usize,
     proved: usize,
     origins: [u16; SourceOriginalGate::COUNT],
@@ -1936,6 +1937,7 @@ impl CqueryGraphReceipt {
         self.provider_omissions.write_stderr(&mut stderr);
         self.native_default.write_auxiliary_omissions(&mut stderr);
         let SourceTargetFields {
+            terminal,
             pending,
             proved,
             origins,
@@ -1968,8 +1970,11 @@ impl CqueryGraphReceipt {
                 let [a, b, c, d, e, f, g] = origins;
                 write!(stderr, r#","origins":[{a},{b},{c},{d},{e},{f},{g}]"#).unwrap();
             }
+            if let Some([used, entries, work, bytes]) = terminal {
+                write!(stderr, r#","terminal_frontier":[{used},{entries},{work},{bytes}]"#).unwrap();
+            }
             stderr.push_str("}}\n");
-            debug_assert!(stderr.len() - start <= 256);
+            debug_assert!(stderr.len() - start <= 320);
         }
         Ok(stderr)
     }
@@ -2534,6 +2539,67 @@ fn finish_terminal_crates(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
+fn finish_terminal_source_targets(
+    pending: &[u64],
+    sources: &artifact_depsets::SealedSourceArtifacts,
+    artifacts_digest: &[u8; 32],
+    identity: &ProviderIdentity,
+    evaluation: &CqueryCommandEvaluation,
+    writer: &mut CqueryReceiptSection,
+    fields: &mut sealed_crate_fields::SealedCrateFields,
+    budget: &mut (usize, usize),
+    coverage: &mut SourceTargetFields,
+) -> ReceiptResult<()> {
+    let failure = |cause| CqueryReceiptFailure::section(PROVIDER_IDENTITY_SECTION, cause);
+    let ready = fields.begin_terminal_source_targets().map_err(failure)?;
+    coverage.terminal = Some(fields.terminal_source_frontier());
+    if !ready {
+        return Ok(());
+    }
+    let mut analyses = evaluation.analyses();
+    let mut next = 0;
+    for (block, mut bits) in pending.iter().copied().enumerate() {
+        if !fields.charge_terminal_source_work(1) {
+            return Ok(());
+        }
+        while bits != 0 {
+            let node = block * 64 + bits.trailing_zeros() as usize;
+            bits &= bits - 1;
+            let skip = node - next;
+            if !fields.charge_terminal_source_work(1 + skip) {
+                return Ok(());
+            }
+            let analysis = analyses.nth(skip).ok_or_else(|| {
+                failure(GraphReceiptError::Unsupported("invalid terminal source target coordinate"))
+            })?;
+            next = node + 1;
+            if !fields.charge_terminal_source_work(analysis.providers().len()) {
+                return Ok(());
+            }
+            let Some((slot, (_, ProviderValue::Occurrence(provider)))) = analysis.providers()
+                .iter().enumerate().find(|(_, (candidate, _))| *candidate == identity)
+            else {
+                return Err(failure(GraphReceiptError::Unsupported("missing terminal source target provider")));
+            };
+            match writer.write(|writer| fields.write_selected_source_field(
+                writer, budget, (node as u32, slot as u32), provider, sources, artifacts_digest, true,
+            ))? {
+                sealed_crate_fields::SourceFieldAdmission::Written => {
+                    coverage.proved += 1;
+                    coverage.origins[SourceOriginalGate::FrozenEntries as usize] -= 1;
+                }
+                sealed_crate_fields::SourceFieldAdmission::Limit
+                | sealed_crate_fields::SourceFieldAdmission::OriginalUnproved(
+                    SourceOriginalGate::FrozenWork,
+                ) => return Ok(()),
+                _ => {}
+            }
+        }
+    }
+    Ok(())
+}
+
 fn cquery_receipt(
     evaluation: &CqueryCommandEvaluation,
     completed_shapes: &mut Option<CrateInfoShapes>,
@@ -2934,7 +3000,9 @@ fn cquery_receipt(
     }
     terminal_shapes.end_baseline();
     let mut source_writer_exhausted = false;
-    if let Some(source_artifacts) = source_artifacts
+    let mut source_retries = None;
+    let mut source_retry_allocation_refused = false;
+    if let Some(source_artifacts) = source_artifacts.as_ref()
         && !sealed_crate_fields.optional_writer_exhausted()
     {
         use sealed_crate_fields::SourceFieldAdmission;
@@ -2954,13 +3022,28 @@ fn cquery_receipt(
                     &mut link_payload_budget,
                     (node as u32, slot as u32),
                     provider,
-                    &source_artifacts,
+                    source_artifacts,
                     &artifact_depsets.sha256,
+                    false,
                 )
             })? {
                 SourceFieldAdmission::Written => source_target_fields.proved += 1,
                 SourceFieldAdmission::OriginalUnproved(gate) => {
                     source_target_fields.origins[gate as usize] += 1;
+                    if gate == SourceOriginalGate::FrozenEntries && !source_retry_allocation_refused {
+                        let pending = source_retries.get_or_insert_with(Vec::new);
+                        let slots = TOPOLOGY_NODES.div_ceil(64);
+                        if pending.is_empty() {
+                            source_retry_allocation_refused =
+                                pending.try_reserve_exact(slots).is_err() || pending.capacity() != slots;
+                            if source_retry_allocation_refused {
+                                source_retries = None;
+                                continue;
+                            }
+                            pending.resize(slots, 0u64);
+                        }
+                        pending[node / 64] |= 1 << (node % 64);
+                    }
                 }
                 SourceFieldAdmission::ShapeUnproved => source_target_fields.shape += 1,
                 SourceFieldAdmission::SelectedFileUnproved => source_target_fields.selected_file += 1,
@@ -3292,6 +3375,23 @@ fn cquery_receipt(
         &mut provider_omissions,
         &mut provider_payloads_unprojected,
     )?;
+    if let (Some(pending), Some(sources)) = (source_retries, source_artifacts)
+        && !source_writer_exhausted
+        && link_payload_budget.0 != 0
+        && link_payload_budget.1 != 0
+    {
+        finish_terminal_source_targets(
+            &pending,
+            &sources,
+            &artifact_depsets.sha256,
+            &crate_info_identity,
+            evaluation,
+            &mut provider_identities,
+            &mut sealed_crate_fields,
+            &mut link_payload_budget,
+            &mut source_target_fields,
+        )?;
+    }
     let provider_identities = provider_identities.finish()?;
     provider_omissions.proof_work = Some(proof_work);
     Ok(CqueryGraphReceipt {

@@ -140,6 +140,16 @@ impl Budget {
             .checked_add(std::mem::size_of::<BuildInfoDeps>())
     }
 
+    pub(super) fn retire_for_source_targets(&mut self) -> Option<usize> {
+        if self.synthetic.capacity() == 0 {
+            return None;
+        }
+        let credit = Self::scratch_bytes()?;
+        drop(std::mem::take(&mut self.synthetic));
+        self.probes = 0;
+        Some(credit)
+    }
+
     pub(super) fn synthetic_checkpoint(&self) -> usize {
         self.synthetic.len()
     }
