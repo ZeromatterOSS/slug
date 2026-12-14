@@ -2129,6 +2129,114 @@ def test_nativelink_startup_error_reports_newest_bounded_bytes(
     assert "outdated" not in tail
 
 
+
+def test_worker_executable_custody_accepts_only_supervised_sigterm_retirement() -> None:
+    import signal
+
+    from tools.v2_oracle_lib.worker_exec_custody import _root_retired
+
+    for status in (0, signal.SIGTERM, 143 << 8):
+        assert _root_retired(status, True)
+        assert not _root_retired(status, False)
+    for status in (1 << 8, 130 << 8, signal.SIGINT, signal.SIGKILL):
+        assert not _root_retired(status, True)
+
+
+def test_worker_executable_custody_observes_renamed_cargo() -> None:
+    """Run the same cold action through pinned NativeLink with and without observation."""
+    from tools.v2_oracle.public_bootstrap import NATIVELINK_SHA256, verified_elf
+    from tools.v2_oracle.scoped_run import scratch_env, supervised_children, supervised_scratch_directory
+    from tools.v2_oracle_lib.bounded_process import DiskGrowthGuard, capture
+
+    names = ("SLUG", "SLUG_DIGEST", "NATIVELINK", "CARGO", "CARGO_DIGEST", "SCRATCH")
+    settings = [os.environ.get(f"SLUG_V2_WORKER_CUSTODY_{key}") for key in names]
+    if not all(settings):
+        pytest.skip("requires pinned Slug, NativeLink 1.7.1, and staged Cargo")
+    slug_path, slug_digest, backend_path, cargo_path, cargo_digest, scratch = settings
+    slug, binary, cargo = (Path(path).resolve(strict=True)
+                           for path in (slug_path, backend_path, cargo_path))
+    verified_elf(slug, slug_digest)
+    worker_digest = f"{NATIVELINK_SHA256}/{binary.stat().st_size}"
+    verified_elf(binary, worker_digest)
+    verified_elf(cargo, cargo_digest)
+    assert cargo.stat().st_size <= 64 << 20
+
+    fixture = FIXTURES / "shell-action-reapi" / "workspace"
+    with supervised_scratch_directory(Path(scratch), 256 << 20) as root:
+        growth = DiskGrowthGuard(root, 256 << 20)
+        workspace = root / "w"
+        shutil.copytree(fixture, workspace)
+        definition = workspace / "pkg/defs.bzl"
+        original = definition.read_text(encoding="utf-8")
+        definition.write_text(
+            original.replace("outputs = [out]", "inputs = [ctx.file.operand], outputs = [out]")
+            .replace("printf reapi > $1", './$2 --version >/dev/null && printf reapi > $1')
+            .replace("[out.path]", "[out.path, ctx.file.operand.path]")
+            .replace("implementation = _impl)",
+                     'implementation = _impl, attrs = {"operand": attr.label(allow_single_file = True)})'),
+            encoding="utf-8",
+        )
+        build = workspace / "pkg/BUILD.bazel"
+        build.write_text(
+            build.read_text(encoding="utf-8").replace('name = "probe"', 'name = "probe", operand = "operand"'),
+            encoding="utf-8",
+        )
+        operand = workspace / "pkg/operand"
+        shutil.copyfile(cargo, operand)
+        operand.chmod(0o555)
+        verified_elf(operand, cargo_digest)
+
+        growth.check()
+        stage = root / "stage"
+        public = workspace / "bazel-out"
+
+        def lane(pins, *, expected_match=()):
+            assert not os.path.lexists(stage) and not os.path.lexists(public)
+            stage.mkdir(mode=0o700)
+            with supervised_children():
+                service = nativelink.start_nativelink(
+                    binary, stage / "n", worker_executable_pins=pins,
+                    worker_image_digest=worker_digest if pins else None,
+                )
+                try:
+                    result = capture(
+                        [str(slug), "build", "//pkg:probe", "--lockfile_mode=off",
+                         f"--remote_executor={service.endpoint}"],
+                        cwd=workspace, env=scratch_env(stage), timeout=40, disk_growth=growth,
+                    )
+                    assert result.returncode == 0, result.stderr.decode(errors="replace")[-1200:]
+                    row = _extract_reapi_evidence(result.stderr.decode())
+                    assert row is not None
+                    assert (row["reapi_actions"], row["direct_local_actions"], row["ac_hits"]) == (1, 0, 0)
+                    output, = public.glob("*/bin/pkg/probe.txt")
+                    with output.open("rb") as stream:
+                        assert stream.read(6) == b"reapi"
+                finally:
+                    if expected_match:
+                        with pytest.raises(nativelink.NativeLinkExecutableCustodyError) as failure:
+                            nativelink.stop_nativelink(service)
+                        assert failure.value.matched_roles == expected_match, str(failure.value)
+                    else:
+                        nativelink.stop_nativelink(service)
+
+            # Reuse names after the client and worker processes retire.
+            with tempfile.TemporaryDirectory(prefix="retire-", dir=root) as retired:
+                stage.rename(Path(retired) / "stage")
+                public.rename(Path(retired) / "bazel-out")
+            growth.check()
+            return row["action_digests"], row["materialized_outputs"]
+
+        pin = (f"cargo:{cargo_digest}",)
+        control = lane(())
+        assert lane(pin, expected_match=("cargo",)) == control
+
+        # Keep the same declared input but never execute it.
+        definition.write_text(definition.read_text(encoding="utf-8").replace(
+            './$2 --version >/dev/null && ', ''
+        ), encoding="utf-8")
+        assert lane(pin)[0] != control[0]
+
+
 def test_fixture_parser_reads_reapi_section() -> None:
     fixture = load_fixture(FIXTURES / "simple-rule-action")
     assert fixture.reapi.remote_executor is True

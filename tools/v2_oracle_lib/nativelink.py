@@ -12,11 +12,14 @@ from __future__ import annotations
 import os
 import socket
 import subprocess
+import sys
 import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO
+
+from . import worker_exec_custody
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 READY_TIMEOUT_SECONDS = 20
@@ -26,6 +29,16 @@ LOG_READ_BYTES = 4 * 1024
 LOG_DRAIN_TIMEOUT_SECONDS = 1
 DEFAULT_CAS_RETENTION_BYTES = 1_000_000_000
 DEFAULT_WORKER_CACHE_BYTES = 1_000_000_000
+
+
+class NativeLinkExecutableCustodyError(RuntimeError):
+    def __init__(self, status: int) -> None:
+        mask = status - worker_exec_custody.MATCH_EXIT
+        self.matched_roles = tuple(
+            role for role, bit in worker_exec_custody.ROLES.items() if 1 <= mask <= 3 and mask & bit
+        )
+        reason = ", ".join(self.matched_roles) or worker_exec_custody.refusal_reason(status)
+        super().__init__(f"NativeLink executable custody refused ({reason})")
 
 
 class _NativeLinkLog:
@@ -63,6 +76,7 @@ class NativeLinkService:
     root: Path
     _log: _NativeLinkLog
     _collector: threading.Thread
+    _worker_executable_custody: bool = False
 
     def log_tail(self) -> bytes:
         """Snapshot the last LOG_TAIL_BYTES of merged process output."""
@@ -247,7 +261,10 @@ def start_nativelink(
     cas_retention_bytes: int = DEFAULT_CAS_RETENTION_BYTES,
     worker_cache_bytes: int = DEFAULT_WORKER_CACHE_BYTES,
     active_input_leases: bool = False,
+    worker_executable_pins: tuple[str, ...] = (),
+    worker_image_digest: str | None = None,
 ) -> NativeLinkService:
+    worker_exec_custody.parse_pins(worker_executable_pins, worker_image_digest)
     root.mkdir(parents=True, exist_ok=True)
     frontend_port = _free_port()
     worker_port = _free_port()
@@ -258,8 +275,12 @@ def start_nativelink(
         worker_cache_bytes=worker_cache_bytes,
         active_input_leases=active_input_leases,
     )
+    argv = [str(binary), str(config_path)]
+    if worker_executable_pins:
+        argv = [sys.executable, "-I", worker_exec_custody.__file__,
+                worker_image_digest, *worker_executable_pins, "--", *argv]
     process = subprocess.Popen(
-        [str(binary), str(config_path)],
+        argv,
         cwd=config_path.parent,
         bufsize=0,
         stdout=subprocess.PIPE,
@@ -275,6 +296,7 @@ def start_nativelink(
         root=root,
         _log=log,
         _collector=collector,
+        _worker_executable_custody=bool(worker_executable_pins),
     )
     collector.start()
 
@@ -308,3 +330,8 @@ def stop_nativelink(service: NativeLinkService) -> None:
                 process.wait(timeout=5)
     finally:
         service._collector.join(LOG_DRAIN_TIMEOUT_SECONDS)
+    if service._worker_executable_custody:
+        if service._collector.is_alive():
+            raise NativeLinkExecutableCustodyError(worker_exec_custody.Refusal.STREAM)
+        if process.returncode != 0:
+            raise NativeLinkExecutableCustodyError(process.returncode)
