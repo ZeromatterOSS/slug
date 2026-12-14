@@ -464,18 +464,29 @@ pub(super) fn native_batch_output_bytes(rows: usize, batches: usize) -> Option<u
     if batches <= 1 {
         return Some(0);
     }
+    native_observation_map_bytes(rows)
+}
+
+#[cfg(target_os = "linux")]
+fn native_observation_map_bytes(rows: usize) -> Option<usize> {
     let map =
         SmallMap::<PathObservationDemand, Arc<PathObservationResult>>::storage_bytes_for_capacity(
             rows,
         )?;
+    map.checked_add(observation_arc_bytes::<SortedMap<
+        PathObservationDemand,
+        Arc<PathObservationResult>,
+    >>()?)
+}
+
+#[cfg(target_os = "linux")]
+fn observation_arc_bytes<T>() -> Option<usize> {
     let owner = std::alloc::Layout::new::<[usize; 2]>()
-        .extend(std::alloc::Layout::new::<
-            SortedMap<PathObservationDemand, Arc<PathObservationResult>>,
-        >())
+        .extend(std::alloc::Layout::new::<T>())
         .ok()?
         .0
         .pad_to_align();
-    map.checked_add(owner.size())
+    Some(owner.size())
 }
 
 fn observe_with(

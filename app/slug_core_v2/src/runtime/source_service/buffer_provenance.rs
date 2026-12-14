@@ -22,6 +22,12 @@ code_enum!(SourceBufferSite {
     RegistryUrlLength = 20, HttpUrlLength = 21, ArchiveUrlLength = 22,
     RedirectLength = 23, DnsCardinality = 24, SelectedPayloadGrowth = 25,
     GeneratedTarParser = 26, BcrTarParser = 27, GzipInput = 28,
+    RootedObservationBatch = 29,
+    RootedObservationIo = 30,
+    RootedObservationLink = 31,
+    RootedObservationDirectory = 32,
+    RootedObservationDecode = 33,
+    RootedObservationBody = 34,
 });
 
 #[cfg(all(
@@ -100,6 +106,12 @@ impl SourceBufferOrigin {
                 | S::HostCapture
                 | S::HostArc
                 | S::HostFileRead
+                | S::RootedObservationBatch
+                | S::RootedObservationIo
+                | S::RootedObservationLink
+                | S::RootedObservationDirectory
+                | S::RootedObservationDecode
+                | S::RootedObservationBody
         );
         match self.kind {
             K::ReservationCeiling | K::ReservationOverflow => {

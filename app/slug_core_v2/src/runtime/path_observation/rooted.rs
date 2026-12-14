@@ -23,6 +23,7 @@ use slug_workspace_v2::MaterializationPathAnchor;
 use super::*;
 use crate::runtime::dice::source_service::HOST_FILE_OBJECT_BYTES;
 use crate::runtime::dice::source_service::SourceBufferReservation;
+use crate::runtime::dice::source_service::SourceBufferSite;
 use crate::runtime::dice::source_service::SourceCounter;
 use crate::runtime::dice::source_service::read_open_regular_file_after_attempt;
 use crate::runtime::repository_physical_root::PendingArchiveDigestReceipts;
@@ -89,11 +90,13 @@ fn array<T>(count: usize) -> Result<usize, RootedObservationError> {
         .ok_or(RootedObservationError::Bound)
 }
 
+#[track_caller]
 fn reserve(
     scope: &Arc<SourceServiceScope>,
     bytes: usize,
+    site: SourceBufferSite,
 ) -> Result<SourceBufferReservation, RootedObservationError> {
-    Ok(scope.reserve_buffer(bytes)?)
+    Ok(scope.reserve_buffer_at(bytes, site)?)
 }
 
 fn vector<T>(count: usize) -> Result<Vec<T>, RootedObservationError> {
@@ -272,36 +275,19 @@ fn observe_batch(
 ) -> Result<PathObservationEpoch, RootedObservationError> {
     check(scope, active)?;
     let paths = validate_rooted_demands(anchor, demands)?;
-    // SortedMap uses Buck2's OrderedMap/SmallMap entry/hash/index arrays. Eight
-    // times entry+hash+control plus fixed slack bounds construction/growth and
-    // transfer alongside the input/result/index/credit vectors. The same
-    // conservative component bound is used by the admitted workspace protocol.
-    let per_map = add(
-        std::mem::size_of::<(PathObservationDemand, Arc<PathObservationResult>)>(),
-        32,
-    )?;
-    let maps = demands
-        .len()
-        .checked_mul(per_map)
-        .and_then(|n| n.checked_mul(8))
+    // The sorted demand ordinals authorize insertion directly into the final
+    // map. Result bodies keep their separate claims through publication.
+    let rows = demands.len();
+    let map = native_observation_map_bytes(rows).ok_or(RootedObservationError::Bound)?;
+    let results = observation_arc_bytes::<PathObservationResult>()
+        .and_then(|bytes| bytes.checked_mul(rows))
         .ok_or(RootedObservationError::Bound)?;
-    let batch = add(
-        paths,
-        add(
-            maps,
-            add(
-                array::<(PathObservationDemand, PathObservationResult)>(demands.len())?,
-                add(
-                    array::<PathObservationResult>(demands.len())?,
-                    add(
-                        array::<usize>(demands.len())?,
-                        add(array::<SourceBufferReservation>(demands.len())?, 4096)?,
-                    )?,
-                )?,
-            )?,
-        )?,
+    let control = add(
+        array::<usize>(rows)?,
+        add(array::<SourceBufferReservation>(rows)?, 4096)?,
     )?;
-    let _batch_credit = reserve(scope, batch)?;
+    let batch = add(paths, add(map, add(results, control)?)?)?;
+    let _batch_credit = reserve(scope, batch, SourceBufferSite::RootedObservationBatch)?;
     let mut order = vector::<usize>(demands.len())?;
     order.extend(0..demands.len());
     order.sort_unstable_by(|a, b| demands[*a].cmp(&demands[*b]));
@@ -313,8 +299,18 @@ fn observe_batch(
     }
     // Error unwinding drops later locals first: retained result payloads must
     // close before their modeled live-bank credits can be reused elsewhere.
-    let mut credits = vector(demands.len())?;
-    let mut observations = vector(demands.len())?;
+    let mut credits = vector(rows)?;
+    let mut observations = SmallMap::try_with_capacity_bounded(
+        rows,
+        &mut |_, bytes| {
+            if bytes <= map {
+                Ok(())
+            } else {
+                Err(RootedObservationError::Bound)
+            }
+        },
+    )
+    .map_err(|_| RootedObservationError::Bound)?;
     let mut native_credit: Option<(usize, SourceBufferReservation)> = None;
     for index in order {
         check(scope, active)?;
@@ -347,7 +343,10 @@ fn observe_batch(
         {
             // No native operation from the previous slot is still alive.
             drop(native_credit.take());
-            native_credit = Some((native_bytes, reserve(scope, native_bytes)?));
+            native_credit = Some((
+                native_bytes,
+                reserve(scope, native_bytes, SourceBufferSite::RootedObservationIo)?,
+            ));
         }
         let result = if let Some((entry, body, mode)) = canonical {
             let previous = tracking
@@ -411,11 +410,12 @@ fn observe_batch(
             )?
         };
         check(scope, active)?;
-        observations.push((demand.clone(), result));
+        observations.insert_hashed_unique_unchecked(Hashed::new(demand.clone()), Arc::new(result));
     }
     drop(native_credit);
     check(scope, active)?;
-    let epoch = PathObservationEpoch::new(observations).map_err(RootedObservationError::Epoch)?;
+    let epoch = PathObservationEpoch::from_presorted_shared(SortedMap::from_presorted(observations))
+        .map_err(RootedObservationError::Epoch)?;
     check(scope, active)?;
     Ok(epoch)
 }
@@ -611,6 +611,7 @@ fn read_link(
             bytes.len(),
             std::mem::size_of::<PathBuf>() + 2 * std::mem::size_of::<usize>(),
         )?,
+        SourceBufferSite::RootedObservationLink,
     )?);
     let target = Arc::new(PathBuf::from(std::ffi::OsString::from_vec(bytes.to_vec())));
     if !unchanged(
@@ -664,7 +665,7 @@ fn directory(
             1024,
         )?,
     )?;
-    credits.push(reserve(scope, bytes)?);
+    credits.push(reserve(scope, bytes, SourceBufferSite::RootedObservationDirectory)?);
     let mut entries = vector(count)?;
     let mut seen_names = 0usize;
     let mut changed = false;

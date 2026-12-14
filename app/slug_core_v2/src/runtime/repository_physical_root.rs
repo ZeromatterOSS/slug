@@ -1005,7 +1005,12 @@ impl RepositoryPhysicalRoot {
         stage: Option<super::repository_io::physical_roots::StagedWorkspaceRead<'_>>,
     ) -> Result<PathObservationEpoch, PhysicalRootError> {
         self.check_observation_authority(scope, active, stage)?;
-        let _credit = self.resources.reserve(IO_SCRATCH, 3, 0)?;
+        let credit = observation::RootedObservationCredit::new(
+            &self.resources,
+            scope,
+            std::mem::size_of::<(WorkspaceRead<'_>, SealedGeneralObservation<'_>)>(),
+        )?;
+        let preflight = credit.metadata()?;
         let read = self.read_view()?;
         let flags = read.validate()?;
         if stage.is_some() {
@@ -1019,9 +1024,11 @@ impl RepositoryPhysicalRoot {
         });
         let tracked = tracking.is_some();
         let owner = SealedGeneralObservation::new(&read, scope, active, stage)?;
+        drop(preflight);
         let result =
             super::path_observation::rooted::observe_sealed_general(&owner, demands, tracking)
                 .map_err(PhysicalRootError::Observation)?;
+        let _validation = credit.metadata()?;
         let flags = read.validate()?;
         if tracked || stage.is_some() {
             mount_lease::readonly::validate_flags(flags).map_err(PhysicalRootError::mount)?;

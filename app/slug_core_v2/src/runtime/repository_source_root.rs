@@ -240,7 +240,12 @@ impl RepositorySourceRoot {
         stage: Option<StagedSourceRead<'_>>,
     ) -> Result<PathObservationEpoch, PhysicalRootError> {
         self.check_observation_scope(scope, active, stage)?;
-        let _scratch = self.resources.reserve(IO_SCRATCH, 3, 0)?;
+        let credit = observation::RootedObservationCredit::new(
+            &self.resources,
+            scope,
+            std::mem::size_of::<SealedSourceObservation<'_>>(),
+        )?;
+        let preflight = credit.metadata()?;
         self.validate_backing()?;
         let io = RootIo::new(&self.file, limits(self.reservation())?)?;
         use crate::runtime::path_observation::rooted;
@@ -249,6 +254,7 @@ impl RepositorySourceRoot {
                 && self.frozen_archive_quota.is_some()
                 && mount_lease::readonly::check_readonly(&self.file).is_ok()
         });
+        drop(preflight);
         let result = if let Some(certificate) = certified {
             rooted::observe_sealed_source(
                 &SealedSourceObservation {
@@ -264,6 +270,7 @@ impl RepositorySourceRoot {
             rooted::observe_rooted_at(&io, &self.anchor, demands, scope, active, "captured-source")
         }
         .map_err(PhysicalRootError::Observation)?;
+        let _validation = credit.metadata()?;
         self.validate_backing()?;
         if certified.is_some() {
             mount_lease::readonly::check_readonly(&self.file).map_err(PhysicalRootError::mount)?;

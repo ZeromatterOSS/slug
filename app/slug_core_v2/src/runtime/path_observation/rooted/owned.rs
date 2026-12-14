@@ -77,6 +77,7 @@ pub(super) fn verify_with_frame(
         Some(reserve(
             scope,
             slug_bzlmod_v2::RepositoryWorkspaceBody::decode_scratch_bytes(),
+            SourceBufferSite::RootedObservationDecode,
         )?)
     } else {
         None
@@ -91,7 +92,11 @@ pub(super) fn verify_with_frame(
     };
     if operation == PathObservationOperation::FileBytes && body.raw_arc().is_none() {
         // Encoded history remains live; separately prepay the actual decoded Arc.
-        materialized._credit = Some(reserve(scope, array::<u8>(body.len())?)?);
+        materialized._credit = Some(reserve(
+            scope,
+            array::<u8>(body.len())?,
+            SourceBufferSite::RootedObservationBody,
+        )?);
         materialized.bytes = Some(Arc::<[u8]>::new_uninit_slice(body.len()));
     }
     root.admit_file_size(body.len() as u64)

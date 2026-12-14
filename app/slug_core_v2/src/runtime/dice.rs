@@ -1293,9 +1293,16 @@ impl fmt::Display for NativeDemandSessionError {
             ))]
             Self::RetainedSourceReservationAt { error, site, caller } => {
                 use source_service::RetainedSourceReservationSite;
+                use source_service::SourceServiceError;
+                write!(f, "{error}")?;
+                if let Some(SourceServiceError::RetainedBytes { used, requested, limit }) =
+                    error.source_service_cause()
+                {
+                    write!(f, " (retained bytes {used} + {requested} > {limit})")?;
+                }
                 match site {
                     RetainedSourceReservationSite::Buffer(site) => {
-                        write!(f, "{error} (retained source buffer: ")?;
+                        f.write_str(" (retained source buffer: ")?;
                         if let Some(parser) = site.archive_tar_parser() {
                             f.write_str(parser)?;
                         } else {
@@ -1303,7 +1310,7 @@ impl fmt::Display for NativeDemandSessionError {
                         }
                     }
                     RetainedSourceReservationSite::GzipDecoder => {
-                        write!(f, "{error} (retained source decoder: gzip")?;
+                        f.write_str(" (retained source decoder: gzip")?;
                     }
                 }
                 let file = caller.file().rsplit('/').next().unwrap_or_default();
@@ -17879,6 +17886,7 @@ parent = rule(implementation = _parent, attrs = {"left": attr.label(cfg = left),
             (true, SourceBufferSite::BcrTarParser, "bcr-tar-parser"),
             (true, SourceBufferSite::RegistryAddress, "RegistryAddress"),
             (true, SourceBufferSite::SharedIoBuffer, "SharedIoBuffer"),
+            (true, SourceBufferSite::RootedObservationBatch, "RootedObservationBatch"),
             (true, SourceBufferSite::Unattributed, "Unattributed"),
             (false, SourceBufferSite::GeneratedTarParser, "generated-tar-parser"),
         ] {
@@ -17984,10 +17992,13 @@ parent = rule(implementation = _parent, attrs = {"left": attr.label(cfg = left),
                     NativeDemandSessionError::RepositoryWorkspace(PhysicalRootError::SourceService(actual))
                         if *actual == first
                 ));
+                let detail = terminal.to_string();
+                assert!(detail.contains(&format!(
+                    "(retained bytes {} + {debit} > {BANK})",
+                    BANK - debit + 1,
+                )));
                 assert!(
-                    terminal
-                        .to_string()
-                        .ends_with(&format!("(retained source buffer: {label} at dice.rs:{line})"))
+                    detail.ends_with(&format!("(retained source buffer: {label} at dice.rs:{line})"))
                 );
             } else {
                 assert!(matches!(
