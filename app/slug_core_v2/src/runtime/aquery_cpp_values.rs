@@ -3,6 +3,7 @@
 //! guards stay local to the receipt and their addresses never enter its bytes.
 
 use std::mem::size_of;
+use std::path::Path;
 
 use slug_analysis_v2::ConfigurationKind;
 use slug_analysis_v2::ConfiguredActionOwnerContext;
@@ -21,6 +22,8 @@ use slug_build_api_v2::ArtifactInputSource;
 use slug_build_api_v2::ArtifactInputs;
 use slug_build_api_v2::CcHeaderInfo;
 use slug_build_api_v2::CcHeaderInfoOccurrence;
+use slug_build_api_v2::CallableDefinitionSpan;
+use slug_build_api_v2::CallableParameterMode;
 use slug_build_api_v2::DepsetOrder;
 use slug_build_api_v2::ProviderIdentity;
 use slug_build_api_v2::analysis_value::AnalysisProjectionIdentity;
@@ -30,11 +33,18 @@ use slug_build_api_v2::cc_variables::CcToolchainVariables;
 use slug_build_api_v2::cc_variables::CcVariableCacheEntry;
 use slug_build_api_v2::cc_variables::CcVariablesKind;
 use slug_build_api_v2::cc_variables::CcVariablesOccurrence;
+use slug_build_api_v2::published_value::FunctionOwnerDomain;
+use slug_build_api_v2::published_value::FunctionSymbolName;
 use slug_build_api_v2::published_value::PublishedEdgeRange;
+use slug_build_api_v2::published_value::PublishedFunction;
 use slug_build_api_v2::published_value::PublishedNode;
+use slug_build_api_v2::published_value::PublishedParameterRequirement;
 use slug_build_api_v2::published_value::PublishedScalar;
 use slug_build_api_v2::published_value::PublishedValueIdentity;
 use slug_build_api_v2::published_value::PublishedValueRef;
+use slug_loading_v2::function_owner::BzlWitnessBudget;
+use slug_loading_v2::function_owner::portable_bzl_owner_witness;
+use slug_loading_v2::function_owner::portable_bzl_source_witness;
 use slug_query_v2::receipt::GraphReceiptError;
 use slug_query_v2::receipt::GraphReceiptLimit;
 use slug_query_v2::receipt::GraphReceiptValue;
@@ -54,6 +64,75 @@ type Written = Result<WrittenGraphValue, GraphReceiptError>;
 
 const INVALID_ORIGINAL: GraphReceiptError =
     GraphReceiptError::Unsupported("invalid sealed C++ receipt value");
+
+// rules_cc 0.2.17 archive 283fa1cdaaf172337898749cf4b9b1ef5ea269da59540954e51fba0e7b8f277a.
+const PIC_MEMBER: &str = "cc/private/rules_impl/cc_toolchain_info.bzl";
+const PIC_SOURCE_SHA256: [u8; 32] = [
+    0xf1, 0x95, 0x89, 0x57, 0x21, 0x47, 0xb7, 0xdc, 0x8f, 0x1b, 0x16, 0xab, 0x96, 0x79, 0x1b, 0x76,
+    0x51, 0x92, 0x3c, 0x36, 0x82, 0x1a, 0xed, 0x70, 0x86, 0x8a, 0x74, 0xbb, 0xfc, 0xe9, 0x63, 0xf5,
+];
+const PIC_DEFINITION: CallableDefinitionSpan = CallableDefinitionSpan {
+    start: 681,
+    end: 738,
+};
+
+fn pinned_pic_witness(
+    origin: &PublishedValueRef,
+    function: &PublishedFunction,
+    work: &mut BzlWitnessBudget,
+) -> Option<([u8; 32], [u8; 32])> {
+    let code = &function.code;
+    let arena = origin.arena();
+    let source = code.source.data();
+    let package = source.root.label.package();
+    let [parameter] = function.parameters.as_ref() else {
+        return None;
+    };
+    if origin.original_slot().is_none()
+        || function.symbol.owner().domain() != FunctionOwnerDomain::BzlLoad
+        || code.name != "_needs_pic_for_dynamic_libraries"
+        || code.definition != PIC_DEFINITION
+        || parameter.name != "feature_configuration"
+        || parameter.mode != CallableParameterMode::NamedOnly
+        || parameter.requirement != PublishedParameterRequirement::Required
+        || parameter.annotation.is_some()
+        || function.return_annotation.is_some()
+        || !function.capture_names.is_empty()
+        || !arena.edges(function.captures).ok()?.is_empty()
+        || !code.globals.is_empty()
+        || package.repo().as_str() != "rules_cc+"
+        || package.package().as_str() != "cc/private/rules_impl"
+        || source.root.label.target().as_str() != "cc_toolchain_info.bzl"
+        || source.root.source.archive_coordinate() != Some((package.repo(), Path::new(PIC_MEMBER)))
+        || !source.reachable.first().is_some_and(|member| {
+            member.identity == source.root && member.source_digest == PIC_SOURCE_SHA256
+        })
+    {
+        return None;
+    }
+    let literals = arena.edges(code.dependencies).ok()?;
+    if literals.len() != 1 {
+        return None;
+    }
+    let literal = arena.resolve(literals.get(0)?).ok()?;
+    let is_feature = match literal.node() {
+        PublishedNode::Leaf(leaf) => {
+            matches!(leaf.scalar(), Some(PublishedScalar::String("supports_pic")))
+        }
+        PublishedNode::Native(atom) => {
+            atom.value().original_origin().is_none()
+                && atom.value().as_str() == Some("supports_pic")
+        }
+        _ => false,
+    };
+    if !is_feature {
+        return None;
+    }
+    Some((
+        portable_bzl_owner_witness(function.symbol.owner(), work).ok()?,
+        portable_bzl_source_witness(&code.source, work).ok()?,
+    ))
+}
 
 pub(super) fn additional_owner_context(context: &ConfiguredActionOwnerContext) -> bool {
     let platform = context.platform_fact().expect("checked C++ platform");
@@ -298,6 +377,7 @@ pub(super) struct CppValues {
     original: Option<CppOmissionSite>,
     native: Option<CppOmissionSite>,
     files_to_run: Option<CppOmissionSite>,
+    portable_callbacks: BzlWitnessBudget,
 }
 
 impl CppValues {
@@ -315,6 +395,9 @@ impl CppValues {
             original: None,
             native: None,
             files_to_run: None,
+            // One cumulative meter for the optional owner suffix. A failed
+            // candidate still spends its work, with no new retained backing.
+            portable_callbacks: BzlWitnessBudget::without_mapping_memo(32_768, 8 << 20),
         })
     }
 
@@ -755,8 +838,27 @@ impl CppValues {
                     }))
                 })
             }
-            // Functions, configured Targets and other retained or hidden
-            // metadata stay explicit until their complete codecs land.
+            PublishedNode::Function(function) => {
+                let Some((owner, source)) =
+                    pinned_pic_witness(origin, function, &mut self.portable_callbacks)
+                else {
+                    return self.omit_original(value, origin);
+                };
+                // Signature, span and empty captures/globals are part of the
+                // pinned tag. The dependency retains its shared DAG ordinal.
+                value.record(20, |row| {
+                    row.field(1, |value| value.bytes(&owner))?;
+                    row.field(2, |value| value.bytes(&source))?;
+                    row.field(3, |value| match function.symbol.name() {
+                        FunctionSymbolName::Local(ordinal) => value.u64(*ordinal),
+                        FunctionSymbolName::Exported(name) => value.text(name),
+                    })?;
+                    row.field(4, |value| {
+                        self.original_edges(value, origin, function.code.dependencies)
+                    })
+                })
+            }
+            // Configured Targets and other hidden metadata stay explicit.
             _ => self.omit_original(value, origin),
         }
     }
@@ -1160,6 +1262,58 @@ pub(in crate::runtime) fn owner_contexts_for_test(
         omissions.push(values.recipe_omission());
     }
     (writer.finish().unwrap(), omissions)
+}
+
+#[cfg(test)]
+pub(in crate::runtime) fn check_cpp_pic_callback_for_test(
+    origin: &PublishedValueRef,
+    admitted: bool,
+) {
+    use slug_query_v2::receipt::GraphReceiptLimits;
+    use slug_query_v2::receipt::GraphReceiptVerb;
+    use slug_query_v2::receipt::GraphReceiptWriter;
+
+    let mut values = CppValues::new().unwrap();
+    let mut writer = GraphReceiptWriter::new(
+        GraphReceiptVerb::Aquery,
+        "cpp_pic_callback_test",
+        GraphReceiptLimits::new(1, 128, 4096, 16),
+    )
+    .unwrap();
+    values.coverage.as_mut().unwrap().begin(0);
+    writer
+        .record(1, |row| {
+            row.field(1, |value| values.original_ref(value, origin))?;
+            row.field(2, |value| values.write_definitions(value, true))
+        })
+        .unwrap();
+    let written = values.written;
+    values.coverage.as_mut().unwrap().finish(written);
+    assert_eq!(values.recipe_omission().is_none(), admitted);
+    writer.finish().unwrap();
+    if admitted {
+        let PublishedNode::Function(function) = origin.node() else {
+            unreachable!()
+        };
+        let mut changed = function.clone();
+        changed.code.definition.end += 1;
+        assert!(pinned_pic_witness(origin, &changed, &mut values.portable_callbacks).is_none());
+
+        let mut foreign = function.clone();
+        let mut source = foreign.code.source.data().clone();
+        source.root.source = slug_build_api_v2::ModuleSourceOrigin::Workspace(PIC_MEMBER.into());
+        foreign.code.source = slug_build_api_v2::CallableSourceAuthority::new(source).unwrap();
+        assert!(pinned_pic_witness(origin, &foreign, &mut values.portable_callbacks).is_none());
+
+        let mut edited = function.clone();
+        let mut source = edited.code.source.data().clone();
+        std::sync::Arc::make_mut(&mut source.reachable)[0].source_digest[0] ^= 1;
+        edited.code.source = slug_build_api_v2::CallableSourceAuthority::new(source).unwrap();
+        assert!(pinned_pic_witness(origin, &edited, &mut values.portable_callbacks).is_none());
+
+        let mut empty = BzlWitnessBudget::without_mapping_memo(0, 0);
+        assert!(pinned_pic_witness(origin, function, &mut empty).is_none());
+    }
 }
 
 #[test]

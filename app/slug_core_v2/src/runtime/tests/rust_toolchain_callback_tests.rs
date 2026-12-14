@@ -677,6 +677,24 @@ fn prove_callback_mode(observed: bool) {
 }
 
 #[test]
+fn aquery_cpp_pic_callback_proves_only_the_pinned_load_owned_function() {
+    use crate::runtime::aquery_receipt::check_cpp_pic_callback_for_test;
+
+    let (root, _archives) = workspace();
+    let runtime = test_runtime(&root).unwrap();
+    for force_pic in [false, true] {
+        let result = request(&runtime, &root, true, "producer", configured(force_pic)).unwrap();
+        let callback = field(&result, "pic_alias").original_origin().unwrap();
+        check_cpp_pic_callback_for_test(callback, !force_pic);
+        for field_name in ["static_alias", "dynamic_alias"] {
+            let runtime_callback = field(&result, field_name).original_origin().unwrap();
+            check_cpp_pic_callback_for_test(runtime_callback, false);
+        }
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn original_rust_callback_publishes_aliases_invokes_fresh_consumers_and_restores_imports() {
     for observed in [false, true] {
         prove_callback_mode(observed);

@@ -36,6 +36,7 @@ pub struct BzlWitnessBudget {
     bytes: usize,
     mapping_memo: [Option<MappingWitness>; MAPPING_MEMO_ENTRIES],
     next_mapping: usize,
+    memoize_mappings: bool,
 }
 
 impl BzlWitnessBudget {
@@ -45,13 +46,23 @@ impl BzlWitnessBudget {
             bytes: bytes.min(slug_build_api_v2::callable_graph::CALLABLE_GRAPH_BYTE_LIMIT),
             mapping_memo: std::array::from_fn(|_| None),
             next_mapping: 0,
+            memoize_mappings: true,
+        }
+    }
+
+    /// The caller pays each mapping traversal and retains no weak backing.
+    pub fn without_mapping_memo(fields: usize, bytes: usize) -> Self {
+        Self {
+            memoize_mappings: false,
+            ..Self::new(fields, bytes)
         }
     }
 
     fn mapping_witness(&mut self, mapping: &Arc<OrderedRepositoryMapping>) -> Result<[u8; 32]> {
-        let memoizable = std::mem::size_of_val(mapping.as_ref())
-            .saturating_add(2 * std::mem::size_of::<usize>())
-            <= MAX_MEMO_MAPPING_BACKING;
+        let memoizable = self.memoize_mappings
+            && std::mem::size_of_val(mapping.as_ref())
+                .saturating_add(2 * std::mem::size_of::<usize>())
+                <= MAX_MEMO_MAPPING_BACKING;
         if memoizable {
             for row in self.mapping_memo.iter().flatten() {
                 self.fields = self.fields.checked_sub(1).ok_or(BzlWitnessError::Limit)?;

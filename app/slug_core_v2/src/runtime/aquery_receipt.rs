@@ -76,6 +76,8 @@ mod cpp_features;
 #[path = "aquery_cpp_values.rs"]
 mod cpp_values;
 #[cfg(test)]
+pub(super) use cpp_values::check_cpp_pic_callback_for_test;
+#[cfg(test)]
 pub(super) use cpp_values::owner_contexts_for_test;
 #[path = "aquery_plain_file_owner.rs"]
 mod plain_file_owner;
