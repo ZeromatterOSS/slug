@@ -807,6 +807,82 @@ allocator_probe = rule(implementation = _probe, attrs = {
 }
 
 #[test]
+fn aquery_pinned_plain_file_depset_owner_keeps_shared_inputs_and_providers() {
+    use crate::runtime::aquery_receipt::file_depset_owner_for_test;
+    use slug_query_v2::receipt::GraphReceiptError;
+    use slug_query_v2::receipt::GraphReceiptLimit;
+
+    let (root, _archives) = workspace();
+    fs::write(
+        root.join("rules_rust/plain_flags_proof.bzl"),
+        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../slug_analysis_v2/tests/rustc_map_each/subject.bzl")),
+    ).unwrap();
+    let files = ["lib.rs", "flag_a", "flag_b", "flag_c", "flag_d", "flag_e"];
+    for file in files {
+        fs::write(root.join(file), "inert File").unwrap();
+    }
+    let root_build = root.join("BUILD.bazel");
+    let existing = fs::read_to_string(&root_build).unwrap();
+    fs::write(&root_build, format!("{existing}\nexports_files({files:?})\n")).unwrap();
+    let deps: Vec<_> = files[1..].iter().map(|file| format!("@@//:{file}")).collect();
+    let external_build = root.join("rules_rust/BUILD.bazel");
+    let existing = fs::read_to_string(&external_build).unwrap();
+    let runtime = test_runtime(&root).unwrap();
+    let analyze = |mode, cross_order| {
+        let cross_order = if cross_order { "True" } else { "False" };
+        fs::write(&external_build, format!(
+            "load(':plain_flags_proof.bzl', plain_subject='subject')\n{existing}\n\
+             plain_subject(name='plain_flags', src='@@//:lib.rs', dependency_files={deps:?}, closed_flags_owner='{mode}', flags_cross_order={cross_order})\n"
+        )).unwrap();
+        request(&runtime, &root, false, "plain_flags", configured(false)).unwrap()
+    };
+
+    let same = analyze("shared", false);
+    let argv = same.actions()[0].spawn_spec().unwrap().render_argv().unwrap();
+    assert_eq!(
+        argv.windows(2).filter(|pair| pair[0] == "--arg-file")
+            .map(|pair| pair[1].as_str()).collect::<Vec<_>>(),
+        vec!["flag_a", "flag_b", "flag_c"],
+    );
+    let ample = (8192, 32768);
+    let (proved, status, spent_work) = file_depset_owner_for_test(&same, ample);
+    let frame = |owner: &ConfiguredNodeResult, limits| {
+        let (digest, status, _) = file_depset_owner_for_test(owner, limits);
+        (digest, status)
+    };
+    assert_eq!(status, Ok(()));
+    let (baseline, status) = frame(&same, (0, 0));
+    assert_eq!(status, Err(GraphReceiptError::Limit(GraphReceiptLimit::Visits)));
+    let exact = (spent_work, proved.encoded_bytes - baseline.encoded_bytes);
+    assert_eq!(frame(&same, exact), (proved, Ok(())));
+    assert_eq!(
+        frame(&same, (exact.0 - 1, exact.1)),
+        (baseline, Err(GraphReceiptError::Limit(GraphReceiptLimit::Visits))),
+    );
+    assert_eq!(
+        frame(&same, (exact.0, exact.1 - 1)),
+        (baseline, Err(GraphReceiptError::Limit(GraphReceiptLimit::Bytes))),
+    );
+    for (mode, cross_order, reason) in [
+        ("input_copy", false, "File depset owner alias"),
+        ("provider_copy", false, "File depset owner alias"),
+        ("extra_group", false, "File depset owner shape"),
+        ("shared", true, "File depset authored origin"),
+    ] {
+        let other = analyze(mode, cross_order);
+        assert_eq!(other.actions()[0].spawn_spec().unwrap().render_argv().unwrap(), argv);
+        assert_eq!(
+            frame(&other, ample),
+            (baseline, Err(GraphReceiptError::Unsupported(reason))),
+        );
+    }
+    let restored = analyze("shared", false);
+    assert_eq!(frame(&restored, exact), (proved, Ok(())));
+    drop(runtime);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn cquery_dep_info_proves_real_joint_rust_dependency_graph() {
     use slug_build_api_v2::AnalysisDepsetSuccessor;
     use slug_build_api_v2::published_value::SealedOccurrenceResolver;

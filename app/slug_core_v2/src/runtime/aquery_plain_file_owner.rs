@@ -1,0 +1,266 @@
+//! A closed owner with one ordinary Spawn and one shared evaluator File DAG.
+
+use slug_analysis_v2::ConfiguredNodeResult;
+use slug_build_api_v2::AnalysisArtifact;
+use slug_build_api_v2::AnalysisDepset;
+use slug_build_api_v2::AnalysisDepsetNodeIdentity;
+use slug_build_api_v2::ArtifactInputSource;
+use slug_build_api_v2::DepsetOrder;
+use slug_build_api_v2::ProviderValue;
+use slug_build_api_v2::RetainedArgCall;
+use slug_build_api_v2::RetainedCommandLineSegment;
+use slug_build_api_v2::RetainedRunfiles;
+use slug_build_api_v2::RetainedSpawnInvocation;
+use slug_build_api_v2::RetainedVectorSource;
+use slug_build_api_v2::SpawnExecutable;
+use slug_query_v2::receipt::GraphReceiptError;
+use slug_query_v2::receipt::GraphReceiptLimit;
+use slug_query_v2::receipt::GraphReceiptRecord;
+use slug_query_v2::receipt::GraphReceiptValue;
+use slug_query_v2::receipt::WrittenGraphValue;
+use starlark_map::small_map::SmallMap;
+
+use super::super::aquery_file_action_fields::write_field_artifact_reference;
+use super::super::file_depset_graph::FileOccurrenceOrdinals;
+use super::super::file_depset_graph::NativeFileSlot;
+use super::super::file_depset_graph::file_occurrence_ordinal;
+use super::super::file_depset_graph::native_file_slot;
+
+pub(super) const SUPPLEMENT: u16 = 2;
+const MAX_NODES: usize = 256;
+const MAX_SCRATCH: usize = 32 << 10;
+const MAX_SEGMENTS: usize = 16;
+const MAX_CALLS: usize = 128;
+const SHAPE: GraphReceiptError = GraphReceiptError::Unsupported("File depset owner shape");
+const ORIGIN: GraphReceiptError = GraphReceiptError::Unsupported("File depset authored origin");
+const ALIAS: GraphReceiptError = GraphReceiptError::Unsupported("File depset owner alias");
+type Nodes = SmallMap<AnalysisDepsetNodeIdentity, ()>;
+type Written = Result<WrittenGraphValue, GraphReceiptError>;
+
+fn no_runfiles(runfiles: &RetainedRunfiles, empty: &RetainedRunfiles) -> bool {
+    runfiles.files.node_identity() == empty.files.node_identity()
+        && runfiles.symlinks.shares_node_with(&empty.symlinks)
+        && runfiles
+            .root_symlinks
+            .shares_node_with(&empty.root_symlinks)
+        && runfiles
+            .empty_filenames
+            .shares_node_with(&empty.empty_filenames)
+        && runfiles.conflict_policy == empty.conflict_policy
+        && runfiles.repository_prefix == empty.repository_prefix
+}
+
+pub(super) struct FileOwnerFrame {
+    segment: u32,
+    call: u32,
+    binding: AnalysisDepsetNodeIdentity,
+}
+
+fn charge(work: &mut usize, amount: usize) -> Result<(), GraphReceiptError> {
+    *work = work
+        .checked_sub(amount)
+        .ok_or(GraphReceiptError::Limit(GraphReceiptLimit::Visits))?;
+    Ok(())
+}
+
+pub(super) fn admit(
+    owner: &ConfiguredNodeResult,
+    work: &mut usize,
+) -> Result<FileOwnerFrame, GraphReceiptError> {
+    charge(work, 1)?;
+    let [action] = owner.actions() else {
+        return Err(SHAPE);
+    };
+    let spawn = action.spawn_spec().ok_or(SHAPE)?;
+    let [ArtifactInputSource::Depset(inputs)] = spawn.inputs().sources() else {
+        return Err(SHAPE);
+    };
+    if !matches!(
+        spawn.invocation(),
+        RetainedSpawnInvocation::Executable(
+            SpawnExecutable::Path(_) | SpawnExecutable::Artifact(_)
+        )
+    ) || spawn.resource_set().is_some()
+        || !spawn.tools().sources().is_empty()
+        || spawn.unused_inputs_list().is_some()
+    {
+        return Err(SHAPE);
+    }
+    let mut providers = owner.providers().iter();
+    let Some((_, ProviderValue::DefaultInfo(default))) = providers.next() else {
+        return Err(SHAPE);
+    };
+    // Configured Starlark rules always publish this native output group.
+    // In this closed owner it binds the same canonical empty File DAG as
+    // both runfiles slots. Any other group or provider keeps the omission.
+    let Some((_, ProviderValue::OutputGroupInfo(output_groups))) = providers.next() else {
+        return Err(SHAPE);
+    };
+    let mut groups = output_groups.groups().iter();
+    let Some((name, hidden)) = groups.next() else {
+        return Err(SHAPE);
+    };
+    let empty = RetainedRunfiles::empty();
+    if name.as_str() != "_hidden_top_level_INTERNAL_"
+        || hidden.node_identity() != empty.files.node_identity()
+        || groups.next().is_some()
+        || providers.next().is_some()
+        || default.executable().is_some()
+        || default.files_to_run().support.is_some()
+        || !no_runfiles(default.default_runfiles(), &empty)
+        || !no_runfiles(default.data_runfiles(), &empty)
+    {
+        return Err(SHAPE);
+    }
+
+    let mut selected = None;
+    let segments = spawn.command_line().segments();
+    if segments.len() > MAX_SEGMENTS {
+        return Err(SHAPE);
+    }
+    let mut calls_left = MAX_CALLS;
+    for (segment, value) in segments.iter().enumerate() {
+        charge(work, 1)?;
+        let RetainedCommandLineSegment::ArgsSnapshot(snapshot) = value else {
+            continue;
+        };
+        let calls = snapshot.recipe().calls();
+        calls_left = calls_left.checked_sub(calls.len()).ok_or(SHAPE)?;
+        for (call, value) in calls.iter().enumerate() {
+            charge(work, 1)?;
+            let vector = match value {
+                RetainedArgCall::Scalar(_) => continue,
+                RetainedArgCall::AddAll(vector) | RetainedArgCall::AddJoined(vector) => vector,
+            };
+            if matches!(vector.source(), RetainedVectorSource::Sequence(_)) {
+                continue;
+            }
+            let root = vector.source().authored_file_depset().ok_or(ORIGIN)?;
+            if selected
+                .replace((segment as u32, call as u32, root))
+                .is_some()
+            {
+                return Err(SHAPE);
+            }
+        }
+    }
+    let (segment, call, root) = selected.ok_or(ORIGIN)?;
+    let binding = root.node_identity();
+    if inputs.retained_depset().node_identity() != binding
+        || default.files().node_identity() != binding
+        || default.files_to_run().files().node_identity() != binding
+    {
+        return Err(ALIAS);
+    }
+    Ok(FileOwnerFrame {
+        segment,
+        call,
+        binding,
+    })
+}
+
+impl FileOwnerFrame {
+    pub(super) fn write(
+        self,
+        row: &mut GraphReceiptRecord<'_>,
+        action_ordinal: u32,
+        coordinate: &impl Fn(&AnalysisArtifact) -> Option<(u32, u32)>,
+    ) -> Result<(), GraphReceiptError> {
+        // Tag 2 binds definition zero to Args[segment,call], Inputs[0],
+        // DefaultInfo.files and DefaultInfo.files_to_run.files. Both
+        // runfiles File roots and the sole hidden OutputGroupInfo bind the
+        // same canonical Default empty.
+        row.field(1, |value| value.u32(action_ordinal))?;
+        row.field(2, |value| {
+            value.bytes_parts([&self.segment.to_be_bytes(), &self.call.to_be_bytes()])
+        })?;
+        row.field(3, |value| {
+            write_definitions(value, self.binding, coordinate)
+        })
+    }
+}
+
+fn write_definitions(
+    value: GraphReceiptValue<'_>,
+    binding: AnalysisDepsetNodeIdentity,
+    coordinate: &impl Fn(&AnalysisArtifact) -> Option<(u32, u32)>,
+) -> Written {
+    Nodes::storage_bytes_for_capacity(MAX_NODES)
+        .zip(FileOccurrenceOrdinals::storage_bytes_for_capacity(
+            MAX_NODES,
+        ))
+        .and_then(|(nodes, occurrences)| nodes.checked_add(occurrences))
+        .filter(|&peak| peak <= MAX_SCRATCH)
+        .ok_or(GraphReceiptError::Limit(GraphReceiptLimit::Bytes))?;
+    let mut nodes = Nodes::with_capacity(MAX_NODES);
+    nodes.insert(binding, ());
+    let mut occurrences = FileOccurrenceOrdinals::with_capacity(MAX_NODES);
+    value.streaming_sequence(MAX_NODES, |items| {
+        let mut ordinal = 0;
+        while let Some((key, _)) = nodes.get_index(ordinal) {
+            let depset = key.depset().clone();
+            let occurrence =
+                file_occurrence_ordinal(&mut occurrences, MAX_NODES, depset.occurrence(), |_| {
+                    Ok(())
+                })?;
+            let order = match depset.order() {
+                DepsetOrder::Default => 1,
+                DepsetOrder::Postorder => 2,
+                DepsetOrder::Preorder => 3,
+                DepsetOrder::Topological => 4,
+            };
+            let slots = depset.successors();
+            items.item(|value| {
+                value.record(1, |row| {
+                    row.field(1, |value| {
+                        value.bytes_parts([&occurrence.to_be_bytes()[..], &[order][..]])
+                    })?;
+                    row.field(2, |value| {
+                        value.sequence(slots.len(), |items| {
+                            for slot in slots {
+                                items.item(|value| {
+                                    match native_file_slot(slot, "authored File depset leaf")? {
+                                        NativeFileSlot::Direct(file) => {
+                                            write_field_artifact_reference(value, file, coordinate)
+                                        }
+                                        NativeFileSlot::Transitive(child) => {
+                                            let key = child.node_identity();
+                                            let index =
+                                                if let Some(index) = nodes.get_index_of(&key) {
+                                                    index
+                                                } else {
+                                                    let index = nodes.len();
+                                                    if index == MAX_NODES {
+                                                        return Err(GraphReceiptError::Limit(
+                                                            GraphReceiptLimit::Rows,
+                                                        ));
+                                                    }
+                                                    nodes.insert(key, ());
+                                                    index
+                                                };
+                                            // A File is a record or packed producer bytes;
+                                            // only a transitive slot is a plain u32 ordinal.
+                                            value.u32(index as u32)
+                                        }
+                                    }
+                                })?;
+                            }
+                            Ok(())
+                        })
+                    })
+                })
+            })?;
+            ordinal += 1;
+        }
+        Ok(())
+    })
+}
+
+pub(super) fn refusal(error: GraphReceiptError) -> &'static str {
+    match error {
+        SHAPE => "file_depset_owner_shape",
+        ORIGIN => "file_depset_owner_origin",
+        ALIAS => "file_depset_owner_alias",
+        _ => super::refusal_reason(error),
+    }
+}

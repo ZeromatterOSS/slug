@@ -77,6 +77,8 @@ mod cpp_features;
 mod cpp_values;
 #[cfg(test)]
 pub(super) use cpp_values::owner_contexts_for_test;
+#[path = "aquery_plain_file_owner.rs"]
+mod plain_file_owner;
 #[path = "aquery_runfiles_dag.rs"]
 mod runfiles_dag;
 #[path = "aquery_spawn_resource_witness.rs"]
@@ -205,6 +207,8 @@ impl<'a> AqueryDeclarationReceipt<'a> {
             );
             let mut completed = 0;
             let mut first_partial = None;
+            let mut file_owners = PendingActions::default();
+            let file_blocker = authored_args::BlockedRecipe::FileDepset as usize;
             let mut blocked = [0; authored_args::BLOCKED_RECIPE_KEYS.len()];
             let mut blocker_groups = [0; authored_args::BLOCKER_GROUPS];
             let coordinate =
@@ -219,7 +223,11 @@ impl<'a> AqueryDeclarationReceipt<'a> {
                         if let Some((reason, group)) = omission.blocked() {
                             blocked[reason as usize] += 1;
                             blocker_groups[group] += 1;
-                            first_partial.get_or_insert((ordinal, reason.reason()));
+                            if group == file_blocker {
+                                file_owners.insert(ordinal);
+                            } else {
+                                first_partial.get_or_insert((ordinal, reason.reason()));
+                            }
                         } else {
                             completed += 1;
                         }
@@ -248,14 +256,72 @@ impl<'a> AqueryDeclarationReceipt<'a> {
                     None
                 }
             };
-            let remaining = authored.as_ref().map(|authored| (
-                visits.saturating_sub(authored.visits),
-                bytes.saturating_sub(authored.encoded_bytes),
+            let authored_usage = authored.as_ref().map(GraphReceiptWriter::finished_usage).transpose()?;
+            let remaining = authored_usage.map(|(authored_visits, authored_bytes)| (
+                visits.saturating_sub(authored_visits),
+                bytes.saturating_sub(authored_bytes),
             ));
             let fields = self.finish_fields(fields, remaining, evaluation, &mut coverage, &mut samples)?;
             output.push_str(&fields.terminal_json(GraphReceiptVerb::Aquery, FIELD_SECTION)?);
-            if let Some(authored) = authored {
-                output.push_str(&authored.terminal_json(GraphReceiptVerb::Aquery, authored_args::SECTION)?);
+            if let Some(mut authored) = authored {
+                let (authored_visits, authored_bytes) = authored_usage.expect("checked authored writer");
+                let mut remaining = (
+                    MAX_VISITS.saturating_sub(self.configurations.visits + self.declarations.visits + fields.visits + authored_visits),
+                    (64usize << 20).saturating_sub(self.configurations.encoded_bytes + self.declarations.encoded_bytes + fields.encoded_bytes + authored_bytes),
+                );
+                if file_owners.first().is_some() {
+                    let mut ordinal = 0u32;
+                    let mut first_refusal = None;
+                    for owner in evaluation.analyses() {
+                        let start = ordinal;
+                        ordinal += u32::try_from(owner.actions().len()).expect("bounded declarations");
+                        for action_ordinal in start..ordinal {
+                            if remaining.0 == 0 || remaining.1 == 0 || !file_owners.contains(action_ordinal) {
+                                continue;
+                            }
+                            let frame = (|| {
+                                    let action = &owner.actions()[(action_ordinal - start) as usize];
+                                    let id = action.context().owner().artifact_owner();
+                                    let Some(output) = action.outputs().first() else {
+                                        return Err(GraphReceiptError::Unsupported("unbound File depset owner"));
+                                    };
+                                    if !self.producers.get(&(id, output)).is_some_and(|producer|
+                                        producer.ordinal == action_ordinal && std::ptr::eq(producer.declaration, action)
+                                    ) {
+                                        return Err(GraphReceiptError::Unsupported("unbound File depset owner"));
+                                    }
+                                plain_file_owner::admit(owner, &mut remaining.0)
+                            })();
+                            let committed = match frame {
+                                Ok(frame) => authored.try_supplement_within(
+                                    plain_file_owner::SUPPLEMENT, &mut remaining,
+                                    |row| frame.write(row, action_ordinal, &coordinate),
+                                )?,
+                                Err(error) => Err(error),
+                            };
+                            match committed {
+                                Ok(()) => {
+                                    file_owners.remove(action_ordinal);
+                                    coverage.spawn_recipe -= 1;
+                                    samples.authored_counts[file_blocker] -= 1;
+                                    samples.authored_blocker_groups[file_blocker] -= 1;
+                                }
+                                Err(error) => {
+                                    first_refusal.get_or_insert((action_ordinal, plain_file_owner::refusal(error)));
+                                }
+                            }
+                        }
+                        if remaining.0 == 0 || remaining.1 == 0 {
+                            break;
+                        }
+                    }
+                    if let Some(ordinal) = file_owners.first() {
+                        let reason = first_refusal.filter(|site| site.0 == ordinal)
+                            .map_or("file_depset_owner_residual", |site| site.1);
+                        samples.note(Omission::SpawnRecipe, Some(ordinal), reason);
+                    }
+                }
+                output.push_str(&authored.finish()?.terminal_json(GraphReceiptVerb::Aquery, authored_args::SECTION)?);
             }
         }
         writeln!(output, concat!(
@@ -347,6 +413,27 @@ impl<'a> AqueryDeclarationReceipt<'a> {
         }
         Ok(digest)
     }
+}
+
+#[cfg(test)]
+pub(super) fn file_depset_owner_for_test(
+    owner: &slug_analysis_v2::ConfiguredNodeResult,
+    mut remaining: (usize, usize),
+) -> (GraphReceiptDigest, Result<(), GraphReceiptError>, usize) {
+    let initial_work = remaining.0;
+    let mut writer = GraphReceiptWriter::new(
+        GraphReceiptVerb::Aquery,
+        authored_args::SECTION,
+        GraphReceiptLimits::new(1, 8192, 65536, 16),
+    ).unwrap();
+    writer.record(1, |row| row.field(1, |value| value.text("baseline"))).unwrap();
+    let result = match plain_file_owner::admit(owner, &mut remaining.0) {
+        Ok(frame) => writer.try_supplement_within(plain_file_owner::SUPPLEMENT, &mut remaining, |row| {
+            frame.write(row, 0, &|_| None)
+        }).unwrap(),
+        Err(error) => Err(error),
+    };
+    (writer.finish().unwrap(), result, initial_work - remaining.0)
 }
 
 const FIELD_SECTION: &str = "aquery_action_fields";
@@ -803,6 +890,11 @@ impl PendingActions {
     fn insert(&mut self, ordinal: u32) {
         let ordinal = ordinal as usize;
         self.0[ordinal / 64] |= 1 << (ordinal % 64);
+    }
+
+    fn remove(&mut self, ordinal: u32) {
+        let ordinal = ordinal as usize;
+        self.0[ordinal / 64] &= !(1 << (ordinal % 64));
     }
 
     fn contains(&self, ordinal: u32) -> bool {

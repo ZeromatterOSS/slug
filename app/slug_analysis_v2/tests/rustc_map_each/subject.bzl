@@ -58,6 +58,14 @@ def _native_inputs(ctx):
     second = struct(libraries = (static,), user_link_flags = ())
     return depset([second], transitive = [depset([first])]), {files[1].short_path: files[4]}, None
 
+def _build_flag_files(dependency_files, cross_order):
+    child_order = "postorder" if cross_order else "default"
+    # Equal leaves still belong to independent non-singleton children.
+    left = depset(dependency_files[:2], order = child_order)
+    right = depset(dependency_files[:2], order = child_order)
+    mixed = depset([dependency_files[2]], order = child_order, transitive = [left, right])
+    return depset(transitive = [mixed])
+
 def _impl(ctx):
     output = ctx.actions.declare_file("out/probe.rlib")
     source = ctx.attr.src[DefaultInfo].files.to_list()[0]
@@ -138,12 +146,7 @@ def _impl(ctx):
     )
     build_flags_files = depset()
     if len(dependency_files) >= 3:
-        child_order = "postorder" if ctx.attr.flags_cross_order else "default"
-        # Equal leaves still belong to independent non-singleton children.
-        left = depset(dependency_files[:2], order = child_order)
-        right = depset(dependency_files[:2], order = child_order)
-        mixed = depset([dependency_files[2]], order = child_order, transitive = [left, right])
-        build_flags_files = depset(transitive = [mixed])
+        build_flags_files = _build_flag_files(dependency_files, ctx.attr.flags_cross_order)
     args, env = construct_arguments(
         ctx = argument_ctx,
         attr = struct(name = "probe"),
@@ -168,6 +171,17 @@ def _impl(ctx):
         force_depend_on_objects = ctx.attr.force_objects,
         force_all_deps_direct = ctx.attr.force_direct,
     )
+    if ctx.attr.closed_flags_owner:
+        # Keep the real process-wrapper Args but give this fixture a closed
+        # pure owner, independently of the other rustc mapper cohorts.
+        same = build_flags_files
+        copy = _build_flag_files(dependency_files, ctx.attr.flags_cross_order)
+        inputs = copy if ctx.attr.closed_flags_owner == "input_copy" else same
+        files = copy if ctx.attr.closed_flags_owner == "provider_copy" else same
+        ctx.actions.run(outputs = [output], executable = "process_wrapper", arguments = [args.process_wrapper_flags], inputs = inputs, env = env)
+        if ctx.attr.closed_flags_owner == "extra_group":
+            return [DefaultInfo(files = files), OutputGroupInfo(extra = files)]
+        return [DefaultInfo(files = files)]
     inputs = depset([root] + dependency_files + native_files + ([] if sysroot == None else [sysroot]), transitive = [stdlib])
     ctx.actions.run(outputs = [output], executable = "process_wrapper", arguments = args.all, inputs = inputs, env = env)
     return [DefaultInfo(files = depset([output]))] + ([cc] if cc else [])
@@ -188,5 +202,6 @@ subject = rule(implementation = _impl, attrs = {
     "native_user_flag": attr.string(default = "-z,now"),
     "force_objects": attr.bool(default = False),
     "flags_cross_order": attr.bool(default = False),
+    "closed_flags_owner": attr.string(),
     "force_direct": attr.bool(default = False),
 })

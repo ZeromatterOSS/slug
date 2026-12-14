@@ -9,7 +9,6 @@ use slug_build_api_v2::RetainedScalarValue;
 use slug_build_api_v2::RetainedVectorArg;
 use slug_build_api_v2::RetainedVectorOptions;
 use slug_build_api_v2::RetainedVectorSource;
-use slug_query_v2::receipt::GraphReceiptDigest;
 use slug_query_v2::receipt::GraphReceiptError;
 use slug_query_v2::receipt::GraphReceiptLimits;
 use slug_query_v2::receipt::GraphReceiptRecord;
@@ -97,7 +96,7 @@ pub(super) fn capture(
     bytes: usize,
     coordinate: &impl Fn(&AnalysisArtifact) -> Option<(u32, u32)>,
     mut observe: impl FnMut(u32, RecipeBlockers),
-) -> Result<GraphReceiptDigest, (Option<u32>, GraphReceiptError)> {
+) -> Result<GraphReceiptWriter, (Option<u32>, GraphReceiptError)> {
     let mut writer = GraphReceiptWriter::new(
         GraphReceiptVerb::Aquery,
         SECTION,
@@ -150,7 +149,8 @@ pub(super) fn capture(
         result.map_err(|error| (Some(ordinal as u32), error))?;
         observe(ordinal as u32, omission);
     }
-    writer.finish().map_err(|error| (None, error))
+    writer.finished_usage().map_err(|error| (None, error))?;
+    Ok(writer)
 }
 
 fn write_call(
