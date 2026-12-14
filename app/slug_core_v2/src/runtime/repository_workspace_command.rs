@@ -779,7 +779,7 @@ impl RepositoryWorkspaceCommand {
     }
 
     #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
-    #[allow(dead_code)] // Stage 5: private until the certified process profile can consume it.
+    #[allow(dead_code)]// Stage 5: private until the certified process profile can consume it.
     pub(in crate::runtime) async fn initialize_selected_scratch(
         &self,
         prefix: slug_loading_v2::ObservedSelectedExtensionScratchPrefix,
@@ -838,7 +838,7 @@ impl RepositoryWorkspaceCommand {
         .await
     }
     #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
-    #[allow(dead_code)] // Stage 5: inactive until execution and capture qualify.
+    #[allow(dead_code)]// Stage 5: inactive until execution and capture qualify.
     pub(in crate::runtime) async fn attach_selected_workspace(
         &self,
         scratch: super::mount_lease::selected_scratch_volume::SelectedScratchVolume,
@@ -861,7 +861,7 @@ impl RepositoryWorkspaceCommand {
     }
 
     #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
-    #[allow(dead_code)] // Stage 5: sequential Loading injection is inactive.
+    #[allow(dead_code)]// Stage 5: sequential Loading injection is inactive.
     pub(in crate::runtime) async fn execute_selected_workspace(
         &self,
         scratch: super::mount_lease::selected_scratch_volume::SelectedScratchVolume,
@@ -887,7 +887,7 @@ impl RepositoryWorkspaceCommand {
     }
 
     #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
-    #[allow(dead_code)] // Selected module-extension activation remains private.
+    #[allow(dead_code)]// Selected module-extension activation remains private.
     pub(in crate::runtime) fn authorize_selected_process_replay(
         &self,
         observation: &mut super::mount_lease::selected_runtime_volume::SelectedProcessObservation,
@@ -899,7 +899,7 @@ impl RepositoryWorkspaceCommand {
     }
 
     #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
-    #[allow(dead_code)] // Selected module-extension activation remains private.
+    #[allow(dead_code)]// Selected module-extension activation remains private.
     pub(in crate::runtime) async fn execute_selected_view(
         &self,
         view: crate::runtime::dice::guest_namespace::PreparedGuestNamespaceViewLease,
@@ -1355,7 +1355,12 @@ impl RepositoryWorkspaceCommand {
         {
             return Err(PhysicalRootError::Reservation);
         }
-        let _scratch = self.resources.reserve(IO_SCRATCH, 0, 0)?;
+        let binding = self
+            .resources
+            .reserve(IO_METADATA_SCRATCH, 0, 0)
+            .map_err(|error| {
+                error.at_workspace_allocation(scope, WorkspaceAllocationPhase::InitialRootBinding)
+            })?;
         initial
             .check_binding(&builder, scope, active)
             .map_err(PhysicalRootError::mount)?;
@@ -1372,6 +1377,7 @@ impl RepositoryWorkspaceCommand {
             None => NativeMountDomain::from_initial(&builder, &initial, scope, active)
                 .map_err(PhysicalRootError::mount)?,
         };
+        drop(binding);
         let progress = RepositoryWorkspaceProgress::from_empty_root(
             builder,
             self.roots[slot].body_ledger.clone(),
@@ -1557,7 +1563,7 @@ impl RepositoryWorkspaceCommand {
         {
             return Err(PhysicalRootError::Reservation);
         }
-        let (_request_credit, expected) =
+        let (request_credit, expected) =
             Self::admit_projected_archive_request(self.epoch(), &self.resources, request)?;
         let domain = self
             .mount_domain
@@ -1653,8 +1659,12 @@ impl RepositoryWorkspaceCommand {
             active,
             &mut self.comparison_workspace,
         )?;
+        // Completion owns the exact request inside its credited transcript.
+        drop(request_credit);
         self.roots[slot].progress = Some(progress);
-        self.publish(slot, scope, active)?;
+        self.publish(slot, scope, active).map_err(|error| {
+            error.at_workspace_allocation(scope, WorkspaceAllocationPhase::WorkspacePublication)
+        })?;
         self.roots[slot].pending_claim = None;
         self.archive_lower = Some((lower, producer));
         #[cfg(all(test, feature = "native-probe-observer"))]

@@ -213,7 +213,7 @@ impl NativeViewFinalization {
         builder.check_archive_write_capacity(&operation)?;
         let _scratch = builder
             .resources
-            .reserve(IO_SCRATCH, 3, 0)
+            .reserve(IO_METADATA_SCRATCH, 3, 0)
             .map_err(|error| {
                 error.at_workspace_allocation(
                     scope,

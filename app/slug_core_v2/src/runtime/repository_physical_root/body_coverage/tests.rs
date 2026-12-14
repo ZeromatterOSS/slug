@@ -319,7 +319,7 @@ fn packed_body_controls_and_block_allocations_remain_covered_until_last_data_own
     let mut pending = candidates.reserve_packed(length, &|| true).unwrap();
     let scratch = bank
         .reserve(
-            RepositoryWorkspaceBodyBuilder::encoding_scratch_bytes(),
+            RepositoryWorkspaceBodyBuilder::encoding_scratch_bytes(length),
             0,
             0,
         )

@@ -183,9 +183,7 @@ fn archive_upper_quota((bytes, inodes): (u64, u64)) -> bool {
 }
 // Three temporary descriptors are positively counted in the separate native
 // bank. Fixed credits cover actual native buffers/control, never kernel RAM.
-const IO_SCRATCH: usize = super::repository_root_io::FILE_READ_BUFFER_BYTES
-    + 8192
-    + 4 * 4096
+const IO_METADATA_SCRATCH: usize = 4 * 4096
     + 4096
     + 3 * std::mem::size_of::<File>()
     + 3 * std::mem::size_of::<libc::stat>()
@@ -193,12 +191,16 @@ const IO_SCRATCH: usize = super::repository_root_io::FILE_READ_BUFFER_BYTES
     + std::mem::size_of::<libc::statfs>()
     + std::mem::size_of::<libc::statvfs>()
     + 1024;
+const IO_DIRECTORY_SCRATCH: usize =
+    IO_METADATA_SCRATCH + super::repository_root_io::DIRECTORY_READ_BUFFER_BYTES;
+const IO_SCRATCH: usize = IO_DIRECTORY_SCRATCH + super::repository_root_io::FILE_READ_BUFFER_BYTES;
 
 /// Parent I/O used by one synchronous seed after the initializer is reaped.
 struct LayerSeedIo<'a> {
     root: &'a File,
     resources: &'a Arc<RepositoryRootResources>,
     scope: &'a Arc<SourceServiceScope>,
+    role: resources::SelectedLayerRole,
     _credit: resources::ResourceCredit,
 }
 
@@ -207,12 +209,23 @@ impl<'a> LayerSeedIo<'a> {
         root: &'a File,
         resources: &'a Arc<RepositoryRootResources>,
         scope: &'a Arc<SourceServiceScope>,
+        role: resources::SelectedLayerRole,
     ) -> Result<Self, PhysicalRootError> {
-        let credit = resources.reserve(IO_SCRATCH, 3, 0)?;
+        let scratch = if role == resources::SelectedLayerRole::ProjectedArchiveLower {
+            // The projected seed verifies an empty directory and writes TAR
+            // bytes from the separately admitted parser buffer.
+            IO_DIRECTORY_SCRATCH
+        } else {
+            IO_SCRATCH
+        };
+        let credit = resources.reserve(scratch, 3, 0).map_err(|error| {
+            error.at_workspace_allocation(scope, WorkspaceAllocationPhase::LayerSeedIo)
+        })?;
         Ok(Self {
             root,
             resources,
             scope,
+            role,
             _credit: credit,
         })
     }
@@ -248,8 +261,12 @@ pub(in crate::runtime) enum WorkspaceAllocationPhase {
     SemanticWorking,
     OperationIo,
     OperationWriteDecode,
+    InitialRootBinding,
+    InitialRootVerification,
+    LayerSeedIo,
     SnapshotCapture,
     SnapshotCaptureWorking,
+    SnapshotEncodeWorking,
     SnapshotCaptureRows,
     SnapshotCaptureMetadata,
     SnapshotCaptureEntries,
@@ -805,7 +822,12 @@ impl RepositoryPhysicalRootBuilder {
             credit,
             retirement: None,
         };
-        let _scratch = owner.resources.reserve(IO_SCRATCH, 0, 0)?;
+        let _scratch = owner
+            .resources
+            .reserve(IO_METADATA_SCRATCH, 0, 0)
+            .map_err(|error| {
+                error.at_workspace_allocation(scope, WorkspaceAllocationPhase::InitialRootBinding)
+            })?;
         owner.identity = owner.writable_backing_identity()?;
         owner.backing.bind(owner.identity, &owner.reservation)?;
         check(scope, active)?;

@@ -419,7 +419,7 @@ async fn seal_layer_admitted(
     };
     let volume = process_owner::run(setup, launcher.platform()?, active).await?;
     {
-        let io = LayerSeedIo::admit(&volume.root.file, resources, scope)?;
+        let io = LayerSeedIo::admit(&volume.root.file, resources, scope, role)?;
         seed(&io)?;
     }
     let compact_archive_lower = role == SelectedLayerRole::ProjectedArchiveLower;
@@ -515,7 +515,7 @@ impl SelectedRuntimeVolume {
 }
 
 /// The same linear mount owner retains both backings through the paired lease.
-#[allow(dead_code)] // Kept private until execution and output capture qualify.
+#[allow(dead_code)]// Kept private until execution and output capture qualify.
 pub(in crate::runtime) struct SelectedWorkspace {
     volume: Volume,
     _facts: ObservedGuestNamespaceFacts,
@@ -525,7 +525,7 @@ pub(in crate::runtime) struct SelectedWorkspace {
 
 /// The command's native evidence travels with the retained result. Only the
 /// reaped selected workspace can create this observation.
-#[allow(dead_code)] // Sequential Loading injection is inactive.
+#[allow(dead_code)]// Sequential Loading injection is inactive.
 pub(in crate::runtime) struct SelectedProcessObservation {
     facts: ObservedGuestNamespaceFacts,
     scope: Arc<SourceServiceScope>,

@@ -691,6 +691,7 @@ impl FirstArchiveCapture<'_> {
         capture.check_scope(scope, active)?;
         if capture.request.reservation().workspace() != scope.workspace()
             || !seed.belongs_to(&capture.resources, scope)
+            || seed.role != resources::SelectedLayerRole::ProjectedArchiveLower
         {
             return Err(PhysicalRootError::Reservation);
         }

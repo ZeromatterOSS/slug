@@ -495,8 +495,10 @@ fn installed_archive_projection_publishes_complete_command_successors() {
     let directory = tempfile::tempdir().unwrap();
     let workspace = NormalizedAbsolutePath::new(directory.path()).unwrap();
     const FD_LIMIT: usize = 512;
+    const RETAINED_LIMIT: usize = 512 << 20;
     let resources = RepositoryRootResources::new(
-        RepositoryRootResourceLimits::new(512 << 20, FD_LIMIT, (2 << 30) + (768 << 20)).unwrap(),
+        RepositoryRootResourceLimits::new(RETAINED_LIMIT, FD_LIMIT, (2 << 30) + (768 << 20))
+            .unwrap(),
     )
     .unwrap();
     let work = Instant::now() + Duration::from_secs(27);
@@ -605,7 +607,9 @@ fn installed_archive_projection_publishes_complete_command_successors() {
     };
     let sources = || SourceLinkSet::empty(&resources, &scope, &|| true).unwrap();
     let distdirs = ArchiveDistdirPolicy::default();
-    let apply = |command: RepositoryWorkspaceCommand, request| {
+    let apply = |command: RepositoryWorkspaceCommand,
+                 request,
+                 pressure: Option<&mut Option<ResourceCredit>>| {
         command.apply_projected_first_archive(
             request,
             sources(),
@@ -613,12 +617,36 @@ fn installed_archive_projection_publishes_complete_command_successors() {
             &distdirs,
             &scope,
             &|| true,
-            |_| Ok(None),
+            |_| {
+                if let Some(pressure) = pressure {
+                    // The real lower/overlay setup has reaped and the command
+                    // comparison allowance is armed again. Start pressure
+                    // just before constructing the projected progress.
+                    const REMAINING: usize = 86_529;
+                    let used = resources.snapshot().retained_bytes;
+                    *pressure = Some(resources.reserve(RETAINED_LIMIT - used - REMAINING, 0, 0)?);
+                    assert_eq!(
+                        resources.snapshot().retained_bytes,
+                        RETAINED_LIMIT - REMAINING
+                    );
+                    assert!(REMAINING < IO_SCRATCH);
+                }
+                Ok(None)
+            },
         )
     };
     let phase = scope.snapshot();
     let request = requests(first.reservation());
-    let command = apply(command, request.clone()).unwrap();
+    let mut pressure = None;
+    // Keep the existing optional large-layer workload at its ordinary budget.
+    let command = apply(
+        command,
+        request.clone(),
+        rustc.is_none().then_some(&mut pressure),
+    )
+    .unwrap();
+    assert_eq!(pressure.is_some(), rustc.is_none());
+    drop(pressure);
     assert!(!command.root_binding_needed(first.reservation()).unwrap());
     assert!(command.root_binding_needed(peer.reservation()).unwrap());
 
@@ -634,7 +662,7 @@ fn installed_archive_projection_publishes_complete_command_successors() {
     );
     assert_eq!(replay_counters.decoded_bytes, first_counters.decoded_bytes);
     assert_eq!(replay_counters.written_bytes, first_counters.written_bytes);
-    let command = apply(command, requests(peer.reservation())).unwrap();
+    let command = apply(command, requests(peer.reservation()), None).unwrap();
     let peer_counters = scope.snapshot();
     assert_eq!(
         peer_counters.source_attempts,
@@ -981,7 +1009,7 @@ fn installed_archive_projection_publishes_complete_command_successors() {
         .request(requests(rejected.reservation()).operation().clone())
         .unwrap();
     assert!(matches!(
-        apply(command, foreign),
+        apply(command, foreign, None),
         Err(PhysicalRootError::Reservation)
     ));
     assert_eq!(

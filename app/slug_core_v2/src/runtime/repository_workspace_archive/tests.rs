@@ -297,7 +297,13 @@ fn pinned_xz_replay_verifies_the_fresh_source_without_copying_it() {
         fs::set_permissions(destination.path(), fs::Permissions::from_mode(0o755)).unwrap();
         let root = File::open(destination.path()).unwrap();
         let input = acquire(scope).unwrap().for_first_projection().unwrap();
-        let seed = LayerSeedIo::admit(&root, &bank, scope).unwrap();
+        let seed = LayerSeedIo::admit(
+            &root,
+            &bank,
+            scope,
+            resources::SelectedLayerRole::ProjectedArchiveLower,
+        )
+        .unwrap();
         let projected = input
             .project_first_archive(&seed, Some(&replay), scope, &|| true)
             .unwrap();
@@ -533,7 +539,10 @@ fn packed_replay_refunds_capture_credit_before_admitting_the_reader() {
         let destination = tempfile::tempdir().unwrap();
         fs::set_permissions(destination.path(), fs::Permissions::from_mode(0o755)).unwrap();
         let root = File::open(destination.path()).unwrap();
-        let seed = LayerSeedIo::admit(&root, &bank, &scope).unwrap();
+        let seed = LayerSeedIo::admit(
+            &root, &bank, &scope, resources::SelectedLayerRole::ProjectedArchiveLower,
+        )
+        .unwrap();
         let projection_bytes = size_of::<FirstArchiveProjection>()
             + first_pinned_archive(&request).unwrap().strip_prefix().len();
         let seed_pressure = bank

@@ -202,7 +202,7 @@ pub(super) fn seal(
         .map_err(|error| {
             error.at_workspace_allocation(scope, WorkspaceAllocationPhase::FinalizationRootStorage)
         })?;
-    let _working = admit_verification_working(&builder.resources, scope, workspace)?;
+    let working = admit_verification_working(&builder.resources, scope, workspace)?;
     let (identity, flags) = builder.sealable_backing()?;
     if identity != builder.identity {
         return Err(PhysicalRootError::RootIdentity);
@@ -251,6 +251,9 @@ pub(super) fn seal(
     } else {
         None
     };
+    // Complete the rooted verification and digest work before releasing
+    // scratch. The emission index and read-view wrapper use their own credit.
+    drop(working);
     let archive_emission_origins = if frozen_archive && bodies.is_some() {
         archive_emission::ArchiveEmissionOrigins::from_sealed(realization, &builder.resources)
     } else {

@@ -345,7 +345,7 @@ fn native_delete_releases_preflight_scratch_before_scoped_discovery() {
         .unwrap();
     let candidates = progress.body_ledger().candidates().unwrap();
     let mut workspace = CommandComparisonWorkspace::new(&bank).unwrap();
-    let room = IO_SCRATCH + 45_070;
+    let room = IO_METADATA_SCRATCH + 45_070;
     let fill = bank
         .reserve(8 * 1024 * 1024 - bank.snapshot().retained_bytes - room, 0, 0)
         .unwrap();

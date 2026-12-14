@@ -31,8 +31,13 @@ impl RepositoryWorkspaceBodyBuilder {
                 .ok_or(Error::Storage)?,
         )
     }
-    pub fn encoding_scratch_bytes() -> usize {
-        codec::scratch_bound()
+    pub fn encoding_scratch_bytes(expected: usize) -> usize {
+        let pending = if expected > CHUNK {
+            expected.min(PENDING_BYTES)
+        } else {
+            0
+        };
+        codec::scratch_bound(expected.min(CHUNK)) + pending
     }
     pub fn new(expected: usize) -> Result<Self, Error> {
         Self::storage_bytes(expected)?;

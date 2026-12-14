@@ -108,7 +108,7 @@ fn observed_raw_and_packed_equal_and_early_mismatch_compare_every_chunk_before_z
         let construction = bank
             .reserve(
                 RepositoryWorkspaceBodyBuilder::storage_bytes(LENGTH).unwrap()
-                    + RepositoryWorkspaceBodyBuilder::encoding_scratch_bytes()
+                    + RepositoryWorkspaceBodyBuilder::encoding_scratch_bytes(LENGTH)
                     + 2 * LENGTH,
                 0,
                 0,

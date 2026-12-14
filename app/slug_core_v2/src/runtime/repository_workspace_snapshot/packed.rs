@@ -79,11 +79,21 @@ pub(super) fn capture(
 ) -> Result<RepositoryWorkspaceBody, PhysicalRootError> {
     let length = usize::try_from(framed.size).map_err(|_| PhysicalRootError::Snapshot)?;
     let pending = candidates.reserve_packed(length, active)?;
-    let scratch = candidates.ledger().resources().reserve(
-        RepositoryWorkspaceBodyBuilder::encoding_scratch_bytes(),
-        0,
-        0,
-    )?;
+    let fragment_limit = length.min(BLOCK_BYTES);
+    let scratch = candidates
+        .ledger()
+        .resources()
+        .reserve(
+            add(
+                RepositoryWorkspaceBodyBuilder::encoding_scratch_bytes(length),
+                fragment_limit,
+            )?,
+            0,
+            0,
+        )
+        .map_err(|error| {
+            error.at_workspace_allocation(scope, WorkspaceAllocationPhase::SnapshotEncodeWorking)
+        })?;
     let builder =
         RepositoryWorkspaceBodyBuilder::new(length).map_err(|_| PhysicalRootError::Resource)?;
     let mut construction = Construction {
@@ -91,14 +101,13 @@ pub(super) fn capture(
         pending: Some(pending),
         _scratch: scratch,
     };
-    // RootIo retains its own FD scratch across this callback. Keep the
-    // fragment buffer off the fixed Source-worker stack, under the existing
-    // 2MiB construction allowance. Initialize only bytes that need assembly.
+    // RootIo pays for the borrowed read chunks. Retain at most one separately
+    // charged fragment, off the fixed Source-worker stack.
     let mut buffer = Vec::new();
     buffer
-        .try_reserve_exact(BLOCK_BYTES)
+        .try_reserve_exact(fragment_limit)
         .map_err(|_| PhysicalRootError::Resource)?;
-    if buffer.capacity() > BLOCK_BYTES {
+    if buffer.capacity() > fragment_limit {
         return Err(PhysicalRootError::Resource);
     }
     let mut offset = 0usize;
@@ -157,7 +166,9 @@ pub(super) fn capture(
         .unwrap()
         .finish()
         .map_err(|_| PhysicalRootError::Snapshot)?;
+    drop(buffer);
     let pending = construction.pending.take().unwrap();
+    drop(construction);
     let lease = candidates.finish(pending, body, active)?;
     Ok(lease.body().clone())
 }

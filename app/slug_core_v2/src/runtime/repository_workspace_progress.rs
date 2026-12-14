@@ -171,7 +171,22 @@ impl RepositoryWorkspaceProgress {
         let control = builder
             .resources
             .reserve(std::mem::size_of::<Self>(), 0, 0)?;
-        let scratch = builder.resources.reserve(IO_SCRATCH, 3, 0)?;
+        // A projected predecessor was already bound to its archive. An empty
+        // seed also enumerates its directory to prove the root-only state.
+        let scratch_bytes = if projected.is_some() {
+            IO_METADATA_SCRATCH
+        } else {
+            IO_DIRECTORY_SCRATCH
+        };
+        let scratch = builder
+            .resources
+            .reserve(scratch_bytes, 3, 0)
+            .map_err(|error| {
+                error.at_workspace_allocation(
+                    scope,
+                    WorkspaceAllocationPhase::InitialRootVerification,
+                )
+            })?;
         builder.check_writable_backing()?;
         let io = RootIo::new(&builder.file, io_limits(builder.mode, &builder.reservation))?;
         let root_mode = match projected {
@@ -575,7 +590,7 @@ impl RepositoryWorkspaceProgress {
             let mut scratch = self
                 .builder
                 .resources
-                .reserve(IO_SCRATCH, 3, 0)
+                .reserve(IO_METADATA_SCRATCH, 3, 0)
                 .map_err(|error| {
                     error.at_workspace_allocation(scope, WorkspaceAllocationPhase::OperationIo)
                 })?;

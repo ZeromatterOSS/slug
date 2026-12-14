@@ -266,16 +266,14 @@ fn cached_routing_collisions_keep_full_equality_and_physical_storage_positive() 
 }
 #[test]
 fn codec_workspace_bounds_preserve_admission_and_cover_lz4_tables() {
-    // Pinned0.14.0 compress.rs chooses a 4096-entry u16 table for <65535
-    // bytes and a 4096-entry u32 table otherwise; both fit the old allowance.
+    // Pinned 0.14.0 switches tables at u16::MAX, before the full block.
+    let scratch = RepositoryWorkspaceBodyBuilder::encoding_scratch_bytes;
     assert_eq!(lz4_flex::block::get_maximum_output_size(CHUNK), 72_109);
-    assert!(
-        codec::scratch_components() <= RepositoryWorkspaceBodyBuilder::encoding_scratch_bytes()
-    );
-    assert_eq!(
-        RepositoryWorkspaceBodyBuilder::encoding_scratch_bytes(),
-        2 * 1024 * 1024
-    );
+    assert_eq!(scratch(0), 0);
+    assert_eq!(scratch(8192), 72_109 + CHUNK + 8192 + 2 * 4096 * 2);
+    assert_eq!(scratch(u16::MAX as usize), scratch(8192) + 2 * 4096 * 2);
+    assert_eq!(scratch(CHUNK + 1), scratch(CHUNK) + CHUNK + 1);
+    assert_eq!(scratch(usize::MAX), scratch(CHUNK) + 3 * CHUNK);
     assert_eq!(RepositoryWorkspaceBody::decode_scratch_bytes(), 291_344);
     // Four nested logical block buffers plus conservative scalar/slice decoder
     // controls still fit; no dictionary, decoder allocation or decoded cache.
