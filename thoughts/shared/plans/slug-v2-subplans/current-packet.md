@@ -31,6 +31,12 @@ fixture publishes and replays a complete successor with 86,529 bytes free
 after mount setup. Native phases pay for the buffers they use, and packed
 encoding derives its quote from actual buffer capacities and body length.
 
+At `8e5cd46e8`, 17 focused O3 checks and 75 Python workflow checks pass.
+Packed comparison releases its decoder before encoding a replacement. The
+strict Build join verifies the exact publication set from ordinary Aquery,
+including validation, alias backing, and Runfiles constituents. Exact consumed
+prerequisite membership and hidden executor custody are open.
+
 The O3 archive action fixture proves a configured string mapper across
 attribute and dependency A/B/A changes. C++ controls prove native package
 specifications and preserve frozen and native variable aliases across rows.
