@@ -4164,7 +4164,7 @@ fn crate_group_member_proofs_reuse_only_exact_definitions_and_survive_parent_rol
         assert_eq!(budget, (balance, 65_536));
         fields.1.as_ref().unwrap().work.set(0);
         let mut result = Err(DEFINITION_LIMIT);
-        with_terminal_provider_budget(&mut writer, &mut fields, &mut budget, false, false, |writer, fields, wire, opened| {
+        with_terminal_provider_budget(&mut writer, &mut fields, &mut budget, false, |writer, fields, wire, opened| {
             assert!(opened);
             result = writer.write(|writer| direct(writer, fields, wire, &mut configurations))?;
             Ok(())
@@ -4363,106 +4363,6 @@ fn certified_native_header_graphs_skip_only_direct_leaf_admission() {
     assert!(wide.visits > short.visits);
     assert_eq!(run(header(64, false), work - 1).0, Err(WALK_WORK));
     assert_eq!(run(header(64, true), MAX_WORK).0, Err(UNADMITTED));
-}
-
-#[test]
-fn terminal_shape_share_keeps_a_committable_cc_info_turn() {
-    use std::sync::Arc;
-
-    use slug_build_api_v2::ProviderId;
-    use slug_build_api_v2::published_value::PublishedEdge;
-    use slug_build_api_v2::published_value::PublishedProvider;
-    use slug_build_api_v2::published_value::PublishedValueArenaBuilder;
-    use slug_query_v2::receipt::GraphReceiptLimits;
-
-    use super::super::CqueryReceiptSection;
-    use super::super::with_terminal_provider_budget;
-    use super::SealedCrateFields;
-
-    let mut draft = PublishedValueArenaBuilder::new();
-    let none = draft.reserve().unwrap();
-    let leaf = draft.none_leaf().unwrap();
-    draft.set_node(none, leaf).unwrap();
-    let identity = ProviderIdentity::user(
-        ProviderId::new("@@rules_cc+//cc/private:cc_info.bzl", "CcInfo").unwrap(),
-    );
-    let (_, names) = schema(&identity).unwrap();
-    let edges = draft.append_edges(&[PublishedEdge::Local(none); 4]).unwrap();
-    let cc = draft.reserve().unwrap();
-    draft
-        .set_node(
-            cc,
-            PublishedNode::Provider(PublishedProvider {
-                identity: identity.into(),
-                has_schema: true,
-                names: names.iter().map(|&name| compact_str::CompactString::from(name))
-                    .collect::<Arc<[_]>>().into(),
-                values: edges,
-                files_to_run: None,
-            }),
-        )
-        .unwrap();
-    let arena = seal_test_rows(draft, cc);
-    let cc = arena.value(cc).unwrap();
-
-    let run = |share, dep_demand: usize| {
-        let joint = CcInfos::new().unwrap();
-        joint.work.set(0);
-        let mut fields = SealedCrateFields(Some(Originals::new().unwrap()), Some(joint));
-        let mut writer = CqueryReceiptSection::new(
-            "shared_terminal_shapes",
-            GraphReceiptLimits::new(8, 128, 4096, 12),
-        ).unwrap();
-        let base = writer.writer.finished_usage().unwrap();
-        let wire = writer.writer.visit_usage().1 - base.0;
-        let total = (wire + 257, 4096);
-        let mut budget = total;
-        let dep_work = with_terminal_provider_budget(
-            &mut writer, &mut fields, &mut budget, false, share,
-            |_, fields, wire_budget, opened| {
-                assert!(opened);
-                assert_eq!(wire_budget.0, wire);
-                let work = &fields.1.as_ref().unwrap().work;
-                take_work(work, dep_demand.min(work.get())).unwrap();
-                Ok(())
-            },
-        ).unwrap();
-        let mut written = false;
-        let cc_work = with_terminal_provider_budget(
-            &mut writer, &mut fields, &mut budget, false, false,
-            |writer, fields, wire_budget, opened| {
-                assert_eq!(wire_budget.0, wire);
-                if opened {
-                    let SealedCrateFields(Some(originals), Some(joint)) = fields else {
-                        panic!("joint provider registry required");
-                    };
-                    let result = writer.write(|writer| joint.write_selected(
-                        originals, writer, &mut ReceiptConfigurations::default(), wire_budget,
-                        (7, 1), &cc,
-                    ))?;
-                    assert_eq!(result, Ok(()));
-                    written = true;
-                }
-                Ok(())
-            },
-        ).unwrap();
-        let end = writer.writer.finished_usage().unwrap();
-        assert_eq!(
-            budget.0 + dep_work[1] as usize + cc_work[1] as usize + end.0 - base.0,
-            total.0,
-        );
-        assert_eq!(budget.1 + end.1 - base.1, total.1);
-        assert_eq!(fields.1.as_ref().unwrap().work.get(), 0);
-        assert_eq!(fields.1.as_ref().unwrap().definition_count(), if written { 2 } else { 0 });
-        (dep_work, cc_work, written)
-    };
-    assert_eq!(run(false, usize::MAX), ([257, 257], [0, 0], false));
-    let (dep, cc, written) = run(true, usize::MAX);
-    assert_eq!(dep, [129, 129]);
-    assert!(written && cc[0] == 128 && cc[1] > 0);
-    let (dep, cc, written) = run(true, 7);
-    assert_eq!(dep, [129, 7]);
-    assert!(written && cc[0] == 250);
 }
 
 #[test]

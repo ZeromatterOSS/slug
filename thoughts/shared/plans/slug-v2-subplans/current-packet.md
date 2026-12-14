@@ -22,8 +22,10 @@ Of 2,706 provider omissions, 965 are CrateInfo, 815 CcInfo, 811 DepInfo, and
 115 BuildInfo. The DepInfo retry uses all 743,408 traversal visits and writes
 76 rows. CcInfo gets no retry work with 6,737 of 14,425 definitions occupied.
 BuildInfo has 102 terminal original-work, 12 ordinal-entry, and one
-depset-ordinal refusal. O3 controls at `4901a957d` verify exact traversal
-sharing and a committed CcInfo replay.
+depset-ordinal refusal. The work split at `74a0371d3` gains nine CcInfo rows
+and loses 104 other provider rows and 68 SourceTarget fields. The earlier
+order is restored. A later CcInfo retry needs isolated occurrence and wire
+work.
 
 Fresh O3 Aquery at `07c7db8ad` completes in 1,453.41 s and commits five exact
 publication roots. It reports 1,073 authored recipe omissions and eight C++
@@ -36,7 +38,9 @@ final Arc at that headroom. The metadata and packed-body fixes pass at
 clears that observation and stops after 424.22 s at trusted Delete 2 with
 15,606 bytes free against a 22,436-byte quote. Authorized Execute 1 returns
 903 entries. The native Delete control at `587db4446` passes at that headroom
-with the comparison decoder credit suspended. Whole typed and isolated REAPI
+with the comparison decoder credit suspended. At `74a0371d3`, retained Aquery
+clears Delete mutation and capture, then refuses `CompletionScratch` after
+424.32 s with 5,895 bytes free against 7,808. Whole typed and isolated REAPI
 gates remain open.
 
 Fourteen focused O3 checks pass at `065fc2752`. The installed first-Archive

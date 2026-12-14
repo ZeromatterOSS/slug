@@ -2990,14 +2990,16 @@ fn finish_terminal_shapes(
     configurations: &mut ReceiptConfigurations,
     budget: &mut (usize, usize),
     source_writer_exhausted: bool,
-    share_shape_with_next: bool,
     omissions: &mut ProviderOmissions,
     unprojected: &mut usize,
 ) -> ReceiptResult<()> {
+    if !pending.has_family(family) {
+        return Ok(());
+    }
     let wrap = |error| CqueryReceiptFailure::section(PROVIDER_IDENTITY_SECTION, error);
     let mut progress = TerminalShapeProgress::default();
     let [before, capacity] = fields.terminal_shape_definitions();
-    let work = with_terminal_provider_budget(writer, fields, budget, source_writer_exhausted, share_shape_with_next, |writer, fields, wire_budget, opened| {
+    let work = with_terminal_provider_budget(writer, fields, budget, source_writer_exhausted, |writer, fields, wire_budget, opened| {
         progress.opened = opened;
         let mut ranks = pending.dense_count(family);
         let [baseline, primary, final_round] = pending.sparse_cohorts();
@@ -3059,7 +3061,6 @@ fn with_terminal_provider_budget(
     fields: &mut sealed_crate_fields::SealedCrateFields,
     budget: &mut (usize, usize),
     source_writer_exhausted: bool,
-    share_shape_with_next: bool,
     run: impl FnOnce(
         &mut CqueryReceiptSection,
         &mut sealed_crate_fields::SealedCrateFields,
@@ -3077,10 +3078,6 @@ fn with_terminal_provider_budget(
         || bytes == writer.writer.encoded_byte_usage().1
     {
         shape = 0;
-    } else if share_shape_with_next {
-        // The next pending family gets half of the non-wire allowance and
-        // whatever this turn does not actually spend.
-        shape = shape.div_ceil(2);
     }
     let mut wire_budget = (wire, budget.1);
     let (result, shape_used) = fields.with_terminal_shape_work(shape, |fields, opened| {
@@ -3116,7 +3113,6 @@ fn finish_terminal_crates(
         fields,
         budget,
         source_writer_exhausted,
-        false,
         |writer, fields, wire_budget, opened| {
             // Preserve both established turns before using inherited proof links.
             // The same bitmap retains only eligible definition refusals.
@@ -4100,42 +4096,35 @@ fn cquery_receipt(
         &mut provider_payloads_unprojected,
     )?;
     provider_omissions.late_rust_shape = sealed_crate_fields.late_rust_shape();
-    let cc_pending = terminal_shapes.has_family(1);
-    if terminal_shapes.has_family(0) {
-        finish_terminal_shapes(
-            &terminal_shapes,
-            0,
-            &terminal_identities[0],
-            evaluation,
-            &mut provider_identities,
-            &mut sealed_crate_fields,
-            &mut configurations,
-            &mut link_payload_budget,
-            source_writer_exhausted,
-            cc_pending,
-            &mut provider_omissions,
-            &mut provider_payloads_unprojected,
-        )?;
-    }
+    finish_terminal_shapes(
+        &terminal_shapes,
+        0,
+        &terminal_identities[0],
+        evaluation,
+        &mut provider_identities,
+        &mut sealed_crate_fields,
+        &mut configurations,
+        &mut link_payload_budget,
+        source_writer_exhausted,
+        &mut provider_omissions,
+        &mut provider_payloads_unprojected,
+    )?;
     // The paid depset suffix may now admit new rows without changing any
     // of the legacy BuildInfo or DepInfo turns on the original frontier.
     sealed_crate_fields.allow_terminal_depsets();
-    if cc_pending {
-        finish_terminal_shapes(
-            &terminal_shapes,
-            1,
-            &terminal_identities[1],
-            evaluation,
-            &mut provider_identities,
-            &mut sealed_crate_fields,
-            &mut configurations,
-            &mut link_payload_budget,
-            source_writer_exhausted,
-            false,
-            &mut provider_omissions,
-            &mut provider_payloads_unprojected,
-        )?;
-    }
+    finish_terminal_shapes(
+        &terminal_shapes,
+        1,
+        &terminal_identities[1],
+        evaluation,
+        &mut provider_identities,
+        &mut sealed_crate_fields,
+        &mut configurations,
+        &mut link_payload_budget,
+        source_writer_exhausted,
+        &mut provider_omissions,
+        &mut provider_payloads_unprojected,
+    )?;
     finish_pending_build_infos(
         &mut build_info_pending,
         &[TerminalBuildInfoPass::EarlyWork],
