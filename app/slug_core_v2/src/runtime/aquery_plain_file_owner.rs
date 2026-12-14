@@ -26,6 +26,9 @@ use super::super::file_depset_graph::NativeFileSlot;
 use super::super::file_depset_graph::file_occurrence_ordinal;
 use super::super::file_depset_graph::native_file_slot;
 
+// Tag 2 also binds definition zero to Inputs[0], DefaultInfo.files and
+// DefaultInfo.files_to_run.files. The runfiles File roots and sole hidden
+// OutputGroupInfo bind the canonical Default empty.
 pub(super) const SUPPLEMENT: u16 = 2;
 const MAX_NODES: usize = 256;
 const MAX_SCRATCH: usize = 32 << 10;
@@ -152,24 +155,20 @@ pub(super) fn admit(
     {
         return Err(ALIAS);
     }
-    Ok(FileOwnerFrame {
-        segment,
-        call,
-        binding,
-    })
+    Ok(FileOwnerFrame::new(segment, call, binding))
 }
 
 impl FileOwnerFrame {
+    pub(super) fn new(segment: u32, call: u32, binding: AnalysisDepsetNodeIdentity) -> Self {
+        Self { segment, call, binding }
+    }
+
     pub(super) fn write(
         self,
         row: &mut GraphReceiptRecord<'_>,
         action_ordinal: u32,
         coordinate: &impl Fn(&AnalysisArtifact) -> Option<(u32, u32)>,
     ) -> Result<(), GraphReceiptError> {
-        // Tag 2 binds definition zero to Args[segment,call], Inputs[0],
-        // DefaultInfo.files and DefaultInfo.files_to_run.files. Both
-        // runfiles File roots and the sole hidden OutputGroupInfo bind the
-        // same canonical Default empty.
         row.field(1, |value| value.u32(action_ordinal))?;
         row.field(2, |value| {
             value.bytes_parts([&self.segment.to_be_bytes(), &self.call.to_be_bytes()])

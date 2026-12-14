@@ -81,6 +81,19 @@ pub(super) use cpp_values::check_cpp_pic_callback_for_test;
 pub(super) use cpp_values::owner_contexts_for_test;
 #[path = "aquery_plain_file_owner.rs"]
 mod plain_file_owner;
+#[path = "aquery_rust_dirname_owner.rs"]
+mod rust_dirname_owner;
+#[cfg(all(
+    test,
+    feature = "installed-cquery-diagnostic",
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+pub(in crate::runtime) use rust_dirname_owner::{
+    pinned_stdlib_declared_input, same_pinned_stdlib_file_slots,
+};
+pub(super) use rust_dirname_owner::selected_bootstrap_rustc;
 #[path = "aquery_runfiles_dag.rs"]
 mod runfiles_dag;
 #[path = "aquery_rustc_mapper.rs"]
@@ -184,6 +197,37 @@ impl<'a> AqueryDeclarationReceipt<'a> {
         }
     }
 
+    fn try_rust_dirname_owner(
+        &self,
+        authored: &mut GraphReceiptWriter,
+        remaining: &mut (usize, usize),
+        ordinal: u32,
+        action: &ConfiguredAction,
+    ) -> Result<bool, GraphReceiptError> {
+        let Some(primary) = action.outputs().first() else {
+            return Ok(false);
+        };
+        if remaining.0 == 0 || remaining.1 == 0
+            || !self.producers.get(&(action.context().owner().artifact_owner(), primary))
+                .is_some_and(|producer| producer.ordinal == ordinal && std::ptr::eq(producer.declaration, action))
+        {
+            return Ok(false);
+        }
+        let Ok(view) = slug_analysis_v2::ConfiguredSpawnActionView::from_configured_action(action) else {
+            return Ok(false);
+        };
+        let Ok(frame) = rust_dirname_owner::admit(&view, &mut remaining.0) else {
+            return Ok(false);
+        };
+        let coordinate =
+            |artifact: &AnalysisArtifact| declared_artifact_coordinate(&self.producers, artifact);
+        Ok(authored.try_supplement_within(
+            rust_dirname_owner::SUPPLEMENT,
+            remaining,
+            |row| frame.write(row, ordinal, &coordinate),
+        )?.is_ok())
+    }
+
     pub(super) fn terminal_json(
         self,
         fields: ActionFields<'_>,
@@ -220,6 +264,8 @@ impl<'a> AqueryDeclarationReceipt<'a> {
             let mut completed = 0;
             let mut first_partial = None;
             let mut file_owners = PendingActions::default();
+            let mut selected_mapper_owner = None;
+            let mut duplicate_mapper_owner = false;
             let file_blocker = authored_args::BlockedRecipe::FileDepset as usize;
             let mut blocked = [0; authored_args::BLOCKED_RECIPE_KEYS.len()];
             let mut blocker_groups = [0; authored_args::BLOCKER_GROUPS];
@@ -230,7 +276,13 @@ impl<'a> AqueryDeclarationReceipt<'a> {
                 visits,
                 bytes,
                 &coordinate,
-                |ordinal, omission| {
+                |ordinal, action, omission| {
+                    if rust_dirname_owner::selected_bootstrap_rustc(
+                        action.context().owner(),
+                        action.spawn_spec().expect("authored Spawn"),
+                    ) {
+                        duplicate_mapper_owner |= selected_mapper_owner.replace((ordinal, action)).is_some();
+                    }
                     if coverage.pending_authored.contains(ordinal) {
                         if let Some((reason, group)) = omission.blocked() {
                             blocked[reason as usize] += 1;
@@ -332,6 +384,13 @@ impl<'a> AqueryDeclarationReceipt<'a> {
                             .map_or("file_depset_owner_residual", |site| site.1);
                         samples.note(Omission::SpawnRecipe, Some(ordinal), reason);
                     }
+                }
+                if !duplicate_mapper_owner
+                    && let Some((ordinal, action)) = selected_mapper_owner
+                {
+                    // The selected mapper operand is partial evidence. Other
+                    // callbacks and owner slots still require independent proof.
+                    self.try_rust_dirname_owner(&mut authored, &mut remaining, ordinal, action)?;
                 }
                 output.push_str(&authored.finish()?.terminal_json(GraphReceiptVerb::Aquery, authored_args::SECTION)?);
             }
@@ -446,6 +505,35 @@ pub(super) fn file_depset_owner_for_test(
         Err(error) => Err(error),
     };
     (writer.finish().unwrap(), result, initial_work - remaining.0)
+}
+
+#[cfg(all(
+    test,
+    feature = "installed-cquery-diagnostic",
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+pub(in crate::runtime) fn check_pinned_dirname_owner(
+    evaluation: &BuildCommandEvaluation,
+    action: &ConfiguredAction,
+) -> Result<(), &'static str> {
+    let declarations = declarations(evaluation).map_err(|_| "pinned_stdlib_declarations")?;
+    let primary = action.outputs().first().ok_or("pinned_stdlib_primary")?;
+    let ordinal = declarations.producers
+        .get(&(action.context().owner().artifact_owner(), primary))
+        .ok_or("pinned_stdlib_producer")?.ordinal;
+    let mut writer = GraphReceiptWriter::new(
+        GraphReceiptVerb::Aquery,
+        authored_args::SECTION,
+        GraphReceiptLimits::new(1, 16_384, 65_536, 16),
+    ).map_err(|_| "pinned_stdlib_writer")?;
+    writer.record(1, |row| row.field(1, |value| value.u32(ordinal)))
+        .map_err(|_| "pinned_stdlib_base")?;
+    match declarations.try_rust_dirname_owner(&mut writer, &mut (16_000, 65_000), ordinal, action) {
+        Ok(true) => Ok(()),
+        _ => Err("pinned_stdlib_supplement"),
+    }
 }
 
 const FIELD_SECTION: &str = "aquery_action_fields";

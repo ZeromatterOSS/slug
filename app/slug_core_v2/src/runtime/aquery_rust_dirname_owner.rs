@@ -1,0 +1,507 @@
+//! One closed rules_rust stdlib dirname operand, before Spawn inputs are flattened.
+
+use std::sync::LazyLock;
+
+use slug_analysis_v2::ConfigurationKind;
+use slug_analysis_v2::ConfiguredSpawnActionView;
+use slug_analysis_v2::ConfiguredTargetKey;
+use slug_analysis_v2::ConfiguredToolchainContextRow;
+use slug_build_api_v2::ActionOutputKind;
+use slug_build_api_v2::AnalysisArtifact;
+use slug_build_api_v2::AnalysisDepset;
+use slug_build_api_v2::AnalysisValueKind;
+use slug_build_api_v2::AnalysisValueType;
+use slug_build_api_v2::RetainedArgCall;
+use slug_build_api_v2::RetainedArgsInputs;
+use slug_build_api_v2::RetainedCommandLineSegment;
+use slug_build_api_v2::RetainedVectorSource;
+use slug_build_api_v2::SpawnSpec;
+use slug_build_api_v2::published_value::PublishedNode;
+use slug_build_api_v2::published_value::PublishedValueIdentity;
+use slug_build_api_v2::published_value::PublishedValueRef;
+use slug_identity_v2::CanonicalLabel;
+use slug_query_v2::receipt::GraphReceiptError;
+use slug_query_v2::receipt::GraphReceiptLimit;
+use slug_query_v2::receipt::GraphReceiptRecord;
+use slug_query_v2::receipt::GraphReceiptValue;
+use slug_query_v2::receipt::WrittenGraphValue;
+use starlark_map::small_map::SmallMap;
+
+use super::super::configured_receipt::write_label;
+use super::super::file_depset_graph::NativeFileSlot;
+use super::super::file_depset_graph::native_file_slot;
+use super::plain_file_owner::FileOwnerFrame;
+use super::rustc_mapper::PinnedFileMapper;
+use super::rustc_mapper::pinned_file_mapper;
+
+pub(super) const SUPPLEMENT: u16 = 3;
+const MAX_SLOTS: usize = 128;
+const MAX_RECIPE_VISITS: usize = 4096;
+const SHAPE: GraphReceiptError = GraphReceiptError::Unsupported("Rust stdlib dirname shape");
+const BINDING: GraphReceiptError = GraphReceiptError::Unsupported("Rust stdlib dirname binding");
+static TOOLCHAIN: LazyLock<CanonicalLabel> =
+    LazyLock::new(|| CanonicalLabel::parse("@@rules_rust+//rust:toolchain_type").unwrap());
+
+pub(in crate::runtime) fn selected_bootstrap_rustc(
+    owner: &ConfiguredTargetKey,
+    spawn: &SpawnSpec,
+) -> bool {
+    let label = owner.label();
+    spawn.mnemonic() == "Rustc"
+        && owner.configuration().kind() == ConfigurationKind::Target
+        && label.package().repo().is_root()
+        && label.package().package().as_str() == "app/slug_cli_v2"
+        && label.target().as_str() == "slug"
+        && spawn.outputs().first().is_some_and(|primary| {
+            primary.kind() == ActionOutputKind::File
+                && primary.root_relative_path() == "app/slug_cli_v2/slug"
+        })
+}
+
+pub(super) struct RustDirnameOwner<'a> {
+    files: FileOwnerFrame,
+    route: PinnedStdlibInputRoute,
+    toolchain: &'a ConfiguredToolchainContextRow,
+    toolchain_row: u32,
+    native_roots: [u8; 3],
+    mapped: &'a AnalysisDepset,
+    args_original: &'a PublishedValueRef,
+    provider_original: Option<&'a PublishedValueRef>,
+}
+
+fn charge(remaining: &mut usize, amount: usize) -> Result<(), GraphReceiptError> {
+    *remaining = remaining
+        .checked_sub(amount)
+        .ok_or(GraphReceiptError::Limit(GraphReceiptLimit::Visits))?;
+    Ok(())
+}
+
+pub(super) fn admit<'a>(
+    spawn: &ConfiguredSpawnActionView<'a>,
+    remaining: &mut usize,
+) -> Result<RustDirnameOwner<'a>, GraphReceiptError> {
+    let toolchains = spawn.context().toolchain().ok_or(BINDING)?.rows();
+    charge(remaining, toolchains.len())?;
+    let mut requested = toolchains.iter().enumerate().filter(|(_, row)| {
+        let label = row.requested().label();
+        label.package() == TOOLCHAIN.package() && label.target() == TOOLCHAIN.target()
+    });
+    let (toolchain_row, toolchain) = requested.next().ok_or(BINDING)?;
+    if requested.next().is_some() {
+        return Err(BINDING);
+    }
+    let selected = toolchain.selected().ok_or(BINDING)?;
+    let provider = selected.info();
+    if !provider.identity().is_builtin("ToolchainInfo") {
+        return Err(BINDING);
+    }
+    let std = provider.field("rust_std").ok_or(BINDING)?;
+    let AnalysisValueKind::Depset(provider_files) = std.kind() else {
+        return Err(BINDING);
+    };
+
+    let mut call_budget = MAX_RECIPE_VISITS;
+    let mut bound = None;
+    for (segment, args) in spawn.spec().command_line().segments().iter().enumerate() {
+        charge(&mut call_budget, 1)?;
+        charge(remaining, 1)?;
+        let RetainedCommandLineSegment::ArgsSnapshot(args) = args else {
+            continue;
+        };
+        for (call, operation) in args.recipe().calls().iter().enumerate() {
+            charge(&mut call_budget, 1)?;
+            charge(remaining, 1)?;
+            let RetainedArgCall::AddAll(vector) = operation else {
+                continue;
+            };
+            let RetainedVectorSource::Mapped {
+                inputs: RetainedArgsInputs::PublishedDepset(input),
+                mapper,
+                ..
+            } = vector.source()
+            else {
+                continue;
+            };
+            let options = vector.options();
+            if options.before_each.as_deref() != Some("-L")
+                || !options.uniquify
+                || !options.omit_if_empty
+                || !options.expand_directories
+                || options.arg_name.is_some()
+                || options.format_each.is_some()
+                || options.join_with.is_some()
+                || options.format_joined.is_some()
+                || options.terminate_with.is_some()
+                || !input.depset().shares_occurrence_with(provider_files)
+            {
+                continue;
+            }
+            // The only potentially deep callable check here is bounded to 256
+            // source authority rows. Never execute a callback in the receipt.
+            charge(remaining, 256)?;
+            if pinned_file_mapper(mapper.published_callable()) != Some(PinnedFileMapper::Dirname) {
+                continue;
+            }
+            if bound
+                .replace((segment as u32, call as u32, input))
+                .is_some()
+            {
+                return Err(SHAPE);
+            }
+        }
+    }
+    let (segment, call, input) = bound.ok_or(SHAPE)?;
+    let mapped = input.depset();
+    charge(remaining, MAX_SLOTS * 3)?;
+    if !exact_stdlib_binding(mapped, provider_files) {
+        return Err(BINDING);
+    }
+    let (route, declared) = pinned_stdlib_declared_input(spawn.spec().inputs(), mapped, remaining)
+        .map_err(GraphReceiptError::Unsupported)?;
+    if !exact_stdlib_binding(mapped, &declared) {
+        return Err(BINDING);
+    }
+
+    // One guarded occurrence has three roles. The raw native node keys may
+    // differ, and neither equals a sealed descriptor key.
+    let args_key = mapped.node_identity();
+    let input_key = declared.node_identity();
+    let provider_key = provider_files.node_identity();
+    let input_id = u8::from(input_key != args_key);
+    let provider_id = if provider_key == args_key {
+        0
+    } else if provider_key == input_key {
+        input_id
+    } else {
+        input_id + 1
+    };
+    Ok(RustDirnameOwner {
+        files: FileOwnerFrame::new(segment, call, args_key),
+        route,
+        toolchain,
+        toolchain_row: toolchain_row as u32,
+        native_roots: [0, input_id, provider_id],
+        mapped,
+        args_original: input.original(),
+        provider_original: std.original_origin(),
+    })
+}
+
+impl RustDirnameOwner<'_> {
+    pub(super) fn write(
+        self,
+        row: &mut GraphReceiptRecord<'_>,
+        action: u32,
+        coordinate: &impl Fn(&AnalysisArtifact) -> Option<(u32, u32)>,
+    ) -> Result<(), GraphReceiptError> {
+        if self.mapped.successors().any(|slot| {
+            matches!(native_file_slot(slot, "Rust stdlib File"),
+                Ok(NativeFileSlot::Direct(file @ AnalysisArtifact::Derived { .. })) if coordinate(file).is_none())
+        }) {
+            return Err(BINDING);
+        }
+        self.files.write(row, action, coordinate)?;
+        row.field(4, |value| {
+            value.record(1, |row| {
+                row.field(1, |value| value.u32(self.route.source))?;
+                row.field(2, |value| {
+                    value.sequence(self.route.path().len(), |items| {
+                        for &slot in self.route.path() {
+                            items.item(|value| value.u32(slot))?;
+                        }
+                        Ok(())
+                    })
+                })
+            })
+        })?;
+        let selected = self.toolchain.selected().ok_or(BINDING)?;
+        row.field(5, |value| {
+            value.record(1, |row| {
+                row.field(1, |value| value.u32(self.toolchain_row))?;
+                row.field(2, |value| write_key(value, self.toolchain.requested()))?;
+                row.field(3, |value| write_key(value, self.toolchain.actual()))?;
+                row.field(4, |value| write_label(value, selected.declaration()))?;
+                row.field(5, |value| write_key(value, selected.implementation()))?;
+                row.field(6, |value| {
+                    write_key(value, selected.actual_implementation())
+                })?;
+                row.field(7, |value| value.text("rust_std"))
+            })
+        })?;
+        row.field(6, |value| value.bytes(&self.native_roots))?;
+        // By construction tag 3 denotes pinned _get_dirname and the exact
+        // AddAll options above. Descriptor IDs are local to this proof and
+        // include the original leaf aliases across both guarded roots.
+        type Descriptors = SmallMap<PublishedValueIdentity, ()>;
+        const MAX_DESCRIPTORS: usize = 2 * (MAX_SLOTS + 1);
+        if !Descriptors::storage_bytes_for_capacity(MAX_DESCRIPTORS)
+            .is_some_and(|bytes| bytes <= 32 << 10)
+        {
+            return Err(GraphReceiptError::Limit(GraphReceiptLimit::Bytes));
+        }
+        let mut descriptors = Descriptors::with_capacity(MAX_DESCRIPTORS);
+        row.field(7, |value| {
+            write_descriptor(value, self.args_original, self.mapped, &mut descriptors)
+        })?;
+        row.field(8, |value| match self.provider_original {
+            None => value.absent(), // The selected immutable native slot still owns its typed Files.
+            Some(root) => {
+                value.present(|value| write_descriptor(value, root, self.mapped, &mut descriptors))
+            }
+        })
+    }
+}
+
+fn write_key(
+    value: GraphReceiptValue<'_>,
+    key: &ConfiguredTargetKey,
+) -> Result<WrittenGraphValue, GraphReceiptError> {
+    let configuration = key.configuration().slug_configuration().ok_or(BINDING)?;
+    value.record(1, |row| {
+        row.field(1, |value| write_label(value, key.label()))?;
+        row.field(2, |value| {
+            value.bytes(configuration.projection().as_bytes())
+        })?;
+        row.field(3, |value| value.boolean(key.should_apply_rule_transition()))?;
+        row.field(4, |value| match key.toolchain_execution_platform() {
+            Some(platform) => value.present(|value| write_label(value, platform)),
+            None => value.absent(),
+        })
+    })
+}
+
+fn write_descriptor(
+    value: GraphReceiptValue<'_>,
+    root: &PublishedValueRef,
+    native: &AnalysisDepset,
+    ids: &mut SmallMap<PublishedValueIdentity, ()>,
+) -> Result<WrittenGraphValue, GraphReceiptError> {
+    fn ordinal(ids: &mut SmallMap<PublishedValueIdentity, ()>, value: &PublishedValueRef) -> u32 {
+        let key = value.identity();
+        if let Some(id) = ids.get_index_of(&key) {
+            return id as u32;
+        }
+        let ordinal = ids.len() as u32;
+        ids.insert(key, ());
+        ordinal
+    }
+    let PublishedNode::Depset(set) = root.node() else {
+        return Err(BINDING);
+    };
+    if root.original_slot().is_none()
+        || set.element_type != AnalysisValueType::Artifact
+        || set.order != native.order()
+        || set.depth != native.depth()
+        || set.occurrence != native.occurrence()
+    {
+        return Err(BINDING);
+    }
+    let slots = root.arena().depset_inputs(set).map_err(|_| BINDING)?;
+    if slots.len() != native.successors().len() || slots.len() > MAX_SLOTS {
+        return Err(BINDING);
+    }
+    value.record(1, |row| {
+        row.field(1, |value| value.u32(ordinal(ids, root)))?;
+        row.field(2, |value| value.sequence(slots.len(), |items| {
+            for (slot, native_slot) in slots.iter().zip(native.successors()) {
+                if slot.is_transitive() {
+                    return Err(BINDING);
+                }
+                let NativeFileSlot::Direct(native_file) = native_file_slot(native_slot, "Rust stdlib File")? else {
+                    return Err(BINDING);
+                };
+                let leaf = root.arena().resolve(slot.edge()).map_err(|_| BINDING)?;
+                let atom = match leaf.node() {
+                    PublishedNode::SourceArtifact(source) => leaf.arena().source_artifact(source).map_err(|_| BINDING)?,
+                    PublishedNode::Native(atom) => atom.value(),
+                    _ => return Err(BINDING),
+                };
+                if !matches!(atom.kind(), AnalysisValueKind::Artifact(file) if file == native_file) {
+                    return Err(BINDING);
+                }
+                items.item(|value| value.u32(ordinal(ids, &leaf)))?;
+            }
+            Ok(())
+        }))
+    })
+}
+
+fn exact_stdlib_binding(expected: &AnalysisDepset, candidate: &AnalysisDepset) -> bool {
+    expected.shares_occurrence_with(candidate) && same_pinned_stdlib_file_slots(expected, candidate)
+}
+
+#[test]
+fn exact_native_file_slots_do_not_substitute_occurrence_or_order() {
+    use slug_build_api_v2::AnalysisValue;
+    use slug_build_api_v2::DepsetOrder;
+    let leaf = |label| {
+        AnalysisValue::artifact(AnalysisArtifact::Source(
+            CanonicalLabel::parse(label).unwrap(),
+        ))
+    };
+    let values = [leaf("@@//:first"), leaf("@@//:second")];
+    let native = AnalysisDepset::new(DepsetOrder::Default, values.to_vec(), vec![]).unwrap();
+    let independent = AnalysisDepset::new(DepsetOrder::Default, values.to_vec(), vec![]).unwrap();
+    assert!(same_pinned_stdlib_file_slots(&native, &independent));
+    assert!(!exact_stdlib_binding(&native, &independent));
+    let projected = AnalysisDepset::new_with_occurrence(
+        native.occurrence(),
+        DepsetOrder::Default,
+        values.to_vec(),
+        vec![],
+    )
+    .unwrap();
+    assert_ne!(native.node_identity(), projected.node_identity());
+    assert!(exact_stdlib_binding(&native, &projected));
+    let swapped = AnalysisDepset::new_with_occurrence(
+        native.occurrence(),
+        DepsetOrder::Default,
+        values.into_iter().rev().collect(),
+        vec![],
+    )
+    .unwrap();
+    assert!(native.shares_occurrence_with(&swapped));
+    assert!(!exact_stdlib_binding(&native, &swapped));
+}
+
+pub(in crate::runtime) fn same_pinned_stdlib_file_slots(
+    left: &slug_build_api_v2::AnalysisDepset,
+    right: &slug_build_api_v2::AnalysisDepset,
+) -> bool {
+    use slug_build_api_v2::ActionOutputKind;
+    use slug_build_api_v2::AnalysisArtifact;
+
+    use crate::runtime::file_depset_graph::NativeFileSlot;
+    use crate::runtime::file_depset_graph::native_file_slot;
+
+    let (left_slots, right_slots) = (left.successors(), right.successors());
+    left.order() == right.order()
+        && left.element_type() == right.element_type()
+        && left.depth() == right.depth()
+        && left_slots.len() == right_slots.len()
+        && (1..=128).contains(&left_slots.len())
+        && left_slots.zip(right_slots).all(|(left, right)| {
+            match (
+                native_file_slot(left, "stdlib File"),
+                native_file_slot(right, "stdlib File"),
+            ) {
+                (Ok(NativeFileSlot::Direct(left)), Ok(NativeFileSlot::Direct(right))) => {
+                    left == right
+                        && match left {
+                            AnalysisArtifact::Source(_) => true,
+                            AnalysisArtifact::Derived { output, .. } => {
+                                output.kind() == ActionOutputKind::File
+                            }
+                            AnalysisArtifact::WorkspaceStatus(_) => false,
+                        }
+                }
+                _ => false,
+            }
+        })
+}
+
+pub(in crate::runtime) struct PinnedStdlibInputRoute {
+    pub(in crate::runtime) source: u32,
+    slots: [u32; 16],
+    depth: usize,
+}
+
+impl PinnedStdlibInputRoute {
+    pub(in crate::runtime) fn path(&self) -> &[u32] {
+        &self.slots[..self.depth]
+    }
+}
+
+pub(in crate::runtime) fn pinned_stdlib_declared_input(
+    inputs: &slug_build_api_v2::ArtifactInputs,
+    expected: &AnalysisDepset,
+    remaining: &mut usize,
+) -> Result<(PinnedStdlibInputRoute, slug_build_api_v2::AnalysisDepset), &'static str> {
+    use slug_build_api_v2::AnalysisDepsetNodeIdentity;
+    use slug_build_api_v2::AnalysisDepsetSuccessor;
+    use slug_build_api_v2::ArtifactInputSource;
+    use starlark_map::small_map::SmallMap;
+
+    const MAX_NODES: usize = 1024;
+    const MAX_WORK: usize = 8192;
+    const MAX_SCRATCH: usize = 128 << 10;
+    // A root stores (None, input-source ordinal). Descendants store
+    // (parent node ordinal, raw parent successor slot).
+    type Nodes = SmallMap<AnalysisDepsetNodeIdentity, (Option<u32>, u32)>;
+
+    let sources = inputs.sources();
+    charge(remaining, sources.len()).map_err(|_| "input_visit_limit")?;
+    if sources.len() > 32
+        || !Nodes::storage_bytes_for_capacity(MAX_NODES).is_some_and(|n| n <= MAX_SCRATCH)
+    {
+        return Err("input_src_limit");
+    }
+    let mut nodes = Nodes::with_capacity(MAX_NODES);
+    let register = |nodes: &mut Nodes, key, parent, slot| {
+        if !nodes.contains_key(&key) {
+            if nodes.len() == MAX_NODES {
+                return Err("input_node_limit");
+            }
+            nodes.insert(key, (parent, slot));
+        }
+        Ok(())
+    };
+    for (source, root) in sources.iter().enumerate() {
+        if let ArtifactInputSource::Depset(root) = root {
+            register(
+                &mut nodes,
+                root.retained_depset().node_identity(),
+                None,
+                source as u32,
+            )?;
+        }
+    }
+    let mut ordinal = 0;
+    let mut work = MAX_WORK;
+    while let Some((key, _)) = nodes.get_index(ordinal) {
+        let depset = key.depset().clone();
+        work = work.checked_sub(1).ok_or("input_visit_limit")?;
+        charge(remaining, 1).map_err(|_| "input_visit_limit")?;
+        if depset.shares_occurrence_with(expected) {
+            let mut slots = [0; 16];
+            let mut depth = 0;
+            let mut hop = ordinal;
+            let source = loop {
+                let (_, &(parent, slot)) = nodes.get_index(hop).expect("registered input route");
+                let Some(parent) = parent else {
+                    break slot;
+                };
+                *slots.get_mut(depth).ok_or("input_route_depth_limit")? = slot;
+                depth += 1;
+                hop = parent as usize;
+            };
+            slots[..depth].reverse();
+            return Ok((
+                PinnedStdlibInputRoute {
+                    source,
+                    slots,
+                    depth,
+                },
+                depset,
+            ));
+        }
+        let slots = depset.successors();
+        // An implicit direct row has no transitive slots to open.
+        if !depset.has_implicit_direct_successors() {
+            work = work.checked_sub(slots.len()).ok_or("input_visit_limit")?;
+            charge(remaining, slots.len()).map_err(|_| "input_visit_limit")?;
+            for (slot, successor) in slots.enumerate() {
+                if let AnalysisDepsetSuccessor::Transitive(child) = successor {
+                    register(
+                        &mut nodes,
+                        child.node_identity(),
+                        Some(ordinal as u32),
+                        slot as u32,
+                    )?;
+                }
+            }
+        }
+        ordinal += 1;
+    }
+    Err("input_occurrence_absent")
+}

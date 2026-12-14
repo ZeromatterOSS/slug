@@ -29,6 +29,7 @@ use starlark_map::small_set::SmallSet;
 
 use super::aquery_file_action_fields::FileActionFields;
 use super::aquery_receipt::ActionFields;
+use super::aquery_receipt::selected_bootstrap_rustc;
 use super::build_info_aquery_text::append_build_info;
 use super::cpp_compile_aquery_text::append_cpp_compile;
 use super::dice::BuildCommandEvaluation;
@@ -431,15 +432,7 @@ fn append_spawn(
 
     append_environment(output, spawn.environment());
 
-    let label = owner.label();
-    let selected_rustc = fields.is_some()
-        && spawn.mnemonic() == "Rustc"
-        && owner.configuration().kind() == ConfigurationKind::Target
-        && label.package().repo().is_root()
-        && label.package().package().as_str() == "app/slug_cli_v2"
-        && label.target().as_str() == "slug"
-        && primary.kind() == ActionOutputKind::File
-        && primary.root_relative_path() == "app/slug_cli_v2/slug";
+    let selected_rustc = fields.is_some() && selected_bootstrap_rustc(owner, spawn);
     // allArguments query expansion, not execution's spilled argv/virtual files.
     // Drop the complete rendered argv at the end of this action, not command.
     {

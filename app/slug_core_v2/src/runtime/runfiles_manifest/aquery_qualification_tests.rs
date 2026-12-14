@@ -101,6 +101,7 @@ fn pinned_rules_rust_file_mapper_inventory(
     let selected =
         ConfiguredSpawnActionView::from_configured_action(action).map_err(|_| "root_rustc_view")?;
     let spawn = selected.spec();
+    crate::runtime::aquery_receipt::check_pinned_dirname_owner(evaluation, action)?;
 
     const MAX_RECIPE_ROWS: usize = 4096;
     let mut remaining = MAX_RECIPE_ROWS;
@@ -233,7 +234,9 @@ fn check_pinned_rust_std_bindings(
     // physical node identity and the independently guarded sealed row visible.
     let same_provider_occurrence = mapped.shares_occurrence_with(provider_files);
     let same_provider_files = same_pinned_stdlib_file_slots(mapped, provider_files);
-    let declared = pinned_stdlib_declared_input(selected.spec().inputs(), provider_files);
+    use crate::runtime::aquery_receipt::pinned_stdlib_declared_input;
+    use crate::runtime::aquery_receipt::same_pinned_stdlib_file_slots;
+    let declared = pinned_stdlib_declared_input(selected.spec().inputs(), provider_files, &mut 8192);
     let owner = evaluation
         .analyses()
         .find(|owner| owner.configured_target_key() == Some(selected.owner()))
@@ -313,148 +316,6 @@ fn check_pinned_rust_std_bindings(
         "string_sibling_rejected": paths_rejected,
         "containing_file_sibling_rejected": containing_set_rejected,
     }))
-}
-
-#[cfg(feature = "installed-cquery-diagnostic")]
-fn same_pinned_stdlib_file_slots(
-    left: &slug_build_api_v2::AnalysisDepset,
-    right: &slug_build_api_v2::AnalysisDepset,
-) -> bool {
-    use slug_build_api_v2::ActionOutputKind;
-    use slug_build_api_v2::AnalysisArtifact;
-
-    use crate::runtime::file_depset_graph::NativeFileSlot;
-    use crate::runtime::file_depset_graph::native_file_slot;
-
-    let (left_slots, right_slots) = (left.successors(), right.successors());
-    left.order() == right.order()
-        && left.element_type() == right.element_type()
-        && left.depth() == right.depth()
-        && left_slots.len() == right_slots.len()
-        && (1..=128).contains(&left_slots.len())
-        && left_slots.zip(right_slots).all(|(left, right)| {
-            match (
-                native_file_slot(left, "stdlib File"),
-                native_file_slot(right, "stdlib File"),
-            ) {
-                (Ok(NativeFileSlot::Direct(left)), Ok(NativeFileSlot::Direct(right))) => {
-                    left == right
-                        && match left {
-                            AnalysisArtifact::Source(_) => true,
-                            AnalysisArtifact::Derived { output, .. } => {
-                                output.kind() == ActionOutputKind::File
-                            }
-                            AnalysisArtifact::WorkspaceStatus(_) => false,
-                        }
-                }
-                _ => false,
-            }
-        })
-}
-
-#[cfg(feature = "installed-cquery-diagnostic")]
-struct PinnedStdlibInputRoute {
-    source: u32,
-    slots: [u32; 16],
-    depth: usize,
-}
-
-#[cfg(feature = "installed-cquery-diagnostic")]
-impl PinnedStdlibInputRoute {
-    fn path(&self) -> &[u32] {
-        &self.slots[..self.depth]
-    }
-}
-
-#[cfg(feature = "installed-cquery-diagnostic")]
-fn pinned_stdlib_declared_input(
-    inputs: &slug_build_api_v2::ArtifactInputs,
-    expected: &slug_build_api_v2::AnalysisDepset,
-) -> Result<(PinnedStdlibInputRoute, slug_build_api_v2::AnalysisDepset), &'static str> {
-    use slug_build_api_v2::AnalysisDepsetNodeIdentity;
-    use slug_build_api_v2::AnalysisDepsetSuccessor;
-    use slug_build_api_v2::ArtifactInputSource;
-    use starlark_map::small_map::SmallMap;
-
-    const MAX_NODES: usize = 1024;
-    const MAX_WORK: usize = 8192;
-    const MAX_SCRATCH: usize = 128 << 10;
-    // A root stores (None, input-source ordinal). Descendants store
-    // (parent node ordinal, raw parent successor slot).
-    type Nodes = SmallMap<AnalysisDepsetNodeIdentity, (Option<u32>, u32)>;
-
-    let sources = inputs.sources();
-    if sources.len() > 32
-        || !Nodes::storage_bytes_for_capacity(MAX_NODES).is_some_and(|n| n <= MAX_SCRATCH)
-    {
-        return Err("input_src_limit");
-    }
-    let mut nodes = Nodes::with_capacity(MAX_NODES);
-    let register = |nodes: &mut Nodes, key, parent, slot| {
-        if !nodes.contains_key(&key) {
-            if nodes.len() == MAX_NODES {
-                return Err("input_node_limit");
-            }
-            nodes.insert(key, (parent, slot));
-        }
-        Ok(())
-    };
-    for (source, root) in sources.iter().enumerate() {
-        if let ArtifactInputSource::Depset(root) = root {
-            register(
-                &mut nodes,
-                root.retained_depset().node_identity(),
-                None,
-                source as u32,
-            )?;
-        }
-    }
-    let mut ordinal = 0;
-    let mut work = MAX_WORK;
-    while let Some((key, _)) = nodes.get_index(ordinal) {
-        let depset = key.depset().clone();
-        work = work.checked_sub(1).ok_or("input_visit_limit")?;
-        if depset.shares_occurrence_with(expected) {
-            let mut slots = [0; 16];
-            let mut depth = 0;
-            let mut hop = ordinal;
-            let source = loop {
-                let (_, &(parent, slot)) = nodes.get_index(hop).expect("registered input route");
-                let Some(parent) = parent else {
-                    break slot;
-                };
-                *slots.get_mut(depth).ok_or("input_route_depth_limit")? = slot;
-                depth += 1;
-                hop = parent as usize;
-            };
-            slots[..depth].reverse();
-            return Ok((
-                PinnedStdlibInputRoute {
-                    source,
-                    slots,
-                    depth,
-                },
-                depset,
-            ));
-        }
-        let slots = depset.successors();
-        // An implicit direct row has no transitive slots to open.
-        if !depset.has_implicit_direct_successors() {
-            work = work.checked_sub(slots.len()).ok_or("input_visit_limit")?;
-            for (slot, successor) in slots.enumerate() {
-                if let AnalysisDepsetSuccessor::Transitive(child) = successor {
-                    register(
-                        &mut nodes,
-                        child.node_identity(),
-                        Some(ordinal as u32),
-                        slot as u32,
-                    )?;
-                }
-            }
-        }
-        ordinal += 1;
-    }
-    Err("input_occurrence_absent")
 }
 
 #[cfg(feature = "installed-cquery-diagnostic")]

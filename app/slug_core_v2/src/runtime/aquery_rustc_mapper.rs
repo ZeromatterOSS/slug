@@ -4,28 +4,17 @@
 use std::path::Path;
 use std::sync::LazyLock;
 
-#[cfg(test)]
 use slug_build_api_v2::AnalysisNumber;
-#[cfg(test)]
 use slug_build_api_v2::AnalysisValueKind;
-#[cfg(test)]
 use slug_build_api_v2::CallableDefinitionSpan;
-#[cfg(test)]
 use slug_build_api_v2::CallableParameterMode;
 use slug_build_api_v2::CallableSourceAuthority;
-#[cfg(test)]
 use slug_build_api_v2::published_value::FunctionOwnerDomain;
-#[cfg(test)]
 use slug_build_api_v2::published_value::PublishedEdgeRange;
-#[cfg(test)]
 use slug_build_api_v2::published_value::PublishedNode;
-#[cfg(test)]
 use slug_build_api_v2::published_value::PublishedParameterRequirement;
-#[cfg(test)]
 use slug_build_api_v2::published_value::PublishedScalar;
-#[cfg(test)]
 use slug_build_api_v2::published_value::PublishedValueArena;
-#[cfg(test)]
 use slug_build_api_v2::published_value::PublishedValueRef;
 use slug_identity_v2::CanonicalLabel;
 
@@ -37,7 +26,6 @@ const SOURCE_SHA256: [u8; 32] = [
 const SOURCE_MEMBER: &str = "rust/private/rustc.bzl";
 static SOURCE_LABEL: LazyLock<CanonicalLabel> =
     LazyLock::new(|| CanonicalLabel::parse("@@rules_rust+//rust/private:rustc.bzl").unwrap());
-#[cfg(test)]
 const MAX_MAPPER_SOURCE_ROWS: usize = 256;
 
 pub(super) fn pinned_rustc_source(authority: &CallableSourceAuthority) -> bool {
@@ -51,7 +39,6 @@ pub(super) fn pinned_rustc_source(authority: &CallableSourceAuthority) -> bool {
             .any(|row| row.identity == root.root && row.source_digest == SOURCE_SHA256)
 }
 
-#[cfg(test)]
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub(in crate::runtime) enum PinnedFileMapper {
     Dirname,
@@ -59,7 +46,6 @@ pub(in crate::runtime) enum PinnedFileMapper {
     BinDir,
 }
 
-#[cfg(test)]
 impl PinnedFileMapper {
     fn definition(name: &str, definition: CallableDefinitionSpan) -> Option<Self> {
         // DefP::signature_span excludes the closing parenthesis.
@@ -73,7 +59,6 @@ impl PinnedFileMapper {
     }
 }
 
-#[cfg(test)]
 pub(in crate::runtime) fn pinned_file_mapper(root: &PublishedValueRef) -> Option<PinnedFileMapper> {
     let PublishedNode::Function(function) = root.node() else {
         return None;
@@ -104,7 +89,6 @@ pub(in crate::runtime) fn pinned_file_mapper(root: &PublishedValueRef) -> Option
     check_dependencies(mapper, arena, code.dependencies).then_some(mapper)
 }
 
-#[cfg(test)]
 fn check_dependencies(
     mapper: PinnedFileMapper,
     arena: &PublishedValueArena,
@@ -151,7 +135,6 @@ fn check_dependencies(
         && deps.next().flatten().as_ref().is_some_and(three)
 }
 
-#[cfg(test)]
 fn slash(value: &PublishedValueRef) -> bool {
     match value.node() {
         PublishedNode::Leaf(leaf) => matches!(leaf.scalar(), Some(PublishedScalar::String("/"))),
@@ -162,7 +145,6 @@ fn slash(value: &PublishedValueRef) -> bool {
     }
 }
 
-#[cfg(test)]
 fn three(value: &PublishedValueRef) -> bool {
     let PublishedNode::Native(value) = value.node() else {
         return false;

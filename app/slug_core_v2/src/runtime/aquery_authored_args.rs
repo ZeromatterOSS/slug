@@ -1,5 +1,6 @@
 //! Exact authored Spawn call operands and options. No Args callback is evaluated here.
 
+use slug_analysis_v2::ConfiguredAction;
 use slug_build_api_v2::AnalysisArtifact;
 use slug_build_api_v2::AnalysisValueType;
 use slug_build_api_v2::RetainedArgCall;
@@ -90,12 +91,12 @@ impl BlockedRecipe {
     }
 }
 
-pub(super) fn capture(
-    evaluation: &BuildCommandEvaluation,
+pub(super) fn capture<'a>(
+    evaluation: &'a BuildCommandEvaluation,
     visits: usize,
     bytes: usize,
     coordinate: &impl Fn(&AnalysisArtifact) -> Option<(u32, u32)>,
-    mut observe: impl FnMut(u32, RecipeBlockers),
+    mut observe: impl FnMut(u32, &'a ConfiguredAction, RecipeBlockers),
 ) -> Result<GraphReceiptWriter, (Option<u32>, GraphReceiptError)> {
     let mut writer = GraphReceiptWriter::new(
         GraphReceiptVerb::Aquery,
@@ -147,7 +148,7 @@ pub(super) fn capture(
             })
         });
         result.map_err(|error| (Some(ordinal as u32), error))?;
-        observe(ordinal as u32, omission);
+        observe(ordinal as u32, action, omission);
     }
     writer.finished_usage().map_err(|error| (None, error))?;
     Ok(writer)
