@@ -223,26 +223,29 @@ impl<'a> PrerequisiteCapture<'a> {
         producers: &Producers<'_>,
         seeds: PendingActions,
         budget: &mut (usize, usize),
-    ) -> Result<prerequisite_membership::Commitment, GraphReceiptError> {
+    ) -> Result<prerequisite_membership::Commitment, (&'static str, GraphReceiptError)> {
         use prerequisite_membership::Commitment;
         use prerequisite_membership::charge;
         const SCOPE: GraphReceiptError =
             GraphReceiptError::Unsupported("prerequisite fingerprint owner");
 
         if !std::ptr::eq(self.evaluation, evaluation) {
-            return Err(SCOPE);
+            return Err(("settlement", SCOPE));
         }
         charge(
             budget,
             Self::BUDGET.0 - self.allowance.0 + seeds.0.len(),
             Self::BUDGET.1 - self.allowance.1 + std::mem::size_of::<PendingActions>(),
-        )?;
-        let membership = self.graph.select(seeds.ordinals(), budget)?;
+        )
+        .map_err(|error| ("settlement", error))?;
+        let membership = self.graph.select(seeds.ordinals(), budget)
+            .map_err(|error| ("walk", error))?;
         let mut owners = self.evaluation.analyses();
-        let mut owner = owners.next().ok_or(SCOPE)?;
+        let mut owner = owners.next().ok_or(("fingerprint", SCOPE))?;
         let mut start = 0;
         let mut end = owner.actions().len();
-        let result = Commitment::from_membership(membership, budget, |global, budget| {
+        let mut phase = "fingerprint";
+        let mut members = Commitment::fingerprint_membership(membership, budget, |global, budget| {
             while global >= end {
                 charge(budget, 1, 0)?;
                 owner = owners.next().ok_or(SCOPE)?;
@@ -268,7 +271,8 @@ impl<'a> PrerequisiteCapture<'a> {
                             .ok_or(missing)
                     },
                     |work, bytes| charge(budget, work, bytes),
-                )?;
+                )
+                .inspect_err(|_| phase = "provider")?;
             }
             let (fingerprint, bytes) = crate::runtime::PlannedAction::bootstrap_producer_digest(
                 owner, ordinal, action, budget.1,
@@ -281,8 +285,11 @@ impl<'a> PrerequisiteCapture<'a> {
             })?;
             charge(budget, 0, bytes)?;
             Ok(fingerprint)
-        })?;
-        charge(budget, 1, 256)?;
+        })
+        .map_err(|error| (phase, error))?;
+        let result = Commitment::from_fingerprints(&mut members, budget)
+            .map_err(|error| ("sort", error))?;
+        charge(budget, 1, 256).map_err(|error| ("envelope", error))?;
         Ok(result)
     }
 }
@@ -321,7 +328,8 @@ impl<'a> AqueryDeclarationReceipt<'a> {
                 seeds.insert(ordinal);
             }
         })?;
-        let commitment = capture.close(evaluation, &self.producers, seeds, budget)?;
+        let commitment = capture.close(evaluation, &self.producers, seeds, budget)
+            .map_err(|(_, error)| error)?;
         Ok((commitment.count, commitment.digest))
     }
 
@@ -740,11 +748,11 @@ impl<'a> AqueryDeclarationReceipt<'a> {
                     },
                 );
                 prerequisites = prerequisite_capture.take().map(|capture| {
-                    let capture = capture?;
+                    let capture = capture.map_err(|error| ("capture", error))?;
                     if !seeds_complete {
-                        return Err(GraphReceiptError::Unsupported(
+                        return Err(("seeds", GraphReceiptError::Unsupported(
                             "requested prerequisite seeds",
-                        ));
+                        )));
                     }
                     capture.close(
                         evaluation,
@@ -758,11 +766,14 @@ impl<'a> AqueryDeclarationReceipt<'a> {
         requested_roots::append_terminal(&mut output, &self.declarations.sha256, roots);
         match (prerequisites, prerequisite_capture) {
             (Some(Ok(proof)), _) => proof.append_terminal(&self.declarations.sha256, &mut output),
-            (Some(Err(error)), _) | (None, Some(Err(error))) => {
-                samples.prerequisite_capture_refusal = Some(refusal_reason(error));
+            (Some(Err((phase, error))), _) => {
+                samples.prerequisite_capture_refusal = Some((phase, refusal_reason(error)));
+            }
+            (None, Some(Err(error))) => {
+                samples.prerequisite_capture_refusal = Some(("capture", refusal_reason(error)));
             }
             (None, Some(Ok(_))) => {
-                samples.prerequisite_capture_refusal = Some("residual_unavailable");
+                samples.prerequisite_capture_refusal = Some(("residual", "residual_unavailable"));
             }
             (None, None) => {}
         }
@@ -957,7 +968,7 @@ struct OmissionSamples {
     mapped_depset_families: [Option<(CompactString, u32)>; MAPPED_DEPSET_FAMILY_SLOTS],
     mapped_depset_other: u32,
     cargo_manifest_inputs: cargo_manifest_inputs::Census,
-    prerequisite_capture_refusal: Option<&'static str>,
+    prerequisite_capture_refusal: Option<(&'static str, &'static str)>,
 }
 
 impl OmissionSamples {
@@ -1013,10 +1024,18 @@ impl OmissionSamples {
         let start = output.len();
         write!(
             output,
-            r#"{{"slug_graph_omissions":{{"version":{},"verb":"aquery","samples":["#,
+            r#"{{"slug_graph_omissions":{{"version":{},"verb":"aquery""#,
             GRAPH_RECEIPT_VERSION
         )
         .unwrap();
+        if let Some((phase, reason)) = self.prerequisite_capture_refusal {
+            write!(output, concat!(
+                r#","prerequisite_capture_phase":"{}""#,
+                r#","prerequisite_capture_refusal":"{}""#,
+            ), phase, reason).unwrap();
+        }
+        let controls = output.len();
+        output.push_str(r#","samples":["#);
         for (index, (ordinal, category, reason)) in samples.into_iter().enumerate() {
             if index != 0 {
                 output.push(',');
@@ -1090,16 +1109,14 @@ impl OmissionSamples {
                 }
             }
         }
-        if let Some(reason) = self.prerequisite_capture_refusal {
-            let without_refusal = output.len();
-            write!(output, r#","prerequisite_capture_refusal":"{reason}""#).unwrap();
-            if output.len() - start + "}}\n".len() > 2_048 {
-                output.truncate(without_refusal);
-            }
-        }
         output.push_str("}}\n");
         if output.len() - start > 2_048 {
-            output.truncate(start);
+            if self.prerequisite_capture_refusal.is_some() {
+                output.truncate(controls);
+                output.push_str(concat!(r#","samples":[]}}"#, "\n"));
+            } else {
+                output.truncate(start);
+            }
         }
     }
 }
@@ -3257,4 +3274,14 @@ fn aquery_omission_examples_keep_first_and_encode_whole_writer_refusal() {
             "\n",
         ),
     );
+
+    let mut prerequisite = OmissionSamples::default();
+    prerequisite.prerequisite_capture_refusal = Some(("settlement", "visit_limit"));
+    output.clear();
+    prerequisite.append(&mut output, std::iter::empty());
+    let json: serde_json::Value = serde_json::from_str(&output).unwrap();
+    let omissions = &json["slug_graph_omissions"];
+    assert_eq!(omissions["prerequisite_capture_phase"], "settlement");
+    assert_eq!(omissions["prerequisite_capture_refusal"], "visit_limit");
+    assert_eq!(omissions["samples"], serde_json::json!([]));
 }

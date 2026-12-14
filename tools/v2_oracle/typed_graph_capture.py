@@ -394,6 +394,14 @@ def decode_omission_samples(stderr, verb):
                 "residual_unavailable",
             }:
                 raise ValueError("invalid prerequisite capture refusal")
+            if "prerequisite_capture_phase" in record:
+                keys.add("prerequisite_capture_phase")
+                phase = record["prerequisite_capture_phase"]
+                if (not isinstance(phase, str) or phase not in {
+                    "capture", "residual", "seeds", "settlement", "walk",
+                    "fingerprint", "provider", "sort", "envelope",
+                } or (phase == "residual") != (reason == "residual_unavailable")):
+                    raise ValueError("invalid prerequisite capture phase")
         if verb == "cquery":
             keys.add("oversize_identity_skipped")
             if isinstance(record, dict):

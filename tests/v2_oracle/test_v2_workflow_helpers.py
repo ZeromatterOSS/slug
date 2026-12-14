@@ -41,6 +41,19 @@ class PublicBootstrapTest(unittest.TestCase):
             body = {"version": 1, "verb": verb, "samples": samples, **extra}
             return json.dumps({"slug_graph_omissions": body}, separators=(",", ":")).encode() + b"\n"
 
+        refusal = {"prerequisite_capture_refusal": "visit_limit"}
+        phased = envelope("aquery", [], **refusal, prerequisite_capture_phase="settlement")
+        self.assertEqual(typed.decode_omission_samples(phased, "aquery")["prerequisite_capture_phase"],
+                         "settlement")
+        legacy = envelope("aquery", [], **refusal)
+        self.assertEqual(typed.decode_omission_samples(legacy, "aquery")["prerequisite_capture_refusal"],
+                         "visit_limit")
+        for phase in ("residual", "unknown", True):
+            with self.assertRaises(ValueError):
+                typed.decode_omission_samples(
+                    envelope("aquery", [], **refusal, prerequisite_capture_phase=phase), "aquery",
+                )
+
         provider = {"node": 2, "slot": 40_000, "kind": "user", "name": "DepInfo",
                     "source": "@@//foo\u200b:bar.bzl", "reason": "unadmitted"}
         cquery = envelope("cquery", [provider], oversize_identity_skipped=False)

@@ -392,11 +392,11 @@ pub(super) struct Commitment {
 const DOMAIN: &[u8] = b"slug.bootstrap-prerequisite-membership\0\x01";
 
 impl Commitment {
-    pub(super) fn from_membership(
+    pub(super) fn fingerprint_membership(
         membership: Membership,
         budget: &mut Budget,
         mut fingerprint: impl FnMut(usize, &mut Budget) -> Result<[u8; 32]>,
-    ) -> Result<Self> {
+    ) -> Result<Vec<[u8; 32]>> {
         let count = membership.count;
         if !(1..=super::super::MAX_BOOTSTRAP_ACTIONS).contains(&count) {
             return Err(ROWS);
@@ -407,7 +407,7 @@ impl Commitment {
             charge(budget, 1, 0)?;
             members.push(fingerprint(action, budget)?);
         }
-        Self::from_fingerprints(&mut members, budget)
+        Ok(members)
     }
 
     pub(super) fn from_fingerprints(values: &mut [[u8; 32]], budget: &mut Budget) -> Result<Self> {
