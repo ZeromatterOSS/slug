@@ -16,12 +16,13 @@ memberships. The installed Cargo mapper joins its guarded providers at action
 the 130 literal FileWrite bodies, RepoMappingManifest, and selected Rustc
 crate-root binding matched. Bazel reproduced Stage 0 from the 319-line parameter.
 
-Installed O3 Cquery at `a2503ba39` completes in 1,038.40 s with unchanged
-configured output and restores 125 of 861 SourceTarget fields. Original
-work still ends before the native filegroup turn. The 2,706 provider
-omissions include 965 CrateInfo, 815 CcInfo, 811 DepInfo, and 115 BuildInfo.
-CcInfo has 411 definition and 404 traversal-work refusals. BuildInfo has
-102 terminal original-work, 12 ordinal-entry, and one depset-ordinal refusal.
+Installed O3 Cquery at `c16a3e209` completes in 1,047.06 s and proves 124 of
+861 SourceTarget fields. Original work ends before the native filegroup turn.
+Of 2,706 provider omissions, 965 are CrateInfo, 815 CcInfo, 811 DepInfo, and
+115 BuildInfo. The DepInfo retry uses all 743,408 traversal visits and writes
+76 rows. CcInfo gets no retry work with 6,737 of 14,425 definitions occupied.
+BuildInfo has 102 terminal original-work, 12 ordinal-entry, and one
+depset-ordinal refusal.
 
 Fresh O3 Aquery at `07c7db8ad` completes in 1,453.41 s and commits five exact
 publication roots. It reports 1,073 authored recipe omissions and eight C++
@@ -29,11 +30,11 @@ action-field omissions. Cargo build scripts account for all 126 sole mapped
 depset omissions. Retained Aquery at `ff806c295` passes Archive backing, then
 stops at a Host read with 30,260 bytes free against a 65,600-byte reservation.
 Fourteen O3 controls at `aafac130e` validate direct reads into the credited
-final Arc at that headroom. Retained Aquery at `a2503ba39` clears that read
-and refuses General preflight with 28,361 bytes free against a 30,628-byte
-reservation, after authorized Execute 1 returns 903 entries. Eight O3
-controls validate the metadata quote and real finalized Process observation
-at that headroom. Whole typed and isolated REAPI gates remain open.
+final Arc at that headroom. The metadata and packed-body fixes pass at
+28,361 bytes free, including nine O3 controls at `c16a3e209`. Retained Aquery
+clears that observation and stops after 424.22 s at trusted Delete 2 with
+15,606 bytes free against a 22,436-byte quote. Authorized Execute 1 returns
+903 entries. Whole typed and isolated REAPI gates remain open.
 
 Fourteen focused O3 checks pass at `065fc2752`. The installed first-Archive
 fixture publishes and replays a complete successor with 86,529 bytes free
