@@ -8,6 +8,9 @@ Read AGENTS.md and use
 
 Start from the canonical plan's Live Status, select its current packet, and
 follow the skill through terminal review, validation, state update, and commit.
+For M7A and M8, start with the manifest's next check. Compare the measured
+revision with HEAD before choosing a fix. Report the command, profile,
+observed change and next check. Label unmeasured effects explicitly.
 When creating or materially revising a packet, apply
 thoughts/shared/plans/slug-v2-plan-authoring-guide.md. When the selected work
 touches a recorded cross-stage improvement, read

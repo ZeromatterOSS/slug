@@ -21,7 +21,7 @@ never selects work. This compaction changes no accepted compatibility surface.
 | M4: cquery | accepted | shared configured graph, structural/null identity, admitted topology/formats, error and daemon lifecycle behavior |
 | M5: aquery | accepted, bounded FileWrite | owner-complete configured graph and admitted literal/deps output; per-family ActionKey fields have independent exact/Slug-native/deferred classifications |
 | M6: execution/caching | accepted, bounded FileWrite | sole resolved semantic input, canonical REAPI SHA-256, selected platform and daemon restoration; zero direct-local actions |
-| M7A: bootstrap-critical breadth | partial; current milestone | authentic configured fixture, combined selected-request/conflict acceptance, execution groups and only the remaining bootstrap closure capabilities |
+| M7A: bootstrap-critical breadth | partial; current milestone | complete the [production closure](./slug-v2-subplans/bootstrap-readiness.md#readiness-matrix), including provider and action fields, repository replay and ordinary execution |
 | M8: bootstrap | blocked on M7A | Bazel developer graph and BuildBuddy cache/RBE gates accepted; CI not admitted; Stage 10.3/10.4 self-hosting remains unproved |
 | Cache library release | deferred until M8 | Stage 11 standalone Rust consumer, remote AC/CAS and Bazel disk-cache interoperability; bootstrap establishes the shared core |
 | M7B: remaining breadth | deferred until M8; mixed-language repository follows cache library release | run/test/BEP, unrelated rulesets, extra formats and product extensions not demanded by bootstrap |
@@ -36,37 +36,24 @@ or compatibility work merely to close a Linux bootstrap packet.
 
 Packet: WP-7-425-m7a-general-repository-process
 
-The [active contract](./slug-v2-subplans/current-packet.md) has General
-repository execution Disabled in production. Both GCC and Homebrew profiles
-have retired. The inactive Native Rust cquery matched the pinned CrateInfo and
-action projection across cold, warm, edition change and restoration on one
-runtime within the fixed bank. Same-URL HTTPS freshness with an omitted
-checksum, repeated Workspace publication and the native Archive envelope passed.
-The current O3 installed candidate matches pinned Rust cquery and same-host
-Bazel 9.2 Rust action projections on both CLI routes. Earlier installed
-evidence covers the four-action Rust REAPI Build.
-Protected correctness review, the current Core inventory and nested Host proc
-checks passed. Retained Build wall time remains above the activation gate.
-
-The installed O3 runner passes locked `cargo-bazel query` and `generate`.
-The [generation replay](./slug-v2-subplans/wp1225-selected-generator-stat-2026-11-30.json)
-matches 679 files byte for byte. The [pinned hub query](./slug-v2-subplans/wp1225-generated-alias-query-2026-11-30.json)
-uses the PID1 wakeup path. The scoped `sorted_vector_map` query matches the
-[Bazel 9.2 CrateInfo reference](./slug-v2-subplans/wp1225-pinned-configured-frontier.json)
-in 24.734 s through normal O3 rule publication within the original allowance.
-Pinned extension orchestration, the production self-query, broader Rust
-coverage, Stage 10 and whole-goal memory fit remain open. Comparative timing
-follows configured graph parity and identifies Bazel's cold-server and
-warm-daemon runs.
+The Linux [protected cold build](./slug-v2-subplans/current-packet.md#current-result-and-next-checks)
+has produced `//app/slug_cli_v2:slug` through REAPI. General repository
+execution remains Disabled in production. The [active contract](./slug-v2-subplans/current-packet.md)
+owns the next check and its measured baseline. Whole-build memory fit
+and retained performance remain open. Preserve the earlier
+[fixture and timing evidence](https://github.com/ZeromatterOSS/slug/blob/d25438fb0a8c1154ef64b2bb1f4c8eca2252c6b1/thoughts/shared/plans/2026-06-26-slug-v2-clean-restart.md#L39-L60).
 
 ### Bootstrap command queue
 
-| Order | Observable result | Dependency |
-|---|---|---|
-| 1 | Authentic Rust cquery through general APIs | General Args accepted; demanded provider/toolchain/repository API replacements remain |
-| 2 | Required action comparison and a small authentic Rust REAPI build | Source-derived providers/toolchains, generic Args and real tool inputs |
-| 3 | Full Slug CLI closure analyzes and builds through the same owners | Demanded proc macros, build scripts, generated sources and native actions |
-| 4 | Stage 10.3 graph comparison and 10.4 stage1/stage2 fixed point | No semantic adapters; exact output and REAPI proof |
+| Gate | Required result for the CLI target |
+|---|---|
+| M7A | Close the bootstrap-critical rows in the readiness matrix through ordinary commands. Keep graph topology, required field coverage, cold execution and cleared-output replay as separate results. |
+| M8, Stage 10.3 | Compare the complete required graph and action fields against pinned Bazel 9.2 on the same inputs. |
+| M8, Stage 10.4 | Launch stage2 with the verified stage1 executable. Prove independent cold misses, the graph and output fixed point, and separate warm replay. |
+
+Track [ordinary command substitution](./slug-v2-subplans/10-bazel-build-and-bootstrap.md#ordinary-command-substitution)
+separately before claiming a drop-in replacement for this build. The
+protected profile alone cannot establish that claim.
 
 Source preparation belongs to the capability it serves. Milestone priority
 remains M7A, M8, cache-library release, M7B, then M9.

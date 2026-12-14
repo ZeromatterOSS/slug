@@ -188,6 +188,13 @@ For integration, list required gates with base/candidate attribution and exact
 missing evidence. For M7A use `slug-v2-subplans/bootstrap-readiness.md`; admit
 only capabilities demanded by that finite target closure.
 
+For M7A and M8, put one next check at the top of the manifest. Name the
+production command or focused reproducer, the affected profile, the last
+measured revision, the expected result and what to do if it still fails.
+Distinguish a wrong value from a missing observation or a resource refusal.
+Replace this entry as evidence changes. Keep the canonical queue at the
+milestone level and link to the manifest for measurements.
+
 Review branches preserve unfinished code and receipts; their commits do not
 change milestone state. Acceptance requires the applicable invariant-to-test
 mapping, not a source hash or an arbitrary number of review rounds.

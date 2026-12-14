@@ -6,6 +6,30 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 
 ## Current result and next checks
 
+**Next check.** Verify cleared-output replay of `//app/slug_cli_v2:slug`
+with the [bootstrap runner](../../../../tools/v2_oracle/public_bootstrap.py)
+in `--warm-republish-only` mode. At `f774a54c3` the full cold build passed
+but the warm request failed during initial Archive verification. The
+focused control at `79252e599` now passes with the same 9,135 bytes free.
+Only the full replay can show whether subsequent operations fit and every
+action hits the cache.
+
+Use a freshly built stage0 from the reviewed Linux O3 profile, both
+executable observers, the existing limits and a fresh supervised scratch
+directory. Require `warm_republish_passed=true`, one hit per cold action,
+zero direct-local actions and unchanged action order, producers, published
+outputs and cache records. Verify both observers close and the original
+output root is restored. On failure, record the first failing operation
+and, for a resource refusal, the required and available bytes. Reproduce
+that boundary in a focused check before another full run.
+
+On success, recheck retained Aquery after the predecessor request change
+at `25aeab8aa`. Use the terminal provider counters from `d2e02f710` before
+changing traversal order. Warm Build, typed graph coverage and the
+independent stage2 build each need their own evidence.
+
+### Measured results
+
 Fresh installed O3 Query at `75b8afd10` completes in 878.87 s with complete
 typed coverage. Its 20,773 nodes and 50,299 edges match pinned Bazel 9.2.
 
@@ -85,9 +109,9 @@ the pinned legacy ConfigInfo graph proves shared and independently frozen
 cases in 35,812 and 52,721 work units.
 
 The protected O3 self-query returned the exact Slug CLI label. Scoped configured
-Rust comparisons passed on both CLI routes. Protected cold Build produced and
-published the requested Slug executable through REAPI. Cleared-output replay
-and whole action-field parity remain open.
+Rust comparisons passed on both CLI routes. In the [earlier two-stage
+run][cold-history] at `9fa2e6c79` the executable and manifest matched while
+four input roots differed. Whole action-field parity remains open.
 [Configured query][configured-frontier] [Protected checks][installed-sweep]
 
 The Stage 10 replay keeps the 8 GiB scratch guard and restores the original
@@ -134,8 +158,10 @@ command keeps its 27 s work deadline.
 
 ## Outcome and compatibility
 
-Advance configured Rust cquery through repository Starlark using the general
-sequential workspace and process API. [Retirement][retirement] covers both
+Qualify sequential repository workspace and process APIs for
+`//app/slug_cli_v2:slug` across fresh and retained requests. Keep the
+production activation decision separate from protected measurements.
+[Retirement][retirement] covers both
 removed profiles and Disabled Execute refusal, including replay and mixed frontiers.
 
 - **Exact, pinned Bazel 9.2.** Operation order, String/Path/Label arguments,
@@ -247,6 +273,7 @@ and ordering. [Recent history][previous-packet] [Prior physical refusal][physica
 [installed-quota]: wp1225-installed-lease-quota-sweep-2026-11-29.json
 [cold-build]: wp1225-current-cold-build-2026-11-29.json
 [startup-query]: wp1225-query-startup-2026-11-29.json
+[cold-history]: https://github.com/ZeromatterOSS/slug/blob/eaf9123fd146dad8dc0061277d7d7a2808f10172/thoughts/shared/plans/slug-v2-subplans/current-packet.md#L86-L95
 [current-history]: https://github.com/ZeromatterOSS/slug/blob/eaf9123fd146dad8dc0061277d7d7a2808f10172/thoughts/shared/plans/slug-v2-subplans/current-packet.md#L7-L136
 [previous-packet]: https://github.com/ZeromatterOSS/slug/blob/558cfcadfd75b0bcd85e55077ff2f974862f926d/thoughts/shared/plans/slug-v2-subplans/current-packet.md
 [physical-refusal]: https://github.com/ZeromatterOSS/slug/blob/3d8818046dd389c997ceceba4caefbcf6bb685da/thoughts/shared/plans/slug-v2-subplans/current-packet.md#L14-L19
