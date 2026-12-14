@@ -34,6 +34,7 @@ use slug_build_api_v2::cc_variables::CcToolchainVariables;
 use slug_build_api_v2::cc_variables::CcVariableCacheEntry;
 use slug_build_api_v2::cc_variables::CcVariablesKind;
 use slug_build_api_v2::cc_variables::CcVariablesOccurrence;
+use slug_build_api_v2::package_specification::receipt as package_receipt;
 use slug_build_api_v2::published_value::FunctionOwnerDomain;
 use slug_build_api_v2::published_value::FunctionSymbolName;
 use slug_build_api_v2::published_value::PublishedEdgeRange;
@@ -385,26 +386,29 @@ pub(super) struct CppValues {
     native: Option<CppOmissionSite>,
     files_to_run: Option<CppOmissionSite>,
     portable_callbacks: BzlWitnessBudget,
+    package_work: usize,
 }
 
 impl CppValues {
     pub(super) fn new() -> Result<Self, GraphReceiptError> {
+        let graph_scratch = MAX_SCRATCH - package_receipt::SCRATCH_BYTES;
         let table_bytes = SmallMap::<Key, Node>::storage_bytes_for_capacity(MAX_NODES)
             .zip(SmallMap::<AnalysisDepsetOccurrence, ()>::storage_bytes_for_capacity(MAX_NODES))
             .and_then(|(nodes, occurrences)| nodes.checked_add(occurrences))
-            .filter(|&bytes| bytes <= MAX_SCRATCH)
+            .filter(|&bytes| bytes <= graph_scratch)
             .ok_or(GraphReceiptError::Limit(GraphReceiptLimit::Bytes))?;
         Ok(Self {
             nodes: SmallMap::with_capacity(MAX_NODES),
             depset_occurrences: SmallMap::with_capacity(MAX_NODES),
             written: 0,
-            coverage: RecipeCoverage::new(MAX_SCRATCH - table_bytes),
+            coverage: RecipeCoverage::new(graph_scratch - table_bytes),
             original: None,
             native: None,
             files_to_run: None,
             // One cumulative meter for the optional owner suffix. A failed
             // candidate still spends its work, with no new retained backing.
             portable_callbacks: BzlWitnessBudget::without_mapping_memo(32_768, 8 << 20),
+            package_work: package_receipt::WORK_BYTES,
         })
     }
 
@@ -775,6 +779,20 @@ impl CppValues {
                 Node::IndependentCppFragment(fragment.clone()),
             ),
             Kind::Depset(depset) => self.depset_ref(value, depset.clone()),
+            Kind::PackageSpecificationInfo(info) => {
+                let mut bytes = [0u8; package_receipt::MAX_BODY_BYTES];
+                let body = package_receipt::encode(info, &mut bytes, &mut self.package_work);
+                value.record(8, |row| {
+                    if let Some(body) = body
+                        && row.can_end_with_bytes_field(body.len(), 0)
+                    {
+                        return row.field(1, |value| value.bytes(body));
+                    }
+                    self.native.get_or_insert(CppOmissionSite::Native("PackageSpecificationInfo"));
+                    self.mark_omission();
+                    row.field(2, |value| value.absent())
+                })
+            }
             // Typed omission marker for values without a registered codec here.
             kind => {
                 let value_type = retained.value_type().as_str();

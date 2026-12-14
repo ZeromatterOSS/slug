@@ -22,6 +22,8 @@ use starlark_map::small_set::SmallSet;
 use crate::Depset;
 use crate::DepsetOrder;
 
+pub mod receipt;
+
 /// Loading-owned parsing feeds this owned construction input. No text parser or
 /// repository discovery is part of the retained membership model.
 #[derive(Debug, Default)]
