@@ -344,6 +344,8 @@ pub(super) struct NativeCertificate {
     header_dependencies: Option<NonZeroU32>,
 }
 const _: () = assert!(std::mem::size_of::<NativeCertificate>() == 16);
+const HEADER_FILE_GRAPH_NO_STATUS: u32 = 1 << 31;
+const _: () = assert!(super::RETAINED_CLOSURE_EDGE_LIMIT < HEADER_FILE_GRAPH_NO_STATUS as usize - 1);
 
 impl NativeCertificate {
     pub(super) fn new(visits: usize, ordinary_depth: usize, feature_model_visits: usize) -> Self {
@@ -357,13 +359,18 @@ impl NativeCertificate {
         }
     }
 
-    pub(super) fn with_header_info_storage(mut self, bytes: usize, dependencies: usize) -> Self {
+    pub(super) fn with_header_info_storage(
+        mut self,
+        bytes: usize,
+        dependencies: u32,
+        file_graph_has_no_status: bool,
+    ) -> Self {
         debug_assert_eq!(self.model, 0);
         self.model = u32::try_from(bytes).expect("header model bytes fit the publication limit");
-        self.header_dependencies = NonZeroU32::new(
-            u32::try_from(dependencies + 1)
-                .expect("header dependency edges fit the publication limit"),
-        );
+        let edges = dependencies + 1;
+        debug_assert!(edges < HEADER_FILE_GRAPH_NO_STATUS);
+        let proof = if file_graph_has_no_status { HEADER_FILE_GRAPH_NO_STATUS } else { 0 };
+        self.header_dependencies = NonZeroU32::new(edges | proof);
         self
     }
 
@@ -395,8 +402,16 @@ impl PurePublishedAtom {
     pub(super) fn header_info_storage(&self) -> Option<(usize, usize)> {
         self.1
             .header_dependencies
-            .map(|edges| (self.1.model as usize, edges.get() as usize - 1))
+            .map(|edges| (self.1.model as usize, (edges.get() & !HEADER_FILE_GRAPH_NO_STATUS) as usize - 1))
     }
+
+    /// The strict HeaderInfo audit saw only Source and derived Files
+    /// throughout this exact immutable native header dependency graph.
+    #[doc(hidden)]
+    pub fn header_file_graph_has_no_workspace_status(&self) -> bool {
+        self.1.header_dependencies.is_some_and(|edges| edges.get() & HEADER_FILE_GRAPH_NO_STATUS != 0)
+    }
+
     pub(super) fn feature_model_backing(
         &self,
     ) -> Option<(&Arc<crate::cc_features::CcToolchainFeatureModel>, usize)> {

@@ -720,10 +720,11 @@ pub(super) fn inspect_header_body(
     b: &mut PublishedValueArenaBuilder,
     h: &crate::CcHeaderInfo,
     depth: usize,
-) -> Result<(), PublishedValueError> {
+) -> Result<bool, PublishedValueError> {
     b.charge_visit()?;
     b.observe_depth(depth)?;
     let m = h.model();
+    let mut has_workspace_status = false;
     b.charge_bytes(crate::CcHeaderInfo::model_bytes())?;
     for a in [
         &m.header_module,
@@ -734,6 +735,7 @@ pub(super) fn inspect_header_body(
     .into_iter()
     .flatten()
     {
+        has_workspace_status |= matches!(a, AnalysisArtifact::WorkspaceStatus(_));
         artifact(b, a)?;
     }
     for a in m
@@ -744,9 +746,10 @@ pub(super) fn inspect_header_body(
         .chain(m.separate_module_headers.iter())
     {
         b.charge_bytes(std::mem::size_of::<AnalysisArtifact>())?;
+        has_workspace_status |= matches!(a, AnalysisArtifact::WorkspaceStatus(_));
         artifact(b, a)?;
     }
-    Ok(())
+    Ok(has_workspace_status)
 }
 
 pub(super) fn audit_provider_occurrence(

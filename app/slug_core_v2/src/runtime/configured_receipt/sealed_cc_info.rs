@@ -361,7 +361,7 @@ fn form(original: &PublishedValueRef) -> Result<Option<Form<'_>>, GraphReceiptEr
         }
         PublishedNode::Native(atom) => match atom.value().kind() {
             AnalysisValueKind::CcHeaderInfo(header) if atom.value().original_origin().is_none() => {
-                Some(Form::Native(Node::Header(header.clone()), 8))
+                Some(Form::Native(Node::Header(header.clone()), NATIVE_HEADER_LINK))
             }
             AnalysisValueKind::Depset(set) if atom.value().original_origin().is_none() => {
                 Some(Form::Native(Node::NativeSet(set.node_identity()), 9))
@@ -506,6 +506,9 @@ const DEPSET_MASK: u32 = (1 << DEPSET_BITS) - 1;
 pub(super) const PACKED_DEPSET_OCCURRENCES: usize = DEPSET_MASK as usize;
 // This proof is local to the exact immutable definition and the CrateGroup role.
 const GROUP_MEMBERS_PROVED: u32 = 1 << (ALIAS_BITS + DEPSET_BITS);
+// Native Header definitions are disjoint from the CrateGroup depset role.
+const HEADER_FILE_GRAPH_PROVED: u32 = GROUP_MEMBERS_PROVED;
+const NATIVE_HEADER_LINK: u16 = 8;
 // BuildInfo rows reuse their empty depset ordinal for an intrusive link.
 // Its high bits skip the CrateGroup proof bit and stop below the marker.
 const BUILD_INFO_INDEXED: u32 = 1 << 31;
@@ -1778,6 +1781,15 @@ impl CcInfos {
                             }
                             admit!(self.add(node));
                         }
+                        Form::Native(node, NATIVE_HEADER_LINK) => {
+                            let PublishedNode::Native(atom) = original.node() else {
+                                return Err(INVALID);
+                            };
+                            let id = admit!(self.add(node));
+                            if atom.header_file_graph_has_no_workspace_status() {
+                                self.ordinals[id as usize].0 |= HEADER_FILE_GRAPH_PROVED;
+                            }
+                        }
                         Form::Native(node, _) => {
                             admit!(self.add(node));
                         }
@@ -1793,6 +1805,13 @@ impl CcInfos {
                             | AnalysisValueType::String
                     ) {
                         return Ok(Err(UNADMITTED));
+                    }
+                    if set.has_certified_direct_file_leaves() {
+                        // The exact immutable row already proves the only
+                        // direct-leaf admission checks. Wire/configuration
+                        // work and the depset's occurrence are independent.
+                        index += 1;
+                        continue;
                     }
                     for child in set.successors() {
                         match child {
@@ -1810,8 +1829,16 @@ impl CcInfos {
                 }
                 Node::Header(header) => {
                     let model = header.model();
+                    let proved = self.ordinals[index].0 & HEADER_FILE_GRAPH_PROVED != 0;
                     for child in &model.deps {
-                        admit!(self.add(Node::Header(child.clone())));
+                        let id = admit!(self.add(Node::Header(child.clone())));
+                        if proved {
+                            self.ordinals[id as usize].0 |= HEADER_FILE_GRAPH_PROVED;
+                        }
+                    }
+                    if proved {
+                        index += 1;
+                        continue;
                     }
                     for files in header_files(header) {
                         admit!(take_work(&self.work, files.len()));
@@ -2153,6 +2180,198 @@ fn header_files(header: &CcHeaderInfo) -> [&[AnalysisArtifact]; 8] {
         &model.textual_headers,
         &model.separate_module_headers,
     ]
+}
+
+#[cfg(test)]
+fn seal_test_rows(
+    mut draft: slug_build_api_v2::published_value::PublishedValueArenaBuilder,
+    last: slug_build_api_v2::published_value::PublishedNodeId,
+) -> slug_build_api_v2::published_value::PublishedValueArena {
+    use std::num::NonZeroUsize;
+    use std::sync::Arc;
+
+    use slug_build_api_v2::published_value::PublishedNodeId;
+    use slug_build_api_v2::published_value::PublishedOriginalBinding;
+    use slug_build_api_v2::published_value::PublishedRootSlot;
+    use slug_build_api_v2::published_value::PublishedValueArena;
+
+    #[derive(Debug)]
+    struct Originals(usize);
+    impl PublishedOriginalBinding for Originals {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+        fn root_count(&self) -> usize {
+            self.0
+        }
+        fn imported_arenas(&self) -> &[PublishedValueArena] {
+            &[]
+        }
+        fn anchored_occurrence(&self, slot: PublishedRootSlot) -> Option<NonZeroUsize> {
+            NonZeroUsize::new(slot.index() + 1).filter(|key| key.get() <= self.0)
+        }
+    }
+
+    for index in 0..=last.index() {
+        draft
+            .set_original_slot(
+                PublishedNodeId::new(index).unwrap(),
+                PublishedRootSlot::new(index).unwrap(),
+            )
+            .unwrap();
+    }
+    draft.seal(Arc::new(Originals(last.index() + 1))).unwrap()
+}
+
+#[test]
+fn certified_dense_native_file_sets_skip_only_redundant_shape_work() {
+    use std::sync::Arc;
+
+    use slug_build_api_v2::ActionOutput;
+    use slug_build_api_v2::AnalysisConfiguredTargetKey;
+    use slug_build_api_v2::AnalysisDepset;
+    use slug_build_api_v2::AnalysisDepsetGraphInput;
+    use slug_build_api_v2::AnalysisDepsetGraphNode;
+    use slug_build_api_v2::AnalysisDepsetGraphRow;
+    use slug_build_api_v2::AnalysisDepsetOccurrence;
+    use slug_build_api_v2::ProviderId;
+    use slug_build_api_v2::WorkspaceStatusArtifacts;
+    use slug_build_api_v2::published_value::PublishedEdge;
+    use slug_build_api_v2::published_value::PublishedProvider;
+    use slug_build_api_v2::published_value::PublishedValueArenaBuilder;
+    use slug_query_v2::receipt::GraphReceiptLimits;
+    use slug_query_v2::receipt::GraphReceiptVerb;
+    use slug_workspace_v2::NormalizedAbsolutePath;
+
+    const WIDTH: usize = 64;
+    let root = crate::runtime::configured_output::test_root();
+    let configuration = root.configuration().canonical_bytes_backing().clone();
+    let owner = AnalysisConfiguredTargetKey::new(
+        CanonicalLabel::parse("@@//:owner").unwrap(),
+        configuration.clone(),
+    );
+    let files = (0..WIDTH)
+        .map(|index| {
+            AnalysisValue::artifact(AnalysisArtifact::Derived {
+                owner: owner.clone(),
+                output: ActionOutput::new(
+                    root.clone(),
+                    format!("file{index}"),
+                    ActionOutputKind::File,
+                ),
+            })
+        })
+        .collect::<Vec<_>>();
+    let dense = |leaves: &[AnalysisValue], inspected| {
+        let successors = leaves
+            .iter()
+            .cloned()
+            .map(AnalysisDepsetGraphInput::Direct)
+            .collect();
+        AnalysisDepset::from_local_graph(vec![
+            AnalysisDepsetGraphNode::new(
+                AnalysisDepsetOccurrence::new(),
+                DepsetOrder::Default,
+                1,
+                AnalysisDepsetGraphRow::Successors(successors),
+            )
+            .with_evaluator_file_successors(inspected),
+        ])
+        .unwrap()
+        .pop()
+        .unwrap()
+    };
+    let checked = dense(&files, true);
+    let ordinary = dense(&files, false);
+    assert!(checked.has_certified_direct_file_leaves());
+    assert!(ordinary.has_implicit_direct_successors());
+    assert!(!ordinary.has_certified_direct_file_leaves());
+
+    let write = |set: &AnalysisDepset, allowance, admit_configuration| {
+        let mut draft = PublishedValueArenaBuilder::new();
+        let none = draft.reserve().unwrap();
+        let leaf = draft.none_leaf().unwrap();
+        draft.set_node(none, leaf).unwrap();
+        let file_set = draft.reserve().unwrap();
+        let atom = draft.depset_atom_borrowed(set).unwrap();
+        draft
+            .set_node(file_set, PublishedNode::Native(atom))
+            .unwrap();
+        let provider = draft.reserve().unwrap();
+        let identity =
+            ProviderIdentity::user(ProviderId::new(PROVIDERS_SOURCE, "DepInfo").unwrap());
+        let (_, names) = schema(&identity).unwrap();
+        let mut edges = [PublishedEdge::Local(file_set); 10];
+        edges[0] = PublishedEdge::Local(none);
+        let edges = draft.append_edges(&edges).unwrap();
+        draft
+            .set_node(
+                provider,
+                PublishedNode::Provider(PublishedProvider {
+                    identity: identity.into(),
+                    has_schema: true,
+                    names: names
+                        .iter()
+                        .map(|&name| compact_str::CompactString::from(name))
+                        .collect::<Arc<[_]>>()
+                        .into(),
+                    values: edges,
+                    files_to_run: None,
+                }),
+            )
+            .unwrap();
+        let arena = seal_test_rows(draft, provider);
+        let mut configurations = ReceiptConfigurations::default();
+        if admit_configuration {
+            configurations.register(&configuration).unwrap();
+        }
+        let mut writer = GraphReceiptWriter::new(
+            GraphReceiptVerb::Cquery,
+            "native_direct_file_test",
+            GraphReceiptLimits::new(1, 8192, 65_536, 12),
+        )
+        .unwrap();
+        let mut joint = CcInfos::new().unwrap();
+        joint.work.set(allowance);
+        let result = joint
+            .write_selected(
+                &mut Originals::new().unwrap(),
+                &mut writer,
+                &mut configurations,
+                &mut (8192, 65_536),
+                (7, 2),
+                &arena.value(provider).unwrap(),
+            )
+            .unwrap();
+        (
+            result,
+            allowance - joint.work.get(),
+            writer.finish().unwrap(),
+        )
+    };
+
+    let (trusted, work, wire) = write(&checked, MAX_WORK, true);
+    let (raw, raw_work, raw_wire) = write(&ordinary, MAX_WORK, true);
+    assert_eq!(trusted, Ok(()));
+    assert_eq!(raw, Ok(()));
+    assert_eq!(wire, raw_wire);
+    assert_eq!(raw_work - work, WIDTH);
+    assert_eq!(write(&checked, work, true).0, Ok(()));
+    assert_eq!(write(&ordinary, work, true).0, Err(WALK_WORK));
+    assert_eq!(
+        write(&checked, work, false).0,
+        Err(CC_INFO_CONFIGURATION_UNAVAILABLE)
+    );
+
+    let status = WorkspaceStatusArtifacts::new(NormalizedAbsolutePath::new("/workspace").unwrap());
+    let foreign = dense(
+        &[AnalysisValue::artifact(AnalysisArtifact::WorkspaceStatus(
+            status.stable().clone(),
+        ))],
+        true,
+    );
+    assert!(!foreign.has_certified_direct_file_leaves());
+    assert_eq!(write(&foreign, MAX_WORK, true).0, Err(UNADMITTED));
 }
 
 #[test]
@@ -3299,6 +3518,143 @@ fn crate_group_member_proofs_reuse_only_exact_definitions_and_survive_parent_rol
 }
 
 #[cfg(test)]
+#[test]
+fn certified_native_header_graphs_skip_only_direct_leaf_admission() {
+    use std::sync::Arc;
+
+    use slug_build_api_v2::CcHeaderInfoInput;
+    use slug_build_api_v2::ProviderId;
+    use slug_build_api_v2::WorkspaceStatusArtifacts;
+    use slug_build_api_v2::published_value::PublishedEdge;
+    use slug_build_api_v2::published_value::PublishedNodeId;
+    use slug_build_api_v2::published_value::PublishedProvider;
+    use slug_build_api_v2::published_value::PublishedValueArenaBuilder;
+    use slug_query_v2::receipt::GraphReceiptLimits;
+    use slug_query_v2::receipt::GraphReceiptVerb;
+    use slug_workspace_v2::NormalizedAbsolutePath;
+
+    let header = |width, foreign| {
+        let mut files = (0..width)
+            .map(|index| {
+                AnalysisArtifact::Source(
+                    CanonicalLabel::parse(&format!("@@//:header{index}")).unwrap(),
+                )
+            })
+            .collect::<Vec<_>>();
+        if foreign {
+            let status =
+                WorkspaceStatusArtifacts::new(NormalizedAbsolutePath::new("/workspace").unwrap());
+            files.push(AnalysisArtifact::WorkspaceStatus(status.stable().clone()));
+        }
+        let child = CcHeaderInfo::create(
+            CcHeaderInfoInput {
+                textual_headers: files.into_boxed_slice(),
+                ..Default::default()
+            },
+            false,
+            &[],
+        )
+        .unwrap();
+        CcHeaderInfo::create(
+            CcHeaderInfoInput {
+                deps: Box::new([child.clone(), child]),
+                ..Default::default()
+            },
+            false,
+            &[],
+        )
+        .unwrap()
+    };
+    let run = |header, budget| {
+        let mut builder = PublishedValueArenaBuilder::new();
+        let none = builder.reserve().unwrap();
+        let none_leaf = builder.none_leaf().unwrap();
+        builder.set_node(none, none_leaf).unwrap();
+        let native = builder.reserve().unwrap();
+        let atom = builder
+            .native_atom(AnalysisValue::cc_header_info(header))
+            .unwrap();
+        builder
+            .set_node(native, PublishedNode::Native(atom))
+            .unwrap();
+        let provider = |draft: &mut PublishedValueArenaBuilder, name, field, value| {
+            let identity = ProviderIdentity::user(
+                ProviderId::new("@@rules_cc+//cc/private:cc_info.bzl", name).unwrap(),
+            );
+            let (_, names) = schema(&identity).unwrap();
+            let edges = draft
+                .append_edges(
+                    &names
+                        .iter()
+                        .map(|&name| PublishedEdge::Local(if name == field { value } else { none }))
+                        .collect::<Vec<PublishedEdge>>(),
+                )
+                .unwrap();
+            let id = draft.reserve().unwrap();
+            draft
+                .set_node(
+                    id,
+                    PublishedNode::Provider(PublishedProvider {
+                        identity: identity.into(),
+                        has_schema: true,
+                        names: names
+                            .iter()
+                            .map(|&name| compact_str::CompactString::from(name))
+                            .collect::<Arc<[_]>>()
+                            .into(),
+                        values: edges,
+                        files_to_run: None,
+                    }),
+                )
+                .unwrap();
+            id
+        };
+        let compilation = provider(
+            &mut builder,
+            "CcCompilationContextInfo",
+            "_header_info",
+            native,
+        );
+        let cc_info: PublishedNodeId =
+            provider(&mut builder, "CcInfo", "compilation_context", compilation);
+        let arena = seal_test_rows(builder, cc_info);
+        let mut writer = GraphReceiptWriter::new(
+            GraphReceiptVerb::Cquery,
+            "certified_native_header_test",
+            GraphReceiptLimits::new(1, 4096, 65_536, 12),
+        )
+        .unwrap();
+        let mut joint = CcInfos::new().unwrap();
+        joint.work.set(budget);
+        let result = joint
+            .write_selected(
+                &mut Originals::new().unwrap(),
+                &mut writer,
+                &mut ReceiptConfigurations::default(),
+                &mut (4096, 65_536),
+                (1, 1),
+                &arena.value(cc_info).unwrap(),
+            )
+            .unwrap();
+        (
+            result,
+            budget - joint.work.get(),
+            joint.definition_count(),
+            writer.finish().unwrap(),
+        )
+    };
+
+    let (accepted, work, definitions, short) = run(header(1, false), MAX_WORK);
+    assert_eq!(accepted, Ok(()));
+    let (accepted, wide_work, wide_definitions, wide) = run(header(64, false), work);
+    assert_eq!(accepted, Ok(()));
+    assert_eq!(wide_work, work);
+    assert_eq!(wide_definitions, definitions);
+    assert!(wide.visits > short.visits);
+    assert_eq!(run(header(64, false), work - 1).0, Err(WALK_WORK));
+    assert_eq!(run(header(64, true), MAX_WORK).0, Err(UNADMITTED));
+}
+
 #[test]
 fn terminal_cc_only_loan_keeps_the_original_definition_frontier() {
     let mut joint = CcInfos::new().unwrap();

@@ -12,8 +12,12 @@ struct HeaderInfoProof<'a> {
 #[derive(Default)]
 struct HeaderInfoStorage {
     bytes: usize,
-    dependencies: usize,
+    dependencies: u32,
+    has_workspace_status: bool,
 }
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(size_of::<HeaderInfoStorage>() == 2 * size_of::<usize>());
 
 #[derive(Default)]
 struct HeaderInfoAudit<'a> {
@@ -36,8 +40,12 @@ impl PublishedValueArenaBuilder {
         // The factory borrowed the models. Move their validated storage
         // charge with the atom to whichever draft retains it.
         self.bytes -= storage.bytes;
-        self.owner_edges -= storage.dependencies;
-        Ok(certificate.with_header_info_storage(storage.bytes, storage.dependencies))
+        self.owner_edges -= storage.dependencies as usize;
+        Ok(certificate.with_header_info_storage(
+            storage.bytes,
+            storage.dependencies,
+            !storage.has_workspace_status,
+        ))
     }
 
     pub(in crate::published_value) fn audit_header_info(
@@ -83,7 +91,7 @@ impl PublishedValueArenaBuilder {
             return Ok(proof.height);
         }
 
-        native::inspect_header_body(self, headers, depth)?;
+        audit.storage.has_workspace_status |= native::inspect_header_body(self, headers, depth)?;
         // Distinct parents retain each child slot, even where two slots
         // reference the same exact body. The model charge includes the box
         // header. Its cells and the model's Arc counters are separate.
@@ -92,7 +100,8 @@ impl PublishedValueArenaBuilder {
         let extra_bytes = size_of_val(children.as_ref()) + 2 * size_of::<usize>();
         self.charge_bytes(extra_bytes)?;
         audit.storage.bytes += CcHeaderInfo::model_bytes() + extra_bytes;
-        audit.storage.dependencies += children.len();
+        // The owner-edge admission above bounds the complete count.
+        audit.storage.dependencies += children.len() as u32;
         let mut height = 0;
         for child in children {
             self.charge_visit()?;

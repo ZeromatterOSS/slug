@@ -1430,6 +1430,13 @@ impl AnalysisDepset {
         self.0.has_implicit_direct_successors()
     }
 
+    /// The dense row has no transitive slots and every leaf is an
+    /// unoriginated native source or regular derived File.
+    #[doc(hidden)]
+    pub fn has_certified_direct_file_leaves(&self) -> bool {
+        self.has_evaluator_file_successors() && self.has_implicit_direct_successors()
+    }
+
     pub fn depth(&self) -> usize {
         self.0.depth()
     }
