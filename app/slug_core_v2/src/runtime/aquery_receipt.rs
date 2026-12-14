@@ -298,6 +298,9 @@ impl<'a> AqueryDeclarationReceipt<'a> {
                         if let Some((reason, group)) = omission.blocked() {
                             blocked[reason as usize] += 1;
                             blocker_groups[group] += 1;
+                            if group == authored_args::BlockedRecipe::MappedDepset as usize {
+                                samples.note_single_mapped_depset(text_mnemonic(action));
+                            }
                             if group == file_blocker {
                                 file_owners.insert(ordinal);
                             } else {
@@ -587,14 +590,29 @@ impl std::fmt::Display for OmissionReason {
     }
 }
 
+const MAPPED_DEPSET_FAMILY_SLOTS: usize = 4;
+
 #[derive(Default)]
 struct OmissionSamples {
     rows: [Option<(Option<u32>, OmissionReason)>; SAMPLE_CATEGORIES.len()],
     authored_counts: [u32; authored_args::BLOCKED_RECIPE_KEYS.len()],
     authored_blocker_groups: [u32; authored_args::BLOCKER_GROUPS],
+    mapped_depset_families: [Option<(CompactString, u32)>; MAPPED_DEPSET_FAMILY_SLOTS],
+    mapped_depset_other: u32,
 }
 
 impl OmissionSamples {
+    fn note_single_mapped_depset(&mut self, family: &str) {
+        if valid_diagnostic_family(family)
+            && let Some(slot) = self.mapped_depset_families.iter_mut()
+                .find(|slot| slot.as_ref().is_none_or(|(name, _)| name.as_str() == family))
+        {
+            slot.get_or_insert_with(|| (family.into(), 0)).1 += 1;
+        } else {
+            self.mapped_depset_other += 1;
+        }
+    }
+
     fn note(&mut self, category: Omission, ordinal: Option<u32>, reason: &'static str) {
         self.note_reason(category, ordinal, OmissionReason::Fixed(reason));
     }
@@ -690,6 +708,19 @@ impl OmissionSamples {
             // A full original sidecar keeps its existing samples and counts.
             if output.len() - start + "}}\n".len() > 2_048 {
                 output.truncate(before_groups);
+            } else if self.authored_blocker_groups[authored_args::BlockedRecipe::MappedDepset as usize] != 0 {
+                let before_families = output.len();
+                output.push_str(r#","map_each_depset_only":{"by_family":{"#);
+                for (index, (name, count)) in self.mapped_depset_families.into_iter().flatten().enumerate() {
+                    if index != 0 {
+                        output.push(',');
+                    }
+                    write!(output, r#""{name}":{count}"#).unwrap();
+                }
+                write!(output, r#"}},"other":{}}}"#, self.mapped_depset_other).unwrap();
+                if output.len() - start + "}}\n".len() > 2_048 {
+                    output.truncate(before_families);
+                }
             }
         }
         output.push_str("}}\n");
@@ -699,9 +730,8 @@ impl OmissionSamples {
     }
 }
 
-fn diagnostic_family(action: &ConfiguredAction) -> &str {
-    let mnemonic = text_mnemonic(action);
-    if mnemonic.len() <= 48
+fn valid_diagnostic_family(mnemonic: &str) -> bool {
+    mnemonic.len() <= 48
         && mnemonic
             .as_bytes()
             .first()
@@ -709,7 +739,11 @@ fn diagnostic_family(action: &ConfiguredAction) -> &str {
         && mnemonic
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-    {
+}
+
+fn diagnostic_family(action: &ConfiguredAction) -> &str {
+    let mnemonic = text_mnemonic(action);
+    if valid_diagnostic_family(mnemonic) {
         mnemonic
     } else if action.spawn_spec().is_some() {
         "Spawn"
@@ -2578,6 +2612,12 @@ fn aquery_omission_examples_keep_first_and_encode_whole_writer_refusal() {
     samples.authored_counts[0] = 3;
     samples.authored_blocker_groups[0] = 1;
     samples.authored_blocker_groups[authored_args::BLOCKER_GROUPS - 1] = 2;
+    let mapped = authored_args::BlockedRecipe::MappedDepset as usize;
+    for family in ["CargoBuildScriptRun", "A", "B", "C", "D", "CargoBuildScriptRun", "bad-name"] {
+        samples.note_single_mapped_depset(family);
+        samples.authored_counts[mapped] += 1;
+        samples.authored_blocker_groups[mapped] += 1;
+    }
     let mut output = String::new();
     samples.append(&mut output, std::iter::empty());
     let json: serde_json::Value = serde_json::from_str(&output).unwrap();
@@ -2585,7 +2625,13 @@ fn aquery_omission_examples_keep_first_and_encode_whole_writer_refusal() {
     assert_eq!(omissions["counts"]["file_depset_origin_unknown"], 3);
     assert_eq!(
         omissions["authored_blocker_groups"],
-        serde_json::json!({"single": [1, 0, 0, 0, 0, 0, 0, 0], "mixed": 2})
+        serde_json::json!({"single": [1, 0, 0, 0, 0, 0, 7, 0], "mixed": 2})
+    );
+    assert_eq!(
+        omissions["map_each_depset_only"],
+        serde_json::json!({
+            "by_family": {"CargoBuildScriptRun": 2, "A": 1, "B": 1, "C": 1}, "other": 2,
+        })
     );
 
     let mut samples = OmissionSamples::default();

@@ -320,6 +320,8 @@ def decode_omission_samples(stderr, verb):
             keys.add("counts")
             if verb == "aquery" and "authored_blocker_groups" in record:
                 keys.add("authored_blocker_groups")
+                if "map_each_depset_only" in record:
+                    keys.add("map_each_depset_only")
         if (not isinstance(record, dict) or set(record) != keys
                 or type(record.get("version")) is not int or record["version"] != 1
                 or record.get("verb") != verb or verb not in ("cquery", "aquery")):
@@ -384,6 +386,19 @@ def decode_omission_samples(stderr, verb):
                         or type(mixed) is not int or not 0 <= mixed <= 8192
                         or sum(single) + mixed != sum(counts.values())):
                     raise ValueError("authored recipe blocker groups disagree with first counts")
+                if "map_each_depset_only" in record:
+                    census = record["map_each_depset_only"]
+                    expected = single[_AQUERY_AUTHORED_COUNT_KEYS.index("map_each_depset")]
+                    if not isinstance(census, dict) or set(census) != {"by_family", "other"}:
+                        raise ValueError("invalid mapped depset family census")
+                    families, other = census["by_family"], census["other"]
+                    if (not isinstance(families, dict) or len(families) > 4
+                            or any(not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,47}", name)
+                                   or type(n) is not int or not 1 <= n <= 8192
+                                   for name, n in families.items())
+                            or type(other) is not int or not 0 <= other <= 8192
+                            or not 0 < expected == sum(families.values()) + other):
+                        raise ValueError("invalid mapped depset family counts")
     return record
 
 

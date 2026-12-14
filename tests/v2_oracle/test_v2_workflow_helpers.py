@@ -233,6 +233,18 @@ class PublicBootstrapTest(unittest.TestCase):
             wire = envelope("aquery", [authored], counts=counts, authored_blocker_groups=invalid)
             with self.assertRaises(ValueError):
                 typed.decode_omission_samples(wire, "aquery")
+        census = {"by_family": {"CargoBuildScriptRun": 1}, "other": 1}
+        for report, good in ((census, True),
+                             (dict(census, other=True), False),
+                             (dict(census, other=0), False),
+                             (dict(census, by_family={"bad-name": 1}), False)):
+            wire = envelope("aquery", [authored], counts=counts,
+                            authored_blocker_groups=groups, map_each_depset_only=report)
+            if good:
+                self.assertEqual(typed.decode_omission_samples(wire, "aquery")["map_each_depset_only"], report)
+            else:
+                with self.assertRaises(ValueError):
+                    typed.decode_omission_samples(wire, "aquery")
         without_counts = envelope("aquery", [authored], authored_blocker_groups=groups)
         with self.assertRaises(ValueError):
             typed.decode_omission_samples(without_counts, "aquery")
