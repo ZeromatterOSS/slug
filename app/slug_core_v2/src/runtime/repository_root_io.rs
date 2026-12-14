@@ -28,6 +28,7 @@ mod linux;
 pub(super) use linux::visit_open_directory;
 
 pub(super) const FILE_READ_BUFFER_BYTES: usize = 64 * 1024;
+pub(super) const DIRECTORY_READ_BUFFER_BYTES: usize = 8192;
 
 /// Local operation bounds, not physical quota or a command-wide memory receipt.
 /// The path allowance is relative: the owner must first subtract display-prefix
@@ -524,7 +525,7 @@ impl<'root> RootIo<'root> {
         &self,
         relative: &Path,
         active: &dyn Fn() -> bool,
-        buffer: &mut [u8; FILE_READ_BUFFER_BYTES],
+        buffer: &mut [u8],
         capture: impl FnMut(&[u8]) -> io::Result<()>,
     ) -> io::Result<FileCapture> {
         self.read_file_digest(relative, active, None, buffer, capture)
@@ -547,7 +548,7 @@ impl<'root> RootIo<'root> {
         relative: &Path,
         active: &dyn Fn() -> bool,
         parent: Option<&File>,
-        buffer: &mut [u8; FILE_READ_BUFFER_BYTES],
+        buffer: &mut [u8],
         capture: impl FnMut(&[u8]) -> io::Result<()>,
     ) -> io::Result<FileCapture> {
         let (metadata, digest) = self
@@ -570,15 +571,20 @@ impl<'root> RootIo<'root> {
         active: &dyn Fn() -> bool,
         capture: impl FnMut(&[u8]) -> io::Result<()>,
     ) -> io::Result<libc::stat> {
-        self.read_file_kernel::<false>(
-            relative,
-            active,
-            None,
-            None,
-            &mut [0; FILE_READ_BUFFER_BYTES],
-            capture,
+        self.read_file_contents_with_buffer(
+            relative, active, &mut [0; FILE_READ_BUFFER_BYTES], capture,
         )
-        .map(|result| result.expect("content read has no expected frame").0)
+    }
+
+    pub(super) fn read_file_contents_with_buffer(
+        &self,
+        relative: &Path,
+        active: &dyn Fn() -> bool,
+        buffer: &mut [u8],
+        capture: impl FnMut(&[u8]) -> io::Result<()>,
+    ) -> io::Result<libc::stat> {
+        self.read_file_kernel::<false>(relative, active, None, None, buffer, capture)
+            .map(|result| result.expect("content read has no expected frame").0)
     }
 
     /// Check the discovered snapshot frame on the opened file before passing
@@ -671,9 +677,12 @@ impl<'root> RootIo<'root> {
         active: &dyn Fn() -> bool,
         parent: Option<&File>,
         expected: Option<&RootedFrame>,
-        buffer: &mut [u8; FILE_READ_BUFFER_BYTES],
+        buffer: &mut [u8],
         mut capture: impl FnMut(&[u8]) -> io::Result<()>,
     ) -> io::Result<Option<(libc::stat, Option<[u8; 32]>)>> {
+        if buffer.is_empty() || buffer.len() > FILE_READ_BUFFER_BYTES {
+            return Err(invalid("invalid rooted file read buffer"));
+        }
         check_active(active)?;
         let mut file = if let Some(parent) = parent {
             let (_, name) = self.split_parent(relative)?;

@@ -29,6 +29,7 @@ use crate::runtime::dice::source_service::read_open_regular_file_after_attempt;
 use crate::runtime::repository_physical_root::PendingArchiveDigestReceipts;
 use crate::runtime::repository_physical_root::SealedGeneralObservation;
 use crate::runtime::repository_physical_root::source::SealedSourceObservation;
+use crate::runtime::repository_root_io::DIRECTORY_READ_BUFFER_BYTES;
 use crate::runtime::repository_root_io::FILE_READ_BUFFER_BYTES;
 use crate::runtime::repository_root_io::RootIo;
 use crate::runtime::repository_root_io::RootedFrame;
@@ -42,12 +43,15 @@ const MAX_PATH_STORAGE: usize = 4 * 1024 * 1024;
 const MAX_DIRECTORY_ENTRIES: usize = 131_072;
 const MAX_DIRECTORY_NAMES: usize = 4 * 1024 * 1024;
 const PATH_LIMIT: usize = 4096;
-// Path/component/stat control includes the 8192-byte directory syscall slab.
-const NATIVE_CONTROL_CREDIT: usize = 8192
-    + 3 * PATH_LIMIT
+// RootIo borrows paths and passes only validated components of at most 255
+// bytes to nix's 1 KiB terminated-path stack buffer. Reserve component and
+// frame control independently of directory, link and payload scratch.
+const NATIVE_CONTROL_CREDIT: usize = 3 * 1024
     + 1024
     + 3 * std::mem::size_of::<File>()
     + 3 * std::mem::size_of::<libc::stat>();
+const MIN_FILE_READ_BUFFER_BYTES: usize = 4096;
+#[cfg(test)]
 const NATIVE_CREDIT: usize = NATIVE_CONTROL_CREDIT + FILE_READ_BUFFER_BYTES;
 
 #[derive(Debug)]
@@ -97,6 +101,28 @@ fn reserve(
     site: SourceBufferSite,
 ) -> Result<SourceBufferReservation, RootedObservationError> {
     Ok(scope.reserve_buffer_at(bytes, site)?)
+}
+
+fn with_file_read_buffer<T>(
+    scope: &Arc<SourceServiceScope>,
+    read: impl FnOnce(&mut [u8]) -> T,
+) -> Result<T, RootedObservationError> {
+    let site = SourceBufferSite::RootedObservationRead;
+    let _credit = match scope.try_reserve_buffer(FILE_READ_BUFFER_BYTES) {
+        Ok(credit) => credit,
+        Err(SourceServiceError::RetainedBytes { .. }) => {
+            let _credit = reserve(scope, MIN_FILE_READ_BUFFER_BYTES, site)?;
+            return Ok(read_in_buffer::<MIN_FILE_READ_BUFFER_BYTES, T>(read));
+        }
+        Err(SourceServiceError::BufferLimit) => reserve(scope, FILE_READ_BUFFER_BYTES, site)?,
+        Err(error) => return Err(error.into()),
+    };
+    Ok(read_in_buffer::<FILE_READ_BUFFER_BYTES, T>(read))
+}
+
+#[inline(never)]
+fn read_in_buffer<const N: usize, T>(read: impl FnOnce(&mut [u8]) -> T) -> T {
+    read(&mut [0; N])
 }
 
 fn vector<T>(count: usize) -> Result<Vec<T>, RootedObservationError> {
@@ -311,7 +337,7 @@ fn observe_batch(
         },
     )
     .map_err(|_| RootedObservationError::Bound)?;
-    let mut native_credit: Option<(usize, SourceBufferReservation)> = None;
+    let control_credit = reserve(scope, NATIVE_CONTROL_CREDIT, SourceBufferSite::RootedObservationIo)?;
     for index in order {
         check(scope, active)?;
         let demand = &demands[index];
@@ -326,28 +352,6 @@ fn observe_batch(
         let canonical = content
             .then(|| owner.and_then(|owner| owner.file(path)))
             .flatten();
-        // Only this FileBytes fallback enters the shared regular-file kernel
-        // that prepays its own chunk. Keep the full native scratch for owned
-        // verification, Source certificates and the other RootIo operations.
-        let native_bytes = if demand.operation() == PathObservationOperation::FileBytes
-            && canonical.is_none()
-            && source.is_none()
-        {
-            NATIVE_CONTROL_CREDIT
-        } else {
-            NATIVE_CREDIT
-        };
-        if native_credit
-            .as_ref()
-            .is_none_or(|(held, _)| *held != native_bytes)
-        {
-            // No native operation from the previous slot is still alive.
-            drop(native_credit.take());
-            native_credit = Some((
-                native_bytes,
-                reserve(scope, native_bytes, SourceBufferSite::RootedObservationIo)?,
-            ));
-        }
         let result = if let Some((entry, body, mode)) = canonical {
             let previous = tracking
                 .as_ref()
@@ -412,7 +416,7 @@ fn observe_batch(
         check(scope, active)?;
         observations.insert_hashed_unique_unchecked(Hashed::new(demand.clone()), Arc::new(result));
     }
-    drop(native_credit);
+    drop(control_credit);
     check(scope, active)?;
     let epoch = PathObservationEpoch::from_presorted_shared(SortedMap::from_presorted(observations))
         .map_err(RootedObservationError::Epoch)?;
@@ -596,6 +600,7 @@ fn read_link(
     active: &dyn Fn() -> bool,
     credits: &mut Vec<SourceBufferReservation>,
 ) -> Result<PathOperationResult<Arc<PathBuf>>, RootedObservationError> {
+    let _scratch = reserve(scope, PATH_LIMIT + 1, SourceBufferSite::RootedObservationLinkIo)?;
     let mut scratch = [0u8; PATH_LIMIT + 1];
     let bytes = match root.read_link(path, &mut scratch) {
         Ok(bytes) => bytes,
@@ -632,6 +637,11 @@ fn directory(
     active: &dyn Fn() -> bool,
     credits: &mut Vec<SourceBufferReservation>,
 ) -> Result<PathOperationResult<PathDirectoryEntries>, RootedObservationError> {
+    let scratch = reserve(
+        scope,
+        DIRECTORY_READ_BUFFER_BYTES,
+        SourceBufferSite::RootedObservationDirectoryIo,
+    )?;
     let running = || active() && scope.check().is_ok();
     let mut count = 0usize;
     let mut names = 0usize;
@@ -654,17 +664,9 @@ fn directory(
     if let Err(error) = first {
         return framed_io_result(error);
     }
-    // Vec, Arc transfer and stable-sort scratch coexist. Names are moved, not
-    // cloned, but their worst-case scratch/capacity peak is prepaid as well.
-    let bytes = add(
-        array::<PathDirectoryEntry>(count)?
-            .checked_mul(4)
-            .ok_or(RootedObservationError::Bound)?,
-        add(
-            names.checked_mul(4).ok_or(RootedObservationError::Bound)?,
-            1024,
-        )?,
-    )?;
+    // Capture one table and one copy of the names under the directory slab.
+    // This credit moves from the Vec storage to the published slice.
+    let bytes = add(array::<PathDirectoryEntry>(count)?, names)?;
     credits.push(reserve(scope, bytes, SourceBufferSite::RootedObservationDirectory)?);
     let mut entries = vector(count)?;
     let mut seen_names = 0usize;
@@ -687,6 +689,7 @@ fn directory(
         entries.push(PathDirectoryEntry::new(name, entry_kind));
         Ok(())
     });
+    drop(scratch);
     check(scope, active)?;
     if changed {
         return Err(RootedObservationError::Unstable);
@@ -703,6 +706,16 @@ fn directory(
     {
         return Err(RootedObservationError::Unstable);
     }
+    // Collection, stable sorting and Arc transfer can use additional entry
+    // tables after enumeration. Names move between the tables.
+    let _conversion = if count != 0 {
+        let bytes = array::<PathDirectoryEntry>(count)?
+            .checked_mul(3)
+            .ok_or(RootedObservationError::Bound)?;
+        Some(reserve(scope, bytes, SourceBufferSite::RootedObservationDirectory)?)
+    } else {
+        None
+    };
     Ok(PathOperationResult::Present(PathDirectoryEntries::new(
         entries,
     )))
@@ -775,21 +788,23 @@ fn digest(
     let mut charge_error = None;
     let mut read_bytes = 0u64;
     let running = || active() && scope.check().is_ok();
-    let read = root.read_file(path, &running, |chunk| {
-        read_bytes = read_bytes.saturating_add(chunk.len() as u64);
-        scope
-            .charge_decoded_at(
-                chunk.len() as u64,
-                lane,
-                "fallback-file-digest",
-                before.st_size as u64,
-                read_bytes,
-            )
-            .map_err(|error| {
-                charge_error = Some(error);
-                io::Error::other("rooted digest cumulative source limit")
-            })
-    });
+    let read = with_file_read_buffer(scope, |buffer| {
+        root.read_file_with_buffer(path, &running, buffer, |chunk| {
+            read_bytes = read_bytes.saturating_add(chunk.len() as u64);
+            scope
+                .charge_decoded_at(
+                    chunk.len() as u64,
+                    lane,
+                    "fallback-file-digest",
+                    before.st_size as u64,
+                    read_bytes,
+                )
+                .map_err(|error| {
+                    charge_error = Some(error);
+                    io::Error::other("rooted digest cumulative source limit")
+                })
+        })
+    })?;
     if let Some(error) = charge_error {
         return Err(error.into());
     }

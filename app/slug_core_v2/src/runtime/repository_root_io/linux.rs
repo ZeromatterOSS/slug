@@ -165,7 +165,7 @@ pub(in crate::runtime) fn visit_open_directory<E: From<io::Error>>(
     // Fixed scratch avoids libc DIR's filesystem-sized allocation. Linux's
     // getdents64 ABI has u64 inode, i64 cookie, u16 reclen, u8 type, then a
     // terminated name. Decode lengths without unaligned struct references.
-    let mut buffer = [0u8; 8192];
+    let mut buffer = [0u8; super::DIRECTORY_READ_BUFFER_BYTES];
     loop {
         before_read()?;
         // SAFETY: the directory FD is live and the complete fixed buffer is

@@ -28,6 +28,9 @@ code_enum!(SourceBufferSite {
     RootedObservationDirectory = 32,
     RootedObservationDecode = 33,
     RootedObservationBody = 34,
+    RootedObservationRead = 35,
+    RootedObservationLinkIo = 36,
+    RootedObservationDirectoryIo = 37,
 });
 
 #[cfg(all(
@@ -112,6 +115,9 @@ impl SourceBufferOrigin {
                 | S::RootedObservationDirectory
                 | S::RootedObservationDecode
                 | S::RootedObservationBody
+                | S::RootedObservationRead
+                | S::RootedObservationLinkIo
+                | S::RootedObservationDirectoryIo
         );
         match self.kind {
             K::ReservationCeiling | K::ReservationOverflow => {

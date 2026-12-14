@@ -160,15 +160,17 @@ pub(super) fn verify_with_frame(
         };
         // With a seal digest, perform the complete fresh read and
         // charge decoded history in order, including through the final EOF.
-        if sealed_digest.is_none()
-            && (operation == PathObservationOperation::FileDigest || record_bytes_digest)
-        {
-            root.read_file(path, &running, capture)
-                .map(|capture| (capture.metadata, Some(capture.digest)))
-        } else {
-            root.read_file_contents(path, &running, capture)
-                .map(|metadata| (metadata, None))
-        }
+        with_file_read_buffer(scope, |buffer| {
+            if sealed_digest.is_none()
+                && (operation == PathObservationOperation::FileDigest || record_bytes_digest)
+            {
+                root.read_file_with_buffer(path, &running, buffer, capture)
+                    .map(|capture| (capture.metadata, Some(capture.digest)))
+            } else {
+                root.read_file_contents_with_buffer(path, &running, buffer, capture)
+                    .map(|metadata| (metadata, None))
+            }
+        })
     };
     // A matching frame on the authenticated frozen backing joins this fresh
     // exact read to its complete seal comparison against the canonical body.
@@ -176,7 +178,7 @@ pub(super) fn verify_with_frame(
         read(None)
     } else {
         body.with_range_comparison(|compare| read(Some(compare)))
-    };
+    }?;
     if let Some(error) = callback_error {
         return Err(error);
     }

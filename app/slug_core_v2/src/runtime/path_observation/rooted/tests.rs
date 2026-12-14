@@ -651,6 +651,70 @@ fn rooted_fallback_file_bytes_and_digest_share_one_native_scratch_phase() {
 }
 
 #[test]
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+fn rooted_operations_fit_retained_headroom_without_unused_scratch() {
+    use crate::runtime::repository_physical_root::RepositoryRootResourceLimits;
+    use crate::runtime::repository_physical_root::RepositoryRootResources;
+
+    const LIMIT: usize = 512 << 20;
+    const HEADROOM: usize = 18_565;
+    let fixture = tempfile::tempdir().unwrap();
+    let bytes = vec![0x36; FILE_READ_BUFFER_BYTES + 1];
+    fs::write(fixture.path().join("file"), &bytes).unwrap();
+    fs::create_dir(fixture.path().join("empty")).unwrap();
+    symlink("file", fixture.path().join("link")).unwrap();
+    let pin = File::open(fixture.path()).unwrap();
+    let root = RootIo::new(&pin, limits()).unwrap();
+    let anchor = anchor(fixture.path(), 1);
+    let bank = RepositoryRootResources::new(
+        RepositoryRootResourceLimits::new(LIMIT, 3, 1).unwrap(),
+    )
+    .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let tight = SourceServiceScope::new_command(
+        NormalizedAbsolutePath::new("/workspace").unwrap(),
+        deadline,
+        deadline + Duration::from_secs(1),
+        SourceServiceLimits::default(),
+        bank.clone(),
+    )
+    .unwrap();
+    let roomy = scope(SourceServiceLimits::default());
+    let pressure = bank
+        .reserve(LIMIT - bank.snapshot().retained_bytes - HEADROOM, 0, 0)
+        .unwrap();
+    let live = bank.snapshot().retained_bytes;
+
+    assert_eq!(
+        with_file_read_buffer(&tight, |buffer| buffer.len()).unwrap(),
+        MIN_FILE_READ_BUFFER_BYTES,
+    );
+    for (path, operation) in [
+        ("file", PathObservationOperation::Lstat),
+        ("link", PathObservationOperation::ReadLink),
+        ("empty", PathObservationOperation::DirectoryEntries),
+        ("file", PathObservationOperation::FileDigest),
+    ] {
+        let demands = [demand(&anchor, path, operation)];
+        let ordinary = observe_rooted(&root, &anchor, &demands, &roomy, &|| true).unwrap();
+        let bounded = observe_rooted(&root, &anchor, &demands, &tight, &|| true).unwrap();
+        assert_eq!(ordinary, bounded);
+        assert_eq!(bank.snapshot().retained_bytes, live);
+        assert_eq!(tight.snapshot().live_buffer_bytes, 0);
+    }
+    assert_eq!(tight.snapshot().decoded_bytes, bytes.len() as u64);
+
+    let need = MIN_FILE_READ_BUFFER_BYTES + std::mem::size_of::<SourceBufferReservation>();
+    let almost = bank.reserve(HEADROOM - need + 1, 0, 0).unwrap();
+    assert!(matches!(
+        with_file_read_buffer::<()>(&tight, |_| panic!("unfunded read")),
+        Err(RootedObservationError::SourceService(SourceServiceError::RetainedBytes { requested, .. }))
+            if requested == need as u64
+    ));
+    drop((almost, pressure));
+}
+
+#[test]
 fn rooted_observation_scope_attempt_decoded_and_native_buffer_refusals_release_credits() {
     let fixture = tempfile::tempdir().unwrap();
     fs::write(fixture.path().join("file"), b"body").unwrap();

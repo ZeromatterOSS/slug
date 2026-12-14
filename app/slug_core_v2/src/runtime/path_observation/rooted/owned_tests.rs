@@ -50,7 +50,7 @@ impl Fixture {
     ) -> Result<PathObservationResult, RootedObservationError> {
         // Match the observer's modeled scratch allowance. Actual descriptors
         // belong to this ordinary fixture, not to a manufactured native root.
-        let _scratch = reserve(resources, NATIVE_CREDIT, SourceBufferSite::RootedObservationIo)?;
+        let _scratch = reserve(resources, NATIVE_CONTROL_CREDIT, SourceBufferSite::RootedObservationIo)?;
         owned::verify(
             &self.root(),
             Path::new("file"),
