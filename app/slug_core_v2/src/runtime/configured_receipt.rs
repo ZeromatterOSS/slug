@@ -421,6 +421,11 @@ impl ProviderOmissions {
             if let Some(capacity) = index.definition_capacity {
                 write!(stderr, r#","definition_capacity":{capacity}"#).unwrap();
             }
+            if let [roots, children] = index.definition_fit_hits
+                && (roots != 0 || children != 0)
+            {
+                write!(stderr, r#","definition_fit_hits":[{roots},{children}]"#).unwrap();
+            }
             index.write_failed_frames(stderr);
             stderr.push('}');
         }

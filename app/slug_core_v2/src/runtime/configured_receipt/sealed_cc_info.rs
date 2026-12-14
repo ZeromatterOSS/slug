@@ -67,6 +67,7 @@ const MAX_SCRATCH: usize = 1 << 20;
 const INVALID: GraphReceiptError = GraphReceiptError::Unsupported("invalid sealed CcInfo");
 const UNADMITTED: &str = "cc_info_unadmitted_payload";
 const WALK_WORK: &str = "cc_info_traversal_work_limit";
+const PROVED_NO_FIT: &str = "sealed definition frontier already proved";
 pub(in crate::runtime::configured_receipt) const DEFINITION_LIMIT: &str =
     "cc_info_definition_limit";
 const OCCURRENCE_LIMIT: &str = "cc_info_occurrence_ordinal_limit";
@@ -657,6 +658,58 @@ struct Frame {
     fresh: Range<usize>,
 }
 
+const DEFINITION_FIT_SLOTS: usize = 16;
+type DefinitionFits = [FitSlot; DEFINITION_FIT_SLOTS];
+
+#[derive(Default)]
+struct FitSlot {
+    proof: Option<DefinitionFit>,
+    hits: [u32; 2],
+}
+
+struct DefinitionFit {
+    root: Hashed<Node>,
+    frontier: u16,
+    prefix: u16,
+}
+
+impl DefinitionFit {
+    fn slot(root: Hashed<&Node>) -> usize {
+        root.hash().promote() as usize & (DEFINITION_FIT_SLOTS - 1)
+    }
+
+    fn rejects(&self, root: Hashed<&Node>, frontier: usize, prefix: Option<usize>) -> bool {
+        frontier <= usize::from(self.frontier)
+            && prefix.is_none_or(|prefix| prefix == usize::from(self.prefix))
+            && root.hash() == self.root.hash()
+            && *root.key() == self.root.key()
+    }
+}
+
+#[derive(Clone, Copy)]
+enum WriterRefusal {
+    ConfigurationWork,
+    Limit(GraphReceiptLimit),
+}
+
+impl WriterRefusal {
+    fn reason(self) -> &'static str {
+        match self {
+            Self::ConfigurationWork => CC_INFO_CONFIGURATION_WORK_LIMIT,
+            Self::Limit(GraphReceiptLimit::Rows) => "cc_info_receipt_row_limit",
+            Self::Limit(GraphReceiptLimit::Visits) => "cc_info_receipt_visit_limit",
+            Self::Limit(GraphReceiptLimit::Bytes) => "cc_info_receipt_byte_limit",
+            Self::Limit(GraphReceiptLimit::Depth) => "cc_info_receipt_depth_limit",
+        }
+    }
+}
+
+// The narrower sticky refusal pays for the memo's optional allocation handle.
+const _: () = assert!(
+    size_of::<Option<WriterRefusal>>() + size_of::<Option<Box<DefinitionFits>>>()
+        <= size_of::<Option<&str>>()
+);
+
 const FAILED_FRAME_FAMILIES: [&str; 5] =
     ["cc_info", "allocator", "dep_info", "crate_group", "crate_info"];
 const FAILED_FRAME_REASONS: [&str; 6] = [
@@ -731,6 +784,7 @@ pub(in crate::runtime::configured_receipt) struct LateIndexWork {
     pub(in crate::runtime::configured_receipt) first_refusal: Option<[usize; 2]>,
     pub(in crate::runtime::configured_receipt) probe_work: usize,
     pub(in crate::runtime::configured_receipt) definition_capacity: Option<usize>,
+    pub(in crate::runtime::configured_receipt) definition_fit_hits: [u32; 2],
     // Total joint debit in selected frames, ordered [committed, rolled back].
     pub(in crate::runtime::configured_receipt) frame_work: [u32; 2],
     pub(in crate::runtime::configured_receipt) failed_frames: FailedFrameWork,
@@ -777,7 +831,8 @@ pub(super) struct CcInfos {
     failed_frames: FailedFrameWork,
     build_info_heads: BuildInfoHeads,
     rust_shape_reserved: usize,
-    writer_refusal: Option<&'static str>,
+    writer_refusal: Option<WriterRefusal>,
+    definition_fits: Option<Box<DefinitionFits>>,
 }
 
 pub(super) fn check_definition_scratch(
@@ -790,19 +845,28 @@ pub(super) fn check_definition_scratch(
 }
 
 fn definition_scratch(initial: usize, capacity: usize) -> Option<usize> {
-    let ordinals = capacity.checked_mul(size_of::<Definition>())?;
-    let late = if initial == capacity {
-        0
+    // The final frontier reserves the largest suffix even with an empty
+    // baseline. Optional proof storage uses the exact live phase instead.
+    let (primary, final_rows) = if initial == capacity {
+        (0, 0)
     } else {
-        // Freeze the full baseline allocation even if it committed no rows.
-        // The late pass can consequently use the entire remaining capacity.
-        // The primary lane keeps its original probe table even when the
-        // final lane can afford more exact definition rows.
-        LateDefinitions::storage_bytes(capacity.min(LEGACY_LATE_DEFINITIONS))?
-            .checked_add(LateDefinitions::storage_bytes(
-                capacity.saturating_sub(LEGACY_LATE_DEFINITIONS),
-            )?)?
+        (
+            capacity.min(LEGACY_LATE_DEFINITIONS),
+            capacity.saturating_sub(LEGACY_LATE_DEFINITIONS),
+        )
     };
+    phase_scratch(initial, capacity, primary, final_rows)
+}
+
+fn phase_scratch(
+    initial: usize,
+    capacity: usize,
+    primary: usize,
+    final_rows: usize,
+) -> Option<usize> {
+    let ordinals = capacity.checked_mul(size_of::<Definition>())?;
+    let late = LateDefinitions::storage_bytes(primary)?
+        .checked_add(LateDefinitions::storage_bytes(final_rows)?)?;
     Definitions::storage_bytes_for_capacity(initial)
         .zip(GroupSets::storage_bytes(capacity))
         .zip(AdmittedBuildInfoBody::extra_scratch_bytes())
@@ -852,6 +916,11 @@ impl CcInfos {
             (self.proof_work(), LateIndexWork {
                 probe_work,
                 definition_capacity: Some(self.ordinals.capacity()),
+                definition_fit_hits: self.definition_fits.as_deref().map_or([0; 2], |slots| {
+                    slots.iter().fold([0; 2], |[roots, children], slot| {
+                        [roots + slot.hits[0], children + slot.hits[1]]
+                    })
+                }),
                 frame_work: self.frame_work,
                 failed_frames: self.failed_frames,
                 ..LateIndexWork::default()
@@ -877,6 +946,7 @@ impl CcInfos {
         if self.late.is_none() && capacity > self.nodes.capacity() {
             let primary = capacity.min(LEGACY_LATE_DEFINITIONS) - self.nodes.len();
             let extra = capacity.saturating_sub(LEGACY_LATE_DEFINITIONS);
+            self.admit_definition_fits(primary, extra);
             let late = LateDefinitions::new(primary)?;
             let final_late = (extra != 0).then(|| LateDefinitions::new(extra)).transpose()?;
             self.late = Some(late);
@@ -972,7 +1042,7 @@ impl CcInfos {
         if ordinals.capacity() != capacity {
             return Err(GraphReceiptError::Limit(GraphReceiptLimit::Bytes));
         }
-        Ok(Self {
+        let mut joint = Self {
             nodes: Definitions::with_capacity(initial),
             late: None,
             final_late: None,
@@ -984,12 +1054,59 @@ impl CcInfos {
             build_info_heads: [0; BUILD_INFO_BUCKETS],
             rust_shape_reserved: 0,
             writer_refusal: None,
-        })
+            definition_fits: None,
+        };
+        joint.admit_definition_fits(0, 0);
+        Ok(joint)
+    }
+
+    fn admit_definition_fits(&mut self, primary: usize, final_rows: usize) {
+        let fits = phase_scratch(self.nodes.capacity(), self.ordinals.capacity(), primary, final_rows)
+            .and_then(|bytes| bytes.checked_add(size_of::<DefinitionFits>()))
+            .is_some_and(|bytes| bytes <= MAX_SCRATCH);
+        if !fits {
+            self.definition_fits = None;
+        } else if self.definition_fits.is_none() {
+            let mut slots = Vec::new();
+            if slots.try_reserve_exact(DEFINITION_FIT_SLOTS).is_ok()
+                && slots.capacity() == DEFINITION_FIT_SLOTS
+            {
+                slots.resize_with(DEFINITION_FIT_SLOTS, FitSlot::default);
+                self.definition_fits = slots.into_boxed_slice().try_into().ok();
+            }
+        }
+    }
+
+    fn terminal_definition_frontier(&self) -> bool {
+        self.late.is_some() && self.definition_limit == self.ordinals.capacity()
     }
 
     fn add(&mut self, node: Node) -> Result<u32, &'static str> {
+        self.add_with_fit(node, None, false)
+    }
+
+    fn add_with_fit(
+        &mut self,
+        node: Node,
+        root_prefix: Option<usize>,
+        terminal_child: bool,
+    ) -> Result<u32, &'static str> {
+        // The existing definition encounter pays for hashing and at most
+        // one fixed memo slot check before proceeding to the exact index.
         take_work(&self.work, 1)?;
         let key = Hashed::new(node);
+        if root_prefix.is_some() || terminal_child {
+            let same_prefix = if self.terminal_definition_frontier() { None } else { root_prefix };
+            if let Some(slots) = &mut self.definition_fits {
+                let slot = &mut slots[DefinitionFit::slot(key.as_ref())];
+                if slot.proof.as_ref().is_some_and(|proof| {
+                    proof.rejects(key.as_ref(), self.definition_limit, same_prefix)
+                }) {
+                    slot.hits[usize::from(terminal_child)] += 1;
+                    return Err(PROVED_NO_FIT);
+                }
+            }
+        }
         if let Some(index) = self.nodes.get_index_of_hashed(key.as_ref()) {
             return Ok(index as u32);
         }
@@ -1041,8 +1158,8 @@ impl CcInfos {
         (node, slot): (u32, usize),
         root: &PublishedValueRef,
     ) -> Admission<()> {
-        if let Some(reason) = self.writer_refusal {
-            return Ok(Err(reason));
+        if let Some(refusal) = self.writer_refusal {
+            return Ok(Err(refusal.reason()));
         }
         let PublishedNode::Provider(provider) = root.node() else {
             return Err(INVALID);
@@ -1068,7 +1185,24 @@ impl CcInfos {
                 }
                 result
             }
-            Ok(Err(reason)) => Ok(Err(reason)),
+            Ok(Err(PROVED_NO_FIT)) => Ok(Err(DEFINITION_LIMIT)),
+            Ok(Err(reason)) => {
+                if reason == DEFINITION_LIMIT
+                    && self.definition_count() == self.definition_limit
+                    && let Some(slots) = &mut self.definition_fits
+                {
+                    // The failed append proved one more distinct mandatory
+                    // key than the committed prefix and full trial can hold.
+                    let root = Hashed::new(Node::Sealed(root.identity()));
+                    let slot = DefinitionFit::slot(root.as_ref());
+                    slots[slot].proof = Some(DefinitionFit {
+                        root,
+                        frontier: self.definition_limit as u16,
+                        prefix: start as u16,
+                    });
+                }
+                Ok(Err(reason))
+            }
             Err(cause) => Err(cause),
         };
         let committed = matches!(&result, Ok(Ok(())));
@@ -1099,7 +1233,7 @@ impl CcInfos {
                 _ => unreachable!("selected joint provider frame"),
             };
             let reason = match &result {
-                Ok(Err(reason)) => failed_frame_reason(reason, self.writer_refusal == Some(*reason)),
+                Ok(Err(reason)) => failed_frame_reason(reason, self.writer_refusal.is_some_and(|refusal| refusal.reason() == *reason)),
                 _ => 5,
             };
             let [count, total, max] = &mut self.failed_frames[family][reason];
@@ -1117,8 +1251,8 @@ impl CcInfos {
         (node, slot): (u32, usize),
         root: &PublishedValueRef,
     ) -> Admission<()> {
-        if let Some(reason) = self.writer_refusal {
-            return Ok(Err(reason));
+        if let Some(refusal) = self.writer_refusal {
+            return Ok(Err(refusal.reason()));
         }
         // A failed joint frame rolls back all of its fresh definitions.
         // Reuse only the exact committed descriptor in this same writer.
@@ -1187,7 +1321,7 @@ impl CcInfos {
                         Ok(Err(CC_INFO_CONFIGURATION_UNAVAILABLE))
                     }
                     GraphReceiptError::Unsupported(CC_INFO_CONFIGURATION_WORK_LIMIT) => {
-                        self.writer_refusal = Some(CC_INFO_CONFIGURATION_WORK_LIMIT);
+                        self.writer_refusal = Some(WriterRefusal::ConfigurationWork);
                         Ok(Err(CC_INFO_CONFIGURATION_WORK_LIMIT))
                     }
                     _ => Err(cause),
@@ -1243,7 +1377,7 @@ impl CcInfos {
                 reason @ (UNPROVED_BUILD_INFO | CC_INFO_CONFIGURATION_UNAVAILABLE | WALK_WORK),
             )) => Ok(Err(reason)),
             Err(GraphReceiptError::Unsupported(CC_INFO_CONFIGURATION_WORK_LIMIT)) => {
-                self.writer_refusal = Some(CC_INFO_CONFIGURATION_WORK_LIMIT);
+                self.writer_refusal = Some(WriterRefusal::ConfigurationWork);
                 Ok(Err(CC_INFO_CONFIGURATION_WORK_LIMIT))
             }
             Err(cause) => Err(cause),
@@ -1270,14 +1404,9 @@ impl CcInfos {
                 Ok(Ok(()))
             }
             Err(limit) => {
-                let reason = match limit {
-                    GraphReceiptLimit::Rows => "cc_info_receipt_row_limit",
-                    GraphReceiptLimit::Visits => "cc_info_receipt_visit_limit",
-                    GraphReceiptLimit::Bytes => "cc_info_receipt_byte_limit",
-                    GraphReceiptLimit::Depth => "cc_info_receipt_depth_limit",
-                };
-                self.writer_refusal = Some(reason);
-                Ok(Err(reason))
+                let refusal = WriterRefusal::Limit(limit);
+                self.writer_refusal = Some(refusal);
+                Ok(Err(refusal.reason()))
             }
         }
     }
@@ -1338,7 +1467,8 @@ impl CcInfos {
                 }
             };
         }
-        let root = admit!(self.add(Node::Sealed(root.identity())));
+        let terminal = self.terminal_definition_frontier();
+        let root = admit!(self.add_with_fit(Node::Sealed(root.identity()), Some(start), false));
         let mut index = start;
         while let Some(node) = self.definition_node(index) {
             let node = node.clone();
@@ -1405,7 +1535,16 @@ impl CcInfos {
                                 if !admits_child(tag, slot, &child) {
                                     return Ok(Err("allocator_libraries_unadmitted_payload"));
                                 }
-                                let child = admit!(self.add(Node::Sealed(child.identity())));
+                                // Only the terminal pass may substitute a
+                                // descendant's capacity proof for the walk.
+                                // An earlier refusal can decide later eligibility.
+                                let terminal_child = terminal
+                                    && matches!((tag, declared_slot), (RUST_ALIAS, 0) | (RUST_VARIANT, 1..=4));
+                                let child = admit!(self.add_with_fit(
+                                    Node::Sealed(child.identity()),
+                                    None,
+                                    terminal_child,
+                                ));
                                 if tag == RUST_CRATE_GROUP
                                     && !self.ordinals[child as usize].group_members_proved()
                                 {
@@ -2035,7 +2174,21 @@ fn late_dep_info_reverse_bfs_preserves_exact_shared_definitions_under_pressure()
     let child = rust(&mut builder, shared, empty);
     let split = rust(&mut builder, foreign, empty);
     let small = rust(&mut builder, empty, empty);
-    let original_count = small.index() + 1;
+    let variant = ProviderIdentity::user(ProviderId::new(PROVIDERS_SOURCE, "DepVariantInfo").unwrap());
+    let variant = provider(
+        &mut builder,
+        "DepVariantInfo",
+        schema(&variant).unwrap().1.try_into().unwrap(),
+        [none, none, none, none, child],
+    );
+    let dependent_set = depset(
+        &mut builder,
+        AnalysisValueType::Struct,
+        &[PublishedDepsetInput::direct(PublishedEdge::Local(variant))],
+    );
+    let dependent = rust(&mut builder, dependent_set, empty);
+    let unsupported_dependent = rust(&mut builder, dependent_set, invalid);
+    let original_count = unsupported_dependent.index() + 1;
     for index in 0..original_count {
         builder
             .set_original_slot(
@@ -2134,6 +2287,123 @@ fn late_dep_info_reverse_bfs_preserves_exact_shared_definitions_under_pressure()
     assert_eq!(outcomes, [Ok(()), Ok(())]);
     assert_eq!(staged, short_first);
     assert!(used > accepted_work);
+
+    let frontier = 12;
+    let cached_child = Node::Sealed(arena.value(child).unwrap().identity());
+    let foreign_child = Node::Sealed(arena.value(parent).unwrap().identity());
+    let hash = starlark_map::StarlarkHashValue::new_unchecked(11);
+    let collision = DefinitionFit {
+        root: Hashed::new_unchecked(hash, cached_child.clone()),
+        frontier: frontier as u16,
+        prefix: 0,
+    };
+    assert!(collision.rejects(Hashed::new_unchecked(hash, &cached_child), frontier, Some(0)));
+    assert!(!collision.rejects(Hashed::new_unchecked(hash, &foreign_child), frontier, Some(0)));
+    assert!(!collision.rejects(Hashed::new_unchecked(hash, &cached_child), frontier + 1, None));
+    assert!(!collision.rejects(Hashed::new_unchecked(hash, &cached_child), frontier, Some(1)));
+
+    #[derive(Clone, Copy)]
+    enum FitPhase {
+        Primary,
+        Final,
+        Widen,
+    }
+
+    let run_fit = |reuse: bool, allowance, phase| {
+        let mut joint = match phase {
+            FitPhase::Final => {
+                let mut joint = CcInfos::with_definition_frontier(1, frontier).unwrap();
+                joint.open_rust_definition_suffix().unwrap();
+                joint
+            }
+            FitPhase::Primary | FitPhase::Widen => {
+                let mut joint = CcInfos::with_definition_frontier(1, 2 * frontier).unwrap();
+                joint.open_rust_definition_suffix().unwrap();
+                joint.definition_limit = frontier;
+                joint
+            }
+        };
+        assert!(joint.definition_fits.is_some());
+        take_work(&joint.work, MAX_WORK - allowance).unwrap();
+        let mut originals = Originals::new().unwrap();
+        let mut configurations = ReceiptConfigurations::default();
+        let mut writer = GraphReceiptWriter::new(
+            GraphReceiptVerb::Cquery,
+            "late_dep_info_fit",
+            GraphReceiptLimits::new(8, 8_192, 65_536, 12),
+        )
+        .unwrap();
+        writer
+            .record(1, |row| row.field(1, |value| value.u32(7)))
+            .unwrap();
+        let mut budget = (8_192, 65_536);
+        let mut write = |joint: &mut CcInfos, ordinal, node| {
+            if !reuse {
+                joint.definition_fits = None;
+            }
+            joint.write_selected(
+                &mut originals,
+                &mut writer,
+                &mut configurations,
+                &mut budget,
+                (ordinal, 2),
+                &arena.value(node).unwrap(),
+            ).unwrap()
+        };
+        let mut attempts = [(Ok(()), 0); 6];
+        let first_five = [child, child, dependent, unsupported_dependent, small];
+        for (index, node) in first_five.into_iter().enumerate() {
+            let before = joint.work.get();
+            attempts[index] = (write(&mut joint, index as u32, node), before - joint.work.get());
+        }
+        if matches!(phase, FitPhase::Widen) {
+            assert!(joint.open_remaining_rust_definitions());
+            let before = joint.work.get();
+            attempts[5] = (write(&mut joint, 5, child), before - joint.work.get());
+        }
+        (writer.finish().unwrap(), allowance - joint.work.get(), attempts)
+    };
+
+    let (with_fit, paid, hit) = run_fit(true, MAX_WORK, FitPhase::Primary);
+    let (without_fit, repeated, miss) = run_fit(false, MAX_WORK, FitPhase::Primary);
+    assert_eq!(with_fit, without_fit);
+    assert_eq!(hit[0], miss[0]);
+    assert_eq!(hit[1], (Err(DEFINITION_LIMIT), 1));
+    assert_eq!(hit[2..5], miss[2..5]);
+    assert_eq!(hit[3].0, Err(DEP_INFO_SCHEMA));
+    assert!(!is_late_candidate(hit[3].0.unwrap_err()));
+    assert_eq!(hit[4].0, Ok(()));
+    assert_eq!(repeated - paid, miss[1].1 - 1);
+
+    let (with_fit, paid, hit) = run_fit(true, MAX_WORK, FitPhase::Final);
+    let (without_fit, repeated, miss) = run_fit(false, MAX_WORK, FitPhase::Final);
+    assert_eq!(with_fit, without_fit);
+    assert_eq!(hit[0], miss[0]);
+    assert_eq!(hit[1], (Err(DEFINITION_LIMIT), 1));
+    assert_eq!(hit[2].0, Err(DEFINITION_LIMIT));
+    assert_eq!(hit[2].0, miss[2].0);
+    assert!(hit[2].1 < miss[2].1);
+    assert_eq!(hit[3].0, Err(DEFINITION_LIMIT));
+    assert_eq!(miss[3].0, Err(DEP_INFO_SCHEMA));
+    // The untreated traversal reaches the unsupported sibling without
+    // charging another insertion after enqueuing the cached child.
+    assert_eq!(hit[3].1, miss[3].1);
+    assert_eq!(hit[4], miss[4]);
+    assert_eq!(hit[4].0, Ok(()));
+    assert_eq!(
+        repeated - paid,
+        (miss[1].1 - 1) + (miss[2].1 - hit[2].1) + (miss[3].1 - hit[3].1),
+    );
+
+    let (exact, exact_paid, attempts) = run_fit(true, paid, FitPhase::Final);
+    assert_eq!(exact, with_fit);
+    assert_eq!(exact_paid, paid);
+    assert_eq!(attempts[4].0, Ok(()));
+    assert_eq!(run_fit(false, paid, FitPhase::Final).2[4].0, Err(WALK_WORK));
+
+    let (wide, _, attempts) = run_fit(true, MAX_WORK, FitPhase::Widen);
+    assert_eq!(attempts[5].0, Ok(()));
+    assert_eq!(wide, run_fit(false, MAX_WORK, FitPhase::Widen).0);
 
     let parent = arena.value(parent).unwrap();
     let split = arena.value(split).unwrap();

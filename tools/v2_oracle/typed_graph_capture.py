@@ -590,7 +590,8 @@ def _validate_late_rust_shape(shape, proof):
     if isinstance(shape, dict) and "probe_work" in shape:
         caps["probe_work"] = 65_536
     if (proof is None or not isinstance(shape, dict)
-            or set(shape) - {"frame_work", "failed_frames", "definition_capacity"} != {*caps, "first_refusal"}
+            or set(shape) - {"frame_work", "failed_frames", "definition_capacity",
+                             "definition_fit_hits"} != {*caps, "first_refusal"}
             or any(type(shape[key]) is not int or not 0 <= shape[key] <= maximum
                    for key, maximum in caps.items())):
         raise ValueError("invalid late Rust shape census")
@@ -623,6 +624,14 @@ def _validate_late_rust_shape(shape, proof):
                 charged += total
         if charged != shape["frame_work"][1]:
             raise ValueError("inconsistent late Rust rolled-back frame work")
+    if "definition_fit_hits" in shape:
+        hits = shape["definition_fit_hits"]
+        failures = sum(cells.get("definition_limit", [0])[0]
+                       for cells in shape.get("failed_frames", {}).values())
+        if (not isinstance(hits, list) or len(hits) != 2
+                or any(type(count) is not int or not 0 <= count <= caps["work"] for count in hits)
+                or not 0 < sum(hits) <= failures):
+            raise ValueError("invalid late Rust definition fit hits")
     _, start_work, start_definitions = proof["after_source_targets"]
     spent = shape["work"] - start_work
     if (shape["definitions"] < start_definitions
