@@ -29,6 +29,11 @@ pub(super) use linux::visit_open_directory;
 
 pub(super) const FILE_READ_BUFFER_BYTES: usize = 64 * 1024;
 pub(super) const DIRECTORY_READ_BUFFER_BYTES: usize = 8192;
+// RootIo borrows paths and passes validated components of at most 255
+// bytes to nix's 1 KiB terminated-path stack buffer.
+pub(super) const PATH_CONTROL_BYTES: usize = 4 * 1024
+    + 3 * std::mem::size_of::<File>()
+    + 3 * std::mem::size_of::<libc::stat>();
 
 /// Local operation bounds, not physical quota or a command-wide memory receipt.
 /// The path allowance is relative: the owner must first subtract display-prefix

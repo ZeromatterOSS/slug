@@ -8,6 +8,7 @@
 //! temporary descriptors per RootIo call); these credits are not an FD quota or
 //! a kernel-memory/RSS claim. Incoming demand owners are already producer-paid.
 
+#[cfg(test)]
 use std::fs::File;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
@@ -32,6 +33,7 @@ use crate::runtime::repository_physical_root::SealedGeneralObservation;
 use crate::runtime::repository_physical_root::source::SealedSourceObservation;
 use crate::runtime::repository_root_io::DIRECTORY_READ_BUFFER_BYTES;
 use crate::runtime::repository_root_io::FILE_READ_BUFFER_BYTES;
+use crate::runtime::repository_root_io::PATH_CONTROL_BYTES;
 use crate::runtime::repository_root_io::RootIo;
 use crate::runtime::repository_root_io::RootedFrame;
 use crate::runtime::repository_root_io::unchanged;
@@ -44,13 +46,7 @@ const MAX_PATH_STORAGE: usize = 4 * 1024 * 1024;
 const MAX_DIRECTORY_ENTRIES: usize = 131_072;
 const MAX_DIRECTORY_NAMES: usize = 4 * 1024 * 1024;
 const PATH_LIMIT: usize = 4096;
-// RootIo borrows paths and passes only validated components of at most 255
-// bytes to nix's 1 KiB terminated-path stack buffer. Reserve component and
-// frame control independently of directory, link and payload scratch.
-const NATIVE_CONTROL_CREDIT: usize = 3 * 1024
-    + 1024
-    + 3 * std::mem::size_of::<File>()
-    + 3 * std::mem::size_of::<libc::stat>();
+const NATIVE_CONTROL_CREDIT: usize = PATH_CONTROL_BYTES;
 const MIN_FILE_READ_BUFFER_BYTES: usize = 4096;
 #[cfg(test)]
 const NATIVE_CREDIT: usize = NATIVE_CONTROL_CREDIT + FILE_READ_BUFFER_BYTES;

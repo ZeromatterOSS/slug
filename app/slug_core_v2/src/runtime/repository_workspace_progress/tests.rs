@@ -317,6 +317,53 @@ fn filesystem_replay_admits_comparison_only_for_independent_owners_or_old_index(
 
 #[test]
 #[ignore = "requires the explicit trusted bwrap tmpfs/SCM_RIGHTS fixture"]
+fn native_delete_releases_preflight_scratch_before_scoped_discovery() {
+    use std::time::Duration;
+    use std::time::Instant;
+
+    let fixture = tempfile::tempdir().unwrap();
+    let display = fixture.path().join("logical-root");
+    let selected = reservation(&display, 949);
+    let bank = resources();
+    let baseline = bank.snapshot().retained_bytes;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let scope = SourceServiceScope::new_command(
+        selected.workspace().clone(),
+        deadline,
+        deadline + Duration::from_secs(1),
+        Default::default(),
+        bank.clone(),
+    )
+    .unwrap();
+    let builder = empty_builder(selected, bank.clone(), &scope);
+    let fd = builder.file.as_raw_fd();
+    let progress = RepositoryWorkspaceProgress::new(builder, &scope, &|| true).unwrap();
+    let progress = apply(progress, write("tree/child", b"payload"), &scope);
+    let request = progress
+        .transcript()
+        .request(RepositoryWorkspaceOperation::Delete("tree".into()))
+        .unwrap();
+    let candidates = progress.body_ledger().candidates().unwrap();
+    let mut workspace = CommandComparisonWorkspace::new(&bank).unwrap();
+    let room = IO_SCRATCH + 45_070;
+    let fill = bank
+        .reserve(8 * 1024 * 1024 - bank.snapshot().retained_bytes - room, 0, 0)
+        .unwrap();
+    let progress = progress
+        .apply_with_candidates(
+            request, candidates, &scope, &|| true, None, None, Some(&mut workspace),
+        )
+        .unwrap();
+    assert_eq!(progress.transcript().records().len(), 2);
+    assert!(progress.transcript().current().entry("tree").is_none());
+    assert_eq!(scope.snapshot().live_buffer_bytes, 0);
+    assert!(workspace.loan(&bank).is_ok());
+    drop((fill, progress, workspace, scope));
+    assert_released(&bank, baseline, fd);
+}
+
+#[test]
+#[ignore = "requires the explicit trusted bwrap tmpfs/SCM_RIGHTS fixture"]
 fn native_symlink_snapshot_releases_mutation_comparison_credit() {
     let fixture = tempfile::tempdir().unwrap();
     let display = fixture.path().join("logical-root");

@@ -572,7 +572,7 @@ impl RepositoryWorkspaceProgress {
         let operation = span(Stage::FilesystemOperation);
         let mut captured_read = None;
         let result = {
-            let _scratch = self
+            let mut scratch = self
                 .builder
                 .resources
                 .reserve(IO_SCRATCH, 3, 0)
@@ -654,6 +654,10 @@ impl RepositoryWorkspaceProgress {
                     RepositoryWorkspaceResult::Exists(exists)
                 }
                 RepositoryWorkspaceOperation::Delete(path) => {
+                    // The writable backing preflight has ended. Deletion owns
+                    // the traversal scratch while this guard keeps the RootIo
+                    // control and three native descriptor credits live.
+                    scratch.shrink_retained_to(std::mem::size_of_val(&io))?;
                     let removed =
                         crate::runtime::repository_filesystem_progress::deletion::delete_at(
                             &io,
@@ -662,7 +666,16 @@ impl RepositoryWorkspaceProgress {
                             &running,
                             Some(scope),
                         )
-                        .map_err(PhysicalRootError::Mutation)?;
+                        .map_err(|error| {
+                            let error = PhysicalRootError::Mutation(error);
+                            if scope.reports_qualification_graph()
+                                && matches!(scope.first_error(), Some(SourceServiceError::RetainedBytes { .. }))
+                            {
+                                error.with_source_cause(scope)
+                            } else {
+                                error
+                            }
+                        })?;
                     RepositoryWorkspaceResult::Delete(removed)
                 }
                 RepositoryWorkspaceOperation::Symlink { path, target, .. } => {

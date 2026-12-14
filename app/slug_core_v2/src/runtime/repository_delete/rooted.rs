@@ -5,6 +5,8 @@ use std::io;
 
 use super::*;
 use crate::runtime::dice::source_service::SourceBufferReservation;
+use crate::runtime::repository_root_io::DIRECTORY_READ_BUFFER_BYTES;
+use crate::runtime::repository_root_io::PATH_CONTROL_BYTES;
 use crate::runtime::repository_root_io::RootIo;
 
 #[derive(Clone, Copy)]
@@ -24,9 +26,10 @@ struct Row {
     inode: u64,
 }
 
-// Rooted path/syscall and directory scratch. Each owned plan buffer
-// precharges its actual capacity separately, including reallocation overlap.
-const ROOTED_SCRATCH: usize = 64 * 1024;
+// The plan's active path copy can coexist with directory traversal.
+// Each owned plan buffer pays for its capacity and reallocation overlap.
+const PATH_COPY_BYTES: usize = 4096;
+const ROOTED_SCRATCH: usize = PATH_CONTROL_BYTES + DIRECTORY_READ_BUFFER_BYTES + PATH_COPY_BYTES;
 
 #[derive(Default)]
 struct Plan {
@@ -41,12 +44,13 @@ fn grow<T>(
     credit: &mut Option<SourceBufferReservation>,
     capacity: usize,
     scope: Option<&Arc<SourceServiceScope>>,
+    site: source_service::SourceBufferSite,
 ) -> Result<(), ArchiveMaterializationError> {
     let bytes = capacity
         .checked_mul(std::mem::size_of::<T>())
         .ok_or_else(|| spec("rooted deletion plan size overflow"))?;
     // Keep the old allocation charged until reserve_exact has released it.
-    let next = source_service::buffer(scope, bytes)
+    let next = source_service::buffer_at(scope, bytes, site)
         .map_err(ArchiveMaterializationError::materialization)?;
     values
         .try_reserve_exact(capacity - values.len())
@@ -96,7 +100,10 @@ impl Plan {
                 .saturating_mul(2)
                 .max(4)
                 .min(MAX_ENTRIES);
-            grow(&mut self.rows, &mut self.rows_credit, capacity, scope)?;
+            grow(
+                &mut self.rows, &mut self.rows_credit, capacity, scope,
+                source_service::SourceBufferSite::RootedDeleteRows,
+            )?;
         }
         if next_bytes > self.paths.capacity() {
             let capacity = self
@@ -106,7 +113,10 @@ impl Plan {
                 .max(next_bytes)
                 .max(256)
                 .min(MAX_PATH_BYTES);
-            grow(&mut self.paths, &mut self.paths_credit, capacity, scope)?;
+            grow(
+                &mut self.paths, &mut self.paths_credit, capacity, scope,
+                source_service::SourceBufferSite::RootedDeletePaths,
+            )?;
         }
         let offset = self.paths.len() as u32;
         self.paths.extend_from_slice(parent.as_bytes());
@@ -173,8 +183,10 @@ pub(super) fn delete_at(
 ) -> Result<bool, ArchiveMaterializationError> {
     validate_relative(relative)?;
     check(active, scope)?;
-    let _scratch = source_service::buffer(scope, ROOTED_SCRATCH)
-        .map_err(ArchiveMaterializationError::materialization)?;
+    let _scratch = source_service::buffer_at(
+        scope, ROOTED_SCRATCH, source_service::SourceBufferSite::RootedDeleteIo,
+    )
+    .map_err(ArchiveMaterializationError::materialization)?;
     for (index, byte) in relative.bytes().enumerate() {
         if byte != b'/' {
             continue;
@@ -204,7 +216,7 @@ pub(super) fn delete_at(
     let mut plan = Plan::default();
     plan.push(relative, None, &metadata, scope)?;
     let mut cursor = 0usize;
-    let mut path_scratch = [0u8; 4096];
+    let mut path_scratch = [0u8; PATH_COPY_BYTES];
     while cursor < plan.rows.len() {
         check(active, scope)?;
         let row = plan.rows[cursor];
