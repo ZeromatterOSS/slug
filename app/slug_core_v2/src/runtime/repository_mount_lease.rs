@@ -384,7 +384,7 @@ fn clone_attached_mount(
         return Err(MountLeaseError::AttachedRoot);
     }
     let credit = resources.reserve(std::mem::size_of::<AttachedMountClone>(), 1, 0)?;
-    let _scratch = resources.reserve(IO_SCRATCH, 0, 0)?;
+    let _scratch = resources.reserve(IO_METADATA_SCRATCH, 0, 0)?;
     let attached = mount_identity(root, kind)?;
     path_identity(display, attached)?;
     let owner = MountNamespacePin::pin(resources, || current_owner(resources))?;
@@ -470,7 +470,7 @@ fn attach_mount(
 ) -> Result<AttachedSetupRoot, MountLeaseError> {
     check(scope, active)?;
     let retained = resources.reserve(std::mem::size_of::<AttachedSetupRoot>(), 1, 0)?;
-    let _temporary = resources.reserve(IO_SCRATCH, 4, 0)?;
+    let _temporary = resources.reserve(IO_METADATA_SCRATCH, 4, 0)?;
     let current = current_owner(resources)?;
     if namespace_identity(owner)? != namespace_identity(&current)? {
         return Err(MountLeaseError::Namespace);

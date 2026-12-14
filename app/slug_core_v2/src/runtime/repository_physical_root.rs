@@ -182,7 +182,8 @@ fn archive_upper_quota((bytes, inodes): (u64, u64)) -> bool {
     inodes == ARCHIVE_INODES && FrozenArchiveQuota::round_bytes(bytes) == bytes
 }
 // Three temporary descriptors are positively counted in the separate native
-// bank. Fixed credits cover actual native buffers/control, never kernel RAM.
+// bank. Mount and quota checks use the metadata allowance. Directory and
+// file readers add the buffers they hold. Kernel RAM is separate.
 const IO_METADATA_SCRATCH: usize = 4 * 4096
     + 4096
     + 3 * std::mem::size_of::<File>()

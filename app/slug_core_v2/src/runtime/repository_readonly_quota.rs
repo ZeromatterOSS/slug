@@ -179,7 +179,7 @@ fn remount_attached_readonly(
     target: impl FnOnce(QuotaFacts) -> (u64, u64),
 ) -> Result<(QuotaFacts, QuotaFacts), MountLeaseError> {
     check(scope, active)?;
-    let _scratch = resources.reserve(IO_SCRATCH, 3, 0)?;
+    let _scratch = resources.reserve(IO_METADATA_SCRATCH, 3, 0)?;
     let before_id = identity(&root.file)?;
     path_identity(display, before_id)?;
     let _owner = current_owner(resources)?;
@@ -303,7 +303,7 @@ impl PendingReadOnlyCompaction {
         scope: &Arc<SourceServiceScope>,
     ) -> Result<Self, PhysicalRootError> {
         builder.check_origin(scope, &|| true)?;
-        let _scratch = builder.resources.reserve(IO_SCRATCH, 0, 0)?;
+        let _scratch = builder.resources.reserve(IO_METADATA_SCRATCH, 0, 0)?;
         if builder.mode != RepositoryWorkspaceMode::Archive
             || builder.frozen_archive_quota.is_some()
         {

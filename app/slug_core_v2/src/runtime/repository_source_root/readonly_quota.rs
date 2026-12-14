@@ -37,7 +37,7 @@ impl PendingSourceReadOnlyCompaction {
         scope: &Arc<SourceServiceScope>,
     ) -> Result<Self, PhysicalRootError> {
         super::super::super::check_origin(&builder.scope, scope, &|| true)?;
-        let _scratch = builder.resources.reserve(IO_SCRATCH, 0, 0)?;
+        let _scratch = builder.resources.reserve(IO_METADATA_SCRATCH, 0, 0)?;
         builder
             .backing
             .matches(&builder.resources, RepositoryWorkspaceMode::Archive)?;

@@ -273,7 +273,7 @@ fn remount_writable(
 ) -> Result<(QuotaFacts, QuotaFacts), MountLeaseError> {
     let (bytes, inodes) = target;
     check(scope, active)?;
-    let _scratch = resources.reserve(IO_SCRATCH, 3, 0)?;
+    let _scratch = resources.reserve(IO_METADATA_SCRATCH, 3, 0)?;
     let before_id = identity(&root.file)?;
     path_identity(display, before_id)?;
     let _owner = current_owner(resources)?;

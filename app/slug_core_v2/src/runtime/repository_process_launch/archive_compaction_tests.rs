@@ -140,6 +140,7 @@ struct CheckedFinalize {
     before: Facts,
     verified: Arc<AtomicBool>,
     refuse_after_successor: bool,
+    successor_headroom: Option<usize>,
     descriptors_before_reap: usize,
 }
 impl ProcessLaunch for CheckedFinalize {
@@ -192,8 +193,17 @@ impl ProcessLaunch for CheckedFinalize {
         words: [u64; 8],
         quota: Option<[u64; 8]>,
     ) -> Result<(), PhysicalRootError> {
+        let pressure = self
+            .successor_headroom
+            .map(|available| {
+                let resources = self.resources();
+                let budget = resources.retained_descriptor_budget();
+                resources.reserve(budget.limit_bytes() - budget.used_bytes() - available, 0, 0)
+            })
+            .transpose()?;
         self.inner
             .verify_successor(attached, token, userns, words, quota)?;
+        drop(pressure);
         // The helper has remounted, but it is blocked before ACK and has not
         // reaped. Physical observation alone MUST NOT refund the old debit.
         assert_eq!(
@@ -270,6 +280,8 @@ fn native_small_archive_finalization_contracts_same_original_root_only_after_rea
         before,
         verified: verified.clone(),
         refuse_after_successor: false,
+        // Pre-successor headroom at most the retained Aquery backing allowance.
+        successor_headroom: Some(91_837),
         descriptors_before_reap: 0,
     };
     let (command, sealed, view) = runtime
@@ -632,6 +644,7 @@ fn native_archive_compaction_refusal_after_successor_reaps_without_publishing_or
         before,
         verified: verified.clone(),
         refuse_after_successor: true,
+        successor_headroom: None,
         descriptors_before_reap: 0,
     };
     let retirement = checked.retirement_observer().unwrap();
