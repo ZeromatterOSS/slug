@@ -394,6 +394,12 @@ impl SealedCrateFields {
             .charge_terminal_work(work).is_ok()
     }
 
+    pub(super) fn terminal_shape_definitions(&self) -> [u16; 2] {
+        self.1
+            .as_ref()
+            .map_or([0; 2], cc_info::CcInfos::terminal_shape_definitions)
+    }
+
     pub(super) fn proof_work(&self) -> [usize; 3] {
         let original = self
             .0

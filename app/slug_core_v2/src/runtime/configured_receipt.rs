@@ -507,6 +507,16 @@ struct OmissionSample {
     reason: &'static str,
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+struct TerminalShapeProgress {
+    opened: bool,
+    candidates: u16,
+    attempted: u16,
+    written: u16,
+    work: [u32; 2],
+    definitions: [u16; 3],
+}
+
 #[derive(Debug, Default)]
 struct ProviderOmissions {
     samples: Vec<OmissionSample>,
@@ -515,6 +525,7 @@ struct ProviderOmissions {
     oversize_identities: usize,
     proof_work: Option<[[usize; 3]; 3]>,
     late_rust_shape: Option<([usize; 2], sealed_crate_fields::LateIndexWork)>,
+    terminal_shapes: [Option<TerminalShapeProgress>; 2],
     dep_info_refusals: [u32; sealed_crate_fields::DEP_INFO_REFUSALS.len()],
     cc_info_refusals: [u32; sealed_crate_fields::CC_INFO_REFUSALS.len()],
     allocator_archive_refusals: [u32; AllocatorArchiveRefusal::NAMES.len()],
@@ -766,6 +777,44 @@ impl ProviderOmissions {
                     write!(stderr, r#"{separator}"{name}":{count}"#).unwrap();
                     separator = ",";
                 }
+            }
+            stderr.push('}');
+        }
+        // Two static family names and at most 5 digits per ordinal/count
+        // or 10 digits per work value.
+        const TERMINAL_SHAPES_MAX: usize = 512;
+        if self.terminal_shapes.iter().any(Option::is_some)
+            && stderr.len() - start <= (48 << 10) - TERMINAL_SHAPES_MAX - "}}\n".len()
+        {
+            stderr.push_str(r#","terminal_shapes":{"#);
+            let mut separator = "";
+            for (family, progress) in ["dep_info", "cc_info"]
+                .into_iter()
+                .zip(self.terminal_shapes)
+            {
+                let Some(progress) = progress else { continue };
+                let [offered, charged] = progress.work;
+                let [before, after, capacity] = progress.definitions;
+                write!(
+                    stderr,
+                    concat!(
+                        r#"{}"{}":{{"opened":{},"candidates":{},"attempted":{},"written":{},"#,
+                        r#""work":[{},{}],"definitions":[{},{},{}]}}"#,
+                    ),
+                    separator,
+                    family,
+                    progress.opened,
+                    progress.candidates,
+                    progress.attempted,
+                    progress.written,
+                    offered,
+                    charged,
+                    before,
+                    after,
+                    capacity
+                )
+                .unwrap();
+                separator = ",";
             }
             stderr.push('}');
         }
@@ -2948,7 +2997,10 @@ fn finish_terminal_shapes(
         return Ok(());
     }
     let wrap = |error| CqueryReceiptFailure::section(PROVIDER_IDENTITY_SECTION, error);
-    with_terminal_provider_budget(writer, fields, budget, source_writer_exhausted, |writer, fields, wire_budget, opened| {
+    let mut progress = TerminalShapeProgress::default();
+    let [before, capacity] = fields.terminal_shape_definitions();
+    let work = with_terminal_provider_budget(writer, fields, budget, source_writer_exhausted, |writer, fields, wire_budget, opened| {
+        progress.opened = opened;
         let mut ranks = pending.dense_count(family);
         let [baseline, primary, final_round] = pending.sparse_cohorts();
         let mut baseline = baseline.iter().rev().peekable();
@@ -2985,6 +3037,9 @@ fn finish_terminal_shapes(
             } else {
                 Err(prior)
             };
+            progress.candidates += 1;
+            progress.attempted += u16::from(opened);
+            progress.written += u16::from(result.is_ok());
             omissions.record_terminal_outcome((node, slot), identity, result, unprojected);
         }
         if ranks.is_some_and(|remaining| remaining != 0) || baseline.next().is_some()
@@ -2993,7 +3048,12 @@ fn finish_terminal_shapes(
             return Err(wrap(GraphReceiptError::Unsupported("unresolved terminal provider coordinate")));
         }
         Ok(())
-    })
+    })?;
+    let [after, _] = fields.terminal_shape_definitions();
+    progress.work = work;
+    progress.definitions = [before, after, capacity];
+    omissions.terminal_shapes[family] = Some(progress);
+    Ok(())
 }
 
 fn with_terminal_provider_budget(
@@ -3007,7 +3067,7 @@ fn with_terminal_provider_budget(
         &mut (usize, usize),
         bool,
     ) -> ReceiptResult<()>,
-) -> ReceiptResult<()> {
+) -> ReceiptResult<[u32; 2]> {
     let wrap = |error| CqueryReceiptFailure::section(PROVIDER_IDENTITY_SECTION, error);
     let (_, bytes) = writer.writer.finished_usage().map_err(wrap)?;
     // Reserve every visit the provider wire section could still emit.
@@ -3025,7 +3085,8 @@ fn with_terminal_provider_budget(
     }).map_err(wrap)?;
     budget.0 -= shape_used + wire - wire_budget.0;
     budget.1 = wire_budget.1;
-    result
+    result?;
+    Ok([shape as u32, shape_used as u32])
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3123,6 +3184,7 @@ fn finish_terminal_crates(
             Ok(())
         },
     )
+    .map(drop)
 }
 
 #[derive(Default)]
@@ -4501,6 +4563,21 @@ fn provider_omission_samples_keep_first_typed_identity_and_refusal() {
     };
     index.failed_frames[2][1] = [2, 3, 2];
     samples.late_rust_shape = Some(([9, 4], index));
+    samples.terminal_shapes = [
+        Some(TerminalShapeProgress {
+            opened: true,
+            candidates: 6,
+            attempted: 6,
+            written: 2,
+            work: [23, 23],
+            definitions: [4, 7, 9],
+        }),
+        Some(TerminalShapeProgress {
+            candidates: 7,
+            definitions: [7, 7, 9],
+            ..Default::default()
+        }),
+    ];
     let mut stderr = String::new();
     samples.write_stderr(&mut stderr);
     let envelope: serde_json::Value = serde_json::from_str(&stderr).unwrap();
@@ -4509,6 +4586,12 @@ fn provider_omission_samples_keep_first_typed_identity_and_refusal() {
     assert_eq!(diagnostic["late_rust_shape"]["probe_work"], 1);
     assert_eq!(diagnostic["late_rust_shape"]["failed_frames"], serde_json::json!({
         "dep_info": {"traversal_limit": [2, 3, 2]},
+    }));
+    assert_eq!(diagnostic["terminal_shapes"], serde_json::json!({
+        "dep_info": {"opened": true, "candidates": 6, "attempted": 6, "written": 2,
+            "work": [23, 23], "definitions": [4, 7, 9]},
+        "cc_info": {"opened": false, "candidates": 7, "attempted": 0, "written": 0,
+            "work": [0, 0], "definitions": [7, 7, 9]},
     }));
     let rows = diagnostic["samples"].as_array().unwrap();
     assert_eq!(rows.len(), MAX_OMISSION_SAMPLES);

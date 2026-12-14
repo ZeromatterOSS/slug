@@ -324,6 +324,51 @@ class PublicBootstrapTest(unittest.TestCase):
             with self.subTest(verb=verb, wire=wire[:80]), self.assertRaises(ValueError):
                 typed.decode_omission_samples(wire, verb)
 
+    def test_terminal_provider_shapes_distinguish_attempts_from_carried_refusals(self) -> None:
+        from tools.v2_oracle import typed_graph_capture as typed
+
+        def envelope(verb, shapes):
+            row = {"version": 1, "verb": verb, "samples": [], "terminal_shapes": shapes}
+            if verb == "cquery":
+                row["oversize_identity_skipped"] = False
+            return json.dumps({"slug_graph_omissions": row}, separators=(",", ":")).encode() + b"\n"
+
+        dep = dict(opened=True, candidates=32768, attempted=32768, written=7,
+                   work=[2_000_000, 1_999_999], definitions=[6435, 16384, 16384])
+        # A writer refusal can block an otherwise positive offered work quote.
+        cc = dict(opened=False, candidates=815, attempted=0, written=0,
+                  work=[1, 0], definitions=[16384, 16384, 16384])
+        shapes = dict(dep_info=dep, cc_info=cc)
+        wire = envelope("cquery", shapes)
+        self.assertEqual(typed.decode_omission_samples(wire, "cquery")["terminal_shapes"], shapes)
+        self.assertEqual(typed.decode_sections(wire, "cquery"), ({}, {}))
+        opened_cc = dict(cc, opened=True, attempted=815, written=1, work=[1, 1])
+        self.assertEqual(typed.decode_omission_samples(
+            envelope("cquery", {"cc_info": opened_cc}), "cquery",
+        )["terminal_shapes"], {"cc_info": opened_cc})
+
+        for invalid in (
+            {}, {"unknown": cc}, dict(shapes, cc_info=dict(cc, opened=0)),
+            dict(shapes, dep_info=dict(dep, candidates=True)),
+            dict(shapes, dep_info=dict(dep, candidates=32769, attempted=32769)),
+            dict(shapes, dep_info=dict(dep, attempted=32767)),
+            dict(shapes, cc_info=dict(cc, attempted=1)),
+            dict(shapes, cc_info=dict(cc, written=1)),
+            dict(shapes, cc_info=dict(cc, work=[1, 1])),
+            {"cc_info": dict(opened_cc, written=0, work=[0, 0])},
+            dict(shapes, cc_info=dict(opened_cc, written=2)),
+            dict(shapes, cc_info=dict(opened_cc, work=[2, 2])),
+            dict(shapes, dep_info=dict(dep, work=[2_000_001, 1_999_999])),
+            dict(shapes, dep_info=dict(dep, definitions=[6435, 6434, 16384])),
+            dict(shapes, cc_info=dict(cc, definitions=[16383, 16383, 16384])),
+            dict(shapes, dep_info=dict(dep, definitions=[6435, 16384, 16385])),
+            {"cc_info": dict(cc, definitions=[6435, 6436, 16384])},
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                typed.decode_omission_samples(envelope("cquery", invalid), "cquery")
+        with self.assertRaises(ValueError):
+            typed.decode_omission_samples(envelope("aquery", shapes), "aquery")
+
     def test_native_default_auxiliary_census_requires_exact_reason_and_total(self) -> None:
         from tools.v2_oracle import typed_graph_capture as typed
 

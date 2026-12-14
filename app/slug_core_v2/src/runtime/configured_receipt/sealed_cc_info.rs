@@ -1125,6 +1125,13 @@ impl CcInfos {
         self.ordinals.capacity() > self.nodes.capacity()
     }
 
+    pub(super) fn terminal_shape_definitions(&self) -> [u16; 2] {
+        [
+            self.definition_count() as u16,
+            self.ordinals.capacity() as u16,
+        ]
+    }
+
     pub(super) fn begin_terminal_shape_work(&mut self, allowance: usize) -> usize {
         debug_assert!(!self.terminal_shape_work);
         debug_assert!(!self.has_reserved_rust_definitions() || self.late.is_some());

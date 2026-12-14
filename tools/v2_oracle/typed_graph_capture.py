@@ -407,6 +407,7 @@ def decode_omission_samples(stderr, verb):
             if isinstance(record, dict):
                 keys |= {
                     "proof_work", "late_rust_shape", "build_info_original_budget_causes",
+                    "terminal_shapes",
                     *_CONFIGURED_PROVIDER_REFUSALS,
                 } & record.keys()
         if isinstance(record, dict) and "counts" in record:
@@ -445,6 +446,8 @@ def decode_omission_samples(stderr, verb):
                 raise ValueError("oversized legacy graph omission diagnostics")
             if "late_rust_shape" in record:
                 _validate_late_rust_shape(record["late_rust_shape"], record.get("proof_work"))
+            if "terminal_shapes" in record:
+                _validate_terminal_shapes(record["terminal_shapes"])
             untracked = sum(
                 _validate_configured_provider_refusals(key, record[key], record.get("counts"))
                 for key in _CONFIGURED_PROVIDER_REFUSALS if key in record
@@ -852,6 +855,48 @@ def _validate_late_rust_shape(shape, proof):
             or not 65_536 - shape["work"] <= first[1] < first[0] <= 65_536
             or first[1] >= 65_536 - start_work):
         raise ValueError("invalid late Rust rebuild refusal")
+
+
+def _validate_terminal_shapes(shapes):
+    families = ("dep_info", "cc_info")
+    if not isinstance(shapes, dict) or not shapes or set(shapes) - set(families):
+        raise ValueError("invalid terminal provider shape families")
+    previous = None
+    total_charged = 0
+    for family in families:
+        if family not in shapes:
+            continue
+        row = shapes[family]
+        if not isinstance(row, dict) or set(row) != {
+            "opened", "candidates", "attempted", "written", "work", "definitions",
+        }:
+            raise ValueError("invalid terminal provider shape row")
+        opened = row["opened"]
+        candidates, attempted, written = (row[key] for key in ("candidates", "attempted", "written"))
+        if (type(opened) is not bool
+                or any(type(count) is not int for count in (candidates, attempted, written))
+                or not 1 <= candidates <= 32_768
+                or attempted != (candidates if opened else 0) or not 0 <= written <= attempted):
+            raise ValueError("invalid terminal provider shape attempts")
+        work = row["work"]
+        if (not isinstance(work, list) or len(work) != 2
+                or any(type(count) is not int for count in work)):
+            raise ValueError("invalid terminal provider shape work")
+        offered, charged = work
+        total_charged += charged
+        if (not written <= charged <= offered <= 2_000_000 or total_charged > 2_000_000
+                or (opened and offered == 0) or (not opened and charged != 0)):
+            raise ValueError("inconsistent terminal provider shape work")
+        definitions = row["definitions"]
+        if (not isinstance(definitions, list) or len(definitions) != 3
+                or any(type(count) is not int for count in definitions)):
+            raise ValueError("invalid terminal provider definition frontier")
+        before, after, capacity = definitions
+        if (not 0 <= before <= after <= capacity <= 16_384
+                or (written == 0 and before != after)
+                or (previous is not None and (before, capacity) != previous)):
+            raise ValueError("inconsistent terminal provider definition frontier")
+        previous = (after, capacity)
 
 
 _CONFIGURED_PROVIDER_REFUSALS = {
