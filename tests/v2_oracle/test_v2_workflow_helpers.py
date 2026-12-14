@@ -82,6 +82,23 @@ class PublicBootstrapTest(unittest.TestCase):
             else:
                 with self.assertRaises(ValueError):
                     typed.decode_omission_samples(wire, "cquery")
+        cc_info = dict(identity, source="@@rules_cc+//cc/private:cc_info.bzl",
+                       name="CcInfo", count=3)
+        cc_counts = dict(dep_info_counts, rows=[
+            *dep_info_counts["rows"], cc_info, dict(cc_info, source="@@//:cc_info.bzl", count=7),
+        ])
+        cc_refusals = {"cc_info_definition_limit": 1, "cc_info_occurrence_work_limit": 2}
+        wire = envelope("cquery", [provider], oversize_identity_skipped=True,
+                        counts=cc_counts, cc_info_refusals=cc_refusals)
+        self.assertEqual(typed.decode_omission_samples(wire, "cquery")["cc_info_refusals"],
+                         cc_refusals)
+        self.assertEqual(typed.decode_sections(wire, "cquery"), ({}, {}))
+        for bad in ({"cc_info_occurrence_work_limit": 2}, {"foreign": 3},
+                    dict(cc_refusals, other=True), dict(cc_refusals, other=0)):
+            wire = envelope("cquery", [provider], oversize_identity_skipped=True,
+                            counts=cc_counts, cc_info_refusals=bad)
+            with self.assertRaises(ValueError):
+                typed.decode_omission_samples(wire, "cquery")
         allocator = dict(dep_info_counts["rows"][0], name="AllocatorLibrariesImplInfo", count=3)
         allocator_counts = dict(dep_info_counts, rows=[*dep_info_counts["rows"], allocator])
         archive = dict.fromkeys((

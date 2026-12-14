@@ -448,6 +448,79 @@ impl SealedOccurrenceResolver {
         Some(SealedOccurrenceOrdinal((self.ordinal_limit + self.suffix_limit + index) as u32))
     }
 
+    /// Look up a committed frozen ordinal using a caller-owned work balance.
+    /// This path neither opens an original prefix nor assigns an ordinal.
+    #[doc(hidden)]
+    pub fn existing_resolved_ordinal_with_work(
+        &self,
+        value: &PublishedValueRef,
+        mut charge: impl FnMut(usize) -> Result<(), PublishedValueError>,
+    ) -> Result<Option<SealedOccurrenceOrdinal>, PublishedValueError> {
+        fn find<K: Eq, V>(
+            map: &SmallMap<K, V>,
+            key: Hashed<&K>,
+            charge: &mut impl FnMut(usize) -> Result<(), PublishedValueError>,
+        ) -> Result<Option<usize>, PublishedValueError> {
+            map.find_hashed_bounded(
+                key.hash(),
+                |candidate| Ok(candidate == *key.key()),
+                &mut |work, _bytes| charge(work),
+            )
+            .map_err(|error| match error {
+                BoundedMapError::Operation(error) => error,
+                _ => PublishedValueError::Invalid("receipt committed original map"),
+            })
+        }
+
+        charge(1)?;
+        let Some(slot) = value.original_slot() else {
+            return Ok(None);
+        };
+        let arena = value.arena();
+        let original = arena.originals();
+        let frozen = if let Some(frozen) = original.anchored_occurrence(slot) {
+            frozen
+        } else {
+            let identity = Hashed::new(arena.identity());
+            let Some(index) = find(&self.arenas, identity.as_ref(), &mut charge)? else {
+                return Ok(None);
+            };
+            let (_, slots) = self
+                .arenas
+                .get_index(index)
+                .ok_or(PublishedValueError::Invalid("receipt committed arena slot"))?;
+            charge(1)?;
+            let frozen = match slots {
+                OccurrenceSlots::Decoded(slots) => slots.get(slot.index()).copied().flatten(),
+                OccurrenceSlots::Prefix(prefix) => prefix.resolved_omitted_occurrence(value),
+                OccurrenceSlots::Anchors | OccurrenceSlots::Synthetic => None,
+            };
+            let Some(frozen) = frozen else {
+                return Ok(None);
+            };
+            frozen
+        };
+
+        let key = Hashed::new(frozen);
+        if let Some(index) = find(&self.ordinals, key.as_ref(), &mut charge)? {
+            return Ok(Some(SealedOccurrenceOrdinal(index as u32)));
+        }
+        if let Some(suffix) = &self.ordinal_suffix
+            && let Some(index) = find(suffix, key.as_ref(), &mut charge)?
+        {
+            return Ok(Some(SealedOccurrenceOrdinal(
+                (self.ordinal_limit + index) as u32,
+            )));
+        }
+        let Some(terminal) = &self.terminal_ordinals else {
+            return Ok(None);
+        };
+        let index = terminal.find(key.as_ref(), || charge(1))?;
+        Ok(index.map(|index| {
+            SealedOccurrenceOrdinal((self.ordinal_limit + self.suffix_limit + index) as u32)
+        }))
+    }
+
     /// An absent result indicates that no frozen occurrence is proved by this binding.
     /// A shared ordinal does not admit or equate the stored descriptions.
     pub fn identify(

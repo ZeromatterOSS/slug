@@ -103,8 +103,8 @@ pub(super) struct SealedCrateFields(Option<Originals>, Option<cc_info::CcInfos>)
 
 pub(super) use build_info::{BuildInfoRetry, MAX_PENDING_BUILD_INFOS, is_build_info};
 pub(super) use cc_info::{
-    DEP_INFO_REFUSALS, LateIndexWork, is_late_candidate, is_selected_link_payload,
-    selected_rust_payload_kind,
+    CC_INFO_REFUSALS, DEP_INFO_REFUSALS, LateIndexWork, is_cc_info, is_late_candidate,
+    is_selected_link_payload, selected_rust_payload_kind,
 };
 
 #[derive(Clone, Copy)]
@@ -627,12 +627,21 @@ impl SealedCrateFields {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn exhaust_original_work_for_test(&mut self) {
+        let resolver = &mut self.0.as_mut().unwrap().resolver;
+        resolver
+            .charge_terminal_work(resolver.remaining_work())
+            .unwrap();
+    }
+
     pub(super) fn write_terminal_build_info_reference(
         &mut self,
         writer: &mut GraphReceiptWriter,
         budget: &mut (usize, usize),
         (node, slot): (u32, usize),
         provider: &ProviderOccurrence,
+        probe_residual: Option<&mut usize>,
     ) -> Result<bool, GraphReceiptError> {
         const FRAME: u16 = 19;
         const VISITS: usize = 5;
@@ -650,7 +659,17 @@ impl SealedCrateFields {
         ) else {
             return Ok(false);
         };
-        let Some(definition) = joint.committed_build_info(originals, root)? else {
+        let definition = if let Some(work) = probe_residual {
+            // This lookup reads admitted identities only. It can spend the
+            // final shape residual without opening a frozen ordinal.
+            originals.build_info.exchange_probe_work(work);
+            let result = joint.committed_build_info(originals, root, true);
+            originals.build_info.exchange_probe_work(work);
+            result
+        } else {
+            joint.committed_build_info(originals, root, false)
+        };
+        let Some(definition) = definition? else {
             return Ok(false);
         };
         let slot = u32::try_from(slot).map_err(|_| GraphReceiptError::Limit(GraphReceiptLimit::Rows))?;

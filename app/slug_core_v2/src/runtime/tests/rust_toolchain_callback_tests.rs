@@ -1615,7 +1615,7 @@ rust_receipt = rule(implementation = _impl, attrs = {
 
     let late = |providers: &[(u32, &ProviderOccurrence)],
                 pending: &[(u32, &ProviderOccurrence)],
-                limits| cquery_late_build_infos_for_test(providers, pending, config, limits);
+                limits| cquery_late_build_infos_for_test(providers, pending, config, limits, None);
     let ample = (8192, 65536);
     let (selected_receipt, status) = late(&inputs, &[(5, &mixed_build)], ample);
     assert_eq!(status, [Ok(()), missing_mixed, Ok(()), Ok(())]);
@@ -1644,6 +1644,30 @@ rust_receipt = rule(implementation = _impl, attrs = {
     assert_eq!(compact_receipt[0].visits, mixed_receipt[0].visits + 5);
     assert_eq!(compact_receipt[0].encoded_bytes, mixed_receipt[0].encoded_bytes + 32);
     assert_eq!(compact_receipt[1], mixed_receipt[1]);
+    let final_reference = |providers: &[(u32, &ProviderOccurrence)],
+                           pending: &[(u32, &ProviderOccurrence)],
+                           work,
+                           prepare_prefix| {
+        cquery_late_build_infos_for_test(
+            providers,
+            pending,
+            config,
+            ample,
+            Some((work, prepare_prefix)),
+        )
+    };
+    let pending = &[(5, &mixed_build)];
+    let (cached_body, cached_status) = final_reference(&inputs, pending, 512, true);
+    assert_eq!(
+        (cached_body, cached_status),
+        (compact_receipt, compact_status)
+    );
+    for (probe_work, prepare_prefix) in [(0, true), (512, false)] {
+        let (refused_receipt, refused) =
+            final_reference(&inputs, pending, probe_work, prepare_prefix);
+        assert_eq!(refused_receipt, mixed_receipt);
+        assert_eq!(refused[3], Err("build_info_original_work_limit"));
+    }
     let (before_late, status) = late(&inputs, &[(5, &mixed_build)], (compact.0 - 1, compact.1));
     assert_eq!(
         status,
@@ -1687,6 +1711,9 @@ rust_receipt = rule(implementation = _impl, attrs = {
             );
             let (refused, status) = late(&inputs, &[(5, &changed_build)], only_compact);
             assert!(status[3].is_err());
+            assert_eq!(refused, prefix);
+            let (refused, status) = final_reference(&inputs, &[(5, &changed_build)], 512, true);
+            assert_eq!(status[3], Err("build_info_original_work_limit"));
             assert_eq!(refused, prefix);
         }
     }

@@ -180,6 +180,10 @@ impl Budget {
         self.probe(PROVIDER_FRAME_PROBES)
     }
 
+    pub(super) fn exchange_probe_work(&mut self, remaining: &mut usize) {
+        std::mem::swap(&mut self.probes, remaining);
+    }
+
     pub(super) fn probe(&mut self, slots: usize) -> bool {
         let Some(remaining) = self.probes.checked_sub(slots) else {
             return false;
@@ -357,9 +361,9 @@ impl AdmittedBuildInfoBody {
     ) -> Result<Option<Self>, GraphReceiptError> {
         // The terminal attempt borrows the remaining joint visits. Retire
         // its actual shape debit before quoting any emitted record.
-        std::mem::swap(&mut originals.build_info.probes, remaining_visits);
+        originals.build_info.exchange_probe_work(remaining_visits);
         let result = Self::capture(originals, build, definition_alias, refusal);
-        std::mem::swap(&mut originals.build_info.probes, remaining_visits);
+        originals.build_info.exchange_probe_work(remaining_visits);
         result
     }
 
@@ -568,10 +572,38 @@ impl BuildInfoBody {
 
 // The caller has proved the same frozen BuildInfo and an already written body.
 // Compare the selected descriptor's interpretation in that same ordinal domain.
+pub(super) fn committed_alias(
+    originals: &mut Originals,
+    value: &PublishedValueRef,
+    metered: bool,
+) -> Result<Option<u32>, GraphReceiptError> {
+    let index = if metered {
+        let probes = &mut originals.build_info;
+        match originals
+            .resolver
+            .existing_resolved_ordinal_with_work(value, |work| {
+                probes
+                    .probe(work)
+                    .then_some(())
+                    .ok_or(PublishedValueError::Limit(
+                        "terminal BuildInfo alias probes",
+                    ))
+            }) {
+            Ok(index) => index,
+            Err(PublishedValueError::Limit(_)) => None,
+            Err(error) => return Err(descriptor_error(error)),
+        }
+    } else {
+        originals.resolver.existing_resolved_ordinal(value)
+    };
+    Ok(index.map(|index| index.ordinal()))
+}
+
 pub(super) fn matches_committed_body(
     originals: &mut Originals,
     selected: &PublishedValueRef,
     committed: &PublishedValueRef,
+    metered: bool,
 ) -> Result<bool, GraphReceiptError> {
     if !originals.build_info.admit_provider_frame() {
         return Ok(false);
@@ -603,14 +635,14 @@ pub(super) fn matches_committed_body(
         if slot == 0 {
             return Ok(false);
         }
-        let Some(ordinal) = originals.resolver.existing_resolved_ordinal(&left) else {
+        let Some(ordinal) = committed_alias(originals, &left, metered)? else {
             return Ok(false);
         };
         let role = optional_role(slot - 1);
         let Some(file) = file_view(&left, role, true)? else {
             return Ok(false);
         };
-        if originals.resolver.existing_resolved_ordinal(&right) != Some(ordinal)
+        if committed_alias(originals, &right, metered)? != Some(ordinal)
             || file_view(&right, role, true)? != Some(file)
         {
             return Ok(false);

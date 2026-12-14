@@ -22,7 +22,9 @@ at `ff806c295`. The 39,212 original-work visits ran out before the native
 filegroup turn. The 2,706 provider omissions include 965 CrateInfo, 815
 CcInfo, 811 DepInfo, and 115 BuildInfo. BuildInfo has 102 terminal original
 work refusals, 12 ordinal-entry refusals, and one depset-ordinal refusal.
-The inherited CrateInfo and native filegroup controls pass in focused O3.
+O3 controls keep inherited CrateInfo attempts out of SourceTarget's original
+work and reuse only authenticated BuildInfo bodies at that terminal gate.
+CcInfo now reports final refusal counts in the bounded Cquery receipt.
 
 Fresh O3 Aquery at `07c7db8ad` completes in 1,453.41 s and commits five exact
 publication roots. It reports 1,073 authored recipe omissions and eight C++

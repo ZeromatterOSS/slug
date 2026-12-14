@@ -91,6 +91,29 @@ pub(in crate::runtime::configured_receipt) const DEP_INFO_REFUSALS: [&str; 7] = 
     "other",
 ];
 
+pub(in crate::runtime::configured_receipt) const CC_INFO_REFUSALS: [&str; 20] = [
+    DEFINITION_LIMIT,
+    WALK_WORK,
+    OCCURRENCE_LIMIT,
+    "cc_info_occurrence_work_limit",
+    "cc_info_occurrence_byte_limit",
+    "cc_info_occurrence_arena_limit",
+    "cc_info_occurrence_slot_limit",
+    "cc_info_occurrence_table_limit",
+    "cc_info_depset_occurrence_limit",
+    "cc_info_synthetic_ordinal_limit",
+    "cc_info_original_unavailable",
+    "cc_info_occurrence_unavailable",
+    UNADMITTED,
+    CC_INFO_CONFIGURATION_UNAVAILABLE,
+    CC_INFO_CONFIGURATION_WORK_LIMIT,
+    "cc_info_receipt_row_limit",
+    "cc_info_receipt_visit_limit",
+    "cc_info_receipt_byte_limit",
+    "cc_info_receipt_depth_limit",
+    "other",
+];
+
 /// A baseline refusal that can change under the extended Rust vocabulary or limits.
 pub(in crate::runtime::configured_receipt) fn is_late_candidate(reason: &'static str) -> bool {
     matches!(reason, RICH_SHAPE | DEFINITION_LIMIT | OCCURRENCE_LIMIT)
@@ -156,6 +179,10 @@ fn selected_tag(identity: &ProviderIdentity) -> Option<u16> {
         RUST_CRATE => Some(DIRECT_CRATE_FRAME),
         _ => None,
     }
+}
+
+pub(in crate::runtime::configured_receipt) fn is_cc_info(identity: &ProviderIdentity) -> bool {
+    selected_tag(identity) == Some(12)
 }
 
 pub(in crate::runtime::configured_receipt) fn is_selected_link_payload(
@@ -365,6 +392,7 @@ impl<'a> Scalar<'a> {
 #[derive(Clone, Copy)]
 enum CrateFieldReference {
     RequiredLeaf,
+    InheritedLeaf(u32),
     Committed(u32),
     Prior(CratePriorField),
 }
@@ -1555,6 +1583,9 @@ impl CcInfos {
         let links = selected_links
             .map(|links| links.for_row((node, slot), provider))
             .unwrap_or_default();
+        if selected_links.is_some() && !links.has_evidence() {
+            return Ok(Err(DEFINITION_LIMIT));
+        }
         let mut references = [CrateFieldReference::RequiredLeaf; RUST_CRATE_FIELDS.len()];
         let mut inherited = links.shell();
         for (((name, field), edge), reference) in
@@ -1588,8 +1619,49 @@ impl CcInfos {
                 *reference = CrateFieldReference::Committed(index as u32);
             }
         }
+        if selected_links.is_some() && !inherited {
+            return Ok(Err(DEFINITION_LIMIT));
+        }
+        let inherited_shell = if inherited {
+            // Resolve all inherited aliases before opening the optional wire
+            // trial. A miss spends proof work without taking Source credit
+            // or changing either writer budget or ordinal capacity.
+            let existing = |value: &PublishedValueRef| match originals
+                .resolver
+                .existing_resolved_ordinal_with_work(value, |work| {
+                    take_work(&self.work, work)
+                        .map_err(|_| PublishedValueError::Limit("inherited CrateInfo alias work"))
+                }) {
+                Ok(ordinal) => Ok(ordinal.map(|ordinal| ordinal.ordinal())),
+                Err(PublishedValueError::Limit(_)) => Ok(None),
+                Err(error) => Err(super::descriptor_error(error)),
+            };
+            let alias = if links.shell() {
+                u32::MAX
+            } else if let Some(alias) = existing(root)? {
+                alias
+            } else {
+                return Ok(Err(DEFINITION_LIMIT));
+            };
+            for (edge, reference) in edges.iter().zip(&mut references) {
+                if !matches!(reference, CrateFieldReference::RequiredLeaf) {
+                    continue;
+                }
+                if take_work(&self.work, 1).is_err() {
+                    return Ok(Err(DEFINITION_LIMIT));
+                }
+                let child = arena.resolve(edge).map_err(|_| INVALID)?;
+                let Some(alias) = existing(&child)? else {
+                    return Ok(Err(DEFINITION_LIMIT));
+                };
+                *reference = CrateFieldReference::InheritedLeaf(alias);
+            }
+            Some(alias)
+        } else {
+            None
+        };
         let slot = u32::try_from(slot).map_err(|_| INVALID)?;
-        let checkpoint = originals.ordinal_checkpoint();
+        let checkpoint = (!inherited).then(|| originals.ordinal_checkpoint());
         let tag = if inherited {
             INHERITED_CRATE_OVERLAY
         } else {
@@ -1600,11 +1672,9 @@ impl CcInfos {
                 // The required section already encodes the ordered fields for
                 // this selected node and provider slot. Raw alias ordinals
                 // never choose the field body or a committed definition.
-                let alias = if links.shell() {
-                    // The required row's optional field 3 owns this shell alias.
-                    u32::MAX
-                } else {
-                    resolve_alias(originals, root)?.map_err(|_| UNPROVED_CRATE_OVERLAY)?
+                let alias = match inherited_shell {
+                    Some(alias) => alias,
+                    None => resolve_alias(originals, root)?.map_err(|_| UNPROVED_CRATE_OVERLAY)?,
                 };
                 let shell = [alias, populated].map(u32::to_be_bytes);
                 value.record(1, |row| {
@@ -1625,6 +1695,7 @@ impl CcInfos {
                                             .map_err(|_| UNPROVED_CRATE_OVERLAY)?;
                                         (1u8, alias)
                                     }
+                                    CrateFieldReference::InheritedLeaf(alias) => (1, alias),
                                     CrateFieldReference::Committed(index) => (2, index),
                                     CrateFieldReference::Prior(
                                         CratePriorField::RequiredOriginal,
@@ -1645,7 +1716,9 @@ impl CcInfos {
                 })
             })
         });
-        if !matches!(result, Ok(Ok(()))) {
+        if !matches!(result, Ok(Ok(())))
+            && let Some(checkpoint) = checkpoint
+        {
             originals.discard_ordinals_after(checkpoint);
         }
         match result? {
@@ -1659,16 +1732,16 @@ impl CcInfos {
         &self,
         originals: &mut Originals,
         root: &PublishedValueRef,
+        metered: bool,
     ) -> Result<Option<u32>, GraphReceiptError> {
         if self.build_info_heads.iter().all(|&head| head == 0)
             || !originals.build_info.probe(1)
         {
             return Ok(None);
         }
-        let Some(alias) = originals.resolver.existing_resolved_ordinal(root) else {
+        let Some(alias) = super::build_info::committed_alias(originals, root, metered)? else {
             return Ok(None);
         };
-        let alias = alias.ordinal();
         let mut link = self.build_info_heads[build_info_bucket(alias)];
         while let Some(index) = link.checked_sub(1) {
             if !originals.build_info.probe(1) {
@@ -1680,7 +1753,12 @@ impl CcInfos {
                 let Some(Node::Sealed(committed)) = self.definition_node(index) else {
                     return Err(INVALID);
                 };
-                if super::build_info::matches_committed_body(originals, root, committed.value())? {
+                if super::build_info::matches_committed_body(
+                    originals,
+                    root,
+                    committed.value(),
+                    metered,
+                )? {
                     return Ok(Some(index as u32));
                 }
             }
@@ -2745,21 +2823,89 @@ fn terminal_crate_overlay_reuses_required_bodies_and_exact_committed_definitions
         Err(DEFINITION_LIMIT),
     );
     assert_eq!(writer.finished_usage().unwrap(), before);
-    assert_eq!(originals.resolver.ordinal_checkpoint(), checkpoint);
-    assert_eq!(
+    let source_balance = originals.resolver.remaining_work();
+    let capture = |joint: &CcInfos,
+                   originals: &mut Originals,
+                   writer: &mut GraphReceiptWriter,
+                   budget: &mut (usize, usize)| {
         joint
             .write_required_crate_overlay(
-                &mut originals,
-                &mut writer,
-                &mut budget,
+                originals,
+                writer,
+                budget,
                 (3, 0),
                 &exact,
                 &required.sha256,
                 Some(&links),
             )
-            .unwrap(),
+            .unwrap()
+    };
+    let initial = joint.work.get();
+    let prior_wire_budget = budget;
+    assert_eq!(
+        capture(&joint, &mut originals, &mut writer, &mut budget),
+        Err(DEFINITION_LIMIT),
+    );
+    assert!(joint.work.get() < initial);
+    assert_eq!(writer.finished_usage().unwrap(), before);
+    assert_eq!(budget, prior_wire_budget);
+    assert_eq!(originals.resolver.remaining_work(), source_balance);
+    assert_eq!(originals.resolver.ordinal_checkpoint(), checkpoint);
+
+    let crate_root = exact.original_origin().unwrap();
+    let Some(Form::Edges(_, range, _)) = form(crate_root).unwrap() else {
+        unreachable!();
+    };
+    let edges = crate_root.arena().edges(range).unwrap();
+    let required_leaves = exact
+        .fields()
+        .iter()
+        .zip(edges.iter())
+        .filter_map(|((name, value), edge)| {
+            required_crate_leaf(name, value).map(|_| crate_root.arena().resolve(edge).unwrap())
+        })
+        .collect::<Vec<_>>();
+    assert!(!required_leaves.is_empty());
+    for value in &required_leaves {
+        assert!(originals.resolver.identify(value).unwrap().is_some());
+    }
+    let source_balance = originals.resolver.remaining_work();
+    let source_ordinals = originals.resolver.ordinal_checkpoint();
+    assert!(source_ordinals > checkpoint);
+
+    // Count one shape check for the provider, two per field, and one
+    // descriptor read plus the actual committed lookup per required leaf.
+    let mut exact_work = 1 + 2 * exact.fields().len() + required_leaves.len();
+    for value in &required_leaves {
+        assert!(
+            originals
+                .resolver
+                .existing_resolved_ordinal_with_work(value, |work| {
+                    exact_work += work;
+                    Ok(())
+                })
+                .unwrap()
+                .is_some()
+        );
+    }
+    joint.work.set(exact_work - 1);
+    assert_eq!(
+        capture(&joint, &mut originals, &mut writer, &mut budget),
+        Err(DEFINITION_LIMIT),
+    );
+    assert_eq!(joint.work.get(), 0);
+    assert_eq!(writer.finished_usage().unwrap(), before);
+    assert_eq!(budget, prior_wire_budget);
+    assert_eq!(originals.resolver.remaining_work(), source_balance);
+    assert_eq!(originals.resolver.ordinal_checkpoint(), source_ordinals);
+    joint.work.set(exact_work);
+    assert_eq!(
+        capture(&joint, &mut originals, &mut writer, &mut budget),
         Ok(()),
     );
+    assert_eq!(joint.work.get(), 0);
+    assert_eq!(originals.resolver.remaining_work(), source_balance);
+    assert_eq!(originals.resolver.ordinal_checkpoint(), source_ordinals);
     assert!(writer.finished_usage().unwrap().0 > before.0);
     assert_eq!(joint.definition_count(), committed);
     joint.finish_terminal_shape_work(1024, work);

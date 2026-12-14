@@ -875,6 +875,18 @@ _CONFIGURED_PROVIDER_REFUSALS = {
         "dep_info_unadmitted_child_role", "cc_info_definition_limit",
         "cc_info_occurrence_ordinal_limit", "cc_info_traversal_work_limit", "other",
     }),
+    "cc_info_refusals": ("CcInfo", {
+        "cc_info_definition_limit", "cc_info_traversal_work_limit",
+        "cc_info_occurrence_ordinal_limit", "cc_info_occurrence_work_limit",
+        "cc_info_occurrence_byte_limit", "cc_info_occurrence_arena_limit",
+        "cc_info_occurrence_slot_limit", "cc_info_occurrence_table_limit",
+        "cc_info_depset_occurrence_limit", "cc_info_synthetic_ordinal_limit",
+        "cc_info_original_unavailable", "cc_info_occurrence_unavailable",
+        "cc_info_unadmitted_payload", "cc_info_configuration_unavailable",
+        "cc_info_configuration_work_limit", "cc_info_receipt_row_limit",
+        "cc_info_receipt_visit_limit", "cc_info_receipt_byte_limit",
+        "cc_info_receipt_depth_limit", "other",
+    }),
     "allocator_archive_refusals": ("AllocatorLibrariesImplInfo", {
         "allocator_archive_schema", "allocator_archive_missing_original",
         "allocator_archive_native_file", "allocator_archive_ordinal_budget",
@@ -892,7 +904,7 @@ def _validate_configured_provider_refusals(key, refusals, counts):
         }
         if late & refusals.keys():
             reasons = reasons | late
-    sparse = key == "build_info_refusals"
+    sparse = key in ("build_info_refusals", "cc_info_refusals")
     if (counts is None or not isinstance(refusals, dict)
             or (not set(refusals) <= reasons if sparse else set(refusals) != reasons)
             or any(type(count) is not int or not int(sparse) <= count <= 32_768
@@ -900,9 +912,11 @@ def _validate_configured_provider_refusals(key, refusals, counts):
             or not 0 < sum(refusals.values()) <= 32_768):
         raise ValueError(f"invalid {provider} refusal counts")
     total = sum(refusals.values())
+    source = ("@@rules_cc+//cc/private:cc_info.bzl" if key == "cc_info_refusals"
+              else "@@rules_rust+//rust/private:providers.bzl")
     known = next((row["count"] for row in counts["rows"]
                   if row["kind"] == "user" and row["name"] == provider
-                  and row["source"] == "@@rules_rust+//rust/private:providers.bzl"), None)
+                  and row["source"] == source), None)
     if known is None:
         return total
     if total != known:

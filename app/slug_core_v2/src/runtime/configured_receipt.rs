@@ -103,9 +103,10 @@ const BUILD_INFO_LATE_REFUSALS: [&str; 8] = [
 const BUILD_INFO_REFUSAL_COUNT: usize =
     BUILD_INFO_LATE_REFUSALS.len() + BuildInfoRefusal::NAMES.len() + 1;
 const BUILD_INFO_EARLY_WORK: u8 = 1 << (u8::BITS - 1);
+const BUILD_INFO_FINAL_REFERENCE: u8 = 1 << (u8::BITS - 2);
 const _: () = assert!(
     BUILD_INFO_REFUSAL_COUNT + BuildInfoRefusal::ORIGINAL_BUDGET_DETAIL_NAMES.len()
-        <= BUILD_INFO_EARLY_WORK as usize
+        < BUILD_INFO_FINAL_REFERENCE as usize
 );
 
 fn build_info_late_refusal_names() -> impl Iterator<Item = &'static str> {
@@ -199,10 +200,16 @@ enum TerminalBuildInfoPass {
     Reference,
     LateWork,
     EarlyWork,
+    OriginalWorkReference,
 }
 
 impl TerminalBuildInfoPass {
     fn reason(self, refusal: u8) -> Result<Option<&'static str>, GraphReceiptError> {
+        if self == Self::OriginalWorkReference || refusal == BUILD_INFO_FINAL_REFERENCE {
+            return Ok((self == Self::OriginalWorkReference
+                && refusal == BUILD_INFO_FINAL_REFERENCE)
+                .then_some(BuildInfoRefusal::OriginalWork.reason()));
+        }
         let early = refusal & BUILD_INFO_EARLY_WORK != 0;
         if early != (self == Self::EarlyWork) {
             return Ok(None);
@@ -509,6 +516,7 @@ struct ProviderOmissions {
     proof_work: Option<[[usize; 3]; 3]>,
     late_rust_shape: Option<([usize; 2], sealed_crate_fields::LateIndexWork)>,
     dep_info_refusals: [u32; sealed_crate_fields::DEP_INFO_REFUSALS.len()],
+    cc_info_refusals: [u32; sealed_crate_fields::CC_INFO_REFUSALS.len()],
     allocator_archive_refusals: [u32; AllocatorArchiveRefusal::NAMES.len()],
     build_info_refusals: [u32; BUILD_INFO_REFUSAL_COUNT],
     // Work, bytes, slots, arenas, initial selected capture, and terminal work.
@@ -536,6 +544,13 @@ impl ProviderOmissions {
             let reasons = sealed_crate_fields::DEP_INFO_REFUSALS;
             let bucket = reasons.iter().position(|&name| name == reason).unwrap_or(reasons.len() - 1);
             self.dep_info_refusals[bucket] += 1;
+        } else if sealed_crate_fields::is_cc_info(identity) {
+            let reasons = sealed_crate_fields::CC_INFO_REFUSALS;
+            let bucket = reasons
+                .iter()
+                .position(|&name| name == reason)
+                .unwrap_or(reasons.len() - 1);
+            self.cc_info_refusals[bucket] += 1;
         }
         if is_build_info(identity) {
             if let Some(cause) = BuildInfoRefusal::ORIGINAL_BUDGET_DETAIL_NAMES
@@ -727,6 +742,32 @@ impl ProviderOmissions {
                 r#","build_info_original_budget_causes":["#,
                 "{},{},{},{},{},{}]",
             ), work, bytes, slots, arenas, selected, terminal).unwrap();
+        }
+        const CC_INFO_MAX: usize = {
+            let reasons = &sealed_crate_fields::CC_INFO_REFUSALS;
+            let mut bytes = r#","cc_info_refusals":{}"#.len();
+            let mut index = 0;
+            while index < reasons.len() {
+                bytes += reasons[index].len() + r#","":4294967295"#.len();
+                index += 1;
+            }
+            bytes
+        };
+        if self.cc_info_refusals.iter().any(|&count| count != 0)
+            && stderr.len() - start <= (48 << 10) - CC_INFO_MAX - "}}\n".len()
+        {
+            stderr.push_str(r#","cc_info_refusals":{"#);
+            let mut separator = "";
+            for (name, count) in sealed_crate_fields::CC_INFO_REFUSALS
+                .iter()
+                .zip(self.cc_info_refusals)
+            {
+                if count != 0 {
+                    write!(stderr, r#"{separator}"{name}":{count}"#).unwrap();
+                    separator = ",";
+                }
+            }
+            stderr.push('}');
         }
         stderr.push_str("}}\n");
         // The sample envelope stays below 8 KiB. The identity in each of the
@@ -1759,6 +1800,10 @@ impl CrateOverlayLinks {
         self.0 & Self::REQUIRED_SHELL != 0
     }
 
+    fn has_evidence(self) -> bool {
+        self.0 != 0
+    }
+
     fn field(self, name: &str) -> Option<CratePriorField> {
         let bit = PENDING_CRATE_FIELDS
             .iter()
@@ -2450,7 +2495,7 @@ pub(super) fn cc_info_receipt_for_test(
     config: Option<&ConfiguredTargetKey>,
     budget: (usize, usize),
 ) -> ([GraphReceiptDigest; 2], Vec<Result<(), &'static str>>) {
-    test_joint_payload_receipt(providers, config, budget, true, &[], &[])
+    test_joint_payload_receipt(providers, config, budget, true, &[], &[], None)
 }
 
 #[cfg(test)]
@@ -2459,7 +2504,7 @@ pub(super) fn cquery_baseline_payload_receipt_for_test(
     config: &ConfiguredTargetKey,
     budget: (usize, usize),
 ) -> ([GraphReceiptDigest; 2], Vec<Result<(), &'static str>>) {
-    test_joint_payload_receipt(providers, Some(config), budget, false, &[], &[])
+    test_joint_payload_receipt(providers, Some(config), budget, false, &[], &[], None)
 }
 
 #[cfg(test)]
@@ -2468,8 +2513,17 @@ pub(super) fn cquery_late_build_infos_for_test(
     late: &[(u32, &ProviderOccurrence)],
     config: &ConfiguredTargetKey,
     budget: (usize, usize),
+    final_reference: Option<(usize, bool)>,
 ) -> ([GraphReceiptDigest; 2], Vec<Result<(), &'static str>>) {
-    test_joint_payload_receipt(providers, Some(config), budget, true, late, &[])
+    test_joint_payload_receipt(
+        providers,
+        Some(config),
+        budget,
+        true,
+        late,
+        &[],
+        final_reference,
+    )
 }
 
 #[cfg(test)]
@@ -2478,7 +2532,7 @@ pub(super) fn cquery_direct_crates_for_test(
     config: &ConfiguredTargetKey,
     budget: (usize, usize),
 ) -> ([GraphReceiptDigest; 2], Vec<Result<(), &'static str>>) {
-    test_joint_payload_receipt(&[], Some(config), budget, true, &[], candidates)
+    test_joint_payload_receipt(&[], Some(config), budget, true, &[], candidates, None)
 }
 
 #[cfg(test)]
@@ -2607,6 +2661,7 @@ fn test_joint_payload_receipt(
     allow_extended: bool,
     late_build_infos: &[(u32, &ProviderOccurrence)],
     direct_crates: &[(u32, &ProviderOccurrence)],
+    final_reference: Option<(usize, bool)>,
 ) -> ([GraphReceiptDigest; 2], Vec<Result<(), &'static str>>) {
     let mut fields = sealed_crate_fields::SealedCrateFields::default();
     let mut configurations = ReceiptConfigurations::default();
@@ -2646,10 +2701,57 @@ fn test_joint_payload_receipt(
         ).unwrap()
     }).collect();
     let late_start = outcomes.len();
+    let mut final_probe_work = final_reference.map(|(work, prepare_prefix)| {
+        if prepare_prefix {
+            // A wire-refused tag-11 body rolls back assigned ordinals but
+            // keeps authenticated original prefixes for this selected view.
+            let before = writer.finished_usage().unwrap();
+            for &(node, provider) in late_build_infos {
+                let result = fields
+                    .write_late_build_info(
+                        &mut writer,
+                        &mut (5, 32),
+                        (node, 2),
+                        provider,
+                        &mut configurations,
+                    )
+                    .unwrap();
+                assert!(matches!(
+                    result,
+                    Err("selected_build_info_late_visit_limit"
+                        | "selected_build_info_late_byte_limit")
+                ));
+            }
+            assert_eq!(writer.finished_usage().unwrap(), before);
+        }
+        fields.exhaust_original_work_for_test();
+        work
+    });
     for &(node, provider) in late_build_infos {
-        outcomes.push(fields.write_late_build_info(
-            &mut writer, &mut budget, (node, 2), provider, &mut configurations,
-        ).unwrap());
+        let outcome = if final_probe_work.is_some() {
+            let outcome = fields
+                .write_terminal_build_info_work(
+                    &mut writer,
+                    &mut budget,
+                    (node, 2),
+                    provider,
+                    &mut configurations,
+                )
+                .unwrap();
+            assert_eq!(outcome, Err(BuildInfoRefusal::OriginalWork.reason()));
+            outcome
+        } else {
+            fields
+                .write_late_build_info(
+                    &mut writer,
+                    &mut budget,
+                    (node, 2),
+                    provider,
+                    &mut configurations,
+                )
+                .unwrap()
+        };
+        outcomes.push(outcome);
     }
     for &(node, provider) in direct_crates {
         outcomes.push(fields.write_direct_crate(
@@ -2658,7 +2760,15 @@ fn test_joint_payload_receipt(
     }
     for (index, &(node, provider)) in late_build_infos.iter().enumerate() {
         if outcomes[late_start + index].is_err()
-            && fields.write_terminal_build_info_reference(&mut writer, &mut budget, (node, 2), provider).unwrap()
+            && fields
+                .write_terminal_build_info_reference(
+                    &mut writer,
+                    &mut budget,
+                    (node, 2),
+                    provider,
+                    final_probe_work.as_mut(),
+                )
+                .unwrap()
         {
             outcomes[late_start + index] = Ok(());
         }
@@ -2742,6 +2852,17 @@ fn finish_pending_build_infos(
             fields.allow_terminal_original_ordinal_growth()
                 .map_err(|cause| CqueryReceiptFailure::section(PROVIDER_IDENTITY_SECTION, cause))?;
         }
+        let mut probe_work = 0;
+        if pass == TerminalBuildInfoPass::OriginalWorkReference
+            && pending.refusals[..pending.len].contains(&BUILD_INFO_FINAL_REFERENCE)
+        {
+            // Preserve the provider writer's entire remaining visit window.
+            // Only work beyond that window can pay for new body probes.
+            let (wire, shape) =
+                terminal_dep_info_visit_budget(budget.0, writer.writer.visit_usage());
+            budget.0 = wire;
+            probe_work = shape;
+        }
         let mut analyses = evaluation.analyses();
         let mut next = 0;
         for (&row, refusal) in pending.rows[..pending.len].iter().zip(&mut pending.refusals[..pending.len]) {
@@ -2753,12 +2874,36 @@ fn finish_pending_build_infos(
                 .find(|(_, (identity, _))| is_build_info(identity)).ok_or_else(invalid)?;
             let ProviderValue::Occurrence(provider) = provider else { return Err(invalid()) };
             let coordinate = (node as u32, slot);
-            let result = if pass != TerminalBuildInfoPass::Reference {
-                writer.write(|writer| fields.write_terminal_build_info_work(
+            let result = if pass == TerminalBuildInfoPass::OriginalWorkReference {
+                if let Some(left) = probe_work.checked_sub(1 + analysis.providers().len()) {
+                    probe_work = left;
+                    if writer.write(|writer| {
+                        fields.write_terminal_build_info_reference(
+                            writer,
+                            budget,
+                            coordinate,
+                            provider,
+                            Some(&mut probe_work),
+                        )
+                    })? {
+                        Ok(())
+                    } else {
+                        Err(reason)
+                    }
+                } else {
+                    Err(reason)
+                }
+            } else if pass != TerminalBuildInfoPass::Reference {
+                let result = writer.write(|writer| fields.write_terminal_build_info_work(
                     writer, budget, coordinate, provider, configurations,
-                ))?
+                ))?;
+                if result == Err(BuildInfoRefusal::OriginalWork.reason()) {
+                    *refusal = BUILD_INFO_FINAL_REFERENCE;
+                    continue;
+                }
+                result
             } else if writer.write(|writer| fields.write_terminal_build_info_reference(
-                writer, budget, coordinate, provider,
+                writer, budget, coordinate, provider, None,
             ))? {
                 Ok(())
             } else if BuildInfoRefusal::is_work_refusal(reason) {
@@ -2775,6 +2920,7 @@ fn finish_pending_build_infos(
             }
             *refusal = 0;
         }
+        budget.0 += probe_work;
     }
     Ok(())
 }
@@ -2907,9 +3053,9 @@ fn finish_terminal_crates(
         budget,
         source_writer_exhausted,
         |writer, fields, wire_budget, opened| {
-            // Finish the legacy turn before borrowing definitions for the overlay.
-            // Reuse its pending bitmap for rows that actually reached the definition cap.
-            for overlay in [false, true] {
+            // Preserve both established turns before using inherited proof links.
+            // The same bitmap retains only eligible definition refusals.
+            for (overlay, inherited) in [(false, false), (true, false), (true, true)] {
                 if pending.iter().all(|&word| word == 0) {
                     break;
                 }
@@ -2928,17 +3074,17 @@ fn finish_terminal_crates(
                             GraphReceiptError::Unsupported("invalid terminal CrateInfo coordinate"),
                         ));
                     };
+                    let coordinate = (node as u32, slot);
+                    let links = overlay
+                        .then(|| required_links.get(node).copied())
+                        .flatten()
+                        .filter(|links| links.has_evidence());
                     let result = if overlay {
-                        let coordinate = (node as u32, slot);
-                        let selected_links =
-                            required_links
-                                .get(node)
-                                .copied()
-                                .map(|links| SelectedCrateLinks {
-                                    coordinate,
-                                    provider,
-                                    links,
-                                });
+                        let selected_links = inherited.then(|| SelectedCrateLinks {
+                            coordinate,
+                            provider,
+                            links: links.expect("pending inherited CrateInfo witness"),
+                        });
                         writer.write(|writer| {
                             fields.write_required_crate_overlay(
                                 writer,
@@ -2964,7 +3110,10 @@ fn finish_terminal_crates(
                     } else {
                         Err(DEFINITION_LIMIT)
                     };
-                    if !overlay && opened && result == Err(DEFINITION_LIMIT) {
+                    if opened
+                        && result == Err(DEFINITION_LIMIT)
+                        && (!overlay || (!inherited && links.is_some()))
+                    {
                         continue;
                     }
                     clear_pending(pending, node);
@@ -3940,6 +4089,17 @@ fn cquery_receipt(
         &mut provider_omissions,
         &mut provider_payloads_unprojected,
     )?;
+    finish_pending_build_infos(
+        &mut build_info_pending,
+        &[TerminalBuildInfoPass::OriginalWorkReference],
+        evaluation,
+        &mut provider_identities,
+        &mut sealed_crate_fields,
+        &mut configurations,
+        &mut link_payload_budget,
+        &mut provider_omissions,
+        &mut provider_payloads_unprojected,
+    )?;
     if let Some(sources) = source_artifacts
         && (source_retries.is_some() || !native_target_retries.rows.is_empty())
         && !source_writer_exhausted
@@ -4273,6 +4433,22 @@ fn provider_omission_samples_keep_first_typed_identity_and_refusal() {
     samples.record(900, 0, &dep_info, "dep_info_configured_target_payload");
     samples.record(901, 0, &dep_info, "cc_info_definition_limit");
     samples.record(902, 0, &dep_info, "rust_info_prior_source_optional_limit");
+    let cc_info = ProviderIdentity::user(
+        ProviderId::new("@@rules_cc+//cc/private:cc_info.bzl", "CcInfo").unwrap(),
+    );
+    let mut unprojected = 4;
+    for (node, outcome) in [
+        (912, Err(DEFINITION_LIMIT)),
+        (913, Err("cc_info_depset_occurrence_limit")),
+        (914, Err("unknown_codec_refusal")),
+        (915, Ok(())),
+    ] {
+        samples.record_terminal_outcome((node, 0), &cc_info, outcome, &mut unprojected);
+    }
+    assert_eq!(unprojected, 3);
+    let foreign_cc_info =
+        ProviderIdentity::user(ProviderId::new("@@//:cc_info.bzl", "CcInfo").unwrap());
+    samples.record(916, 0, &foreign_cc_info, DEFINITION_LIMIT);
     let allocator = ProviderIdentity::user(
         ProviderId::new("@@rules_rust+//rust/private:providers.bzl", "AllocatorLibrariesImplInfo").unwrap(),
     );
@@ -4291,6 +4467,24 @@ fn provider_omission_samples_keep_first_typed_identity_and_refusal() {
     let code = build_info_refusal_code(late.reason()).unwrap();
     assert_eq!(TerminalBuildInfoPass::Reference.reason(code).unwrap(), Some(late.reason()));
     assert_eq!(TerminalBuildInfoPass::LateWork.reason(code).unwrap(), None);
+    assert_eq!(
+        TerminalBuildInfoPass::OriginalWorkReference
+            .reason(code)
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        TerminalBuildInfoPass::EarlyWork
+            .reason(BUILD_INFO_FINAL_REFERENCE)
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        TerminalBuildInfoPass::OriginalWorkReference
+            .reason(BUILD_INFO_FINAL_REFERENCE)
+            .unwrap(),
+        Some(late.reason()),
+    );
     samples.record(910, 0, &build_info, late.reason());
     samples.record_build_info_attempt(911, 0, &build_info, BuildInfoRefusal::OriginalSlots.reason(), true);
     for index in samples.counts.len()..MAX_OMISSION_COUNT_KINDS {
@@ -4342,6 +4536,14 @@ fn provider_omission_samples_keep_first_typed_identity_and_refusal() {
             "cc_info_traversal_work_limit": 0,
             "other": 1,
         })
+    );
+    assert_eq!(
+        diagnostic["cc_info_refusals"],
+        serde_json::json!({
+            "cc_info_definition_limit": 1,
+            "cc_info_depset_occurrence_limit": 1,
+            "other": 1,
+        }),
     );
     assert_eq!(
         diagnostic["allocator_archive_refusals"],
