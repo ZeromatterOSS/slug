@@ -11,9 +11,11 @@ use slug_build_api_v2::cc_features::CcFlagSet;
 use slug_build_api_v2::cc_features::CcStringChunk;
 use slug_build_api_v2::cc_features::CcTool;
 use slug_build_api_v2::cc_features::CcToolPathOrigin;
+use slug_build_api_v2::cc_features::CcToolchainFeatureModel;
 use slug_build_api_v2::cc_features::CcWithFeatureSet;
 use slug_query_v2::receipt::GraphReceiptError;
 use slug_query_v2::receipt::GraphReceiptLimit;
+use slug_query_v2::receipt::GraphReceiptRecord;
 use slug_query_v2::receipt::GraphReceiptValue;
 use slug_query_v2::receipt::WrittenGraphValue;
 use starlark_map::small_map::SmallMap;
@@ -73,36 +75,40 @@ impl<'a> FeatureConfigurations<'a> {
                     configured.enabled_action_configs.iter().map(|s| s.as_str()),
                 )
             })?;
-            row.field(5, |value| value.text(&model.tools_directory))?;
-            row.field(6, |value| value.u32(os(model.exec_os)))?;
-            row.field(7, |value| {
-                texts(
-                    value,
-                    model
-                        .default_features_and_action_configs
-                        .iter()
-                        .map(|s| s.as_str()),
-                )
-            })?;
-            row.field(8, |value| {
-                ordered(
-                    value,
-                    model.artifact_name_patterns.iter(),
-                    |value, pattern| {
-                        value.record(1, |row| {
-                            row.field(1, |value| value.text(&pattern.category))?;
-                            row.field(2, |value| value.text(&pattern.prefix))?;
-                            row.field(3, |value| value.text(&pattern.extension))
-                        })
-                    },
-                )
-            })?;
-            row.field(9, |value| ordered(value, model.features.iter(), feature))?;
-            row.field(10, |value| {
-                ordered(value, model.action_configs.iter(), action)
-            })
+            write_toolchain_model(row, 5, model)
         })
     }
+}
+
+/// The model's full ordered body. Callers account for actual native
+/// occurrences independently of sharing its immutable model allocation.
+pub(super) fn write_toolchain_model(
+    row: &mut GraphReceiptRecord<'_>,
+    first: u16,
+    model: &CcToolchainFeatureModel,
+) -> Result<(), GraphReceiptError> {
+    row.field(first, |value| value.text(&model.tools_directory))?;
+    row.field(first + 1, |value| value.u32(os(model.exec_os)))?;
+    row.field(first + 2, |value| {
+        texts(
+            value,
+            model
+                .default_features_and_action_configs
+                .iter()
+                .map(|s| s.as_str()),
+        )
+    })?;
+    row.field(first + 3, |value| {
+        ordered(value, model.artifact_name_patterns.iter(), |value, pattern| {
+            value.record(1, |row| {
+                row.field(1, |value| value.text(&pattern.category))?;
+                row.field(2, |value| value.text(&pattern.prefix))?;
+                row.field(3, |value| value.text(&pattern.extension))
+            })
+        })
+    })?;
+    row.field(first + 4, |value| ordered(value, model.features.iter(), feature))?;
+    row.field(first + 5, |value| ordered(value, model.action_configs.iter(), action))
 }
 
 fn os(os: CcExecOs) -> u32 {

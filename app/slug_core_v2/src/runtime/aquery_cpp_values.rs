@@ -24,6 +24,8 @@ use slug_build_api_v2::CcHeaderInfoOccurrence;
 use slug_build_api_v2::DepsetOrder;
 use slug_build_api_v2::ProviderIdentity;
 use slug_build_api_v2::analysis_value::AnalysisProjectionIdentity;
+use slug_build_api_v2::cc_features::CcFeatureOccurrence;
+use slug_build_api_v2::cc_features::CcToolchainFeatures;
 use slug_build_api_v2::cc_variables::CcToolchainVariables;
 use slug_build_api_v2::cc_variables::CcVariableCacheEntry;
 use slug_build_api_v2::cc_variables::CcVariablesKind;
@@ -44,6 +46,7 @@ use super::super::aquery_spawn_fields::pairs;
 use super::super::configured_receipt::write_exec_group;
 use super::super::configured_receipt::write_label;
 use super::super::configured_receipt::write_provider_identity;
+use super::cpp_features::write_toolchain_model;
 
 const MAX_NODES: usize = 4096;
 const MAX_SCRATCH: usize = 1 << 20;
@@ -124,6 +127,7 @@ enum Key {
     Container(AnalysisProjectionIdentity),
     Depset(AnalysisDepsetNodeIdentity),
     Header(CcHeaderInfoOccurrence),
+    ToolchainFeatures(CcFeatureOccurrence),
     Original(PublishedValueIdentity),
 }
 
@@ -133,6 +137,7 @@ enum Node {
     Container(AnalysisValue),
     Depset(AnalysisDepset),
     Header(CcHeaderInfo),
+    ToolchainFeatures(CcToolchainFeatures),
     Original(PublishedValueRef),
 }
 
@@ -664,6 +669,9 @@ impl CppValues {
             Node::Container(container) => self.container(value, container),
             Node::Depset(depset) => self.depset(value, depset),
             Node::Header(header) => self.header(value, header),
+            Node::ToolchainFeatures(features) => value.record(18, |row| {
+                write_toolchain_model(row, 1, features.model())
+            }),
             Node::Original(origin) if owner => self.original_definition(value, origin),
             Node::Original(origin) => self.omit_original(value, origin),
         }
@@ -690,7 +698,17 @@ impl CppValues {
                 })
             }),
             PublishedNode::Native(atom) if atom.value().original_origin().is_none() => {
-                value.record(10, |row| row.field(1, |value| self.value(value, atom.value())))
+                if let AnalysisValueKind::CcToolchainFeatures(features) = atom.value().kind() {
+                    value.record(19, |row| {
+                        row.field(1, |value| self.node_ref(
+                            value,
+                            Key::ToolchainFeatures(features.occurrence().clone()),
+                            Node::ToolchainFeatures(features.clone()),
+                        ))
+                    })
+                } else {
+                    value.record(10, |row| row.field(1, |value| self.value(value, atom.value())))
+                }
             }
             PublishedNode::List(edges) => self.original_sequence(value, 11, origin, *edges),
             PublishedNode::Tuple(edges) => self.original_sequence(value, 12, origin, *edges),
@@ -1142,6 +1160,84 @@ pub(in crate::runtime) fn owner_contexts_for_test(
         omissions.push(values.recipe_omission());
     }
     (writer.finish().unwrap(), omissions)
+}
+
+#[test]
+fn cpp_owner_feature_models_keep_native_aliases_across_sealed_rows() {
+    use std::sync::Arc;
+
+    use slug_build_api_v2::cc_features::CcExecOs;
+    use slug_build_api_v2::published_value::PublishedOriginalBinding;
+    use slug_build_api_v2::published_value::PublishedRootSlot;
+    use slug_build_api_v2::published_value::PublishedValueArena;
+    use slug_build_api_v2::published_value::PublishedValueArenaBuilder;
+    use slug_query_v2::receipt::GraphReceiptLimits;
+    use slug_query_v2::receipt::GraphReceiptVerb;
+    use slug_query_v2::receipt::GraphReceiptWriter;
+
+    #[derive(Debug)]
+    struct Originals(usize);
+
+    impl PublishedOriginalBinding for Originals {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn root_count(&self) -> usize {
+            self.0
+        }
+
+        fn imported_arenas(&self) -> &[PublishedValueArena] {
+            &[]
+        }
+    }
+
+    let model = |directory| CcToolchainFeatures::new(
+        Vec::new(), Vec::new(), Vec::new(), directory, CcExecOs::Linux,
+    ).unwrap();
+    let digest = |inputs: [&CcToolchainFeatures; 2]| {
+        let mut builder = PublishedValueArenaBuilder::new();
+        let rows = inputs.map(|features| {
+            let node = builder.reserve().unwrap();
+            let value = AnalysisValue::cc_toolchain_features(features.clone());
+            let retained = builder.native_atom(value).unwrap();
+            builder.set_node(node, PublishedNode::Native(retained)).unwrap();
+            builder
+                .set_original_slot(node, PublishedRootSlot::new(node.index()).unwrap())
+                .unwrap();
+            node
+        });
+        let arena = builder.seal(Arc::new(Originals(rows.len()))).unwrap();
+        let roots = rows.map(|node| arena.value(node).unwrap());
+        assert_eq!(roots.each_ref().map(|row| row.original_slot().unwrap().index()), [0, 1]);
+        let mut values = CppValues::new().unwrap();
+        let mut writer = GraphReceiptWriter::new(
+            GraphReceiptVerb::Aquery,
+            "cpp_toolchain_features_test",
+            GraphReceiptLimits::new(1, 512, 8192, 16),
+        ).unwrap();
+        values.coverage.as_mut().unwrap().begin(0);
+        writer.record(1, |row| {
+            row.field(1, |value| value.sequence(roots.len(), |items| {
+                for root in &roots {
+                    items.item(|value| values.original_ref(value, root))?;
+                }
+                Ok(())
+            }))?;
+            row.field(2, |value| values.write_definitions(value, true))
+        }).unwrap();
+        values.coverage.as_mut().unwrap().finish(values.written);
+        assert_eq!(values.recipe_omission(), None);
+        writer.finish().unwrap()
+    };
+    let original = model("tools/cc");
+    let independent = model("tools/cc");
+    let changed = model("tools/other");
+    let baseline = digest([&original, &original]);
+    assert_eq!(baseline, digest([&original, &original.clone()]));
+    assert_eq!(baseline, digest([&independent, &independent]));
+    assert_ne!(baseline, digest([&original, &independent]));
+    assert_ne!(baseline, digest([&changed, &changed]));
 }
 
 #[test]
