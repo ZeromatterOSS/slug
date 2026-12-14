@@ -326,7 +326,19 @@ class PublicBootstrapTest(unittest.TestCase):
         self.assertEqual(typed.decode_crate_source_targets(classified_line, 2), classified)
         self.assertEqual(typed.decode_sections(evidence + classified_line, "cquery"),
                          typed.decode_sections(evidence, "cquery"))
+        original = dict(source_targets, first_gates=dict(gates, original=1, selected_file=0),
+                        origins=[0, 0, 0, 1, 0, 0, 0])
+        self.assertEqual(typed.decode_crate_source_targets(source_census(original), 2), original)
+        wide = dict(version=1, verb="cquery", proved=0, unprojected=32_768,
+                    first_gates=dict(not_attempted=1_999, writer_limit=1, original=21_000,
+                                     shape=3_768, selected_file=6_000),
+                    origins=[10_000, 10_000, 996, 1, 1, 1, 1])
+        self.assertEqual(typed.decode_crate_source_targets(source_census(wide), 32_768), wide)
         for invalid, rows in (
+            (source_census(dict(original, origins=[0, 0, 0, True, 0, 0, 0])), 2),
+            (source_census(dict(original, origins=[0, 0, 0, 0, 0, 0, 0])), 2),
+            (source_census(dict(original, origins=[0, 0, 0, 2, 0, 0, 0])), 2),
+            (source_census(dict(source_targets, origins=original["origins"])), 2),
             (source_census(dict(classified, first_gates=None)), 2),
             (source_census(dict(classified, first_gates=dict(gates, original=True))), 2),
             (source_census(dict(classified, first_gates=dict(gates, selected_file=0))), 2),

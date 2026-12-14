@@ -4,11 +4,13 @@ use slug_build_api_v2::AnalysisValueType;
 use slug_build_api_v2::ProviderOccurrence;
 use slug_build_api_v2::published_value::PublishedNode;
 use slug_build_api_v2::published_value::PublishedValueError;
+use slug_build_api_v2::published_value::PublishedValueRef;
 use slug_query_v2::receipt::GraphReceiptError;
 use slug_query_v2::receipt::GraphReceiptWriter;
 
 use super::super::artifact_depsets::SealedSourceArtifacts;
 use super::super::native_payloads::write_slot_fields;
+use super::Originals;
 use super::SealedCrateFields;
 use super::cc_info;
 use super::descriptor_error;
@@ -25,9 +27,26 @@ const UNPROVED_SELECTED_FILE: GraphReceiptError =
 const WORDS: usize = 5;
 const CHUNK: usize = 64;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(usize)]
+pub(in super::super) enum SourceOriginalGate {
+    // Diagnostic wire order. Only the first failed admission is counted.
+    ProviderOrigin,
+    RootOriginal,
+    TargetOriginal,
+    FrozenEntries,
+    FrozenWork,
+    FrozenOtherLimit,
+    DepsetOrdinal,
+}
+
+impl SourceOriginalGate {
+    pub(in super::super) const COUNT: usize = Self::DepsetOrdinal as usize + 1;
+}
+
 pub(in super::super) enum SourceFieldAdmission {
     Written,
-    OriginalUnproved,
+    OriginalUnproved(SourceOriginalGate),
     ShapeUnproved,
     SelectedFileUnproved,
     Limit,
@@ -50,7 +69,9 @@ impl SealedCrateFields {
         artifacts_digest: &[u8; 32],
     ) -> Result<SourceFieldAdmission, GraphReceiptError> {
         let Some(origin) = provider.original_origin() else {
-            return Ok(SourceFieldAdmission::OriginalUnproved);
+            return Ok(SourceFieldAdmission::OriginalUnproved(
+                SourceOriginalGate::ProviderOrigin,
+            ));
         };
         let Some(slot) = provider.fields().get_index_of("compile_data_targets") else {
             return Ok(SourceFieldAdmission::ShapeUnproved);
@@ -84,14 +105,23 @@ impl SealedCrateFields {
             .expect("the required CrateInfo original was visited");
         let checkpoint = originals.ordinal_checkpoint();
         let usage = writer.finished_usage()?;
+        let mut original_gate = SourceOriginalGate::RootOriginal;
         let result = writer.try_record_within(FRAME_TAG, *budget, |row| {
             write_slot_fields(row, node, provider_slot, |value| {
+                let frozen = source_frozen_ordinal(
+                    originals,
+                    &root,
+                    SourceOriginalGate::RootOriginal,
+                    &mut original_gate,
+                )?;
+                let Some(occurrence) = originals.depset_ordinal(&set.occurrence) else {
+                    original_gate = SourceOriginalGate::DepsetOrdinal;
+                    return Err(UNPROVED_ORIGINAL);
+                };
                 let coordinates = [
                     slot as u32,
-                    originals.ordinal(&root)?.ok_or(UNPROVED_ORIGINAL)?,
-                    originals
-                        .depset_ordinal(&set.occurrence)
-                        .ok_or(UNPROVED_ORIGINAL)?,
+                    frozen,
+                    occurrence,
                     order_tag(set.order),
                     set.depth as u32,
                     inputs.len() as u32,
@@ -117,8 +147,12 @@ impl SealedCrateFields {
                                         .arena()
                                         .resolve(input.edge())
                                         .map_err(descriptor_error)?;
-                                    let alias =
-                                        originals.ordinal(&target)?.ok_or(UNPROVED_ORIGINAL)?;
+                                    let alias = source_frozen_ordinal(
+                                        originals,
+                                        &target,
+                                        SourceOriginalGate::TargetOriginal,
+                                        &mut original_gate,
+                                    )?;
                                     let (_, files) =
                                         source_target_parts(&target).ok_or(UNPROVED_SHAPE)?;
                                     let id =
@@ -159,10 +193,31 @@ impl SealedCrateFields {
                 Ok(SourceFieldAdmission::Written)
             }
             Ok(Err(_)) => Ok(SourceFieldAdmission::Limit),
-            Err(UNPROVED_ORIGINAL) => Ok(SourceFieldAdmission::OriginalUnproved),
+            Err(UNPROVED_ORIGINAL) => Ok(SourceFieldAdmission::OriginalUnproved(original_gate)),
             Err(UNPROVED_SHAPE) => Ok(SourceFieldAdmission::ShapeUnproved),
             Err(UNPROVED_SELECTED_FILE) => Ok(SourceFieldAdmission::SelectedFileUnproved),
             Err(cause) => Err(cause),
         }
     }
+}
+
+pub(super) fn source_frozen_ordinal(
+    originals: &mut Originals,
+    value: &PublishedValueRef,
+    unavailable: SourceOriginalGate,
+    refusal: &mut SourceOriginalGate,
+) -> Result<u32, GraphReceiptError> {
+    *refusal = match originals.resolver.identify(value) {
+        Ok(Some(ordinal)) => return Ok(ordinal.ordinal()),
+        Ok(None) => unavailable,
+        Err(PublishedValueError::Limit("receipt original occurrence entries")) => {
+            SourceOriginalGate::FrozenEntries
+        }
+        Err(PublishedValueError::Limit("receipt original occurrence work")) => {
+            SourceOriginalGate::FrozenWork
+        }
+        Err(PublishedValueError::Limit(_)) => SourceOriginalGate::FrozenOtherLimit,
+        Err(cause) => return Err(descriptor_error(cause)),
+    };
+    Err(UNPROVED_ORIGINAL)
 }

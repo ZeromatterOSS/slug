@@ -59,6 +59,7 @@ use sealed_crate_fields::BuildInfoRefusal;
 use sealed_crate_fields::BuildInfoRetry;
 use sealed_crate_fields::DEFINITION_LIMIT;
 use sealed_crate_fields::SHAPE_WORK_LIMIT;
+use sealed_crate_fields::SourceOriginalGate;
 use sealed_crate_fields::MAX_PENDING_BUILD_INFOS;
 use sealed_crate_fields::is_allocator_archive;
 use sealed_crate_fields::is_build_info;
@@ -1790,7 +1791,7 @@ fn write_crate_info_fields<'a>(
 struct SourceTargetFields {
     pending: usize,
     proved: usize,
-    original: usize,
+    origins: [u16; SourceOriginalGate::COUNT],
     shape: usize,
     selected_file: usize,
     writer_limit: usize,
@@ -1937,19 +1938,21 @@ impl CqueryGraphReceipt {
         let SourceTargetFields {
             pending,
             proved,
-            original,
+            origins,
             shape,
             selected_file,
             writer_limit,
         } = self.source_target_fields;
         if pending != 0 {
+            let original = origins.into_iter().map(usize::from).sum::<usize>();
             let not_attempted = pending - proved - original - shape - selected_file - writer_limit;
-            writeln!(
+            let start = stderr.len();
+            write!(
                 stderr,
                 concat!(
                     r#"{{"slug_graph_crate_source_targets":{{"version":{},"verb":"cquery","#,
                     r#""proved":{},"unprojected":{},"first_gates":{{"not_attempted":{},"#,
-                    r#""writer_limit":{},"original":{},"shape":{},"selected_file":{}}}}}}}"#,
+                    r#""writer_limit":{},"original":{},"shape":{},"selected_file":{}}}"#,
                 ),
                 GRAPH_RECEIPT_VERSION,
                 proved,
@@ -1961,6 +1964,12 @@ impl CqueryGraphReceipt {
                 selected_file,
             )
             .unwrap();
+            if original != 0 {
+                let [a, b, c, d, e, f, g] = origins;
+                write!(stderr, r#","origins":[{a},{b},{c},{d},{e},{f},{g}]"#).unwrap();
+            }
+            stderr.push_str("}}\n");
+            debug_assert!(stderr.len() - start <= 256);
         }
         Ok(stderr)
     }
@@ -2944,7 +2953,9 @@ fn cquery_receipt(
                 )
             })? {
                 SourceFieldAdmission::Written => source_target_fields.proved += 1,
-                SourceFieldAdmission::OriginalUnproved => source_target_fields.original += 1,
+                SourceFieldAdmission::OriginalUnproved(gate) => {
+                    source_target_fields.origins[gate as usize] += 1;
+                }
                 SourceFieldAdmission::ShapeUnproved => source_target_fields.shape += 1,
                 SourceFieldAdmission::SelectedFileUnproved => source_target_fields.selected_file += 1,
                 SourceFieldAdmission::Limit => {

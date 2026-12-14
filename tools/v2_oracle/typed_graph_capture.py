@@ -497,7 +497,8 @@ def decode_crate_source_targets(stderr, expected_rows):
     row = envelope[key]
     counts = ("proved", "unprojected")
     fields = {"version", "verb", *counts}
-    if (not isinstance(row, dict) or set(row) not in (fields, fields | {"first_gates"})
+    if (not isinstance(row, dict)
+            or set(row) not in (fields, fields | {"first_gates"}, fields | {"first_gates", "origins"})
             or type(row["version"]) is not int or row["version"] != 1
             or row["verb"] != "cquery" or type(expected_rows) is not int
             or not 1 <= expected_rows <= _CRATE_SHAPE_MAX_ROWS
@@ -511,6 +512,14 @@ def decode_crate_source_targets(stderr, expected_rows):
                 or any(type(count) is not int or count < 0 for count in gates.values())
                 or gates["writer_limit"] > 1 or sum(gates.values()) != row["unprojected"]):
             raise ValueError("invalid CrateInfo source Target first gates")
+        if "origins" in row:
+            # Provider origin, frozen root/target authority, frozen entries/work/other
+            # limits, and native depset ordinal. These refine only the original bin.
+            origins = row["origins"]
+            if (not isinstance(origins, list) or len(origins) != 7
+                    or any(type(count) is not int or count < 0 for count in origins)
+                    or not 0 < sum(origins) == gates["original"]):
+                raise ValueError("invalid CrateInfo source Target original gates")
     return row
 
 

@@ -38,6 +38,7 @@ pub(super) use cc_info::WALK_WORK as SHAPE_WORK_LIMIT;
 #[path = "sealed_crate_source_targets.rs"]
 mod source_targets;
 pub(super) use source_targets::SourceFieldAdmission;
+pub(super) use source_targets::SourceOriginalGate;
 
 
 const MAX_ORIGINALS: usize = 8_192;
@@ -1114,6 +1115,81 @@ mod tests {
         fn anchored_occurrence(&self, slot: PublishedRootSlot) -> Option<NonZeroUsize> {
             NonZeroUsize::new(*self.0.get(slot.index())?)
         }
+    }
+
+    #[test]
+    fn source_target_frozen_gates_split_missing_entries_and_work() {
+        use slug_build_api_v2::published_value::PublishedNodeId;
+        use source_targets::source_frozen_ordinal;
+
+        let mut builder = PublishedValueArenaBuilder::new();
+        for index in 0..3 {
+            let id = builder.reserve().unwrap();
+            let value = builder.string_leaf("equal body").unwrap();
+            builder.set_node(id, value).unwrap();
+            builder
+                .set_original_slot(id, PublishedRootSlot::new(index).unwrap())
+                .unwrap();
+        }
+        let arena = builder.seal(Arc::new(Anchors([7, 8, 0]))).unwrap();
+        let value = |id| arena.value(PublishedNodeId::new(id).unwrap()).unwrap();
+        let [first, independent, missing] = [value(0), value(1), value(2)];
+        let mut originals = Originals::new().unwrap();
+        originals.resolver = SealedOccurrenceResolver::new(1, 32, 16_384).unwrap();
+        let mut refusal = SourceOriginalGate::RootOriginal;
+
+        assert_eq!(
+            source_frozen_ordinal(
+                &mut originals,
+                &first,
+                SourceOriginalGate::RootOriginal,
+                &mut refusal,
+            ),
+            Ok(0)
+        );
+        assert!(
+            source_frozen_ordinal(
+                &mut originals,
+                &independent,
+                SourceOriginalGate::TargetOriginal,
+                &mut refusal,
+            )
+            .is_err()
+        );
+        assert_eq!(refusal, SourceOriginalGate::FrozenEntries);
+        assert_eq!(
+            source_frozen_ordinal(
+                &mut originals,
+                &first,
+                SourceOriginalGate::TargetOriginal,
+                &mut refusal,
+            ),
+            Ok(0)
+        );
+        assert!(
+            source_frozen_ordinal(
+                &mut originals,
+                &missing,
+                SourceOriginalGate::TargetOriginal,
+                &mut refusal,
+            )
+            .is_err()
+        );
+        assert_eq!(refusal, SourceOriginalGate::TargetOriginal);
+        assert_eq!(originals.ordinal_checkpoint().frozen, 1);
+
+        originals.resolver = SealedOccurrenceResolver::new(1, 0, 16_384).unwrap();
+        assert!(
+            source_frozen_ordinal(
+                &mut originals,
+                &first,
+                SourceOriginalGate::RootOriginal,
+                &mut refusal,
+            )
+            .is_err()
+        );
+        assert_eq!(refusal, SourceOriginalGate::FrozenWork);
+        assert_eq!(originals.ordinal_checkpoint().frozen, 0);
     }
 
     #[test]
