@@ -206,14 +206,20 @@ impl RepositoryWorkspaceCommand {
         {
             return Err(PhysicalRootError::Reservation);
         }
-        let data = NativeReadViewData::from_sealed(sealed)?;
+        let data = NativeReadViewData::from_sealed(sealed).map_err(|error| {
+            error.at_workspace_allocation(scope, WorkspaceAllocationPhase::FinalizedViewProjection)
+        })?;
         let next = self
             .source_dependencies
             .merge(std::slice::from_ref(&data), &self.resources)
             .map_err(|error| {
                 error.at_workspace_allocation(scope, WorkspaceAllocationPhase::FinalizedViewDependencies)
             })?;
-        Self::grow_slot_table(&mut self.finalized, &mut self._control, self.max_roots)?;
+        Self::grow_slot_table(&mut self.finalized, &mut self._control, self.max_roots).map_err(
+            |error| {
+                error.at_workspace_allocation(scope, WorkspaceAllocationPhase::FinalizedViewSlots)
+            },
+        )?;
         let root = self.roots.swap_remove(slot);
         self.finalized.push(FinalizedWorkspaceSlot {
             reservation: root.reservation,

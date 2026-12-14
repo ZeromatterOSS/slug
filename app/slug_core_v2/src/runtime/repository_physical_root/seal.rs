@@ -149,14 +149,23 @@ pub(super) fn seal(
     if !dependencies.covers_state(state) {
         return Err(PhysicalRootError::Reservation);
     }
-    let source_dependencies = dependencies.for_state(state, &builder.resources)?;
+    let source_dependencies =
+        dependencies
+            .for_state(state, &builder.resources)
+            .map_err(|error| {
+                error.at_workspace_allocation(
+                    scope,
+                    WorkspaceAllocationPhase::FinalizationDependencies,
+                )
+            })?;
     let sources = SourceLinkSet::for_workspace(
         source_dependencies.owners(),
         &builder.reservation,
         &builder.resources,
         scope,
         active,
-    )?;
+    )
+    .map_err(|error| error.at_workspace_allocation(scope, WorkspaceAllocationPhase::SourceLinks))?;
     if state.mode() != builder.mode {
         return Err(PhysicalRootError::Mode);
     }
@@ -214,7 +223,11 @@ pub(super) fn seal(
     verify_impl(&io, state, scope, active, frames, source_digest.as_mut())?;
     for entry in state.entries() {
         if let RepositoryWorkspaceNode::Link(target) = entry.node() {
-            sources.classify(&builder.reservation, entry.path(), target)?;
+            sources
+                .classify(&builder.reservation, entry.path(), target)
+                .map_err(|error| {
+                    error.at_workspace_allocation(scope, WorkspaceAllocationPhase::SourceLinks)
+                })?;
         }
     }
     let (identity, flags) = builder.sealable_backing()?;
@@ -256,7 +269,13 @@ pub(super) fn seal(
                         WorkspaceAllocationPhase::FinalizationRootStorage,
                     )
                 })?;
-            (ReadRootFile::archive(builder.file, credit)?, Some(backing))
+            let read = ReadRootFile::archive(builder.file, credit).map_err(|error| {
+                error.at_workspace_allocation(
+                    scope,
+                    WorkspaceAllocationPhase::FinalizationRootStorage,
+                )
+            })?;
+            (read, Some(backing))
         }
         RepositoryMount::ArchiveOverlay(_)
         | RepositoryMount::TransitioningArchiveOverlay { .. } => {

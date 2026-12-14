@@ -73,7 +73,12 @@ impl RepositoryWorkspaceCommand {
         PhysicalRootError,
     > {
         let launcher = self.launcher().clone();
-        let mut admission = self.admit_view_finalization(request, scope, active)?;
+        let mut admission = self
+            .admit_view_finalization(request, scope, active)
+            .map_err(|error| {
+                error
+                    .at_workspace_allocation(scope, WorkspaceAllocationPhase::FinalizationAdmission)
+            })?;
         admission
             .complete_repository_boundary(&launcher, scope, active)
             .await?;
@@ -99,8 +104,16 @@ impl RepositoryWorkspaceCommand {
             let (pending, upper) = seal_bound_archive(
                 builder, &domain, retirement, rolling, &launcher, scope, active,
             )
-            .await?;
-            physical.finish()?;
+            .await
+            .map_err(|error| {
+                error.at_workspace_allocation(scope, WorkspaceAllocationPhase::FinalizationBacking)
+            })?;
+            physical.finish().map_err(|error| {
+                error.at_workspace_allocation(
+                    scope,
+                    WorkspaceAllocationPhase::FinalizationDecoderRestore,
+                )
+            })?;
             if admission.builder().mode == RepositoryWorkspaceMode::Process {
                 admission.authorize_frozen_process()?;
             }
@@ -109,7 +122,11 @@ impl RepositoryWorkspaceCommand {
             });
         }
         let launch = FinalizeLaunch::new(admission, active)?;
-        let finalized = process_owner::run(launch, launcher.platform()?, active).await?;
+        let finalized = process_owner::run(launch, launcher.platform()?, active)
+            .await
+            .map_err(|error| {
+                error.at_workspace_allocation(scope, WorkspaceAllocationPhase::FinalizationBacking)
+            })?;
         #[cfg(all(test, feature = "native-probe-observer"))]
         if let Some(class) = finalized.1.root().frozen_archive_quota()
             && let Some(probe) = crate::runtime::probe_observer::capture()
@@ -179,14 +196,30 @@ impl NativeViewFinalization {
                 scope,
                 active,
             )
-            .await?;
-            physical.finish()?;
+            .await
+            .map_err(|error| {
+                error.at_workspace_allocation(scope, WorkspaceAllocationPhase::FinalizationBacking)
+            })?;
+            physical.finish().map_err(|error| {
+                error.at_workspace_allocation(
+                    scope,
+                    WorkspaceAllocationPhase::FinalizationDecoderRestore,
+                )
+            })?;
         }
         let builder = self.builder();
         builder.check_origin(scope, active)?;
         builder.check_writable_backing()?;
         builder.check_archive_write_capacity(&operation)?;
-        let _scratch = builder.resources.reserve(IO_SCRATCH, 3, 0)?;
+        let _scratch = builder
+            .resources
+            .reserve(IO_SCRATCH, 3, 0)
+            .map_err(|error| {
+                error.at_workspace_allocation(
+                    scope,
+                    WorkspaceAllocationPhase::FinalizationBoundaryIo,
+                )
+            })?;
         let root = RootIo::new(&builder.file, io_limits(builder.mode, &builder.reservation))?;
         root.write_file(
             Path::new("REPO.bazel"),
@@ -324,10 +357,15 @@ impl NativeViewFinalization {
         let scope = self.scope().clone();
         let domain = self.domain().clone();
         let retirement = self.retirement_observer();
-        let (command, sealed) = self.seal_admission.seal(&scope, active)?;
+        let (command, sealed) = self.seal_admission.seal(&scope, active).map_err(|error| {
+            error.at_workspace_allocation(&scope, WorkspaceAllocationPhase::FinalizationHistory)
+        })?;
         commit_backing(&sealed, &pending)?;
         let (sealed, view) = FinalizedRepositoryView::bind(sealed, pending, domain, &scope, active)
-            .map_err(PhysicalRootError::mount)?;
+            .map_err(|error| {
+                PhysicalRootError::mount(error)
+                    .at_workspace_allocation(&scope, WorkspaceAllocationPhase::FinalizedViewBinding)
+            })?;
         Ok((command, sealed, view.with_retirement_observer(retirement)))
     }
 }

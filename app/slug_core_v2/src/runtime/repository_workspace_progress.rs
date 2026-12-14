@@ -888,7 +888,12 @@ impl RepositoryWorkspaceProgress {
     > {
         let deps = match &self.transcript.dependencies {
             Some(deps) => deps.clone(),
-            None => NativeReadViewDependencies::empty(&self.builder.resources, 0)?,
+            None => NativeReadViewDependencies::empty(&self.builder.resources, 0).map_err(|error| {
+                error.at_workspace_allocation(
+                    &self.scope,
+                    WorkspaceAllocationPhase::FinalizationDependencies,
+                )
+            })?,
         };
         let final_bodies = self.body_ledger().final_set(
             |visit| {
@@ -897,7 +902,12 @@ impl RepositoryWorkspaceProgress {
                     .try_visit_body_allocations(&mut |body| visit(body))
             },
             active,
-        )?;
+        ).map_err(|error| {
+            error.at_workspace_allocation(
+                &self.scope,
+                WorkspaceAllocationPhase::FinalizationBodyCoverage,
+            )
+        })?;
         Ok((deps, final_bodies))
     }
 }
