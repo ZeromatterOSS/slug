@@ -18,7 +18,7 @@ use slug_core_v2::runtime::WorkspaceRuntime;
 use super::*;
 
 #[path = "../../../slug_core_v2/src/runtime/source_staging/test_workspace.rs"]
-mod fixture;
+pub(super) mod fixture;
 
 use crate::cas_fixture;
 

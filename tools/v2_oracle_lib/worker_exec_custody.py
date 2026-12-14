@@ -148,7 +148,7 @@ def _root_retired(status, requested_shutdown):
     )
 
 
-def _trace(argv, worker, pins):
+def _trace(argv, worker, pins, *, foreground=False):
     if sys.platform != "linux" or platform.machine() != "x86_64":
         raise _Refused(Refusal.CONFIGURATION)
     libc = ctypes.CDLL(None, use_errno=True)
@@ -204,6 +204,7 @@ def _trace(argv, worker, pins):
         forbidden_sizes = {size for _, size in pins.values()}
         started = False
         retiring = False
+        root_retired = False
         deadline = time.monotonic() + 8 * 60 * 60
         while True:
             left = deadline - time.monotonic()
@@ -212,7 +213,7 @@ def _trace(argv, worker, pins):
             try:
                 tid, status = os.waitpid(-1, WAIT_WALL | os.WNOHANG)
             except ChildProcessError:
-                if live or newborn or early_stops or not started or not retiring:
+                if live or newborn or early_stops or not started or not root_retired:
                     raise _Refused(Refusal.RETIREMENT)
                 return matches
 
@@ -273,8 +274,15 @@ def _trace(argv, worker, pins):
                 else:
                     if os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGSYS:
                         raise _Refused(Refusal.LINEAGE)
-                    if tid == root and not _root_retired(status, retiring):
-                        raise _Refused(Refusal.RETIREMENT)
+                    if tid == root:
+                        if foreground:
+                            root_retired = (
+                                not retiring and os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0
+                            )
+                        else:
+                            root_retired = _root_retired(status, retiring)
+                        if not root_retired:
+                            raise _Refused(Refusal.RETIREMENT)
                     live.remove(tid)
 
             if not tid or events % 64 == 0:
@@ -290,14 +298,15 @@ def _trace(argv, worker, pins):
         os.close(root_fd)
 
 
-def _main():
+def _main(*, foreground=False):
     try:
         delimiter = sys.argv.index("--")
         worker, pins = parse_pins(sys.argv[2:delimiter], sys.argv[1])
         argv = sys.argv[delimiter + 1:]
-        if not pins or len(argv) != 2 or not os.path.isabs(argv[0]):
-            raise ValueError("invalid NativeLink custody arguments")
-        match = _trace(argv, worker, pins)
+        valid_argv = 2 <= len(argv) <= 8 if foreground else len(argv) == 2
+        if not pins or not valid_argv or not os.path.isabs(argv[0]):
+            raise ValueError("invalid executable custody arguments")
+        match = _trace(argv, worker, pins, foreground=foreground)
         return MATCH_EXIT + match if match else 0
     except _Refused as error:
         return error.status

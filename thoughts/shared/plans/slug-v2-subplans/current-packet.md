@@ -47,9 +47,10 @@ fit for that proof remains open.
 At `c5a630e40`, finalization verifies with 93,696 bytes available and matches
 the digest at compact-buffer headroom. The selected helper now binds its
 running image before the first fork. Five O3 controls include the pinned
-Query and Generate fixture with 903 entries in 13.67 s. NativeLink worker
-custody detects a renamed Cargo image after retirement and admits the
-unexecuted control. Outer Slug executor custody remains open.
+Query and Generate fixture with 903 entries in 13.67 s. O3 worker and
+prepared Build controls detect renamed Cargo after retirement. The prepared
+Build preserves the exact staged Action, Command, input root and output in
+both lanes. Installed outer Slug executor custody remains open.
 
 The O3 archive action fixture proves a configured string mapper across
 attribute and dependency A/B/A changes. C++ controls prove native package

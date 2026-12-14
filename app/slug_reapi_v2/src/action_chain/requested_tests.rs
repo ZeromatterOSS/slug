@@ -229,3 +229,251 @@ fn requested_source_only_does_not_connect_real_reapi_transport() {
         TerminalOutput::new(0, String::new(), String::new())
     }));
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod executable_custody {
+    use std::fs;
+    use std::io;
+    use std::net::SocketAddr;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
+    use std::process::Command;
+    use std::process::Stdio;
+    use std::sync::OnceLock;
+
+    use slug_core_v2::runtime::ActionChainOutputTransport;
+    use slug_core_v2::runtime::PlannedActionOutputStaging;
+    use slug_core_v2::runtime::ProcessHostOwner;
+    use slug_core_v2::runtime::WorkspaceRuntime;
+    use slug_reapi_cache_v2::digest::ReapiDigestWriter;
+
+    use super::super::tests::fixture;
+    use super::*;
+
+    // Only this fixture adds a local child. It never changes the requested
+    // action, the staged payload or the result from the real transport.
+    struct Transport {
+        inner: ActionChainReapiTransport,
+        cargo: Option<PathBuf>,
+        prepared: OnceLock<[ReapiDigest; 3]>,
+    }
+
+    impl ActionChainTransport for Transport {
+        type Session = ActionChainReapiSession;
+        type Staged = StagedChainAction;
+        type Output = ActionChainRemoteResult;
+        type Error = RemoteExecutionError;
+
+        async fn start(
+            &self,
+            inputs: NativeActionChainInputs,
+            args: &dyn slug_build_api_v2::ArgsDirectoryContext,
+        ) -> Result<Self::Session, Self::Error> {
+            let plan = inputs.plan().unwrap();
+            assert!(plan.requested().is_some());
+            let [step] = plan.actions() else {
+                panic!("fixture requires one real remote action");
+            };
+            assert!(step.action().spawn_spec().is_some());
+            let [input] = step.inputs() else {
+                panic!("fixture requires one declared source");
+            };
+            assert!(matches!(
+                input.artifact(),
+                AnalysisArtifact::Source(label) if label.target().as_str() == "input.txt"
+            ));
+            assert!(input.producer().is_none());
+            self.inner.start(inputs, args).await
+        }
+
+        async fn stage(
+            &self,
+            session: &mut Self::Session,
+            index: usize,
+        ) -> Result<Self::Staged, Self::Error> {
+            self.inner.stage(session, index).await
+        }
+
+        async fn stage_for_execution(
+            &self,
+            session: &mut Self::Session,
+            index: usize,
+        ) -> Result<ActionChainStage<Self::Staged>, Self::Error> {
+            self.inner.stage_for_execution(session, index).await
+        }
+
+        async fn probe_action_cache(
+            &self,
+            session: &mut Self::Session,
+            index: usize,
+            staged: Self::Staged,
+        ) -> Result<ActionChainCacheProbe<Self::Staged>, Self::Error> {
+            let probe = self.inner.probe_action_cache(session, index, staged).await?;
+            assert!(matches!(&probe, ActionChainCacheProbe::Miss(_)));
+            Ok(probe)
+        }
+
+        async fn execute(
+            &self,
+            session: &mut Self::Session,
+            index: usize,
+            staged: Self::Staged,
+        ) -> Result<(), Self::Error> {
+            self.inner.execute(session, index, staged).await
+        }
+
+        async fn execute_requested(
+            &self,
+            session: &mut Self::Session,
+            index: usize,
+            staged: Self::Staged,
+        ) -> Result<Option<CompletedActionFailure>, Self::Error> {
+            assert_eq!(index, 0);
+            let StagedPayload::Remote {
+                identity,
+                uploaded,
+                action_cache: Some(ActionCacheLookup::Miss),
+                ..
+            } = &staged.payload
+            else {
+                panic!("fixture requires the cold remote action with staged inputs");
+            };
+            assert!(uploaded.contains(&ReapiDigest::of_bytes(b"prepared-proof\n")));
+            self.prepared
+                .set([
+                    identity.action_digest.clone(),
+                    identity.command_digest.clone(),
+                    identity.input_root_digest.clone(),
+                ])
+                .expect("exactly one prepared execution");
+            if let Some(cargo) = &self.cargo {
+                let status = Command::new("/bin/sh")
+                    .args([
+                        "-c",
+                        "\"$1\" --version; status=$?; exit \"$status\"",
+                        "fixture",
+                    ])
+                    .arg(cargo)
+                    .env_clear()
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .unwrap();
+                assert!(status.success(), "test-only local child failed: {status}");
+            }
+            self.inner.execute_requested(session, index, staged).await
+        }
+
+        async fn finish(&self, session: Self::Session) -> Result<Self::Output, Self::Error> {
+            self.inner.finish(session).await
+        }
+    }
+
+    impl ActionChainOutputTransport for Transport {
+        async fn stage_outputs(
+            &self,
+            session: &mut Self::Session,
+            staging: &[PlannedActionOutputStaging],
+        ) -> Result<(), Self::Error> {
+            self.inner.stage_outputs(session, staging).await
+        }
+    }
+
+    #[test]
+    #[ignore = "requires private supervised scratch, pinned executable, and fresh loopback NativeLink"]
+    fn prepared_build_observes_undeclared_cargo_exec() {
+        let scratch = PathBuf::from(std::env::var_os("TEST_TMPDIR").unwrap());
+        let workspace = std::env::current_dir().unwrap();
+        assert_eq!(workspace, scratch.join("workspace"));
+        assert!(fs::read_dir(&workspace).unwrap().next().is_none());
+
+        let cargo = scratch.join("operand");
+        let expected =
+            ReapiDigest::parse(&std::env::var("SLUG_V2_PREPARED_CARGO_DIGEST").unwrap()).unwrap();
+        assert!((64..=64 << 20).contains(&expected.size_bytes()));
+        let mut image = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(&cargo)
+            .unwrap();
+        assert!(image.metadata().unwrap().is_file());
+        let mut digest = ReapiDigestWriter::new(expected.size_bytes());
+        io::copy(&mut image, &mut digest).unwrap();
+        assert_eq!(digest.finish(), expected);
+        assert_eq!(
+            image.metadata().unwrap().permissions().mode() & 0o777,
+            0o555
+        );
+
+        let registry = fixture::write_local_module(
+            &workspace,
+            "module(name='stage')\nregister_execution_platforms('//:platform')\n",
+        );
+        fs::write(
+            workspace.join("defs.bzl"),
+            r#"def _impl(ctx):
+    out = ctx.actions.declare_file("proof.out")
+    src = ctx.file.input
+    ctx.actions.run_shell(
+        inputs = [src],
+        outputs = [out],
+        command = "IFS= read -r line < \"$1\" && printf '%s' \"$line\" > \"$2\"",
+        arguments = [src.path, out.path],
+    )
+    return [DefaultInfo(files = depset([out]))]
+stage = rule(implementation = _impl, attrs = {"input": attr.label(allow_single_file = True, mandatory = True)})
+"#,
+        )
+        .unwrap();
+        fs::write(
+            workspace.join("BUILD.bazel"),
+            "load(':defs.bzl', 'stage')\nplatform(name='platform')\nexports_files(['input.txt'])\nstage(name='one', input='input.txt')\n",
+        )
+        .unwrap();
+        fs::write(workspace.join("input.txt"), b"prepared-proof\n").unwrap();
+
+        let endpoint = std::env::var("SLUG_V2_NATIVELINK_ENDPOINT").unwrap();
+        let address: SocketAddr = endpoint.strip_prefix("grpc://").unwrap().parse().unwrap();
+        assert!(address.ip().is_loopback() && address.port() != 0);
+        let config = RemoteConfig::from_args(&[&format!("--remote_executor={endpoint}")]).unwrap();
+        let transport = Transport {
+            inner: ActionChainReapiTransport::new(config).unwrap(),
+            cargo: match std::env::var("SLUG_V2_PREPARED_CARGO_INJECT").unwrap().as_str() {
+                "0" => None,
+                "1" => Some(cargo),
+                _ => panic!("fixture injection must be zero or one"),
+            },
+            prepared: OnceLock::new(),
+        };
+        let runtime = WorkspaceRuntime::new(&workspace, ProcessHostOwner::native()).unwrap();
+        let accepted = runtime
+            .execute_and_publish_requested_actions_with_repository_environment(
+                &[TargetPattern::parse("//:one").unwrap()],
+                BzlmodCommandPolicyKey::from_flags(None, false).unwrap(),
+                BzlmodEnvironmentPolicyKey::from_bzlmod_allow_yanked_versions(None).unwrap(),
+                LockfileMode::Off,
+                &[registry],
+                Default::default(),
+                Default::default(),
+                &transport,
+            )
+            .unwrap()
+            .project(|result| {
+                let result = result.as_ref().unwrap();
+                let receipt =
+                    crate::requested_build_success_json(result, "one-shot", None).unwrap();
+                TerminalOutput::new(0, String::new(), receipt)
+            })
+            .publish();
+        let (_, code, _, receipt) = accepted.into_parts();
+        assert_eq!(code, 0);
+        let [action, command, input_root] = transport.prepared.get().unwrap();
+        println!("PREPARED_REQUEST {action} {command} {input_root}");
+        println!(
+            "PREPARED_BUILD {}",
+            std::str::from_utf8(&receipt).unwrap().trim_end()
+        );
+    }
+}

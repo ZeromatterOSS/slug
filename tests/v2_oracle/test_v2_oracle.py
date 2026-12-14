@@ -2237,6 +2237,120 @@ def test_worker_executable_custody_observes_renamed_cargo() -> None:
         assert lane(pin)[0] != control[0]
 
 
+def test_prepared_build_executable_custody_observes_undeclared_cargo() -> None:
+    from tools.v2_oracle.public_bootstrap import (
+        DIGEST, NATIVELINK_SHA256, WORKER_EXECUTABLE_PINS, verified_elf,
+    )
+    from tools.v2_oracle.scoped_run import scratch_env, supervised_children, supervised_scratch_directory
+    from tools.v2_oracle_lib import worker_exec_custody
+    from tools.v2_oracle_lib.bounded_process import DiskGrowthGuard, capture
+
+    names = (
+        "SLUG_V2_PREPARED_BUILD_TEST_ELF", "SLUG_V2_PREPARED_BUILD_TEST_DIGEST",
+        "SLUG_V2_WORKER_CUSTODY_NATIVELINK", "SLUG_V2_WORKER_CUSTODY_CARGO",
+        "SLUG_V2_WORKER_CUSTODY_SCRATCH",
+    )
+    settings = [os.environ.get(name) for name in names]
+    if not any(settings[:2]):
+        pytest.skip("requires the prepared Build test image and protected native inputs")
+    assert all(settings), "incomplete prepared Build custody inputs"
+    harness_path, harness_digest, backend_path, cargo_path, scratch = settings
+    harness, native, cargo = (Path(path).resolve(strict=True) for path in
+                              (harness_path, backend_path, cargo_path))
+    cargo_pin, = [pin for pin in WORKER_EXECUTABLE_PINS if pin.startswith("cargo:")]
+    cargo_digest = cargo_pin.removeprefix("cargo:")
+    worker_exec_custody.parse_digest(harness_digest)
+    verified_elf(harness, harness_digest)
+    verified_elf(native, f"{NATIVELINK_SHA256}/{native.stat().st_size}")
+    verified_elf(cargo, cargo_digest)
+
+    test = (
+        "action_chain::requested_tests::executable_custody::"
+        "prepared_build_observes_undeclared_cargo_exec"
+    )
+    with supervised_scratch_directory(Path(scratch), 256 << 20) as root:
+        growth = DiskGrowthGuard(root, 256 << 20)
+        env = scratch_env(root)
+        listed = capture(
+            [str(harness), "--ignored", "--list", "--format=terse", "--exact", test],
+            cwd=root, env=env, timeout=10,
+        )
+        assert listed.returncode == 0
+        discovered = [line for line in listed.stdout.splitlines() if line.endswith(b": test")]
+        assert discovered == [f"{test}: test".encode()]
+
+        operand = root / "operand"
+        shutil.copyfile(cargo, operand)
+        operand.chmod(0o555)
+        verified_elf(operand, cargo_digest)
+        growth.check()
+        workspace, store = root / "workspace", root / "store"
+        results = []
+        for inject in (False, True):
+            workspace.mkdir(mode=0o700)
+            with supervised_children():
+                service = nativelink.start_nativelink(
+                    native, store, cas_retention_bytes=128 << 20, worker_cache_bytes=64 << 20,
+                )
+                try:
+                    result = capture(
+                        [sys.executable, "-I", "-B", "-c",
+                         "import sys; sys.path.insert(0, sys.argv.pop(1));"
+                         "from tools.v2_oracle_lib.worker_exec_custody import _main;"
+                         "raise SystemExit(_main(foreground=True))",
+                         str(ROOT), harness_digest, *WORKER_EXECUTABLE_PINS,
+                         "--", str(harness), "--exact", test,
+                         "--ignored", "--nocapture", "--test-threads=1"],
+                        cwd=workspace,
+                        env=dict(
+                            env, SLUG_V2_NATIVELINK_ENDPOINT=service.endpoint,
+                            SLUG_V2_PREPARED_CARGO_DIGEST=cargo_digest,
+                            SLUG_V2_PREPARED_CARGO_INJECT=str(int(inject)),
+                        ),
+                        timeout=60, disk_growth=growth,
+                    )
+                finally:
+                    nativelink.stop_nativelink(service)
+            expected = 0
+            if inject:
+                expected = worker_exec_custody.MATCH_EXIT + worker_exec_custody.ROLES["cargo"]
+            assert result.returncode == expected, (
+                result.returncode, result.stdout[-1200:], result.stderr[-1200:],
+            )
+            assert b"1 passed; 0 failed" in result.stdout
+            marker = b"PREPARED_BUILD "
+            payload, = [
+                line.split(marker, 1)[1] for line in result.stdout.splitlines() if marker in line
+            ]
+            receipt = json.loads(payload)
+            fields = (
+                "declared_action_count", "reapi_actions", "direct_local_actions",
+                "ac_hits", "ac_misses",
+            )
+            assert tuple(receipt[key] for key in fields) == (1, 1, 0, 0, 1)
+            request_marker = b"PREPARED_REQUEST "
+            request, = [
+                line.split(request_marker, 1)[1].decode("ascii").split()
+                for line in result.stdout.splitlines() if request_marker in line
+            ]
+            action, command, input_root = request
+            assert all(DIGEST.fullmatch(digest) for digest in request)
+            assert receipt["action_digests"] == [action]
+            output, = workspace.glob("bazel-out/*/bin/proof.out")
+            assert stat.S_ISREG(output.lstat().st_mode)
+            with output.open("rb") as stream:
+                actual = stream.read(16)
+            assert actual == b"prepared-proof"
+            digest = f"{hashlib.sha256(actual).hexdigest()}/{len(actual)}"
+            assert receipt["materialized_outputs"] == [digest]
+            results.append((action, command, input_root, digest))
+            with tempfile.TemporaryDirectory(prefix="retire-", dir=root) as retired:
+                workspace.rename(Path(retired) / "workspace")
+                store.rename(Path(retired) / "store")
+            growth.check()
+        assert results[0] == results[1]
+
+
 def test_fixture_parser_reads_reapi_section() -> None:
     fixture = load_fixture(FIXTURES / "simple-rule-action")
     assert fixture.reapi.remote_executor is True
