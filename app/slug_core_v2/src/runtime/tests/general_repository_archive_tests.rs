@@ -548,6 +548,10 @@ fn actual_filesystem_progress_drops_physical_roots_on_stale_abort_suffix_and_des
         }
         let paths = progress.provisional_paths();
         assert_eq!(paths.len(), 1);
+        assert_eq!(
+            fs::canonicalize(paths[0].parent().unwrap()).unwrap(),
+            fs::canonicalize(std::env::temp_dir()).unwrap(),
+        );
         assert!(paths[0].join("shared.txt").is_file());
         assert_eq!(fs::read(paths[0].join("shared.txt")).unwrap(), b"second");
         let error = match failure {

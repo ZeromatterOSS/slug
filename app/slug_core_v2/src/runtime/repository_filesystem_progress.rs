@@ -66,7 +66,7 @@ impl RepositoryFilesystemProgress {
                 generated_repository: request.generated_repository().into(),
                 root: tempfile::Builder::new()
                     .prefix("slug-repository-archive-")
-                    .tempdir_in("/tmp")
+                    .tempdir()
                     .map_err(io_error)?,
                 realized: GeneratedRepositoryFileEffectPlan::builder().finish(),
                 decoded: 0,
