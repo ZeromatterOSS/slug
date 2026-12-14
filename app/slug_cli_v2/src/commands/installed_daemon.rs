@@ -78,8 +78,7 @@ pub(super) fn connect(
         open_workspace_root,
         profile,
     )?;
-    let custody =
-        StageCustody::qualification_stdin(matches!(assets, InstalledAssets::Repository { .. }))?;
+    let custody = StageCustody::qualification_stdin()?;
     let socket = ensure(base, &workspace, custody.as_ref())?;
     ManagedDaemonConnection::connect(&socket, workspace)
 }
@@ -331,15 +330,11 @@ fn prepare(
     let listener =
         UnixListener::bind(generation.path.join(SOCKET)).context("binding installed daemon")?;
     write_pid(&generation.path)?;
-    let custody = Generation::authorize_publication(
-        channel,
-        &workspace,
-        matches!(assets, InstalledAssets::Repository { .. }),
-    )?
-    .map(|custody| {
-        runtime.attach_installed_qualification_custody(custody.into_fd(), channel.deadline)
-    })
-    .transpose()?;
+    let custody = Generation::authorize_publication(channel, &workspace)?
+        .map(|custody| {
+            runtime.attach_installed_qualification_custody(custody.into_fd(), channel.deadline)
+        })
+        .transpose()?;
     workspace.require_runtime_workspace(runtime.workspace())?;
     generation.publish(live)?;
 
@@ -682,8 +677,8 @@ impl Generation {
         workspace: &ManagedWorkspace,
         runtime_workspace: &Path,
     ) -> anyhow::Result<()> {
-        let custody = Self::authorize_publication(channel, workspace, false)?;
-        debug_assert!(custody.is_none());
+        let custody = Self::authorize_publication(channel, workspace)?;
+        anyhow::ensure!(custody.is_none(), "expected an ordinary installed daemon commit");
         workspace.require_runtime_workspace(runtime_workspace)?;
         self.publish(live)
     }
@@ -691,13 +686,12 @@ impl Generation {
     fn authorize_publication(
         channel: &mut Channel,
         workspace: &ManagedWorkspace,
-        qualification: bool,
     ) -> anyhow::Result<Option<StageCustody>> {
         channel.send(BOUND, "")?;
         workspace.write_binding(channel)?;
         let custody = match channel.receive()? {
             COMMIT => None,
-            COMMIT_CUSTODY if qualification => {
+            COMMIT_CUSTODY => {
                 channel
                     .stream
                     .set_read_timeout(Some(remaining(channel.deadline)?))?;

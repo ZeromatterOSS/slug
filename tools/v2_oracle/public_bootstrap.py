@@ -9,7 +9,7 @@ from __future__ import annotations
 import argparse
 from bisect import bisect_left
 from collections import Counter
-from contextlib import ExitStack, contextmanager, suppress
+from contextlib import ExitStack, contextmanager, nullcontext, suppress
 from dataclasses import replace
 import errno
 import fcntl
@@ -39,6 +39,7 @@ from .bootstrap_action_witness import (
 from .bootstrap_profile import RELEASE_FLAGS
 from .bootstrap_publication_manifest import collect_publication_manifest
 from .installed_daemon_witness import InstalledDaemon
+from .installed_stage_controller import InstalledStageObserverError, observe_installed_stage
 from .output_custody import DIRECTORY_FLAGS, checkout_output_scratch
 from .release_query_topology import compare_release_query_topology
 from .rust_build_compare import BAZEL_SHA256, NATIVELINK_SHA256
@@ -285,11 +286,12 @@ def _require_completed_warm_build(result):
         raise RuntimeError("warm Build did not return a completed daemon response")
 
 
-def _check_stage_boundary(active, expected, daemon, generation):
+def _check_stage_boundary(active, expected, daemon, generation, *, controller=None):
     info = active.lstat()
     if not stat.S_ISDIR(info.st_mode) or identity(info) != expected:
         raise RuntimeError("bootstrap stage output custody changed")
-    if daemon.sample() != generation:
+    sampled = daemon.sample() if controller is None else controller.sample(daemon)
+    if sampled != generation:
         raise RuntimeError("installed daemon generation changed between checkpoints")
 
 
@@ -695,6 +697,10 @@ def graph_capture(run, repositories, configured, *, stage, report, typed=False, 
         except CaptureOutputLimit as error:
             aborted = error, "capture_limit"
             row = {"error": "CaptureOutputLimit", "stream": error.stream, "limit": error.limit}
+        except InstalledStageObserverError as error:
+            aborted = error, "custody_refused"
+            row = {"error": type(error).__name__, "observer_status": error.status,
+                   "observer_reason": error.reason, "matched_roles": list(error.matched_roles)}
         except RuntimeError as error:
             row = {"error": type(error).__name__}
         else:
@@ -828,6 +834,59 @@ def _stage_nativelink(binary, backend_root, cas_retention_bytes, observation):
 
 
 @contextmanager
+def _stage_daemon(base, binary, launch_identity, observer, observation):
+    with observer as controller:
+        with InstalledDaemon(base, binary) as daemon:
+            if daemon.binary != launch_identity:
+                raise RuntimeError("managed daemon image differs from the verified launch ELF")
+            yield daemon, controller
+        if controller is not None:
+            try:
+                retired = controller.retire()
+            except InstalledStageObserverError as error:
+                observation.update(
+                    status="forbidden_exec" if error.matched_roles else "incomplete",
+                    observer_status=error.status, matched_roles=list(error.matched_roles),
+                    retirement_error=error.reason,
+                )
+            except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+                observation["retirement_error"] = str(error)[:192]
+            else:
+                observation.update(
+                    status="closed", observer_pid=retired.observer_pid,
+                    daemon_pid=retired.daemon_pid, client_execs=retired.clients,
+                )
+
+
+def _closed_installed_outer(stage, expected_clients):
+    custody = stage.get("installed_executable_custody", {})
+    observer_pid = custody.get("observer_pid")
+    daemon_pid = custody.get("daemon_pid")
+    return (
+        custody.get("scope") == "installed_outer"
+        and custody.get("status") == "closed"
+        and type(observer_pid) is int and observer_pid > 0
+        and type(daemon_pid) is int and daemon_pid > 0 and daemon_pid != observer_pid
+        and custody.get("launch_digest") == stage["launch_digest"]
+        and custody.get("launch_file_identity") == stage["launch_file_identity"]
+        and custody.get("launch_mode") == stage["launch_mode"]
+        and daemon_pid == stage["generation"]
+        and custody.get("client_execs") == expected_clients
+    )
+
+
+def _executable_custody_missing(rows):
+    missing = []
+    if not all(_closed_installed_outer(rows[name], clients)
+               for name, clients in (("stage1", 4), ("stage2", 5))):
+        missing.append("installed_outer")
+    if not all(rows[name].get("worker_executable_custody", {}).get("status") == "closed"
+               for name in ("stage1", "stage2")):
+        missing.append("nativelink_worker")
+    return missing
+
+
+@contextmanager
 def _stage_with_native_store(custody, name, *, on_retired=None):
     storage = tempfile.TemporaryDirectory(prefix="n-", dir=custody.scratch, delete=False)
     try:
@@ -897,6 +956,13 @@ def _run_stages(
     nativelink_digest = f"{NATIVELINK_SHA256}/{size}"
     verified_elf(nativelink, nativelink_digest)
     observe_worker = getattr(options, "worker_executable_custody", False)
+    observer_digest = getattr(options, "installed_executable_custody", None)
+    if observer_digest is not None:
+        observer_python = Path(sys.executable).resolve(strict=True)
+        verified_python = verified_elf(observer_python, observer_digest)
+        running_python = Path("/proc/self/exe").stat()
+        if verified_python != (identity(running_python), stat.S_IMODE(running_python.st_mode)):
+            raise RuntimeError("stage observer interpreter differs from the verified running image")
     scratch, workspace = custody.scratch, custody.checkout
     if disk_growth is None:
         disk_growth = DiskGrowthGuard(scratch, options.disk_growth_bytes)
@@ -917,6 +983,7 @@ def _run_stages(
     action_component_comparison = None
     action_components_verified = False
     early_refusal = None
+    warm_report = None
     binary, expected = stage0, options.stage0_digest
 
     for number in (1,) if single_stage else (1, 2):
@@ -926,7 +993,18 @@ def _run_stages(
             raise RuntimeError("Stage 2 launch image identity or mode differs from Stage 1 publication")
         graph_abort = None
         worker_observation = None
+        installed_observation = None
         store_options = {}
+        if observer_digest is not None:
+            installed_observation = {
+                "scope": "installed_outer",
+                "observer_image_digest": observer_digest,
+                "launch_digest": expected,
+                "launch_file_identity": launch_identity,
+                "launch_mode": launch_mode,
+                "pinned_executors": WORKER_EXECUTABLE_PINS,
+                "status": "incomplete",
+            }
         if observe_worker:
             worker_observation = {
                 "scope": "nativelink_worker",
@@ -934,9 +1012,16 @@ def _run_stages(
                 "pinned_executors": WORKER_EXECUTABLE_PINS,
                 "status": "incomplete",
             }
-            store_options["on_retired"] = lambda: report(
-                "public_bootstrap_worker_executable_custody", stage=name, **worker_observation,
-            )
+        if worker_observation is not None or installed_observation is not None:
+            def report_retirement():
+                if installed_observation is not None:
+                    report("public_bootstrap_installed_executable_custody",
+                           stage=name, **installed_observation)
+                if worker_observation is not None:
+                    report("public_bootstrap_worker_executable_custody",
+                           stage=name, **worker_observation)
+
+            store_options["on_retired"] = report_retirement
         # The daemon may still own the remote request after the client dies.
         # Retire it under custody before starting another independent stage.
         with (
@@ -953,16 +1038,30 @@ def _run_stages(
             ))
             _cache_records(backend.root, [])
             base = scratch / f"s{number}"
-            daemon = cleanup.enter_context(InstalledDaemon(base, binary))
-            if daemon.binary != launch_identity:
-                raise RuntimeError("managed daemon image differs from the verified launch ELF")
+            observer = nullcontext()
+            if installed_observation is not None:
+                observer = observe_installed_stage(
+                    observer_python, observer_digest, WORKER_EXECUTABLE_PINS, workspace, binary,
+                    expected, base, env, launch=(*launch_identity, launch_mode), disk_growth=disk_growth,
+                )
+            daemon, controller = cleanup.enter_context(
+                _stage_daemon(base, binary, launch_identity, observer, installed_observation)
+            )
             command = [str(binary), f"--output_base={base}"]
 
             def run(args, limit):
                 verb = args[0]
                 timeout = options.timeout if verb == "build" else GRAPH_TIMEOUT_BY_VERB[verb]
+                if controller is not None:
+                    return controller.run(args, timeout=timeout, max_bytes=limit)
                 return capture([*command, *args], cwd=workspace, env=env, timeout=timeout,
                                max_bytes=limit, disk_growth=disk_growth)
+
+            def sample_daemon():
+                return daemon.sample() if controller is None else controller.sample(daemon)
+
+            def check_boundary():
+                _check_stage_boundary(active, stage_identity[name], daemon, generation, controller=controller)
 
             build = ["build", TARGET, *configured, f"--remote_executor={backend.endpoint}",
                      f"--remote_cache={backend.endpoint}"]
@@ -977,7 +1076,7 @@ def _run_stages(
                 completed, warm=False, report=report, stage=name, seconds=cold_seconds,
                 require_producer_outputs=qualify,
             )
-            generation = daemon.sample()
+            generation = sample_daemon()
             (published, image), output = publication(active, receipt, inventory)
             cache = _cache_records(backend.root, actions)
             cold_digests = _build_digests(actions, output)
@@ -1050,6 +1149,8 @@ def _run_stages(
                 "action_components": component_receipt,
                 "warm": None, "retained_hits": 0,
             }
+            if installed_observation is not None:
+                stage["installed_executable_custody"] = installed_observation
             if worker_observation is not None:
                 stage["worker_executable_custody"] = worker_observation
             if directory_witness:
@@ -1067,7 +1168,7 @@ def _run_stages(
                     )
                     report("public_bootstrap_action_component_comparison",
                            **action_component_comparison)
-                _check_stage_boundary(active, stage_identity[name], daemon, generation)
+                check_boundary()
                 cold_matches = {
                     "action_order": actions == first_actions,
                     "producer_order": producers == first_producers,
@@ -1105,7 +1206,7 @@ def _run_stages(
                 _clear_stage_publication(active, stage_identity[name], scratch)
                 completed, warm_seconds = run_build()
                 _require_completed_warm_build(completed)
-                _check_stage_boundary(active, stage_identity[name], daemon, generation)
+                check_boundary()
                 warm = {"passed": False, "retained_hits": 0, "seconds": warm_seconds}
                 try:
                     hit_actions, hit_receipt, hit_inventory, hit_producers, hit_outputs = build_receipt(
@@ -1139,13 +1240,13 @@ def _run_stages(
                 else:
                     warm.update(passed=True, retained_hits=len(hit_actions),
                                 action_cache_records_sha256=cold_digests["action_cache_records_sha256"])
-                _check_stage_boundary(active, stage_identity[name], daemon, generation)
+                check_boundary()
                 report("public_bootstrap_warm_build_passed" if warm["passed"]
                        else "public_bootstrap_warm_build_failed", stage=name, **warm)
                 stage.update(warm=warm, retained_hits=warm["retained_hits"])
             if warm_republish_only:
                 disk_growth.check()
-                return {
+                warm_report = {
                     "profile_sha256": profile_digest, "worker_pin": worker, "stage": stage,
                     "warm_republish_passed": warm["passed"],
                     "action_cas_witness_passed": None if action_harness is None else (
@@ -1153,17 +1254,18 @@ def _run_stages(
                         and "error" not in parameter and "argv_sha256" in parameter
                     ),
                 }
+                break
             try:
                 graphs = graph_capture(
                     run, repositories, configured, stage=name, report=report, typed=typed,
                     stop_on_incomplete=True, require_complete=qualify and number == 1,
-                    verify_result=lambda: _check_stage_boundary(active, stage_identity[name], daemon, generation),
+                    verify_result=check_boundary,
                 )
             except _GraphCaptureAbort as error:
                 graphs = error.evidence
                 graph_abort = error
             else:
-                _check_stage_boundary(active, stage_identity[name], daemon, generation)
+                check_boundary()
             if number == 2:
                 for verb in GRAPH_VERBS:
                     first = rows["stage1"]["graphs"].get(verb, {})
@@ -1212,7 +1314,10 @@ def _run_stages(
             return {
                 "profile_sha256": profile_digest, "worker_pin": worker, "stage": rows[name],
                 "typed_graph_coverage": coverage,
-                "retained_probe_passed": warm["passed"] and all(coverage.values()),
+                "retained_probe_passed": (
+                    warm["passed"] and all(coverage.values())
+                    and (observer_digest is None or _closed_installed_outer(rows[name], 5))
+                ),
             }
         if number == 1:
             if qualify:
@@ -1224,6 +1329,8 @@ def _run_stages(
                     missing_witnesses.append("requested_publication_roots")
                 if not stage["prerequisite_membership_match"]:
                     missing_witnesses.append("prerequisite_membership")
+                if observer_digest is not None and not _closed_installed_outer(stage, 4):
+                    missing_witnesses.append("installed_outer")
                 if incomplete_graphs or missing_witnesses:
                     refusal = {
                         "incomplete_graphs": incomplete_graphs,
@@ -1247,6 +1354,10 @@ def _run_stages(
             first_inventory = inventory
             first_cold_digests = cold_digests
             first_components = components
+    if warm_report is not None:
+        if observer_digest is not None and not _closed_installed_outer(warm_report["stage"], 2):
+            warm_report["warm_republish_passed"] = False
+        return warm_report
     directory_comparison = None
     directory_sample_collected = False
     # A cold mismatch can still have two verified archives. Compare them
@@ -1324,12 +1435,7 @@ def _run_stages(
         and requested_publication_roots_passed and prerequisite_membership_passed
         and (not directory_witness or directory_sample_collected)
     )
-    # Only the NativeLink worker currently has an installed executable
-    # observer. The outer client and daemon need their own same-run proof.
-    executable_custody_missing = ["installed_outer"]
-    if not all(rows[name].get("worker_executable_custody", {}).get("status") == "closed"
-               for name in ("stage1", "stage2")):
-        executable_custody_missing.append("nativelink_worker")
+    executable_custody_missing = _executable_custody_missing(rows)
     return {
         "profile_sha256": profile_digest, "worker_pin": worker, "stages": rows,
         "cold_matches": cold_matches, "graph_matches": graph_matches,
@@ -1358,6 +1464,8 @@ def main() -> int:
     parser.add_argument("--nativelink", type=Path, required=True)
     parser.add_argument("--worker-executable-custody", action="store_true",
                         help="observe pinned Cargo and Bazel executable identities in the NativeLink worker")
+    parser.add_argument("--installed-executable-custody", metavar="PYTHON_SHA256/SIZE",
+                        help="observe each installed Slug stage using this reviewed interpreter digest")
     probe = parser.add_mutually_exclusive_group()
     probe.add_argument("--retained-probe", action="store_true",
                        help="verify one cold build followed by retained replay and typed graph coverage")

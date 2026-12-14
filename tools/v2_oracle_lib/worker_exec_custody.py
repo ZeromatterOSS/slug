@@ -80,6 +80,14 @@ def parse_digest(value):
     return match[1], int(match[2])
 
 
+def check_installed_launch(launch):
+    if (type(launch) is not tuple or len(launch) != 3
+            or any(type(value) is not int for value in launch)
+            or not 0 <= launch[0] < 1 << 64 or not 0 < launch[1] < 1 << 64
+            or not 0 <= launch[2] <= 0o7777 or not launch[2] & 0o111):
+        raise ValueError("invalid installed stage launch identity")
+
+
 def parse_pins(pins, worker_image_digest):
     if bool(pins) != (worker_image_digest is not None) or len(pins) > len(ROLES):
         raise ValueError("invalid worker executable pin inventory")
@@ -273,8 +281,11 @@ class _SelectedHandoff:
 class _InstalledStageChannel:
     # One stage observer and one continuously observed installed daemon.
 
-    def __init__(self, image):
+    def __init__(self, image, *, launch=None):
         self.image = image
+        self.launch = launch
+        self.client_pids = set()
+        self.client_execs = 0
         self.receiver, self.sender = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
         self.receiver.setsockopt(socket.SOL_SOCKET, socket.SO_PASSCRED, 1)
         self.receiver.setblocking(False)
@@ -411,7 +422,25 @@ class _InstalledStageChannel:
         if parent == self.daemon or parent in self.daemon_tasks:
             self.daemon_tasks.add(child)
 
+    def record_exec(self, tid, root, digest, identity):
+        actual_launch = (*identity[:2], stat.S_IMODE(identity[3]))
+        admitted = digest == self.image and (self.launch is None or actual_launch == self.launch)
+        if self.launch is not None and self.parents.get(tid) == root:
+            # The controller only launches the stage's public Slug commands.
+            # Refuse before resuming a foreign or re-executed client image.
+            if not admitted or tid in self.client_pids:
+                raise _Refused(Refusal.IMAGE)
+            if self.client_execs == 5:  # Two Builds and three graph commands.
+                raise _Refused(Refusal.BUDGET)
+            self.client_pids.add(tid)
+            self.client_execs += 1
+        self.images[tid] = identity
+        self.installed.discard(tid)
+        if admitted:
+            self.installed.add(tid)
+
     def forget(self, tid):
+        self.client_pids.discard(tid)
         self.parents.pop(tid, None)
         self.images.pop(tid, None)
         self.daemon_tasks.discard(tid)
@@ -423,7 +452,11 @@ class _InstalledStageChannel:
                 or not self.retired or not self.exited or not self.eof
                 or not _pidfd_ready(self.daemon_fd)):
             raise _Refused(Refusal.RETIREMENT)
+        if self.launch is not None and not self.client_execs:
+            raise _Refused(Refusal.RETIREMENT)
         print(f"INSTALLED_STAGE_CUSTODY_PEER={self.daemon}")
+        if self.launch is not None:
+            print(f"INSTALLED_STAGE_CUSTODY_CLIENTS={self.client_execs}")
 
     def close(self):
         if self.selected is not None:
@@ -440,7 +473,7 @@ class _InstalledStageChannel:
         self.sender.close()
 
 
-def _trace(argv, worker, pins, *, foreground=False, installed_stage=None):
+def _trace(argv, worker, pins, *, foreground=False, installed_stage=None, installed_launch=None):
     if sys.platform != "linux" or platform.machine() != "x86_64":
         raise _Refused(Refusal.CONFIGURATION)
     libc = ctypes.CDLL(None, use_errno=True)
@@ -467,7 +500,7 @@ def _trace(argv, worker, pins, *, foreground=False, installed_stage=None):
     watched_signals = {signal.SIGCHLD, signal.SIGTERM, signal.SIGINT}
     previous_mask = signal.pthread_sigmask(signal.SIG_BLOCK, watched_signals)
     monitor_pid = os.getpid()
-    stage = _InstalledStageChannel(installed_stage) if installed_stage else None
+    stage = _InstalledStageChannel(installed_stage, launch=installed_launch) if installed_stage else None
     root = os.fork()
     if not root:
         try:
@@ -624,10 +657,7 @@ def _trace(argv, worker, pins, *, foreground=False, installed_stage=None):
                         else:
                             actual, remaining, identity = _image_digest(tid, observed_sizes, remaining)
                             if stage is not None:
-                                stage.images[tid] = identity
-                                stage.installed.discard(tid)
-                                if actual == stage.image:
-                                    stage.installed.add(tid)
+                                stage.record_exec(tid, root, actual, identity)
                             for role, expected in pins.items():
                                 if actual == expected:
                                     matches |= ROLES[role]
@@ -690,7 +720,7 @@ def _trace(argv, worker, pins, *, foreground=False, installed_stage=None):
             stage.close()
 
 
-def _main(*, foreground=False, installed_stage=False):
+def _main(*, foreground=False, installed_stage=False, installed_launch=None):
     try:
         delimiter = sys.argv.index("--")
         worker, pins = parse_pins(sys.argv[2:delimiter], sys.argv[1])
@@ -701,7 +731,12 @@ def _main(*, foreground=False, installed_stage=False):
         if installed_stage and not foreground:
             raise ValueError("installed custody needs a foreground controller")
         stage_image = parse_digest(argv[-1]) if installed_stage else None
-        match = _trace(argv, worker, pins, foreground=foreground, installed_stage=stage_image)
+        if installed_launch is not None:
+            if stage_image is None:
+                raise ValueError("installed launch identity requires installed custody")
+            check_installed_launch(installed_launch)
+        match = _trace(argv, worker, pins, foreground=foreground, installed_stage=stage_image,
+                       installed_launch=installed_launch)
         return MATCH_EXIT + match if match else 0
     except _Refused as error:
         if error.detail is not None:

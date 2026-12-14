@@ -14,8 +14,8 @@ const TRANSFER: u8 = 1;
 pub(super) struct StageCustody(OwnedFd);
 
 impl StageCustody {
-    pub(super) fn qualification_stdin(qualification: bool) -> anyhow::Result<Option<Self>> {
-        if !qualification || std::env::var_os("SLUG_QUALIFICATION_DAEMON_CUSTODY").is_none() {
+    pub(super) fn qualification_stdin() -> anyhow::Result<Option<Self>> {
+        if std::env::var_os("SLUG_QUALIFICATION_DAEMON_CUSTODY").is_none() {
             return Ok(None);
         }
         anyhow::ensure!(

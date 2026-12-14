@@ -2541,6 +2541,140 @@ with InstalledDaemon(base, slug) as daemon:
             assert lines.count(b"INSTALLED_STAGE_CUSTODY_PEER=" + peer) == 1
 
 
+def _bootstrap_reapi_relay_smoke(root, binary, digest, python_digest, native, registry):
+    from tools.v2_oracle.installed_daemon_witness import InstalledDaemon
+    from tools.v2_oracle.installed_stage_controller import observe_installed_stage
+    from tools.v2_oracle.public_bootstrap import (
+        DIGEST, NATIVELINK_SHA256, WORKER_EXECUTABLE_PINS,
+        _cache_records, _stage_nativelink, verified_elf,
+    )
+    from tools.v2_oracle_lib.bounded_process import DiskGrowthGuard, capture
+    from tools.v2_oracle_lib.runner import _copy_workspace
+
+    python = Path(sys.executable).resolve(strict=True)
+    python_identity, python_mode = verified_elf(python, python_digest)
+    running = os.stat("/proc/self/exe")
+    assert (python_identity, python_mode) == (
+        (running.st_dev, running.st_ino), stat.S_IMODE(running.st_mode),
+    )
+    image, mode = verified_elf(binary, digest)
+    native_digest = f"{NATIVELINK_SHA256}/{native.stat().st_size}"
+    verified_elf(native, native_digest)
+    assert (registry / "bazel_registry.json").is_file()
+    repository_flags = ["--lockfile_mode=off", f"--registry={registry.as_uri()}"]
+    worker = {"status": "incomplete", "nativelink_image_digest": native_digest}
+
+    fixture = load_fixture(FIXTURES / "reapi-action-cache-hit")
+    workspace = _copy_workspace(fixture, root)
+    base = root / "d"
+    disk = DiskGrowthGuard(root, 128 << 20)
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(root), "LANG": "C", "LC_ALL": "C",
+           "TMPDIR": str(root), "TEST_TMPDIR": str(root)}
+    # The same-UID peer is the controller process, not an executable tracer.
+    # Refusal must happen before a daemon generation can bind or publish.
+    with InstalledDaemon(base, binary) as daemon:
+        peer, impostor = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        with peer, impostor:
+            refused = capture(
+                [str(binary), f"--output_base={base}", "query", "//pkg:probe", *repository_flags],
+                cwd=workspace, env=dict(env, SLUG_QUALIFICATION_DAEMON_CUSTODY="1"),
+                stdin_fd=impostor.fileno(), timeout=15, max_bytes=4096, disk_growth=disk,
+            )
+        assert refused.returncode == 7 and not refused.stdout
+        assert json.loads(refused.stderr)["message"] == (
+            "installed custody peer is not the executable tracer"
+        )
+        assert not os.path.lexists(daemon.control)
+    base.rmdir()
+
+    with (
+        _stage_nativelink(native, root / "n", 16 << 20, worker) as backend,
+        observe_installed_stage(
+            python, python_digest, WORKER_EXECUTABLE_PINS, workspace, binary, digest, base,
+            env, launch=(*image, mode), disk_growth=disk,
+        ) as controller,
+    ):
+        args = ["build", "//pkg:probe", *repository_flags,
+                f"--remote_executor={backend.endpoint}", f"--remote_cache={backend.endpoint}"]
+
+        def build(hits):
+            completed = controller.run(args, timeout=60, max_bytes=64 << 10)
+            assert completed.returncode == 0, completed.stderr[-1800:]
+            evidence = _extract_reapi_evidence(completed.stderr.decode())
+            assert evidence is not None and evidence["success"] is True
+            assert evidence["runtime_mode"] == "daemon"
+            assert (evidence["reapi_actions"], evidence["direct_local_actions"],
+                    evidence["ac_hits"], evidence["ac_misses"]) == (1, 0, hits, 1 - hits)
+            assert bool(evidence["uploaded_digests"]) == (hits == 0)
+            action, = evidence["action_digests"]
+            assert DIGEST.fullmatch(action)
+            content = b"cached"
+            assert evidence["materialized_outputs"] == [
+                f"{hashlib.sha256(content).hexdigest()}/{len(content)}",
+            ]
+            output, = (workspace / "bazel-out").glob("*/bin/pkg/probe.txt")
+            assert stat.S_ISREG(output.lstat().st_mode)
+            with output.open("rb") as stream:
+                assert stream.read(len(content) + 1) == content
+            return action, output
+
+        assert _cache_records(backend.root, []) == {}
+        with InstalledDaemon(base, binary) as daemon:
+            action, output = build(0)
+            peer = controller.sample(daemon)
+            cache = _cache_records(backend.root, [action])
+
+            output.unlink()
+            assert build(1) == (action, output)
+            assert controller.sample(daemon) == peer
+            assert _cache_records(backend.root, [action]) == cache
+
+            # The installed daemon checks the embedded profile before checking
+            # this intentionally out-of-scope graph selector.
+            refused = controller.run(
+                ["cquery", "deps(//pkg:probe)", "--output=graph", "--noimplicit_deps",
+                 "--nograph:factored", "--slug_graph_receipt", *repository_flags],
+                timeout=30, max_bytes=64 << 10,
+            )
+            assert controller.sample(daemon) == peer
+        retired = controller.retire()
+        assert (retired.daemon_pid, retired.clients) == (peer, 3)
+    assert worker["status"] == "closed"
+    disk.check()
+    assert refused.returncode == 2 and not refused.stdout
+    terminal = json.loads(refused.stderr.rstrip().rsplit(b"\n", 1)[-1])
+    assert terminal == {
+        "error": "cquery_runtime_error",
+        "command": "cquery",
+        "message": (
+            "--slug_graph_receipt requires depthless deps(//app/slug_cli_v2:slug), "
+            "--noimplicit_deps and tool dependencies"
+        ),
+        "runtime_mode": "daemon",
+        "invalidated_files": 0,
+    }, terminal
+
+
+def test_installed_bootstrap_reapi_custody_relay() -> None:
+    from tools.v2_oracle.scoped_run import supervised_scratch_directory
+
+    prefix = "SLUG_V2_INSTALLED_BOOTSTRAP_CUSTODY_"
+    image = os.environ.get(prefix + "ELF")
+    if image is None:
+        pytest.skip("requires a protected Bootstrap ELF with installed stage custody")
+    digest, python_digest, native, parent, registry = (
+        os.environ.get(prefix + key)
+        for key in ("DIGEST", "PYTHON_DIGEST", "NATIVELINK", "SCRATCH", "REGISTRY")
+    )
+    assert digest and python_digest and native and parent and registry, "incomplete Bootstrap custody inputs"
+    with supervised_scratch_directory(Path(parent).resolve(strict=True), 128 << 20) as root:
+        _bootstrap_reapi_relay_smoke(
+            root, Path(image).resolve(strict=True), digest, python_digest,
+            Path(native).resolve(strict=True), Path(registry).resolve(strict=True),
+        )
+    assert not root.exists()
+
+
 def test_prepared_build_executable_custody_observes_undeclared_cargo() -> None:
     from tools.v2_oracle.public_bootstrap import (
         DIGEST, NATIVELINK_SHA256, WORKER_EXECUTABLE_PINS, verified_elf,

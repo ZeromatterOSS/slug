@@ -7340,10 +7340,6 @@ impl WorkspaceRuntime {
         fd: std::os::fd::OwnedFd,
         deadline: std::time::Instant,
     ) -> anyhow::Result<super::InstalledStageCustody> {
-        anyhow::ensure!(
-            !self.installed_bootstrap_build,
-            "expected repository qualification"
-        );
         self.general_workspaces
             .as_mut()
             .context("expected protected repository launcher")?

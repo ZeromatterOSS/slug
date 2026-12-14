@@ -67,7 +67,10 @@ installed daemon authenticates its observer before publication and stays
 traced across two queries and exact retirement. The O3 Repository image
 also completes both pinned rules_rust handoffs for an exported-file Cquery,
 authenticates a descendant thread, and refuses a foreign close before daemon
-retirement. The Stage 10 Bootstrap wrapper still needs this observer.
+retirement. The Bootstrap runner now binds each client and the retiring
+daemon to the stage image. A Bazel-built O3 smoke passes cold and cleared-output
+warm REAPI builds, the Bootstrap profile check, and independent worker
+retirement. Both complete self-build stages still need their closure receipts.
 
 The O3 archive action fixture proves a configured string mapper across
 attribute and dependency A/B/A changes. C++ controls prove native package

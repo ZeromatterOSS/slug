@@ -923,6 +923,11 @@ class PublicBootstrapTest(unittest.TestCase):
                 self._check_bootstrap_warm_retry(mode, warm_republish_only=True)
         self._check_bootstrap_warm_retry("hit", warm_republish_only=True, output_mismatch="absent")
 
+    def test_warm_republish_keeps_requested_observer_refusal_in_report(self) -> None:
+        self._check_bootstrap_warm_retry(
+            "hit", warm_republish_only=True, refuse_installed_retirement=True,
+        )
+
     def test_warm_republish_reports_requested_cas_failure_independently(self) -> None:
         for fault in ("components", "action", "command", "argument_hash"):
             with self.subTest(fault=fault):
@@ -1199,7 +1204,7 @@ class PublicBootstrapTest(unittest.TestCase):
         witness_fault=None, graph_cutoff=None, qualify=False, stage1_graph_defect=None,
         output_mismatch=None, drop_validation=False, wrong_root_producer=False,
         extra_publication=False, root_mismatch=False, prerequisite_mismatch=None,
-        observe_worker=False,
+        observe_worker=False, refuse_installed_retirement=False,
     ) -> None:
         from tools.v2_oracle import public_bootstrap
         from tools.v2_oracle.bootstrap_action_witness import ROW_BYTES
@@ -1260,6 +1265,7 @@ class PublicBootstrapTest(unittest.TestCase):
                 typed_graphs=qualify or directory_witness is not None,
                 action_directory_witness=directory_witness not in (None, "absent"),
                 worker_executable_custody=observe_worker,
+                installed_executable_custody="fixture-interpreter" if refuse_installed_retirement else None,
             )
             output = {
                 "producer": 1, "manifest_sha256": "manifest", "digest": "executable",
@@ -1407,8 +1413,11 @@ class PublicBootstrapTest(unittest.TestCase):
                 directory_compare.return_value["selected_rustc"] = {"error": "compare unavailable"}
             parked_checks = 0
 
-            def elf_image(path, _digest):
+            def elf_image(path, digest):
                 nonlocal parked_checks
+                if digest == "fixture-interpreter":
+                    info = Path("/proc/self/exe").stat()
+                    return (info.st_dev, info.st_ino), stat.S_IMODE(info.st_mode)
                 if path == root / "stage1-outputs" / "slug":
                     parked_checks += 1
                     if (mode == "parked_mode" and parked_checks == 1
@@ -1432,6 +1441,10 @@ class PublicBootstrapTest(unittest.TestCase):
                     SimpleNamespace(binary=image, sample=lambda: 1)
                 )),
                 capture=capture,
+                observe_installed_stage=mock.Mock(return_value=nullcontext(SimpleNamespace(
+                    run=capture, sample=lambda daemon: daemon.sample(),
+                    retire=mock.Mock(side_effect=RuntimeError("observer exit refused")),
+                ))),
                 capture_components=components,
                 capture_directory_witness=directory_capture,
                 compare_directory_archives=directory_compare,
@@ -1526,7 +1539,10 @@ class PublicBootstrapTest(unittest.TestCase):
                     ("stage1", "warm_build"),
                 ])
                 hit = mode == "hit"
-                self.assertEqual(report["warm_republish_passed"], hit)
+                self.assertEqual(report["warm_republish_passed"], hit and not refuse_installed_retirement)
+                if refuse_installed_retirement:
+                    self.assertTrue(report["stage"]["warm"]["passed"])
+                    self.assertEqual(report["stage"]["installed_executable_custody"]["status"], "incomplete")
                 if hit and output_mismatch == "absent":
                     self.assertIsNone(report["stage"]["warm"]["producer_outputs_match"])
                 self.assertEqual(report["action_cas_witness_passed"], witness_fault is None)
@@ -1883,6 +1899,109 @@ class PublicBootstrapTest(unittest.TestCase):
                             self.assertEqual(store, Path("/unused/store"))
                             storage.cleanup.assert_not_called()
                         storage.cleanup.assert_called_once_with()
+
+    def test_installed_custody_covers_exact_launch_and_both_independent_stages(self):
+        from tools.v2_oracle import public_bootstrap
+
+        def row(index, clients):
+            proof = dict(launch_digest=f"digest{index}", launch_file_identity=(1, index), launch_mode=0o555)
+            return dict(
+                **proof,
+                generation=100 + index,
+                installed_executable_custody=dict(
+                    **proof, scope="installed_outer", status="closed", observer_pid=90 + index,
+                    daemon_pid=100 + index, client_execs=clients,
+                ),
+                worker_executable_custody={"status": "closed"},
+            )
+
+        rows = {"stage1": row(1, 4), "stage2": row(2, 5)}
+        self.assertEqual(public_bootstrap._executable_custody_missing(rows), [])
+        for substituted in (
+            rows["stage1"]["installed_executable_custody"],
+            dict(rows["stage2"]["installed_executable_custody"], status="incomplete"),
+            dict(rows["stage2"]["installed_executable_custody"], launch_file_identity=(1, 9)),
+            dict(rows["stage2"]["installed_executable_custody"], daemon_pid=100),
+            dict(rows["stage2"]["installed_executable_custody"], observer_pid=True),
+            dict(rows["stage2"]["installed_executable_custody"], scope="nativelink_worker"),
+            dict(rows["stage2"]["installed_executable_custody"], client_execs=4),
+        ):
+            missing = dict(rows, stage2=dict(rows["stage2"], installed_executable_custody=substituted))
+            self.assertEqual(public_bootstrap._executable_custody_missing(missing), ["installed_outer"])
+        rows["stage2"].pop("worker_executable_custody")
+        self.assertEqual(public_bootstrap._executable_custody_missing(rows), ["nativelink_worker"])
+
+    def test_installed_daemon_and_observer_retire_before_the_independent_worker(self):
+        from tools.v2_oracle import public_bootstrap
+        from tools.v2_oracle.installed_stage_controller import InstalledStageRetirement
+
+        for refuse in (False, True):
+            with self.subTest(refuse=refuse):
+                order = []
+                observation = {"status": "incomplete"}
+
+                def retire():
+                    order.append("prove observer")
+                    if refuse:
+                        raise RuntimeError("observer exit refused")
+                    return InstalledStageRetirement(20, 21, 4)
+
+                controller = SimpleNamespace(retire=retire)
+
+                @contextmanager
+                def observer():
+                    order.append("start observer")
+                    try:
+                        yield controller
+                    finally:
+                        order.append("stop observer")
+
+                @contextmanager
+                def daemon(*_args):
+                    try:
+                        yield SimpleNamespace(binary=(8, 9))
+                    finally:
+                        order.append("retire daemon")
+
+                def start(*_args, **_kwargs):
+                    order.append("start worker")
+                    return object()
+
+                with mock.patch.multiple(
+                    public_bootstrap, InstalledDaemon=daemon, start_nativelink=start,
+                    stop_nativelink=lambda _: order.append("stop worker"),
+                ):
+                    with public_bootstrap._stage_nativelink(Path("/worker"), Path("/cas"), 1, None):
+                        with public_bootstrap._stage_daemon(
+                            Path("/base"), Path("/slug"), (8, 9), observer(), observation,
+                        ) as (_, active):
+                            self.assertIs(active, controller)
+                            self.assertEqual(observation["status"], "incomplete")
+
+                self.assertEqual(order, [
+                    "start worker", "start observer", "retire daemon",
+                    "prove observer", "stop observer", "stop worker",
+                ])
+                if refuse:
+                    self.assertEqual(observation, {
+                        "status": "incomplete", "retirement_error": "observer exit refused",
+                    })
+                else:
+                    self.assertEqual(observation, {
+                        "status": "closed", "observer_pid": 20, "daemon_pid": 21, "client_execs": 4,
+                    })
+
+    def test_graph_capture_preserves_observer_role_refusal(self):
+        from tools.v2_oracle import public_bootstrap
+
+        error = public_bootstrap.InstalledStageObserverError(82, "client capture")
+        with self.assertRaises(public_bootstrap._GraphCaptureAbort) as refused:
+            public_bootstrap.graph_capture(
+                mock.Mock(side_effect=error), [], [], stage="stage1", report=mock.Mock(),
+                stop_on_incomplete=True,
+            )
+        self.assertEqual(refused.exception.kind, "custody_refused")
+        self.assertEqual(refused.exception.evidence["query"]["matched_roles"], ["bazel"])
 
     def test_worker_executable_custody_reports_after_daemon_and_store_retire(self) -> None:
         from tools.v2_oracle import public_bootstrap
