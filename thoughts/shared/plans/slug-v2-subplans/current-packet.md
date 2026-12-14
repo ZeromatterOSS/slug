@@ -9,23 +9,22 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 Fresh installed O3 Query at `75b8afd10` completes in 878.87 s with complete
 typed coverage. Its 20,773 nodes and 50,299 edges match pinned Bazel 9.2.
 
-At `50739c65f`, pinned Bazel matches all 18,011 configured nodes, 68,905
-edges across five configurations, 4,027 action declarations, and 385,941
-input memberships. All 130 literal FileWrite bodies and the RepoMappingManifest
-match exactly. Bazel reproduced the Stage 0 binary from its captured 319-line
-Rustc parameter. Its paired Slug crate-root proof is open.
+At `3e8960e6b`, pinned Bazel matches all 18,012 configured nodes, 68,907
+edges across five configurations, 4,027 action declarations, and 385,943
+input memberships. The 130 literal FileWrite bodies and RepoMappingManifest
+match. Bazel reproduced Stage 0 exactly from the captured 319-line Rustc
+parameter. Slug's paired crate-root proof remains open.
 
-Installed O3 Cquery completes in 1,046.24 s with 2,855 provider omissions
-and all 74 allocators proved. Of 65,536 joint work units, 51,002 roll back.
-The dense 14,443-definition capacity holds 6,435 committed definitions.
-All 188 BuildInfo omissions come from proof-work limits.
+Installed O3 Cquery completes in 1,044 s with 2,779 provider omissions and
+all 74 allocators proved. The terminal residual proves 76 additional DepInfo
+payloads. This run proves 48 of 861 CrateInfo source-target fields.
 
 Fresh O3 Aquery at `0550e7009` emits all 4,027 actions and the Rustc parameter
 and crate-root projections. It leaves 1,073 authored Spawn recipes, eight
-BuildInfo callbacks and eight other action fields. The retained `50739c65f`
-run clears archive sealing and reaches the next archive runtime initializer,
-66,190 bytes short of launch admission. The next check shares the decoder
-release and restoration across closed physical phases.
+BuildInfo callbacks and eight other action fields. Retained Aquery at
+`3e8960e6b` clears runtime initialization and reaches final verification,
+773 bytes short. The independent check proves the pinned Rust File mapper
+shares one occurrence across Args, the action input and selected toolchain.
 
 The protected O3 self-query returned the exact Slug CLI label. Scoped configured
 Rust comparisons passed on both CLI routes. Protected cold Build produced and
