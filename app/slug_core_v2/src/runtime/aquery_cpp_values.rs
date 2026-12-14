@@ -37,13 +37,18 @@ use slug_build_api_v2::cc_variables::CcVariablesOccurrence;
 use slug_build_api_v2::package_specification::receipt as package_receipt;
 use slug_build_api_v2::published_value::FunctionOwnerDomain;
 use slug_build_api_v2::published_value::FunctionSymbolName;
+use slug_build_api_v2::published_value::PublishedCcVariables;
+use slug_build_api_v2::published_value::PublishedEdge;
 use slug_build_api_v2::published_value::PublishedEdgeRange;
 use slug_build_api_v2::published_value::PublishedFunction;
 use slug_build_api_v2::published_value::PublishedNode;
 use slug_build_api_v2::published_value::PublishedParameterRequirement;
 use slug_build_api_v2::published_value::PublishedScalar;
+use slug_build_api_v2::published_value::PublishedValueError;
 use slug_build_api_v2::published_value::PublishedValueIdentity;
 use slug_build_api_v2::published_value::PublishedValueRef;
+use slug_build_api_v2::published_value::PublishedVariableSeed;
+use slug_build_api_v2::published_value::SealedOccurrenceResolver;
 use slug_loading_v2::function_owner::BzlWitnessBudget;
 use slug_loading_v2::function_owner::portable_bzl_owner_witness;
 use slug_loading_v2::function_owner::portable_bzl_source_witness;
@@ -64,6 +69,7 @@ use super::cpp_features::write_toolchain_model;
 pub(super) const OWNER_SUPPLEMENT: u16 = 2;
 const OWNER_DEFINITION_FIELD: u16 = 3;
 const MAX_NODES: usize = 4096;
+const OWNER_ALIAS_FIELD: u16 = OWNER_DEFINITION_FIELD + MAX_NODES as u16;
 const MAX_SCRATCH: usize = 1 << 20;
 type Written = Result<WrittenGraphValue, GraphReceiptError>;
 
@@ -205,9 +211,30 @@ fn same_variable_body(left: &CcToolchainVariables, right: &CcToolchainVariables)
             }))
 }
 
+fn variable_kind(kind: CcVariablesKind) -> u32 {
+    match kind {
+        CcVariablesKind::Map => 1,
+        CcVariablesKind::Single => 2,
+    }
+}
+
+fn original_alias_error(error: PublishedValueError) -> GraphReceiptError {
+    match error {
+        PublishedValueError::Limit("receipt original occurrence bytes") => {
+            GraphReceiptError::Limit(GraphReceiptLimit::Bytes)
+        }
+        PublishedValueError::Limit("receipt original occurrence work") => {
+            GraphReceiptError::Limit(GraphReceiptLimit::Visits)
+        }
+        PublishedValueError::Limit(_) => GraphReceiptError::Limit(GraphReceiptLimit::Rows),
+        _ => INVALID_ORIGINAL,
+    }
+}
+
 #[derive(Eq, Hash, PartialEq)]
 enum Key {
     Variable(CcVariablesOccurrence),
+    VariableBody(CcVariablesOccurrence),
     Container(AnalysisProjectionIdentity),
     Depset(AnalysisDepsetNodeIdentity),
     Header(CcHeaderInfoOccurrence),
@@ -218,7 +245,8 @@ enum Key {
 
 #[derive(Clone)]
 enum Node {
-    Variable(CcToolchainVariables),
+    Variable(CcToolchainVariables, Option<u32>),
+    VariableAlias,
     Container(AnalysisValue),
     Depset(AnalysisDepset),
     Header(CcHeaderInfo),
@@ -387,6 +415,8 @@ pub(super) struct CppValues {
     files_to_run: Option<CppOmissionSite>,
     portable_callbacks: BzlWitnessBudget,
     package_work: usize,
+    original_alias_bytes: usize,
+    original_alias_prefix: Option<usize>,
 }
 
 impl CppValues {
@@ -397,11 +427,22 @@ impl CppValues {
             .and_then(|(nodes, occurrences)| nodes.checked_add(occurrences))
             .filter(|&bytes| bytes <= graph_scratch)
             .ok_or(GraphReceiptError::Limit(GraphReceiptLimit::Bytes))?;
+        let coverage = RecipeCoverage::new(graph_scratch - table_bytes);
+        // Preserve the ordinary graph and link capacities. The room beyond
+        // their actual reservations can pay a temporary alias decoder.
+        let original_alias_bytes = coverage.as_ref().map_or(0, |proof| {
+            let used = RecipeCoverage::fixed_bytes()
+                + proof.links.capacity() * size_of::<CoverageLink>()
+                + size_of::<SealedOccurrenceResolver>()
+                + size_of::<Option<usize>>()
+                + size_of::<usize>();
+            (graph_scratch - table_bytes).saturating_sub(used)
+        });
         Ok(Self {
             nodes: SmallMap::with_capacity(MAX_NODES),
             depset_occurrences: SmallMap::with_capacity(MAX_NODES),
             written: 0,
-            coverage: RecipeCoverage::new(graph_scratch - table_bytes),
+            coverage,
             original: None,
             native: None,
             files_to_run: None,
@@ -409,6 +450,8 @@ impl CppValues {
             // candidate still spends its work, with no new retained backing.
             portable_callbacks: BzlWitnessBudget::without_mapping_memo(32_768, 8 << 20),
             package_work: package_receipt::WORK_BYTES,
+            original_alias_bytes,
+            original_alias_prefix: None,
         })
     }
 
@@ -501,9 +544,60 @@ impl CppValues {
             // by primary recipes and earlier accepted owner frames. Keeping
             // the body directly under the supplement gives feature models
             // the same depth allowance as the declaration-side model.
-            self.write_definition_fields(row, OWNER_DEFINITION_FIELD, true)
+            self.write_owner_definitions(row)
         })();
         self.finish_proof(result)
+    }
+
+    fn write_owner_definitions(&mut self, row: &mut GraphReceiptRecord<'_>) -> Result<(), GraphReceiptError> {
+        self.write_definition_fields(row, OWNER_DEFINITION_FIELD, true)?;
+        let Some(first) = self.original_alias_prefix else {
+            return Ok(());
+        };
+        row.charge_shape_visits(self.written - first)?;
+        if !(first..self.written).any(|id| matches!(self.nodes.get_index(id), Some((_, Node::Original(_))))) {
+            self.original_alias_prefix = Some(self.written);
+            return Ok(());
+        }
+
+        // The complete immutable prefix establishes the same first-encounter
+        // aliases on every trial. Only the new descriptor range emits links.
+        row.charge_shape_visits(2 * self.written)?;
+        let entries = self.nodes.values().filter(|node| {
+            matches!(node, Node::Original(origin) if origin.original_slot().is_some())
+        }).count();
+        let (init, index_bytes) = SealedOccurrenceResolver::initial_index_quote(entries)
+            .ok_or(GraphReceiptError::Limit(GraphReceiptLimit::Bytes))?;
+        if index_bytes > self.original_alias_bytes {
+            return Err(GraphReceiptError::Limit(GraphReceiptLimit::Bytes));
+        }
+        row.charge_shape_visits(init)?;
+        let mut resolver = SealedOccurrenceResolver::new(entries, row.remaining_visits(), self.original_alias_bytes)
+            .map_err(original_alias_error)?;
+        for (id, node) in self.nodes.values().enumerate() {
+            let Node::Original(origin) = node else {
+                continue;
+            };
+            let alias = if origin.original_slot().is_none() {
+                // Synthetic descriptors have their own local occurrence.
+                u32::MAX - id as u32
+            } else {
+                let work = resolver.remaining_work();
+                resolver.charge_terminal_work(work.saturating_sub(row.remaining_visits()))
+                    .map_err(original_alias_error)?;
+                let before = resolver.remaining_work();
+                let alias = resolver.identify(origin);
+                row.charge_shape_visits(before - resolver.remaining_work())?;
+                alias.map_err(original_alias_error)?
+                    .ok_or(GraphReceiptError::Unsupported("unproved frozen C++ original occurrence"))?
+                    .ordinal()
+            };
+            if id >= first {
+                row.field(OWNER_ALIAS_FIELD + id as u16, |value| value.u32(alias))?;
+            }
+        }
+        self.original_alias_prefix = Some(self.written);
+        Ok(())
     }
 
     fn write_definitions(&mut self, value: GraphReceiptValue<'_>, owner: bool) -> Written {
@@ -663,8 +757,8 @@ impl CppValues {
     fn node_id(&mut self, key: Key, node: Node) -> Result<u32, GraphReceiptError> {
         let id = match self.nodes.get_index_of(&key) {
             Some(id) => {
-                if let Node::Variable(new) = &node {
-                    let (_, Node::Variable(old)) =
+                if let Node::Variable(new, _) = &node {
+                    let (_, Node::Variable(old, _)) =
                         self.nodes.get_index(id).expect("indexed variable")
                     else {
                         unreachable!("variable key stores variable")
@@ -694,11 +788,11 @@ impl CppValues {
         value: GraphReceiptValue<'_>,
         vars: &CcToolchainVariables,
     ) -> Written {
-        self.node_ref(
-            value,
-            Key::Variable(vars.occurrence().clone()),
-            Node::Variable(vars.clone()),
-        )
+        let key = Key::Variable(vars.occurrence().clone());
+        let prior = self.nodes.get_full(&key)
+            .and_then(|(id, _, node)| matches!(node, Node::VariableAlias).then_some(id as u32));
+        let key = if prior.is_some() { Key::VariableBody(vars.occurrence().clone()) } else { key };
+        self.node_ref(value, key, Node::Variable(vars.clone(), prior))
     }
 
     fn header_ref(&mut self, value: GraphReceiptValue<'_>, header: &CcHeaderInfo) -> Written {
@@ -809,7 +903,8 @@ impl CppValues {
 
     fn definition(&mut self, value: GraphReceiptValue<'_>, node: &Node, owner: bool) -> Written {
         match node {
-            Node::Variable(vars) => self.variable(value, vars),
+            Node::Variable(vars, prior) => self.variable(value, vars, *prior),
+            Node::VariableAlias => value.record(24, |_| Ok(())),
             Node::Container(container) => self.container(value, container),
             Node::Depset(depset) => self.depset(value, depset),
             Node::Header(header) => self.header(value, header),
@@ -927,6 +1022,7 @@ impl CppValues {
                     })
                 })
             }
+            PublishedNode::CcVariables(variables) => self.original_variable(value, origin, variables),
             // Configured Targets and other hidden metadata stay explicit.
             _ => self.omit_original(value, origin),
         }
@@ -971,6 +1067,71 @@ impl CppValues {
         })
     }
 
+    fn original_variable(
+        &mut self,
+        value: GraphReceiptValue<'_>,
+        origin: &PublishedValueRef,
+        vars: &PublishedCcVariables,
+    ) -> Written {
+        self.original_alias_prefix.get_or_insert(0);
+        // A Variable ID names the inner alias across both native and frozen
+        // rows. The exact original descriptor always supplies its own body.
+        let inner = self.node_id(Key::Variable(vars.occurrence.clone()), Node::VariableAlias)?;
+        value.record(23, |row| {
+            row.field(1, |value| value.u32(inner))?;
+            row.field(2, |value| value.u32(variable_kind(vars.kind)))?;
+            row.field(3, |value| match vars.parent {
+                Some(edge) => {
+                    let parent = origin.arena().resolve(edge).map_err(|_| INVALID_ORIGINAL)?;
+                    if !matches!(parent.node(), PublishedNode::CcVariables(_)) {
+                        return Err(INVALID_ORIGINAL);
+                    }
+                    value.present(|value| self.original_ref(value, &parent))
+                }
+                None => value.absent(),
+            })?;
+            row.field(4, |value| value.sequence(vars.locals.len(), |items| {
+                for (name, edge) in vars.locals.iter() {
+                    items.item(|value| value.record(1, |row| {
+                        row.field(1, |value| value.text(name))?;
+                        row.field(2, |value| self.original_child_ref(value, origin, *edge))
+                    }))?;
+                }
+                Ok(())
+            }))?;
+            row.field(5, |value| value.sequence(vars.seed.len(), |items| {
+                for (name, seed) in vars.seed.iter() {
+                    items.item(|value| value.record(1, |row| {
+                        row.field(1, |value| value.text(name))?;
+                        row.field(2, |value| match seed {
+                            PublishedVariableSeed::Value(edge) => value.record(1, |row| {
+                                row.field(1, |value| self.original_child_ref(value, origin, *edge))
+                            }),
+                            PublishedVariableSeed::Sequence(edges) => {
+                                self.original_sequence(value, 2, origin, *edges)
+                            }
+                            PublishedVariableSeed::Missing => value.absent(),
+                            PublishedVariableSeed::Error(text) => value.record(3, |row| {
+                                row.field(1, |value| value.text(text))
+                            }),
+                        })
+                    }))?;
+                }
+                Ok(())
+            }))
+        })
+    }
+
+    fn original_child_ref(
+        &mut self,
+        value: GraphReceiptValue<'_>,
+        origin: &PublishedValueRef,
+        edge: PublishedEdge,
+    ) -> Written {
+        let child = origin.arena().resolve(edge).map_err(|_| INVALID_ORIGINAL)?;
+        self.original_ref(value, &child)
+    }
+
     fn named<'a>(
         &mut self,
         value: GraphReceiptValue<'_>,
@@ -998,15 +1159,10 @@ impl CppValues {
         })
     }
 
-    fn variable(&mut self, value: GraphReceiptValue<'_>, vars: &CcToolchainVariables) -> Written {
+    fn variable(&mut self, value: GraphReceiptValue<'_>, vars: &CcToolchainVariables, prior: Option<u32>) -> Written {
         let vars = vars.model();
         value.record(1, |row| {
-            row.field(1, |value| {
-                value.u32(match vars.kind {
-                    CcVariablesKind::Map => 1,
-                    CcVariablesKind::Single => 2,
-                })
-            })?;
+            row.field(1, |value| value.u32(variable_kind(vars.kind)))?;
             row.field(2, |value| match &vars.parent {
                 Some(parent) => value.present(|value| self.variable_ref(value, parent)),
                 None => value.absent(),
@@ -1042,7 +1198,11 @@ impl CppValues {
                     }
                     Ok(())
                 })
-            })
+            })?;
+            if let Some(alias) = prior {
+                row.field(5, |value| value.u32(alias))?;
+            }
+            Ok(())
         })
     }
 
@@ -1824,6 +1984,131 @@ fn cpp_values_reuses_independently_lowered_empty_variables() {
         capture(&changed).unwrap_err(),
         GraphReceiptError::Unsupported("C++ variable occurrence bodies"),
     );
+}
+
+#[test]
+fn cpp_original_variables_preserve_frozen_and_native_occurrences() {
+    use std::num::NonZeroUsize;
+    use std::sync::Arc;
+
+    use slug_build_api_v2::cc_variables::CcVariablesModel;
+    use slug_build_api_v2::published_value::PublishedOriginalBinding;
+    use slug_build_api_v2::published_value::PublishedRootSlot;
+    use slug_build_api_v2::published_value::PublishedValueArena;
+    use slug_build_api_v2::published_value::PublishedValueArenaBuilder;
+    use slug_query_v2::receipt::GraphReceiptLimits;
+    use slug_query_v2::receipt::GraphReceiptVerb;
+    use slug_query_v2::receipt::GraphReceiptWriter;
+
+    #[derive(Debug)]
+    struct Originals([usize; 4]);
+    impl PublishedOriginalBinding for Originals {
+        fn as_any(&self) -> &dyn std::any::Any { self }
+        fn root_count(&self) -> usize { self.0.len() }
+        fn imported_arenas(&self) -> &[PublishedValueArena] { &[] }
+        fn anchored_occurrence(&self, slot: PublishedRootSlot) -> Option<NonZeroUsize> {
+            self.0.get(slot.index()).copied().and_then(NonZeroUsize::new)
+        }
+    }
+
+    let digest = |raw_alias, split_inner, changed, native_first, short| {
+        let native = CcToolchainVariables::new(CcVariablesModel {
+            kind: CcVariablesKind::Map,
+            occurrence: CcVariablesOccurrence::new(),
+            parent: None,
+            locals: Box::new([]),
+            cache: Box::new([]),
+        });
+        let mut builder = PublishedValueArenaBuilder::new();
+        let [first, second, parent, child] = std::array::from_fn(|_| builder.reserve().unwrap());
+        let value = builder.none_leaf().unwrap();
+        builder.set_node(child, value).unwrap();
+        let edge = PublishedEdge::Local(child);
+        let sequence = builder.append_edges(&[edge, edge]).unwrap();
+        builder.set_node(parent, PublishedNode::CcVariables(PublishedCcVariables {
+            kind: CcVariablesKind::Single,
+            occurrence: CcVariablesOccurrence::new(),
+            parent: None,
+            locals: Arc::from([]),
+            seed: Arc::from([]),
+        })).unwrap();
+        for (index, id) in [first, second].into_iter().enumerate() {
+            builder.set_node(id, PublishedNode::CcVariables(PublishedCcVariables {
+                kind: CcVariablesKind::Map,
+                occurrence: if index == 1 && split_inner {
+                    CcVariablesOccurrence::new()
+                } else {
+                    native.occurrence().clone()
+                },
+                parent: Some(PublishedEdge::Local(parent)),
+                locals: Arc::from([("a".into(), edge)]),
+                seed: Arc::from([
+                    ("a".into(), PublishedVariableSeed::Value(edge)),
+                    ("b".into(), PublishedVariableSeed::Sequence(sequence)),
+                    ("c".into(), PublishedVariableSeed::Missing),
+                    ("d".into(), PublishedVariableSeed::Error(if index == 1 && changed {
+                        "changed".into()
+                    } else {
+                        "same".into()
+                    })),
+                ]),
+            })).unwrap();
+        }
+        for id in [first, second, parent, child] {
+            builder.set_original_slot(id, PublishedRootSlot::new(id.index()).unwrap()).unwrap();
+        }
+        let arena = builder.seal(Arc::new(Originals([1, if raw_alias { 1 } else { 2 }, 3, 4]))).unwrap();
+        let mut values = CppValues::new().unwrap();
+        if short {
+            values.original_alias_bytes = 0;
+        }
+        let mut writer = GraphReceiptWriter::new(
+            GraphReceiptVerb::Aquery, "cpp_original_variables_test",
+            GraphReceiptLimits::new(1, 2048, 16384, 16),
+        ).unwrap();
+        writer.record(1, |row| row.field(1, |value| value.u32(42))).unwrap();
+        let baseline = writer.finished_usage().unwrap();
+        let mut remaining = (1024, 8192);
+        let frames = if native_first {
+            [None, Some(first), Some(second)]
+        } else {
+            [Some(first), None, Some(second)]
+        };
+        for frame in frames {
+            values.coverage.as_mut().unwrap().begin(values.written);
+            let outcome = writer.try_supplement_within(OWNER_SUPPLEMENT, &mut remaining, |row| {
+                row.field(1, |value| match frame {
+                    Some(id) => values.original_ref(value, &arena.value(id).unwrap()),
+                    None => values.variable_ref(value, &native),
+                })?;
+                values.write_owner_definitions(row)
+            }).unwrap();
+            if short && frame.is_some() {
+                assert_eq!(outcome, Err(GraphReceiptError::Limit(GraphReceiptLimit::Bytes)));
+                assert_eq!(writer.finished_usage().unwrap(), baseline);
+                assert!(remaining.0 < 1024);
+                return writer.finish().unwrap();
+            }
+            outcome.unwrap();
+            values.coverage.as_mut().unwrap().finish(values.written);
+            assert_eq!(values.recipe_omission(), None);
+        }
+        let key = Key::Variable(native.occurrence().clone());
+        assert_eq!(matches!(values.nodes.get(&key), Some(Node::VariableAlias)), !native_first);
+        assert_eq!(
+            values.nodes.contains_key(&Key::VariableBody(native.occurrence().clone())),
+            !native_first,
+        );
+        writer.finish().unwrap()
+    };
+    let shared = digest(true, false, false, true, false);
+    assert_eq!(shared, digest(true, false, false, true, false));
+    let split = digest(false, false, false, true, false);
+    assert_ne!(shared, split);
+    assert_ne!(shared, digest(true, false, true, true, false));
+    assert_ne!(split, digest(false, true, false, true, false));
+    assert_eq!(digest(false, false, false, false, false).rows, 1);
+    assert_eq!(digest(false, false, false, false, true).rows, 1);
 }
 
 #[test]

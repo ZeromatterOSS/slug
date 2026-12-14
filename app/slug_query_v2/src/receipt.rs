@@ -411,6 +411,23 @@ pub struct GraphReceiptRecord<'a> {
 }
 
 impl GraphReceiptRecord<'_> {
+    /// Work still available to the current record, including any optional trial limit.
+    #[doc(hidden)]
+    pub fn remaining_visits(&self) -> usize {
+        self.writer.limits.visits - self.writer.visits
+    }
+
+    /// Account for bounded structural work performed while this record is live.
+    #[doc(hidden)]
+    pub fn charge_shape_visits(&mut self, work: usize) -> Result<(), GraphReceiptError> {
+        self.writer.check()?;
+        if work > self.remaining_visits() {
+            return self.writer.refuse(GraphReceiptError::Limit(GraphReceiptLimit::Visits));
+        }
+        self.writer.visits += work;
+        Ok(())
+    }
+
     /// Check room for a final bytes field and this record's ending in an
     /// optional trial. The caller separately debits any extra preparation work.
     pub fn can_end_with_bytes_field(&self, bytes: usize, work_visits: usize) -> bool {
