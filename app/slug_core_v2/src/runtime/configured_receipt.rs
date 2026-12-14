@@ -516,6 +516,19 @@ struct ProviderOmissions {
 }
 
 impl ProviderOmissions {
+    fn record_terminal_outcome(
+        &mut self,
+        (node, slot): (usize, usize),
+        identity: &ProviderIdentity,
+        result: Result<(), &'static str>,
+        unprojected: &mut usize,
+    ) {
+        match result {
+            Ok(()) => *unprojected -= 1,
+            Err(reason) => self.record(node, slot, identity, reason),
+        }
+    }
+
     fn record(&mut self, node: usize, slot: usize, identity: &ProviderIdentity, mut reason: &'static str) {
         let coordinate = (node, slot);
         // The ordered baseline and late passes record only terminal omissions.
@@ -2555,10 +2568,7 @@ fn finish_terminal_shapes(
             } else {
                 Err(prior)
             };
-            match result {
-                Ok(()) => *unprojected -= 1,
-                Err(reason) => omissions.record(node, slot, identity, reason),
-            }
+            omissions.record_terminal_outcome((node, slot), identity, result, unprojected);
         }
         if ranks.is_some_and(|remaining| remaining != 0) || baseline.next().is_some()
             || primary.next().is_some() || final_round.next().is_some()
@@ -2636,13 +2646,14 @@ fn finish_terminal_crates(
             } else {
                 DEFINITION_LIMIT
             };
-            if opened && writer.write(|writer| fields.write_direct_crate(
-                writer, wire_budget, (node as u32, slot), provider, configurations,
-            ))?.is_ok() {
-                *unprojected -= 1;
+            let result = if opened {
+                writer.write(|writer| fields.write_direct_crate(
+                    writer, wire_budget, (node as u32, slot), provider, configurations,
+                ))?
             } else {
-                omissions.record(node, slot, identity, prior);
-            }
+                Err(prior)
+            };
+            omissions.record_terminal_outcome((node, slot), identity, result, unprojected);
         }
         Ok(())
     })
@@ -3561,6 +3572,28 @@ fn terminal_crate_occurrences_keep_only_final_capacity_refusals() {
         assert_eq!(is_pending(&pending, node), eligible);
         assert_eq!(is_pending(&group_rows, node), result == Err(SHAPE_WORK_LIMIT));
     }
+}
+
+#[test]
+fn terminal_provider_census_keeps_the_final_refusal_and_omits_success() {
+    let mut omissions = ProviderOmissions::default();
+    let identity = rust_crate_info_identity();
+    let mut unprojected = 3;
+    let terminal_refusal = "cc_info_depset_occurrence_limit";
+    // A prior definition refusal is only final if no terminal attempt ran.
+    omissions.record_terminal_outcome((4, 0), &identity, Err(DEFINITION_LIMIT), &mut unprojected);
+    omissions.record_terminal_outcome((3, 0), &identity, Err(terminal_refusal), &mut unprojected);
+    omissions.record_terminal_outcome((2, 0), &identity, Ok(()), &mut unprojected);
+
+    assert_eq!(unprojected, 2);
+    assert_eq!(omissions.counts.get(&identity), Some(&2));
+    assert!(
+        omissions
+            .samples
+            .iter()
+            .map(|sample| (sample.coordinate, sample.reason))
+            .eq([((3, 0), terminal_refusal), ((4, 0), DEFINITION_LIMIT),])
+    );
 }
 
 #[test]
