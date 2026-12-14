@@ -29,7 +29,7 @@ import time
 from tools.v2_oracle_lib.bounded_process import (
     CaptureOutputLimit, DiskGrowthExceeded, DiskGrowthGuard, capture,
 )
-from tools.v2_oracle_lib.nativelink import start_nativelink, stop_nativelink
+from tools.v2_oracle_lib.nativelink import NativeLinkExecutableCustodyError, start_nativelink, stop_nativelink
 
 from .bootstrap_action_witness import (
     MAX_ACTIONS, ActionDirectoryArchive, PinnedActionHarness,
@@ -41,7 +41,7 @@ from .bootstrap_publication_manifest import collect_publication_manifest
 from .installed_daemon_witness import InstalledDaemon
 from .output_custody import DIRECTORY_FLAGS, checkout_output_scratch
 from .release_query_topology import compare_release_query_topology
-from .rust_build_compare import NATIVELINK_SHA256
+from .rust_build_compare import BAZEL_SHA256, NATIVELINK_SHA256
 from .scoped_run import REPO_ROOT, scratch_env
 from .typed_graph_capture import (
     compare_graph_evidence, decode_crate_info_shapes, decode_crate_source_targets,
@@ -54,6 +54,12 @@ from .typed_graph_capture import (
 
 TARGET = "//app/slug_cli_v2:slug"
 WORKER_ABI = "slug-native-support-abi=linux-x86_64-v1"
+# Cargo is the exact regular cargo/bin/cargo member in the MODULE-pinned
+# nightly/2025-09-14 x86_64 GNU archive. Bazel is the Stage 0 9.2.0 Linux ELF.
+WORKER_EXECUTABLE_PINS = (
+    "cargo:6d3e324c36d9e908a21584f2bbf76a560fa87778fa7bbabc8042b8fa16da031c/40981808",
+    f"bazel:{BAZEL_SHA256}/65942537",
+)
 DIGEST = re.compile(r"[0-9a-f]{64}/[1-9][0-9]{0,18}")
 OUTPUT = re.compile(r"bazel-out/[A-Za-z0-9_.-]+/bin/app/slug_cli_v2/slug")
 OUTPUT_DIGEST = re.compile(r"[0-9a-f]{64}/(?:0|[1-9][0-9]{0,18})")
@@ -795,7 +801,34 @@ def graph_capture(run, repositories, configured, *, stage, report, typed=False, 
 
 
 @contextmanager
-def _stage_with_native_store(custody, name):
+def _stage_nativelink(binary, backend_root, cas_retention_bytes, observation):
+    launch = {} if observation is None else {
+        "worker_executable_pins": WORKER_EXECUTABLE_PINS,
+        "worker_image_digest": observation["nativelink_image_digest"],
+    }
+    try:
+        backend = start_nativelink(
+            binary, backend_root, (WORKER_ABI,),
+            cas_retention_bytes=cas_retention_bytes, active_input_leases=True, **launch,
+        )
+        try:
+            yield backend
+        finally:
+            stop_nativelink(backend)
+            if observation is not None:
+                observation["status"] = "closed"
+    except NativeLinkExecutableCustodyError as error:
+        if observation is not None:
+            observation.update(
+                status="forbidden_exec" if error.matched_roles else "incomplete",
+                matched_roles=list(error.matched_roles),
+                reason=str(error),
+            )
+        raise
+
+
+@contextmanager
+def _stage_with_native_store(custody, name, *, on_retired=None):
     storage = tempfile.TemporaryDirectory(prefix="n-", dir=custody.scratch, delete=False)
     try:
         with storage as directory, custody.stage(name) as active:
@@ -805,6 +838,8 @@ def _stage_with_native_store(custody, name):
         # An uncertain restoration keeps the store in the recovery scratch.
         if not custody.recovery_required:
             storage.cleanup()
+            if on_retired is not None:
+                on_retired()
 
 
 def _typed_graph_inputs(row):
@@ -859,7 +894,9 @@ def _run_stages(
     stage0 = options.stage0.absolute()
     nativelink = options.nativelink.resolve(strict=True)
     size = nativelink.stat().st_size
-    verified_elf(nativelink, f"{NATIVELINK_SHA256}/{size}")
+    nativelink_digest = f"{NATIVELINK_SHA256}/{size}"
+    verified_elf(nativelink, nativelink_digest)
+    observe_worker = getattr(options, "worker_executable_custody", False)
     scratch, workspace = custody.scratch, custody.checkout
     if disk_growth is None:
         disk_growth = DiskGrowthGuard(scratch, options.disk_growth_bytes)
@@ -888,22 +925,32 @@ def _run_stages(
         if number == 2 and (launch_identity, launch_mode) != first_image:
             raise RuntimeError("Stage 2 launch image identity or mode differs from Stage 1 publication")
         graph_abort = None
+        worker_observation = None
+        store_options = {}
+        if observe_worker:
+            worker_observation = {
+                "scope": "nativelink_worker",
+                "nativelink_image_digest": nativelink_digest,
+                "pinned_executors": WORKER_EXECUTABLE_PINS,
+                "status": "incomplete",
+            }
+            store_options["on_retired"] = lambda: report(
+                "public_bootstrap_worker_executable_custody", stage=name, **worker_observation,
+            )
         # The daemon may still own the remote request after the client dies.
         # Retire it under custody before starting another independent stage.
         with (
             suppress(_GraphCaptureAbort),
-            _stage_with_native_store(custody, name) as (active, backend_root),
+            _stage_with_native_store(custody, name, **store_options) as (active, backend_root),
             ExitStack() as cleanup,
         ):
             disk_growth.check()
             stage_identity[name] = identity(active.stat())
             if number == 2 and stage_identity["stage1"] == stage_identity["stage2"]:
                 raise RuntimeError("the cold stages used the same physical output root")
-            backend = start_nativelink(
-                nativelink, backend_root, (WORKER_ABI,),
-                cas_retention_bytes=options.cas_retention_bytes, active_input_leases=True,
-            )
-            cleanup.callback(stop_nativelink, backend)
+            backend = cleanup.enter_context(_stage_nativelink(
+                nativelink, backend_root, options.cas_retention_bytes, worker_observation,
+            ))
             _cache_records(backend.root, [])
             base = scratch / f"s{number}"
             daemon = cleanup.enter_context(InstalledDaemon(base, binary))
@@ -1003,6 +1050,8 @@ def _run_stages(
                 "action_components": component_receipt,
                 "warm": None, "retained_hits": 0,
             }
+            if worker_observation is not None:
+                stage["worker_executable_custody"] = worker_observation
             if directory_witness:
                 stage["action_directory_sample"] = directory_sample
             if number == 2:
@@ -1298,6 +1347,8 @@ def main() -> int:
     parser.add_argument("--stage0-digest", required=True, help="reviewed SHA-256/size")
     parser.add_argument("--profile", type=Path, required=True, help="approved Stage 0 profile receipt")
     parser.add_argument("--nativelink", type=Path, required=True)
+    parser.add_argument("--worker-executable-custody", action="store_true",
+                        help="observe pinned Cargo and Bazel executable identities in the NativeLink worker")
     probe = parser.add_mutually_exclusive_group()
     probe.add_argument("--retained-probe", action="store_true",
                        help="verify one cold build followed by retained replay and typed graph coverage")

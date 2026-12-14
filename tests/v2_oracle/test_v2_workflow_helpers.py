@@ -1790,6 +1790,52 @@ class PublicBootstrapTest(unittest.TestCase):
                             storage.cleanup.assert_not_called()
                         storage.cleanup.assert_called_once_with()
 
+    def test_worker_executable_custody_reports_after_daemon_and_store_retire(self) -> None:
+        from tools.v2_oracle import public_bootstrap
+        from tools.v2_oracle_lib import nativelink, worker_exec_custody
+
+        for status, expected in ((0, "closed"),
+                                 (worker_exec_custody.MATCH_EXIT + 1, "forbidden_exec"),
+                                 (worker_exec_custody.Refusal.LINEAGE, "incomplete")):
+            with self.subTest(status=status):
+                events = []
+                store = mock.MagicMock()
+                store.__enter__.return_value = "/unused/store"
+                store.cleanup.side_effect = lambda: events.append("store")
+                custody = mock.Mock(scratch=Path("/unused"), recovery_required=False)
+                custody.stage.return_value = stage = mock.MagicMock()
+                stage.__exit__.side_effect = lambda *_: events.append("stage")
+                observation = {"nativelink_image_digest": "test-fixture-pin", "status": "incomplete"}
+
+                def stop(_service):
+                    events.append("worker")
+                    if status:
+                        raise nativelink.NativeLinkExecutableCustodyError(status)
+
+                with (
+                    mock.patch.object(public_bootstrap.tempfile, "TemporaryDirectory", return_value=store),
+                    mock.patch.object(public_bootstrap, "start_nativelink") as start,
+                    mock.patch.object(public_bootstrap, "stop_nativelink", side_effect=stop),
+                ):
+                    raised = self.assertRaises(nativelink.NativeLinkExecutableCustodyError) if status else nullcontext()
+                    with raised, public_bootstrap._stage_with_native_store(
+                        custody, "stage1", on_retired=lambda: events.append(observation["status"]),
+                    ):
+                        with public_bootstrap._stage_nativelink(
+                            Path("/worker"), Path("/unused/store"), 128, observation,
+                        ):
+                            try:
+                                self.assertEqual(events, [])
+                            finally:
+                                events.append("daemon")
+                self.assertEqual(events, ["daemon", "worker", "stage", "store", expected])
+                self.assertEqual(start.call_args.kwargs["worker_image_digest"], "test-fixture-pin")
+                self.assertEqual(start.call_args.kwargs["worker_executable_pins"],
+                                 public_bootstrap.WORKER_EXECUTABLE_PINS)
+                if status:
+                    self.assertEqual(observation["matched_roles"],
+                                     ["cargo"] if expected == "forbidden_exec" else [])
+
     def test_bootstrap_publication_checks_rooted_paths_before_reading(self) -> None:
         from tools.v2_oracle import bootstrap_publication_manifest as manifest
         from tools.v2_oracle import public_bootstrap
