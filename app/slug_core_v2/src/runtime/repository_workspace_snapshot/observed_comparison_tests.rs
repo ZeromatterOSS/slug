@@ -233,6 +233,136 @@ fn observed_raw_and_packed_equal_and_early_mismatch_compare_every_chunk_before_z
 }
 
 #[test]
+fn packed_snapshot_comparison_retires_before_replacement_encoding() {
+    let fixture = tempfile::tempdir().unwrap();
+    prepare(fixture.path());
+    let actual = vec![b'k'; LENGTH];
+    let mut old_bytes = actual.clone();
+    old_bytes[0] ^= 1;
+
+    let selected = reservation(Path::new("/absent/phased-snapshot"), 949);
+    let scope = scope();
+    let limit = 2 * 1024 * 1024;
+    let bank =
+        RepositoryRootResources::new(RepositoryRootResourceLimits::new(limit, 3, 1).unwrap())
+            .unwrap();
+    let baseline = bank.snapshot().retained_bytes;
+    let ledger = NativeBodyLedger::new(&bank, &scope, &selected, &|| true).unwrap();
+    let mut candidates = ledger.candidates().unwrap();
+    let decoder = RepositoryWorkspaceBody::decode_scratch_bytes();
+    let encode = RepositoryWorkspaceBodyBuilder::encoding_scratch_bytes(LENGTH) + 64 * 1024;
+    let construction = bank
+        .reserve(
+            RepositoryWorkspaceBodyBuilder::storage_bytes(LENGTH).unwrap() + encode + LENGTH,
+            0,
+            0,
+        )
+        .unwrap();
+    let mut builder = RepositoryWorkspaceBodyBuilder::new(LENGTH).unwrap();
+    for chunk in old_bytes.chunks(64 * 1024) {
+        builder.append(chunk, &mut |_| Ok::<(), ()>(())).unwrap();
+    }
+    let old = builder.finish().unwrap();
+    let lease = candidates.retain(&old, &|| true).unwrap();
+    drop(construction);
+    let previous = prior(
+        selected.clone(),
+        vec![
+            root_entry(),
+            RepositoryWorkspaceEntry::new(
+                "file".into(),
+                0o644,
+                RepositoryWorkspaceNode::File(old.clone()),
+            )
+            .unwrap(),
+        ],
+    );
+
+    let path = Path::new("file");
+    fs::write(fixture.path().join(path), &actual).unwrap();
+    let root = File::open(fixture.path()).unwrap();
+    let io = RootIo::new(
+        &root,
+        io_limits(RepositoryWorkspaceMode::Archive, &selected),
+    )
+    .unwrap();
+    let frame = RootedFrame::from(&io.lstat(path).unwrap());
+    let scratch = admit_capture_working(&bank, &scope).unwrap();
+    let occupied = bank.snapshot().retained_bytes;
+
+    // The native bank is one byte short only for the actual decoder.
+    let short = limit - occupied - decoder + 1;
+    let mut pressure = bank.reserve(short, 0, 0).unwrap();
+    let reads = read_work_for_test::begin();
+    assert!(matches!(
+        body_recovery::observed_equal_in_capture(
+            &io, path, &frame, &old, &scope, &|| true, &bank, false,
+        ),
+        Err(PhysicalRootError::ResourceLimit {
+            bank: NativeResourceBank::RetainedBytes,
+            used,
+            requested,
+            limit: maximum,
+        }) if (used, requested, maximum) == ((limit - decoder + 1) as u64, decoder as u64, limit as u64)
+    ));
+    assert_eq!(reads.snapshot().contents_payload, 0);
+    pressure.shrink_retained_to(short - 1).unwrap();
+    assert!(
+        !body_recovery::observed_equal_in_capture(
+            &io,
+            path,
+            &frame,
+            &old,
+            &scope,
+            &|| true,
+            &bank,
+            false,
+        )
+        .unwrap()
+    );
+    assert_eq!(reads.snapshot().contents_payload, LENGTH as u64);
+    assert_eq!(bank.snapshot().retained_bytes, limit - decoder);
+    drop((reads, pressure));
+
+    // Give the full capture enough space for either phase and its row/payload
+    // controls. Overlapping both quotes would refuse its replacement encoding.
+    let available = encode + 32 * 1024;
+    assert!(decoder < available && available < decoder + encode);
+    let pressure = bank.reserve(limit - occupied - available, 0, 0).unwrap();
+    let reads = read_work_for_test::begin();
+    let comparisons = comparison_work::begin();
+    let captured = capture_at_with_sources(
+        &io,
+        &selected,
+        RepositoryWorkspaceMode::Archive,
+        previous.current(),
+        &bank,
+        &scope,
+        &|| true,
+        Limits::for_mode(RepositoryWorkspaceMode::Archive),
+        None,
+        Some(&mut candidates),
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(comparisons.snapshot().comparison_bytes, LENGTH as u64);
+    assert_eq!(reads.snapshot().contents_payload, 2 * LENGTH as u64);
+    assert!(frame.matches(&io.lstat(path).unwrap()));
+    drop((comparisons, reads, pressure));
+    let replacement = body(captured.entries(), "file");
+    assert!(replacement.raw_arc().is_none());
+    assert!(!replacement.ptr_eq(&old));
+    let decode = bank.reserve(decoder, 0, 0).unwrap();
+    assert!(replacement.equals_slice(&actual));
+    drop(decode);
+    drop(captured);
+    drop((previous, old, lease, candidates, ledger, scratch));
+    let retired = bank.snapshot();
+    assert_eq!((retired.retained_bytes, retired.native_fds), (baseline, 0));
+}
+
+#[test]
 fn early_mismatch_never_hides_late_eof_name_frame_or_cancel_refusal() {
     for action in ["truncate", "grow", "name", "mode", "cancel"] {
         let fixture = tempfile::tempdir().unwrap();

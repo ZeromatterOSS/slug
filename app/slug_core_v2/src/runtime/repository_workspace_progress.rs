@@ -402,9 +402,9 @@ impl RepositoryWorkspaceProgress {
             None => None,
         };
         let transcript = &self.transcript.transcript;
-        // Capture owns and pays for its one decoder, including a synchronous
-        // accepted-body comparison. It cannot use the comparison workspace
-        // until rooted reads and frame working storage retire.
+        // Capture admits its own decoder for any actual packed comparison.
+        // Rearm the command comparison workspace after rooted reads and
+        // frame working storage retire.
         let capture_phase = workspace
             .as_deref_mut()
             .map(|workspace| workspace.physical_phase(&self.builder.resources))

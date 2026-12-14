@@ -162,6 +162,7 @@ fn fresh_raw_and_packed_contents_streams_preserve_identity_frames_and_retirement
                 &framed,
                 initial.current(),
                 &mut credit,
+                &bank,
                 failed_candidates.as_mut(),
                 None,
                 None,

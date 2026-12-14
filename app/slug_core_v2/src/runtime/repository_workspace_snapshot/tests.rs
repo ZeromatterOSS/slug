@@ -132,7 +132,7 @@ fn capture_phase_retires_pairwise_decoder_credit_before_snapshot_row_growth() {
     let mut workspace = CommandComparisonWorkspace::new(&bank).unwrap();
     let decoder = RepositoryWorkspaceBody::decode_scratch_bytes();
     let pairwise = 2 * decoder;
-    let fixed = IO_SCRATCH + decoder;
+    let fixed = IO_SCRATCH;
     let seed_rows = || {
         let mut rows = Vec::new();
         let mut credit = bank.reserve(0, 0, 0).unwrap();
@@ -1048,6 +1048,7 @@ fn snapshot_cancellation_and_mutation_during_old_body_comparison_release_all_sto
             &framed,
             old.current(),
             &mut credit,
+            &bank,
             &active_scope,
             &active
         )

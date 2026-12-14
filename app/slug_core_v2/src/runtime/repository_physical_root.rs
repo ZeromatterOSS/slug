@@ -266,6 +266,7 @@ pub(in crate::runtime) enum WorkspaceAllocationPhase {
     LayerSeedIo,
     SnapshotCapture,
     SnapshotCaptureWorking,
+    SnapshotCompareDecode,
     SnapshotEncodeWorking,
     SnapshotCaptureRows,
     SnapshotCaptureMetadata,

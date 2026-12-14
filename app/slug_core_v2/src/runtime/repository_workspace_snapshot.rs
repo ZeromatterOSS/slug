@@ -438,11 +438,7 @@ fn admit_capture_working(
     scope: &SourceServiceScope,
 ) -> Result<ResourceCredit, PhysicalRootError> {
     resources
-        .reserve(
-            add(IO_SCRATCH, RepositoryWorkspaceBody::decode_scratch_bytes())?,
-            3,
-            0,
-        )
+        .reserve(IO_SCRATCH, 3, 0)
         .map_err(|error| {
             error.at_workspace_allocation(scope, WorkspaceAllocationPhase::SnapshotCaptureWorking)
         })
@@ -680,6 +676,7 @@ fn capture_at_with_sources<'prior>(
                     &framed,
                     prior,
                     &mut capture.credit,
+                    resources,
                     candidates.as_deref_mut(),
                     write_proof,
                     accepted.as_deref_mut(),
@@ -847,17 +844,19 @@ fn body_bytes(length: usize) -> Result<usize, PhysicalRootError> {
         .map_err(|_| PhysicalRootError::Resource)?;
     Ok(layout.pad_to_align().size())
 }
+#[cfg(test)]
 fn capture_body(
     io: &RootIo<'_>,
     path: &Path,
     framed: &RootedFrame,
     prior: &RepositoryWorkspaceState,
     credit: &mut resources::ResourceCredit,
+    resources: &Arc<RepositoryRootResources>,
     scope: &Arc<SourceServiceScope>,
     active: &dyn Fn() -> bool,
 ) -> Result<RepositoryWorkspaceBody, PhysicalRootError> {
     capture_body_covered(
-        io, path, framed, prior, credit, None, None, None, scope, active,
+        io, path, framed, prior, credit, resources, None, None, None, scope, active,
     )
 }
 fn capture_body_covered(
@@ -866,6 +865,7 @@ fn capture_body_covered(
     framed: &RootedFrame,
     prior: &RepositoryWorkspaceState,
     credit: &mut resources::ResourceCredit,
+    resources: &Arc<RepositoryRootResources>,
     mut candidates: Option<&mut NativeBodyCandidates>,
     write_proof: Option<&SnapshotWriteProof<'_>>,
     accepted: Option<&mut AcceptedBodyComparison<'_>>,
@@ -899,7 +899,9 @@ fn capture_body_covered(
                 use crate::runtime::probe_observer::snapshot_work::span;
                 span(Phase::PriorCompare, length)
             };
-            let same = body_recovery::observed_equal(io, path, framed, old, scope, active)?;
+            let same = body_recovery::observed_equal_in_capture(
+                io, path, framed, old, scope, active, resources, false,
+            )?;
             #[cfg(all(test, feature = "native-probe-observer"))]
             drop(comparison);
             same

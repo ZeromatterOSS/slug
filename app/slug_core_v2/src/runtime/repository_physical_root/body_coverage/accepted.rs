@@ -299,14 +299,15 @@ impl AcceptedBodyComparison<'_> {
             snapshot::body_recovery::verify_framed_contents(
                 io, path, framed, length, scope, active,
             )?;
-        } else if !snapshot::body_recovery::observed_equal_with_resources(
+        } else if !snapshot::body_recovery::observed_equal_in_capture(
             io,
             path,
             framed,
             body,
             scope,
             active,
-            Some(&candidates.ledger.origin.resources),
+            &candidates.ledger.origin.resources,
+            true,
         )? {
             return Ok(None);
         }

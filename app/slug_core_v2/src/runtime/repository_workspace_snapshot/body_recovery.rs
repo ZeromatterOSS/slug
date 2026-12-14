@@ -20,7 +20,16 @@ pub(super) fn capture_existing(
         // next() prepays control and debits the full length against finite work
         // windows before returning a lease. No ledger lock survives this call.
         while let Some(lease) = search.next(active)? {
-            if observed_equal(io, path, framed, lease.body(), scope, active)? {
+            if observed_equal_in_capture(
+                io,
+                path,
+                framed,
+                lease.body(),
+                scope,
+                active,
+                candidates.ledger().resources(),
+                false,
+            )? {
                 // Keep cursor control credit live through the exact claim and
                 // retirement of both temporary lease handles.
                 let known = candidates.retain_claimed(lease.body(), &lease, active)?;
@@ -31,7 +40,8 @@ pub(super) fn capture_existing(
     Err(original)
 }
 
-pub(in crate::runtime::repository_physical_root) fn observed_equal(
+#[cfg(test)]
+pub(super) fn observed_equal(
     io: &RootIo<'_>,
     path: &Path,
     framed: &RootedFrame,
@@ -42,9 +52,46 @@ pub(in crate::runtime::repository_physical_root) fn observed_equal(
     observed_equal_with_resources(io, path, framed, old, scope, active, None)
 }
 
-/// The snapshot's existing decode scratch remains live. Archive callers may
-/// admit one pure decoder stack from the same native bank.
-pub(in crate::runtime::repository_physical_root) fn observed_equal_with_resources(
+/// Admit decoder storage only for the actual packed comparison. Its complete
+/// read and any prefetched lookahead join before encoding a replacement body.
+pub(in crate::runtime::repository_physical_root) fn observed_equal_in_capture(
+    io: &RootIo<'_>,
+    path: &Path,
+    framed: &RootedFrame,
+    old: &RepositoryWorkspaceBody,
+    scope: &Arc<SourceServiceScope>,
+    active: &dyn Fn() -> bool,
+    resources: &Arc<RepositoryRootResources>,
+    lookahead: bool,
+) -> Result<bool, PhysicalRootError> {
+    let _decoder = if !old.is_empty() && old.raw_arc().is_none() {
+        match resources.reserve(RepositoryWorkspaceBody::decode_scratch_bytes(), 0, 0) {
+            Ok(credit) => Some(credit),
+            Err(error) => {
+                check(scope, active)?;
+                return Err(error.at_workspace_allocation(
+                    scope,
+                    WorkspaceAllocationPhase::SnapshotCompareDecode,
+                ));
+            }
+        }
+    } else {
+        None
+    };
+    observed_equal_with_resources(
+        io,
+        path,
+        framed,
+        old,
+        scope,
+        active,
+        lookahead.then_some(resources.as_ref()),
+    )
+}
+
+/// The caller owns any packed decoder credit. Focused RootIo tests can prepay
+/// it directly. Lookahead separately admits its worker stack from this bank.
+pub(super) fn observed_equal_with_resources(
     io: &RootIo<'_>,
     path: &Path,
     framed: &RootedFrame,
@@ -76,7 +123,7 @@ pub(in crate::runtime::repository_physical_root) fn observed_equal_with_resource
     Ok(same)
 }
 
-pub(in crate::runtime::repository_physical_root) fn compare_with_resources<R>(
+fn compare_with_resources<R>(
     body: &RepositoryWorkspaceBody,
     resources: Option<&RepositoryRootResources>,
     compare: impl FnOnce(&mut dyn FnMut(usize, &[u8]) -> bool) -> R,
