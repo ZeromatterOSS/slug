@@ -1975,16 +1975,17 @@ impl CcInfos {
                     Form::BuildInfo => {
                         // Capture one body inside the tentative residual
                         // frame. Only sealed configuration IDs are usable.
+                        let alias = definition.alias().ok_or(INVALID)?;
                         let mut refusal = BuildInfoRefusal::Schema;
                         let body = if self.terminal_shape_work {
                             let mut left = self.work.get();
                             let body = AdmittedBuildInfoBody::capture_from_residual(
-                                originals, original, &mut refusal, &mut left,
+                                originals, original, Some(alias), &mut refusal, &mut left,
                             );
                             self.work.set(left);
                             body?
                         } else {
-                            AdmittedBuildInfoBody::capture(originals, original, &mut refusal)?
+                            AdmittedBuildInfoBody::capture(originals, original, Some(alias), &mut refusal)?
                         };
                         let body = body.ok_or_else(|| GraphReceiptError::Unsupported(
                             if self.terminal_shape_work && BuildInfoRefusal::is_work_refusal(refusal.reason()) {

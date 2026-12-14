@@ -288,7 +288,7 @@ impl BuildInfoDeps {
         }
         let build = variant.arena().resolve(build).map_err(descriptor_error)?;
         let body = admit!(BuildInfoBody::capture_prepaid(
-            originals, &build, None, &mut BuildInfoRefusal::Schema,
+            originals, &build, None, None, &mut BuildInfoRefusal::Schema,
         )?);
         Ok(Some(Self {
             identities,
@@ -332,6 +332,7 @@ impl AdmittedBuildInfoBody {
     pub(super) fn capture(
         originals: &mut Originals,
         build: &PublishedValueRef,
+        definition_alias: Option<u32>,
         refusal: &mut BuildInfoRefusal,
     ) -> Result<Option<Self>, GraphReceiptError> {
         *refusal = BuildInfoRefusal::ProviderWork;
@@ -341,7 +342,7 @@ impl AdmittedBuildInfoBody {
         originals.try_capture(|originals| {
             let mut dag = None;
             Ok(BuildInfoBody::capture_prepaid(
-                originals, build, Some(&mut dag), refusal,
+                originals, build, definition_alias, Some(&mut dag), refusal,
             )?
                 .map(|body| Self { body, dag }))
         })
@@ -350,13 +351,14 @@ impl AdmittedBuildInfoBody {
     pub(super) fn capture_from_residual(
         originals: &mut Originals,
         build: &PublishedValueRef,
+        definition_alias: Option<u32>,
         refusal: &mut BuildInfoRefusal,
         remaining_visits: &mut usize,
     ) -> Result<Option<Self>, GraphReceiptError> {
         // The terminal attempt borrows the remaining joint visits. Retire
         // its actual shape debit before quoting any emitted record.
         std::mem::swap(&mut originals.build_info.probes, remaining_visits);
-        let result = Self::capture(originals, build, refusal);
+        let result = Self::capture(originals, build, definition_alias, refusal);
         std::mem::swap(&mut originals.build_info.probes, remaining_visits);
         result
     }
@@ -390,7 +392,7 @@ impl BuildInfoBody {
             return Ok(None);
         }
         originals.try_capture(|originals| {
-            Self::capture_prepaid(originals, build, None, refusal)
+            Self::capture_prepaid(originals, build, None, None, refusal)
         })
     }
 
@@ -398,6 +400,7 @@ impl BuildInfoBody {
     fn capture_prepaid(
         originals: &mut Originals,
         build: &PublishedValueRef,
+        definition_alias: Option<u32>,
         mut admitted_dag: Option<&mut Option<FileDag>>,
         refusal: &mut BuildInfoRefusal,
     ) -> Result<Option<Self>, GraphReceiptError> {
@@ -417,6 +420,7 @@ impl BuildInfoBody {
                     &mut members,
                     inputs.len(),
                     files.element_type,
+                    definition_alias,
                     refusal,
                 )?));
                 *refusal = BuildInfoRefusal::DepsetOrdinal;
@@ -434,7 +438,12 @@ impl BuildInfoBody {
                             return Ok(None);
                         };
                         drop(std::mem::take(&mut members));
-                        *dag = Some(admit!(FileDag::capture(originals, &root, refusal)?));
+                        *dag = Some(admit!(FileDag::capture(
+                            originals,
+                            &root,
+                            [identities[1], identities[3], NATIVE_LEAF],
+                            refusal,
+                        )?));
                         identities[2] = FILE_DAG;
                         break;
                     }
@@ -455,6 +464,7 @@ impl BuildInfoBody {
                     &mut members,
                     inputs.len(),
                     files.element_type(),
+                    definition_alias,
                     refusal,
                 )?));
                 *refusal = BuildInfoRefusal::DepsetOrdinal;
@@ -471,7 +481,9 @@ impl BuildInfoBody {
                             return Ok(None);
                         };
                         drop(std::mem::take(&mut members));
-                        *dag = Some(admit!(FileDag::capture(originals, &root, refusal)?));
+                        *dag = Some(admit!(FileDag::capture(
+                            originals, &root, [identities[1], occurrence, node], refusal,
+                        )?));
                         identities[2] = FILE_DAG;
                         break;
                     };
@@ -697,6 +709,7 @@ fn admit_compile_data(
     members: &mut Vec<File>,
     count: usize,
     kind: AnalysisValueType,
+    definition_alias: Option<u32>,
     refusal: &mut BuildInfoRefusal,
 ) -> Result<Option<[u32; 2]>, GraphReceiptError> {
     *refusal = BuildInfoRefusal::CompileDataMembers;
@@ -707,10 +720,13 @@ fn admit_compile_data(
     if kind != if count == 0 { AnalysisValueType::Empty } else { AnalysisValueType::Artifact } {
         return Ok(None);
     }
-    let identities = [
-        admit!(original_ordinal_with_refusal(originals, build, refusal)?),
-        admit!(original_ordinal_with_refusal(originals, root, refusal)?),
-    ];
+    // A packed joint definition already admitted this exact provider in the
+    // current ordinal transaction. Its child still needs its own identity.
+    let provider = match definition_alias {
+        Some(alias) => alias,
+        None => admit!(original_ordinal_with_refusal(originals, build, refusal)?),
+    };
+    let identities = [provider, admit!(original_ordinal_with_refusal(originals, root, refusal)?)];
     *refusal = BuildInfoRefusal::CompileDataWork;
     if !originals.build_info.probe(count) {
         return Ok(None);

@@ -528,7 +528,7 @@ impl SealedCrateFields {
         let mut refusal = BuildInfoRefusal::Schema;
         let prepaid = if use_residual {
             build_info::AdmittedBuildInfoBody::capture_from_residual(
-                originals, origin, &mut refusal, &mut budget.0,
+                originals, origin, None, &mut refusal, &mut budget.0,
             ).and_then(|body| body.map(Some).ok_or(UNPROVED))
         } else {
             Ok(None)
@@ -537,7 +537,7 @@ impl SealedCrateFields {
             super::native_payloads::write_slot_fields(row, node, slot, |value| {
                 let body = match prepaid {
                     Some(body) => body,
-                    None => build_info::AdmittedBuildInfoBody::capture(originals, origin, &mut refusal)?
+                    None => build_info::AdmittedBuildInfoBody::capture(originals, origin, None, &mut refusal)?
                         .ok_or(UNPROVED)?,
                 };
                 body.write(value, configs)
@@ -1951,6 +1951,38 @@ mod tests {
         );
         let wire = direct.finish().unwrap();
         assert_eq!(retried.finish().unwrap(), wire);
+
+        // The same frozen provider was resolved by a preceding joint
+        // definition in both lanes. Passing that exact alias saves one
+        // redundant lookup and changes neither the body nor rollback.
+        let capture = |reuse: bool, proof_work: usize| {
+            let mut originals = Originals::new().unwrap();
+            let origin = provider.original_origin().unwrap();
+            let alias = build_info::original_ordinal(&mut originals, origin).unwrap().unwrap();
+            let before = originals.resolver.remaining_work();
+            originals.resolver.charge_terminal_work(before - proof_work).unwrap();
+            let mut refusal = BuildInfoRefusal::Schema;
+            let body = build_info::AdmittedBuildInfoBody::capture(
+                &mut originals, origin, reuse.then_some(alias), &mut refusal,
+            ).unwrap();
+            let digest = body.map(|body| {
+                let mut receipt = writer();
+                let mut configurations = ReceiptConfigurations::default();
+                receipt.record(1, |row| row.field(1, |value| body.write(value, &mut configurations)))
+                    .unwrap();
+                receipt.finish().unwrap()
+            });
+            let work = proof_work - originals.resolver.remaining_work();
+            (digest, work, originals.ordinal_checkpoint().frozen, refusal)
+        };
+        let (duplicate, duplicate_work, count, _) = capture(false, 32);
+        let (shared, shared_work, shared_count, _) = capture(true, 32);
+        assert!(shared.is_some());
+        assert_eq!((shared, shared_count), (duplicate, count));
+        assert_eq!(shared_work + 1, duplicate_work);
+        assert_eq!(capture(true, shared_work).0, shared);
+        let (refused, _, checkpoint, reason) = capture(false, shared_work);
+        assert_eq!((refused, checkpoint, reason), (None, 1, BuildInfoRefusal::OriginalWork));
 
         let run_terminal = |visits| {
             let mut originals = Originals::new().unwrap();

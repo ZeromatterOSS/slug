@@ -109,6 +109,7 @@ impl FileDag {
     pub(super) fn capture(
         originals: &mut Originals,
         root: &PublishedValueRef,
+        [root_original, root_occurrence, root_backing]: [u32; 3],
         refusal: &mut BuildInfoRefusal,
     ) -> Result<Option<Self>, GraphReceiptError> {
         let mut slots = Vec::new();
@@ -130,7 +131,14 @@ impl FileDag {
             let start = dag.slots.len();
             let coordinates = match &node {
                 Node::Sealed(value) => {
-                    let original = admit!(original_ordinal(originals, value)?);
+                    // The outer frame admitted the same immutable root and
+                    // its alias coordinates before choosing the DAG lane.
+                    let original = if index == 0 {
+                        root_original
+                    } else {
+                        admit!(original_ordinal(originals, value)?)
+                    };
+                    let root_ids = (index == 0).then_some([root_occurrence, root_backing]);
                     match value.node() {
                         PublishedNode::Depset(set) => {
                             let coordinates = admit!(coordinates(
@@ -142,6 +150,7 @@ impl FileDag {
                                 set.order,
                                 set.depth,
                                 set.element_type,
+                                root_ids,
                             ));
                             let arena = value.arena();
                             let inputs = arena.depset_inputs(set).map_err(descriptor_error)?;
@@ -170,13 +179,13 @@ impl FileDag {
                             let AnalysisValueKind::Depset(set) = atom.value().kind() else {
                                 return Ok(None);
                             };
-                            admit!(dag.capture_native(originals, set, original, refusal)?)
+                            admit!(dag.capture_native(originals, set, original, root_ids, refusal)?)
                         }
                         _ => return Ok(None),
                     }
                 }
                 Node::Native(set) => {
-                    admit!(dag.capture_native(originals, set, NATIVE_LEAF, refusal)?)
+                    admit!(dag.capture_native(originals, set, NATIVE_LEAF, None, refusal)?)
                 }
             };
             let definition = dag
@@ -197,6 +206,7 @@ impl FileDag {
         originals: &mut Originals,
         set: &AnalysisDepset,
         original: u32,
+        root_ids: Option<[u32; 2]>,
         refusal: &mut BuildInfoRefusal,
     ) -> Result<Option<[u32; 7]>, GraphReceiptError> {
         let representation = if original == NATIVE_LEAF { 3 } else { 2 };
@@ -209,6 +219,7 @@ impl FileDag {
             set.order(),
             set.depth(),
             set.element_type(),
+            root_ids,
         ));
         let successors = set.successors();
         if !self.admit_successors(originals, successors.len(), refusal) {
@@ -277,23 +288,101 @@ fn coordinates(
     order: DepsetOrder,
     depth: usize,
     kind: AnalysisValueType,
+    root_ids: Option<[u32; 2]>,
 ) -> Option<[u32; 7]> {
     let kind = match kind {
         AnalysisValueType::Empty => 0,
         AnalysisValueType::Artifact => 1,
         _ => return None,
     };
-    let backing = match backing {
-        Some(backing) => originals.file_node_ordinal(backing)?,
-        None => NATIVE_LEAF,
+    let [occurrence, backing] = match root_ids {
+        Some(ids) => ids,
+        None => {
+            let backing = match backing {
+                Some(backing) => originals.file_node_ordinal(backing)?,
+                None => NATIVE_LEAF,
+            };
+            [originals.depset_ordinal(occurrence)?, backing]
+        }
     };
     Some([
         representation,
         original,
         backing,
-        originals.depset_ordinal(occurrence)?,
+        occurrence,
         order_tag(order),
         u32::try_from(depth).ok()?,
         kind,
     ])
+}
+
+#[cfg(test)]
+#[test]
+fn file_dag_keeps_the_prepaid_root_and_pays_each_new_child_alias() {
+    use std::num::NonZeroUsize;
+
+    use slug_build_api_v2::AnalysisArtifact;
+    use slug_build_api_v2::AnalysisValue;
+    use slug_build_api_v2::published_value::PublishedDepsetInput;
+    use slug_build_api_v2::published_value::PublishedEdge;
+    use slug_build_api_v2::published_value::PublishedOriginalBinding;
+    use slug_build_api_v2::published_value::PublishedRootSlot;
+    use slug_build_api_v2::published_value::PublishedValueArena;
+    use slug_build_api_v2::published_value::PublishedValueArenaBuilder;
+    use slug_identity_v2::CanonicalLabel;
+
+    #[derive(Debug)]
+    struct OriginalsBinding;
+    impl PublishedOriginalBinding for OriginalsBinding {
+        fn as_any(&self) -> &dyn std::any::Any { self }
+        fn root_count(&self) -> usize { 3 }
+        fn imported_arenas(&self) -> &[PublishedValueArena] { &[] }
+        fn anchored_occurrence(&self, slot: PublishedRootSlot) -> Option<NonZeroUsize> {
+            NonZeroUsize::new(slot.index() + 1)
+        }
+    }
+
+    let root_occurrence = AnalysisDepsetOccurrence::new();
+    let mut draft = PublishedValueArenaBuilder::new();
+    let [root, child, leaf] = std::array::from_fn(|_| draft.reserve().unwrap());
+    let artifact = AnalysisValue::artifact(AnalysisArtifact::Source(
+        CanonicalLabel::parse("@@//src:input").unwrap(),
+    ));
+    let atom = draft.native_atom(artifact).unwrap();
+    draft.set_node(leaf, PublishedNode::Native(atom)).unwrap();
+    for (id, depth, occurrence, input) in [
+        (root, 1, root_occurrence.clone(), PublishedDepsetInput::transitive(PublishedEdge::Local(child))),
+        (child, 0, AnalysisDepsetOccurrence::new(), PublishedDepsetInput::direct(PublishedEdge::Local(leaf))),
+    ] {
+        draft.set_depset(id, DepsetOrder::Default, AnalysisValueType::Artifact, depth, occurrence, &[input])
+            .unwrap();
+    }
+    for id in [root, child, leaf] {
+        draft.set_original_slot(id, PublishedRootSlot::new(id.index()).unwrap()).unwrap();
+    }
+    let root = draft.seal(Arc::new(OriginalsBinding)).unwrap().value(root).unwrap();
+    let capture = |work| {
+        let mut originals = Originals::new().unwrap();
+        let original = original_ordinal(&mut originals, &root).unwrap().unwrap();
+        let occurrence = originals.depset_ordinal(&root_occurrence).unwrap();
+        let remaining = originals.resolver.remaining_work();
+        originals.resolver.charge_terminal_work(remaining - work).unwrap();
+        let mut refusal = BuildInfoRefusal::Schema;
+        let graph = originals.try_capture(|originals| FileDag::capture(
+            originals, &root, [original, occurrence, NATIVE_LEAF], &mut refusal,
+        )).unwrap();
+        let rows = graph.as_ref().map(|dag| {
+            [0, 1].map(|index| {
+                let (_, Definition::Complete { coordinates, .. }) = dag.definitions.get_index(index).unwrap()
+                    else { panic!("expected a complete File definition") };
+                *coordinates
+            })
+        });
+        (rows, originals.resolver.remaining_work(), originals.ordinal_checkpoint().frozen)
+    };
+    let (ample, remaining, count) = capture(16);
+    assert_eq!(ample.unwrap().map(|row| [row[1], row[3]]), [[0, 0], [1, 1]]);
+    assert_eq!((remaining, count), (14, 3));
+    assert_eq!(capture(2), (ample, 0, 3));
+    assert_eq!(capture(1), (None, 0, 1));
 }
