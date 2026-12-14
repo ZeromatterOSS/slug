@@ -14,19 +14,22 @@ edges, 4,027 action declarations and 385,945 input memberships. The 130
 literal FileWrite bodies, RepoMappingManifest and selected Rustc crate-root
 binding match. Bazel reproduced Stage 0 exactly from the 319-line parameter.
 
-Installed O3 Cquery at `8ec7c83d1` completes in 1,042.35 s with 2,707 provider
-omissions and 90 terminal BuildInfo work refusals. Source-target coverage
-stays at 48 of 861. The first terminal field writes three 64-member chunks
-before exhausting 27,312 original visits. Packed occupancy is 2,062.
-O3 controls verify actual-probe accounting and reversible terminal ordinals.
+Installed O3 Cquery at `208c6fd4e` completes in 1,044.62 s with 2,706 provider
+omissions and 102 terminal BuildInfo work refusals. Actual-probe accounting
+admits 12 more SourceTarget fields, reaching 60 of 861. Terminal work reaches
+27,042 visits before the next refusal. Packed occupancy is 2,072.
 
 Fresh O3 Aquery at `7d9d1bc5e` completes in 1,458.83 s with
 1,073 authored recipe omissions and eight C++ action-field omissions. All 126
 sole mapped-depset omissions are Cargo build-script actions. Retained Aquery
-at `8ec7c83d1` clears rooted observation and reaches a 65,600-byte filesystem
-mutation reservation with 45,070 bytes free. The supervised run restores the
-output root. The O3 native Delete fixture now passes at that operation's
-headroom. Whole typed and isolated REAPI gates remain open.
+at `208c6fd4e` clears Delete and reaches a 96,164-byte I/O reservation on the
+next first Archive operation with 86,529 bytes free. The supervised run
+restores the output root. Whole typed and isolated REAPI gates remain open.
+
+Fourteen focused O3 checks pass at `065fc2752`. The installed first-Archive
+fixture publishes and replays a complete successor with 86,529 bytes free
+after mount setup. Native phases pay for the buffers they use, and packed
+encoding derives its quote from actual buffer capacities and body length.
 
 The O3 archive action fixture proves a configured string mapper across
 attribute and dependency A/B/A changes. C++ controls prove native package
