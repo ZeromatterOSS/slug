@@ -1732,6 +1732,39 @@ impl CrateInfoShapes {
     }
 }
 
+#[derive(PartialEq)]
+enum RequiredCrateLeaf<'a> {
+    None,
+    Boolean(bool),
+    Text(&'a str),
+    Label(&'a CanonicalLabel),
+    File(&'a AnalysisArtifact),
+}
+
+fn required_crate_leaf<'a>(name: &str, field: &'a AnalysisValue) -> Option<RequiredCrateLeaf<'a>> {
+    use RequiredCrateLeaf as Leaf;
+
+    Some(match (name, field.kind()) {
+        ("owner", AnalysisValueKind::Label(label)) => Leaf::Label(label),
+        (
+            "name" | "type" | "edition" | "root_path" | "wrapped_crate_type",
+            AnalysisValueKind::String(text),
+        ) => Leaf::Text(text),
+        (
+            "root" | "output" | "std_dylib" | "metadata" | "rustc_output" | "rustc_rmeta_output",
+            AnalysisValueKind::Artifact(file),
+        ) => Leaf::File(file),
+        (
+            "metadata" | "rustc_output" | "rustc_rmeta_output" | "wrapped_crate_type",
+            AnalysisValueKind::None,
+        ) => Leaf::None,
+        ("is_test" | "metadata_supports_pipelining", AnalysisValueKind::Boolean(flag)) => {
+            Leaf::Boolean(flag)
+        }
+        _ => return None,
+    })
+}
+
 /// The mask uses the emitted retained field order. A set bit denotes a field
 /// whose name was recorded but whose payload has not been admitted.
 fn write_crate_info_fields<'a>(
@@ -1800,33 +1833,33 @@ fn write_crate_info_fields<'a>(
                     if remaining & (1 << slot) != 0 {
                         continue;
                     }
-                    items.item(|value| match (name.as_str(), field.kind()) {
-                        ("owner", AnalysisValueKind::Label(label)) => write_crate_label(value, label),
-                        (
-                            "name" | "type" | "edition" | "root_path" | "wrapped_crate_type",
-                            AnalysisValueKind::String(text),
-                        ) => value.text(text),
-                        (
-                            "root" | "output" | "std_dylib" | "metadata" | "rustc_output"
-                            | "rustc_rmeta_output",
-                            AnalysisValueKind::Artifact(file),
-                        ) => write_crate_file(value, file, configurations),
-                        (
-                            "metadata" | "rustc_output" | "rustc_rmeta_output"
-                            | "wrapped_crate_type",
-                            AnalysisValueKind::None,
-                        ) => value.absent(),
-                        (
-                            "is_test" | "metadata_supports_pipelining",
-                            AnalysisValueKind::Boolean(flag),
-                        ) => value.boolean(flag),
-                        ("data" | "compile_data" | "srcs", AnalysisValueKind::Depset(data)) => {
-                            artifact_depsets.write_root(value, data)
+                    items.item(|value| {
+                        use RequiredCrateLeaf as Leaf;
+
+                        if let Some(leaf) = required_crate_leaf(name, field) {
+                            return match leaf {
+                                Leaf::None => value.absent(),
+                                Leaf::Boolean(flag) => value.boolean(flag),
+                                Leaf::Text(text) => value.text(text),
+                                Leaf::Label(label) => write_crate_label(value, label),
+                                Leaf::File(file) => write_crate_file(value, file, configurations),
+                            };
                         }
-                        (name @ ("cfgs" | "rustc_env" | "rustc_env_files"), _) => {
-                            write_crate_collection(value, name, field, configurations, collections)
+                        match (name.as_str(), field.kind()) {
+                            ("data" | "compile_data" | "srcs", AnalysisValueKind::Depset(data)) => {
+                                artifact_depsets.write_root(value, data)
+                            }
+                            (name @ ("cfgs" | "rustc_env" | "rustc_env_files"), _) => {
+                                write_crate_collection(
+                                    value,
+                                    name,
+                                    field,
+                                    configurations,
+                                    collections,
+                                )
+                            }
+                            _ => Err(GraphReceiptError::Unsupported("CrateInfo field type")),
                         }
-                        _ => Err(GraphReceiptError::Unsupported("CrateInfo field type")),
                     })?;
                 }
                 Ok(())
@@ -1912,7 +1945,7 @@ impl TerminalSourceRetry {
         use sealed_crate_fields::SourceFieldAdmission;
         let gate = match *outcome {
             SourceFieldAdmission::Written => 0,
-            SourceFieldAdmission::ShapeUnproved => 1,
+            SourceFieldAdmission::ShapeUnproved | SourceFieldAdmission::NativeCandidate => 1,
             SourceFieldAdmission::SelectedFileUnproved => 2,
             SourceFieldAdmission::Limit => 3,
             SourceFieldAdmission::OriginalUnproved(gate) => 4 + gate as usize,
@@ -2648,8 +2681,9 @@ fn with_terminal_provider_budget(
 
 #[allow(clippy::too_many_arguments)]
 fn finish_terminal_crates(
-    pending: &PendingProofs,
+    pending: &mut PendingProofs,
     shape_refusals: &PendingProofs,
+    required_body_digest: &[u8; 32],
     identity: &ProviderIdentity,
     evaluation: &CqueryCommandEvaluation,
     writer: &mut CqueryReceiptSection,
@@ -2663,52 +2697,112 @@ fn finish_terminal_crates(
     if pending.iter().all(|&word| word == 0) {
         return Ok(());
     }
-    with_terminal_provider_budget(writer, fields, budget, source_writer_exhausted, |writer, fields, wire_budget, opened| {
-        for (node, analysis) in evaluation.analyses().enumerate().rev() {
-            if !is_pending(pending, node) {
-                continue;
+    with_terminal_provider_budget(
+        writer,
+        fields,
+        budget,
+        source_writer_exhausted,
+        |writer, fields, wire_budget, opened| {
+            // Finish the legacy turn before borrowing definitions for the overlay.
+            // Reuse its pending bitmap for rows that actually reached the definition cap.
+            for overlay in [false, true] {
+                if pending.iter().all(|&word| word == 0) {
+                    break;
+                }
+                for (node, analysis) in evaluation.analyses().enumerate().rev() {
+                    if !is_pending(pending, node) {
+                        continue;
+                    }
+                    let Some((slot, (_, ProviderValue::Occurrence(provider)))) = analysis
+                        .providers()
+                        .iter()
+                        .enumerate()
+                        .find(|(_, (candidate, _))| *candidate == identity)
+                    else {
+                        return Err(CqueryReceiptFailure::section(
+                            PROVIDER_IDENTITY_SECTION,
+                            GraphReceiptError::Unsupported("invalid terminal CrateInfo coordinate"),
+                        ));
+                    };
+                    let result = if overlay {
+                        writer.write(|writer| {
+                            fields.write_required_crate_overlay(
+                                writer,
+                                wire_budget,
+                                (node as u32, slot),
+                                provider,
+                                required_body_digest,
+                            )
+                        })?
+                    } else if opened {
+                        writer.write(|writer| {
+                            fields.write_direct_crate(
+                                writer,
+                                wire_budget,
+                                (node as u32, slot),
+                                provider,
+                                configurations,
+                            )
+                        })?
+                    } else if is_pending(shape_refusals, node) {
+                        Err(SHAPE_WORK_LIMIT)
+                    } else {
+                        Err(DEFINITION_LIMIT)
+                    };
+                    if !overlay && opened && result == Err(DEFINITION_LIMIT) {
+                        continue;
+                    }
+                    clear_pending(pending, node);
+                    omissions.record_terminal_outcome((node, slot), identity, result, unprojected);
+                }
             }
-            let Some((slot, (_, ProviderValue::Occurrence(provider)))) = analysis.providers()
-                .iter().enumerate().find(|(_, (candidate, _))| *candidate == identity)
-            else {
-                return Err(CqueryReceiptFailure::section(
-                    PROVIDER_IDENTITY_SECTION,
-                    GraphReceiptError::Unsupported("invalid terminal CrateInfo coordinate"),
-                ));
-            };
-            let prior = if is_pending(shape_refusals, node) {
-                SHAPE_WORK_LIMIT
-            } else {
-                DEFINITION_LIMIT
-            };
-            let result = if opened {
-                writer.write(|writer| fields.write_direct_crate(
-                    writer, wire_budget, (node as u32, slot), provider, configurations,
-                ))?
-            } else {
-                Err(prior)
-            };
-            omissions.record_terminal_outcome((node, slot), identity, result, unprojected);
+            Ok(())
+        },
+    )
+}
+
+#[derive(Default)]
+struct NativeTargetRetries {
+    rows: Vec<u16>,
+    refused: bool,
+}
+
+impl NativeTargetRetries {
+    fn push(&mut self, node: usize) {
+        let limit = sealed_crate_fields::NATIVE_TARGET_RETRY_ROWS;
+        if self.refused || self.rows.len() == limit {
+            return;
         }
-        Ok(())
-    })
+        if self.rows.capacity() == 0 {
+            self.refused =
+                self.rows.try_reserve_exact(limit).is_err() || self.rows.capacity() != limit;
+            if self.refused {
+                self.rows = Vec::new();
+                return;
+            }
+        }
+        self.rows
+            .push(u16::try_from(node).expect("admitted configured row"));
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
 fn finish_terminal_source_targets(
     pending: &[u64],
-    sources: &artifact_depsets::SealedSourceArtifacts,
+    native_pending: &[u16],
     artifact_work: artifact_depsets::SealedArtifactWork,
-    artifacts_digest: &[u8; 32],
+    context: &sealed_crate_fields::NativeTargetContext<'_>,
     identity: &ProviderIdentity,
-    evaluation: &CqueryCommandEvaluation,
     writer: &mut CqueryReceiptSection,
     fields: &mut sealed_crate_fields::SealedCrateFields,
     budget: &mut (usize, usize),
     coverage: &mut SourceTargetFields,
 ) -> ReceiptResult<()> {
     let failure = |cause| CqueryReceiptFailure::section(PROVIDER_IDENTITY_SECTION, cause);
-    let (ready, transfer) = fields.begin_terminal_source_targets(artifact_work).map_err(failure)?;
+    let evaluation = context.evaluation;
+    let (ready, transfer) = fields
+        .begin_terminal_source_targets(artifact_work)
+        .map_err(failure)?;
     let frontier = fields.terminal_source_frontier();
     let wire = *budget;
     coverage.terminal = Some(frontier);
@@ -2744,10 +2838,17 @@ fn finish_terminal_source_targets(
             else {
                 return Err(failure(GraphReceiptError::Unsupported("missing terminal source target provider")));
             };
-            let outcome = writer.write(|writer| fields.write_selected_source_field(
-                writer, budget, (node as u32, slot as u32), provider, sources, artifacts_digest,
-                Some(&mut retry.originals),
-            ))?;
+            let outcome = writer.write(|writer| {
+                fields.write_selected_source_field(
+                    writer,
+                    budget,
+                    (node as u32, slot as u32),
+                    provider,
+                    context.sources,
+                    context.artifacts_digest,
+                    Some(&mut retry.originals),
+                )
+            })?;
             retry.observe(&outcome);
             match outcome {
                 sealed_crate_fields::SourceFieldAdmission::Written => {
@@ -2774,7 +2875,53 @@ fn finish_terminal_source_targets(
         wire.1 - budget.1,
     ];
     retry.depsets = fields.terminal_source_depset_frontier();
+    let attempt_native = matches!(retry.stop, SourceRetryStop::Complete);
     coverage.terminal_retry = Some(retry);
+    if attempt_native {
+        // The legacy retry statistics finish before this separate cohort.
+        // Each candidate's recorded first refusal is exactly ShapeUnproved.
+        for &node in native_pending {
+            if !fields.charge_terminal_source_work(1) {
+                break;
+            }
+            let analysis = evaluation.analysis_at(node as usize).ok_or_else(|| {
+                failure(GraphReceiptError::Unsupported(
+                    "invalid native target coordinate",
+                ))
+            })?;
+            if !fields.charge_terminal_source_work(analysis.providers().len()) {
+                break;
+            }
+            let Some((slot, (_, ProviderValue::Occurrence(provider)))) = analysis
+                .providers()
+                .iter()
+                .enumerate()
+                .find(|(_, (candidate, _))| *candidate == identity)
+            else {
+                return Err(failure(GraphReceiptError::Unsupported(
+                    "missing native target carrier",
+                )));
+            };
+            use sealed_crate_fields::SourceFieldAdmission::*;
+            match writer.write(|writer| {
+                fields.write_native_target_field(
+                    writer,
+                    budget,
+                    (node as u32, slot as u32),
+                    provider,
+                    analysis,
+                    context,
+                )
+            })? {
+                Written => {
+                    coverage.proved += 1;
+                    coverage.shape -= 1;
+                }
+                Limit | OriginalUnproved(SourceOriginalGate::FrozenWork) => break,
+                _ => {}
+            }
+        }
+    }
     Ok(())
 }
 
@@ -3182,6 +3329,7 @@ fn cquery_receipt(
     terminal_shapes.end_baseline();
     let mut source_writer_exhausted = false;
     let mut source_retries = None;
+    let mut native_target_retries = NativeTargetRetries::default();
     let mut source_retry_allocation_refused = false;
     if let Some(source_artifacts) = source_artifacts.as_ref()
         && !sealed_crate_fields.optional_writer_exhausted()
@@ -3227,7 +3375,13 @@ fn cquery_receipt(
                     }
                 }
                 SourceFieldAdmission::ShapeUnproved => source_target_fields.shape += 1,
-                SourceFieldAdmission::SelectedFileUnproved => source_target_fields.selected_file += 1,
+                SourceFieldAdmission::NativeCandidate => {
+                    source_target_fields.shape += 1;
+                    native_target_retries.push(node);
+                }
+                SourceFieldAdmission::SelectedFileUnproved => {
+                    source_target_fields.selected_file += 1
+                }
                 SourceFieldAdmission::Limit => {
                     source_target_fields.writer_limit += 1;
                     source_writer_exhausted = true;
@@ -3544,8 +3698,9 @@ fn cquery_receipt(
         &mut provider_payloads_unprojected,
     )?;
     finish_terminal_crates(
-        &crate_pending,
+        &mut crate_pending,
         &extended[1],
+        &crate_info_fields.sha256,
         &crate_info_identity,
         evaluation,
         &mut provider_identities,
@@ -3556,18 +3711,23 @@ fn cquery_receipt(
         &mut provider_omissions,
         &mut provider_payloads_unprojected,
     )?;
-    if let (Some(pending), Some(sources)) = (source_retries, source_artifacts)
+    if let Some(sources) = source_artifacts
+        && (source_retries.is_some() || !native_target_retries.rows.is_empty())
         && !source_writer_exhausted
         && link_payload_budget.0 != 0
         && link_payload_budget.1 != 0
     {
         finish_terminal_source_targets(
-            &pending,
-            &sources,
+            source_retries.as_deref().unwrap_or_default(),
+            &native_target_retries.rows,
             artifact_work,
-            &artifact_depsets.sha256,
+            &sealed_crate_fields::NativeTargetContext {
+                evaluation,
+                sources: &sources,
+                topology_digest: &topology.sha256,
+                artifacts_digest: &artifact_depsets.sha256,
+            },
             &crate_info_identity,
-            evaluation,
             &mut provider_identities,
             &mut sealed_crate_fields,
             &mut link_payload_budget,

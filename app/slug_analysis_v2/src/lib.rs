@@ -36,6 +36,8 @@ mod subrule;
 pub mod toolchains;
 mod workspace_status;
 
+#[doc(hidden)]
+pub use analysis_value::published::receipt_dependency_target_matches;
 pub use command_configuration::CommandConfigurationPreparationKey;
 pub use command_configuration::CommandConfigurationPreparationObservationKey;
 pub use command_configuration::CommandConfigurationPreparationOutcome;

@@ -226,6 +226,15 @@ pub trait PublishedOccurrencePrefix: Send + Sync {
         None
     }
 
+    /// Inspect a previously resolved Target without extending the replay.
+    fn resolved_target_matches(
+        &self,
+        _value: &PublishedValueRef,
+        _matches: &mut dyn FnMut(&crate::ConfiguredTargetValue) -> bool,
+    ) -> bool {
+        false
+    }
+
     fn omitted_occurrence(
         &mut self,
         value: &PublishedValueRef,

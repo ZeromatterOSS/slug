@@ -634,6 +634,20 @@ pub(crate) struct DefaultInfoDetails {
 }
 
 impl DefaultInfo {
+    /// Complete native DefaultInfo with canonical empty runfiles, no executable,
+    /// and the same File root in both DefaultInfo and FilesToRun.
+    #[doc(hidden)]
+    pub fn receipt_files_only(&self) -> Option<&AnalysisDepset> {
+        match (
+            &self.details,
+            &self.files_to_run.contents,
+            &self.files_to_run.support,
+        ) {
+            (None, FilesToRunContents::Files(files), None) => Some(files),
+            _ => None,
+        }
+    }
+
     pub(crate) fn shares_file_view(&self, files: &FilesToRunProvider) -> bool {
         self.details.is_none() && self.files_to_run.shares_file_view(files)
     }
@@ -1070,6 +1084,12 @@ struct ProviderCollectionData {
 impl ProviderCollection {
     pub(crate) fn storage_identity(&self) -> usize {
         Arc::as_ptr(&self.0) as usize
+    }
+
+    /// Exact retained provider collection used by the configured dependency view.
+    #[doc(hidden)]
+    pub fn shares_exact_backing(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
     }
 
     pub(crate) fn owner_projection_backing_bytes(&self) -> Option<usize> {

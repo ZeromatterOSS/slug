@@ -1123,6 +1123,65 @@ pub(crate) fn materialize_original(
         .ok_or_else(|| "original publication root is not frozen".into())
 }
 
+/// Inspect the exact frozen dependency view for a retained configured graph row.
+/// The caller owns the raw dependency coordinate and has already identified the
+/// original occurrence. An omitted slot uses the existing paid prefix only.
+#[doc(hidden)]
+pub fn receipt_dependency_target_matches(
+    original: &PublishedValueRef,
+    resolver: &slug_build_api_v2::published_value::SealedOccurrenceResolver,
+    selected: &crate::ConfiguredNodeResult,
+) -> bool {
+    use slug_build_api_v2::AnalysisTargetReprKind;
+
+    let Some(binding) = original
+        .arena()
+        .originals()
+        .as_any()
+        .downcast_ref::<StarlarkPublishedOriginals>()
+    else {
+        return false;
+    };
+    let Some(slot) = original.original_slot() else {
+        return false;
+    };
+    let repr = super::target_repr_kind(*selected.kind());
+    let matches = |target: &slug_build_api_v2::ConfiguredTargetValue| {
+        let identity = target.identity();
+        if identity.repr_kind() != repr
+            || identity.alias_label()
+                != (repr == AnalysisTargetReprKind::Alias).then(|| selected.key().label())
+            || !target
+                .providers()
+                .shares_exact_backing(selected.providers())
+        {
+            return false;
+        }
+        match (identity.configured(), selected.actual_configured_target()) {
+            (Some(actual), Some(key)) => {
+                key.configuration()
+                    .slug_configuration()
+                    .is_some_and(|configuration| {
+                        std::ptr::eq(actual.label(), key.label())
+                            && Arc::ptr_eq(
+                                actual.configuration_backing(),
+                                configuration.canonical_bytes_backing(),
+                            )
+                            && actual.toolchain_execution_platform().map(Arc::as_ptr)
+                                == key.toolchain_execution_platform().map(Arc::as_ptr)
+                    })
+            }
+            (None, None) => identity.label() == selected.actual_target().label(),
+            _ => false,
+        }
+    };
+    if let Some(anchor) = binding.layout.anchor_index(slot.index()) {
+        return configured_target_view(binding.owned_anchor(anchor).value())
+            .is_some_and(|(target, _)| matches(target));
+    }
+    resolver.resolved_target_matches(original, matches)
+}
+
 /// Borrow complete physical views before descriptor traversal allocates rows.
 pub(crate) fn configured_target_view<'v>(
     value: starlark::values::Value<'v>,

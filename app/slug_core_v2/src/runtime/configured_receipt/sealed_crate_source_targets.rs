@@ -1,5 +1,11 @@
 //! Late source Target proofs borrow exact already-sealed File definitions.
 
+use slug_analysis_v2::ConfiguredAttributeDependency;
+use slug_analysis_v2::ConfiguredEdge;
+use slug_analysis_v2::ConfiguredEdgeKind;
+use slug_analysis_v2::ConfiguredNodeResult;
+use slug_analysis_v2::receipt_dependency_target_matches;
+use slug_build_api_v2::AnalysisDepset;
 use slug_build_api_v2::AnalysisValueType;
 use slug_build_api_v2::ProviderOccurrence;
 use slug_build_api_v2::published_value::PublishedNode;
@@ -9,6 +15,7 @@ use slug_query_v2::receipt::GraphReceiptError;
 use slug_query_v2::receipt::GraphReceiptRecord;
 use slug_query_v2::receipt::GraphReceiptWriter;
 
+use super::super::CqueryCommandEvaluation;
 use super::super::TerminalSourceWork;
 use super::super::artifact_depsets::SealedSourceArtifacts;
 use super::super::native_payloads::write_slot_fields;
@@ -20,10 +27,18 @@ use super::order_tag;
 use super::source_target_parts;
 
 const FRAME_TAG: u16 = 16;
+const NATIVE_TARGET_FRAME_TAG: u16 = 20;
+const NATIVE_TARGET_MEMBER_WORDS: usize = 9;
+const HIDDEN_OUTPUT_GROUP: &str = "_hidden_top_level_INTERNAL_";
+pub(super) const NATIVE_TARGET_MEMBER_BYTES: usize = std::mem::size_of::<NativeTargetMember<'_>>()
+    + std::mem::size_of::<[[u32; NATIVE_TARGET_MEMBER_WORDS]; 2]>();
 const UNPROVED_ORIGINAL: GraphReceiptError =
     GraphReceiptError::Unsupported("unproved CrateInfo source Target original");
 const UNPROVED_SHAPE: GraphReceiptError =
     GraphReceiptError::Unsupported("unproved CrateInfo source Target shape");
+const NATIVE_CANDIDATE: GraphReceiptError = GraphReceiptError::Unsupported(
+    "selected CrateInfo Target may have a complete native DefaultInfo",
+);
 const UNPROVED_SELECTED_FILE: GraphReceiptError =
     GraphReceiptError::Unsupported("unproved CrateInfo source Target selected File");
 const WORDS: usize = 5;
@@ -59,8 +74,100 @@ pub(in super::super) enum SourceFieldAdmission {
     Written,
     OriginalUnproved(SourceOriginalGate),
     ShapeUnproved,
+    NativeCandidate,
     SelectedFileUnproved,
     Limit,
+}
+
+pub(in super::super) struct NativeTargetContext<'a> {
+    pub(in super::super) evaluation: &'a CqueryCommandEvaluation,
+    pub(in super::super) sources: &'a SealedSourceArtifacts,
+    pub(in super::super) topology_digest: &'a [u8; 32],
+    pub(in super::super) artifacts_digest: &'a [u8; 32],
+}
+
+fn compile_data_edges(
+    analysis: &ConfiguredNodeResult,
+) -> impl Iterator<Item = (usize, &ConfiguredEdge)> {
+    analysis.edges().iter().enumerate().filter(|(_, edge)| {
+        matches!(edge.kind(), ConfiguredEdgeKind::Attribute { attribute, hidden: false, .. }
+            if attribute.as_str() == "compile_data")
+    })
+}
+
+struct NativeTargetMember<'a> {
+    index: usize,
+    node: &'a ConfiguredNodeResult,
+    files: &'a AnalysisDepset,
+    files_id: u32,
+    hidden_files: &'a AnalysisDepset,
+    hidden_id: u32,
+}
+
+impl NativeTargetContext<'_> {
+    fn member(&self, edge: &ConfiguredEdge, expected: usize) -> Option<NativeTargetMember<'_>> {
+        if !matches!(edge.kind(), ConfiguredEdgeKind::Attribute {
+            index, dependency: ConfiguredAttributeDependency::Target
+                | ConfiguredAttributeDependency::Starlark { exec_group: None, .. }, ..
+        } if *index as usize == expected)
+        {
+            return None;
+        }
+        let index = self.evaluation.selected_node_index(edge.target())?;
+        let node = self.evaluation.analysis_at(index)?;
+        let providers = node.providers();
+        if providers.len() != 2
+            || !matches!(node.kind(), slug_analysis_v2::ConfiguredNodeKind::Rule)
+        {
+            return None;
+        }
+        let files = providers.default_info()?.receipt_files_only()?;
+        let groups = providers.output_group_info()?.groups();
+        if groups.len() != 1 {
+            return None;
+        }
+        let hidden_files = groups.get(HIDDEN_OUTPUT_GROUP)?;
+        Some(NativeTargetMember {
+            index,
+            node,
+            files,
+            files_id: self.sources.native_id(files)?,
+            hidden_files,
+            hidden_id: self.sources.native_default_empty_id(hidden_files)?,
+        })
+    }
+}
+
+fn source_field_root(
+    provider: &ProviderOccurrence,
+) -> Result<Result<(usize, PublishedValueRef), SourceFieldAdmission>, GraphReceiptError> {
+    let Some(origin) = provider.original_origin() else {
+        return Ok(Err(SourceFieldAdmission::OriginalUnproved(
+            SourceOriginalGate::ProviderOrigin,
+        )));
+    };
+    let Some(slot) = provider.fields().get_index_of("compile_data_targets") else {
+        return Ok(Err(SourceFieldAdmission::ShapeUnproved));
+    };
+    // The required CrateInfo pass already checked this exact retained schema.
+    let invalid = || {
+        descriptor_error(PublishedValueError::Invalid(
+            "CrateInfo source Target field",
+        ))
+    };
+    let PublishedNode::Provider(row) = origin.node() else {
+        return Err(invalid());
+    };
+    let edge = origin
+        .arena()
+        .edges(row.values)
+        .map_err(descriptor_error)?
+        .get(slot)
+        .ok_or_else(invalid)?;
+    Ok(Ok((
+        slot,
+        origin.arena().resolve(edge).map_err(descriptor_error)?,
+    )))
 }
 
 impl SealedCrateFields {
@@ -81,30 +188,10 @@ impl SealedCrateFields {
         mut work: Option<&mut TerminalSourceWork>,
     ) -> Result<SourceFieldAdmission, GraphReceiptError> {
         let terminal = work.is_some();
-        let Some(origin) = provider.original_origin() else {
-            return Ok(SourceFieldAdmission::OriginalUnproved(
-                SourceOriginalGate::ProviderOrigin,
-            ));
+        let (slot, root) = match source_field_root(provider)? {
+            Ok(root) => root,
+            Err(admission) => return Ok(admission),
         };
-        let Some(slot) = provider.fields().get_index_of("compile_data_targets") else {
-            return Ok(SourceFieldAdmission::ShapeUnproved);
-        };
-        // The required CrateInfo pass already checked this exact retained schema.
-        let invalid = || {
-            descriptor_error(PublishedValueError::Invalid(
-                "CrateInfo source Target field",
-            ))
-        };
-        let PublishedNode::Provider(row) = origin.node() else {
-            return Err(invalid());
-        };
-        let edge = origin
-            .arena()
-            .edges(row.values)
-            .map_err(descriptor_error)?
-            .get(slot)
-            .ok_or_else(invalid)?;
-        let root = origin.arena().resolve(edge).map_err(descriptor_error)?;
         let PublishedNode::Depset(set) = root.node() else {
             return Ok(SourceFieldAdmission::ShapeUnproved);
         };
@@ -181,7 +268,7 @@ impl SealedCrateFields {
                                         work.as_deref_mut().map(|work| (work, checkpoint.frozen)),
                                     )?;
                                     let (_, files) =
-                                        source_target_parts(&target).ok_or(UNPROVED_SHAPE)?;
+                                        source_target_parts(&target).ok_or(NATIVE_CANDIDATE)?;
                                     let id =
                                         sources.selected_id(files).ok_or(UNPROVED_SELECTED_FILE)?;
                                     // Preserve aliases in the existing occurrence domains
@@ -229,11 +316,154 @@ impl SealedCrateFields {
             Ok(Err(UNPROVED_ORIGINAL)) | Err(UNPROVED_ORIGINAL) => {
                 Ok(SourceFieldAdmission::OriginalUnproved(original_gate))
             }
-            Ok(Err(UNPROVED_SHAPE)) | Err(UNPROVED_SHAPE) => Ok(SourceFieldAdmission::ShapeUnproved),
+            Ok(Err(UNPROVED_SHAPE)) | Err(UNPROVED_SHAPE) => {
+                Ok(SourceFieldAdmission::ShapeUnproved)
+            }
+            Ok(Err(NATIVE_CANDIDATE)) | Err(NATIVE_CANDIDATE) => {
+                Ok(SourceFieldAdmission::NativeCandidate)
+            }
             Ok(Err(UNPROVED_SELECTED_FILE)) | Err(UNPROVED_SELECTED_FILE) => {
                 Ok(SourceFieldAdmission::SelectedFileUnproved)
             }
             Ok(Err(cause)) | Err(cause) => Err(cause),
+        }
+    }
+
+    pub(in super::super) fn write_native_target_field(
+        &mut self,
+        writer: &mut GraphReceiptWriter,
+        budget: &mut (usize, usize),
+        (node, provider_slot): (u32, u32),
+        provider: &ProviderOccurrence,
+        analysis: &ConfiguredNodeResult,
+        context: &NativeTargetContext<'_>,
+    ) -> Result<SourceFieldAdmission, GraphReceiptError> {
+        use SourceFieldAdmission::*;
+        let (slot, root) = match source_field_root(provider)? {
+            Ok(root) => root,
+            Err(admission) => return Ok(admission),
+        };
+        let PublishedNode::Depset(set) = root.node() else {
+            return Ok(ShapeUnproved);
+        };
+        let inputs = root.arena().depset_inputs(set).map_err(descriptor_error)?;
+        if inputs.is_empty() || set.element_type != AnalysisValueType::ConfiguredTarget {
+            return Ok(ShapeUnproved);
+        }
+        let originals = self.0.as_mut().expect("selected CrateInfo proof");
+        // Preflight every exact dependency before asking the original resolver
+        // to replay any of this frame. The second pass reads the same immutable rows.
+        let shape_work = analysis.edges().len() * 2 + inputs.len() * 8;
+        if originals.resolver.charge_terminal_work(shape_work).is_err() {
+            return Ok(OriginalUnproved(SourceOriginalGate::FrozenWork));
+        }
+        let mut edges = compile_data_edges(analysis);
+        for (index, input) in inputs.iter().enumerate() {
+            if input.is_transitive()
+                || edges
+                    .next()
+                    .and_then(|(_, edge)| context.member(edge, index))
+                    .is_none()
+            {
+                return Ok(ShapeUnproved);
+            }
+        }
+        if edges.next().is_some() {
+            return Ok(ShapeUnproved);
+        }
+
+        let checkpoint = originals.ordinal_checkpoint();
+        let mut gate = SourceOriginalGate::RootOriginal;
+        let result = writer.try_supplement_within(NATIVE_TARGET_FRAME_TAG, budget, |row| {
+            write_slot_fields(row, node, provider_slot, |value| {
+                let frozen = source_frozen_ordinal(
+                    originals,
+                    &root,
+                    SourceOriginalGate::RootOriginal,
+                    &mut gate,
+                    None,
+                )?;
+                let occurrence = originals.depset_ordinal(&set.occurrence).ok_or_else(|| {
+                    gate = SourceOriginalGate::DepsetOrdinal;
+                    UNPROVED_ORIGINAL
+                })?;
+                let coordinates = [
+                    slot as u32,
+                    frozen,
+                    occurrence,
+                    order_tag(set.order),
+                    set.depth as u32,
+                    inputs.len() as u32,
+                ]
+                .map(u32::to_be_bytes);
+                value.record(1, |row| {
+                    row.field(1, |value| {
+                        value.bytes_parts([
+                            coordinates.as_flattened(),
+                            context.topology_digest,
+                            context.artifacts_digest,
+                        ])
+                    })?;
+                    row.field(2, |value| {
+                        value.sequence(inputs.len(), |rows| {
+                            let edges = compile_data_edges(analysis);
+                            for (index, (input, (raw, edge))) in
+                                inputs.iter().zip(edges).enumerate()
+                            {
+                                let member = context.member(edge, index).ok_or(UNPROVED_SHAPE)?;
+                                let target = root
+                                    .arena()
+                                    .resolve(input.edge())
+                                    .map_err(descriptor_error)?;
+                                let alias = source_frozen_ordinal(
+                                    originals,
+                                    &target,
+                                    SourceOriginalGate::TargetOriginal,
+                                    &mut gate,
+                                    None,
+                                )?;
+                                if !receipt_dependency_target_matches(
+                                    &target,
+                                    &originals.resolver,
+                                    member.node,
+                                ) {
+                                    return Err(UNPROVED_SHAPE);
+                                }
+                                let [file_occurrence, file_backing] =
+                                    originals.source_target_file_aliases(member.files);
+                                let [hidden_occurrence, hidden_backing] =
+                                    originals.source_target_file_aliases(member.hidden_files);
+                                // Each definition ID owns its exact node and occurrence;
+                                // the additional links preserve aliases into the joint table.
+                                let entry: [u32; NATIVE_TARGET_MEMBER_WORDS] = [
+                                    alias,
+                                    raw as u32,
+                                    member.index as u32,
+                                    member.files_id,
+                                    file_occurrence,
+                                    file_backing,
+                                    member.hidden_id,
+                                    hidden_occurrence,
+                                    hidden_backing,
+                                ];
+                                let entry = entry.map(u32::to_be_bytes);
+                                rows.item(|value| value.bytes(entry.as_flattened()))?;
+                            }
+                            Ok(())
+                        })
+                    })
+                })
+            })
+        });
+        if !matches!(result, Ok(Ok(()))) {
+            originals.discard_ordinals_after(checkpoint);
+        }
+        match result {
+            Ok(Ok(())) => Ok(Written),
+            Ok(Err(GraphReceiptError::Limit(_))) => Ok(Limit),
+            Ok(Err(UNPROVED_ORIGINAL)) => Ok(OriginalUnproved(gate)),
+            Ok(Err(UNPROVED_SHAPE)) => Ok(ShapeUnproved),
+            Ok(Err(error)) | Err(error) => Err(error),
         }
     }
 }

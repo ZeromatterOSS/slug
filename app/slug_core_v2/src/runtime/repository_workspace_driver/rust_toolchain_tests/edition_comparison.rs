@@ -254,6 +254,102 @@ fn native_original_rust_library_glob_reuses_selected_source_target_definitions()
     assert_eq!(cleanup.retained_bytes, baseline);
 }
 
+#[test]
+#[ignore = "one pinned Rust cquery using the existing staged input JSON"]
+fn native_original_rust_library_reuses_complete_native_compile_data() {
+    let config_path = std::env::var_os("SLUG_NATIVE_RUST_INPUTS").expect("staged Rust inputs");
+    let config = read_config(Path::new(&config_path)).unwrap();
+    let staged = Path::new(config["workspace"].as_str().unwrap());
+    verify_inputs(&config, staged);
+    let owned = tempfile::tempdir().unwrap();
+    let workspace = owned.path();
+    for relative in OWNER_FILES {
+        let destination = workspace.join(relative);
+        fs::create_dir_all(destination.parent().unwrap()).unwrap();
+        fs::copy(staged.join(relative), destination).unwrap();
+    }
+    verify_inputs(&config, workspace);
+    fs::write(
+        workspace.join("pkg/receipt_default.bzl"),
+        r#"
+Unknown = provider(fields = ["value"])
+
+def _input(ctx):
+    providers = [DefaultInfo(files = depset([ctx.file.src]))]
+    if ctx.attr.extra:
+        providers.append(Unknown(value = True))
+    if ctx.attr.extra_group:
+        providers.append(OutputGroupInfo(extra = depset([ctx.file.src])))
+    return providers
+
+receipt_default = rule(implementation = _input, attrs = {
+    "src": attr.label(allow_single_file = True, mandatory = True),
+    "extra": attr.bool(),
+    "extra_group": attr.bool(),
+})
+"#,
+    )
+    .unwrap();
+    let build = workspace.join("pkg/BUILD.bazel");
+    let original = fs::read_to_string(&build).unwrap();
+    fs::write(&build, format!(r#"load("@rules_rust//rust:defs.bzl", _receipt_rust_library = "rust_library")
+load(":receipt_default.bzl", "receipt_default")
+{original}
+receipt_default(name = "native_input", src = ":data.txt")
+receipt_default(name = "unknown_input", src = ":data.txt", extra = True)
+receipt_default(name = "group_input", src = ":data.txt", extra_group = True)
+_receipt_rust_library(name = "receipt_exact", srcs = ["lib.rs"], compile_data = [":native_input"])
+_receipt_rust_library(name = "receipt_unknown", srcs = ["lib.rs"], compile_data = [":unknown_input"])
+_receipt_rust_library(name = "receipt_group", srcs = ["lib.rs"], compile_data = [":group_input"])
+filegroup(name = "receipt_graph", srcs = [":receipt_exact", ":receipt_unknown", ":receipt_group"])
+"#)).unwrap();
+    let resources = bank();
+    let baseline = resources.snapshot().retained_bytes;
+    let mut runtime =
+        WorkspaceRuntime::new(workspace, crate::runtime::ProcessHostOwner::native()).unwrap();
+    runtime
+        .enable_general_repository_workspaces_for_test(resources.clone(), limits())
+        .unwrap();
+    let (mut root, inputs) = rust_cquery_request(&runtime, &config);
+    let label = "//pkg:receipt_graph";
+    root.expression = QueryExpression::parse("deps(//pkg:receipt_graph, 3)").unwrap();
+    root.roots = vec![CqueryRootTarget {
+        requested: Arc::from(label),
+        canonical: CanonicalLabel::parse("@@//pkg:receipt_graph").unwrap(),
+    }]
+    .into();
+    root.literal_roots = [(Arc::from(label), 0)].into_iter().collect();
+    root.include_implicit = false;
+    let driven = runtime.drive_command(inputs, root).unwrap();
+    let evaluation = driven
+        .accepted
+        .terminal_for_test()
+        .result
+        .as_ref()
+        .as_ref()
+        .unwrap();
+    let stderr = evaluation.bootstrap_graph_receipt_stderr().unwrap();
+    let row = stderr
+        .lines()
+        .find(|line| line.starts_with(r#"{"slug_graph_crate_source_targets":"#))
+        .unwrap();
+    let value: Value = serde_json::from_str(row).unwrap();
+    let proof = &value["slug_graph_crate_source_targets"];
+    assert_eq!(proof["proved"], 1, "{row}");
+    assert_eq!(proof["unprojected"], 2, "{row}");
+    assert_eq!(proof["first_gates"]["shape"], 2, "{row}");
+    drop(driven);
+    let retired = runtime.dice.observe_processor_retirement();
+    drop(runtime);
+    retired
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
+    let cleanup = resources.snapshot();
+    assert_eq!(cleanup.native_fds, 0);
+    assert_eq!(cleanup.backing_bytes, 0);
+    assert_eq!(cleanup.retained_bytes, baseline);
+}
+
 fn rust_edition_comparison(with_formatter: bool) {
     let config_path = std::env::var_os("SLUG_NATIVE_RUST_INPUTS").expect("staged Rust inputs");
     let config = read_config(Path::new(&config_path)).unwrap();

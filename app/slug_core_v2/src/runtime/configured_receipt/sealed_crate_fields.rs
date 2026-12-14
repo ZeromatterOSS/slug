@@ -37,6 +37,7 @@ pub(super) use cc_info::DEFINITION_LIMIT;
 pub(super) use cc_info::WALK_WORK as SHAPE_WORK_LIMIT;
 #[path = "sealed_crate_source_targets.rs"]
 mod source_targets;
+pub(super) use source_targets::NativeTargetContext;
 pub(super) use source_targets::SourceFieldAdmission;
 pub(super) use source_targets::SourceOriginalGate;
 
@@ -78,19 +79,25 @@ const _: () = assert!(
 );
 // The direct-capture Vec has retired before the optional membership bitmap
 // and streaming chunk are live together.
-const _: () = assert!(
-    TERMINAL_ORDINAL_CONTROL_BYTES
-        + std::mem::size_of::<super::PendingProofs>()
-        + std::mem::size_of::<Option<Vec<u64>>>()
-        + std::mem::size_of::<bool>()
-        + std::mem::size_of::<Option<[usize; 4]>>()
-        + std::mem::size_of::<Option<[usize; 2]>>()
-        + std::mem::size_of::<Option<super::TerminalSourceRetry>>()
-        + std::mem::size_of::<super::TerminalSourceRetry>()
-        + std::mem::size_of::<[usize; 6]>()
-        + source_targets::TERMINAL_FRAME_BYTES
-        <= MAX_SOURCE_FRAME_BYTES,
-);
+const SOURCE_TERMINAL_BYTES: usize = TERMINAL_ORDINAL_CONTROL_BYTES
+    + std::mem::size_of::<super::PendingProofs>()
+    + std::mem::size_of::<Option<Vec<u64>>>()
+    + std::mem::size_of::<bool>()
+    + std::mem::size_of::<Option<[usize; 4]>>()
+    + std::mem::size_of::<Option<[usize; 2]>>()
+    + std::mem::size_of::<Option<super::TerminalSourceRetry>>()
+    + std::mem::size_of::<super::TerminalSourceRetry>()
+    + std::mem::size_of::<[usize; 6]>()
+    + source_targets::TERMINAL_FRAME_BYTES;
+// The native cohort shares the remaining physical source frame allowance.
+pub(super) const NATIVE_TARGET_RETRY_ROWS: usize = (MAX_SOURCE_FRAME_BYTES
+    - SOURCE_TERMINAL_BYTES
+    - std::mem::size_of::<super::NativeTargetRetries>()
+    - std::mem::size_of::<NativeTargetContext<'_>>()
+    - source_targets::NATIVE_TARGET_MEMBER_BYTES
+    - std::mem::size_of::<[usize; 12]>())
+    / std::mem::size_of::<u16>();
+const _: () = assert!(NATIVE_TARGET_RETRY_ROWS > 0);
 
 #[derive(Default)]
 pub(super) struct SealedCrateFields(Option<Originals>, Option<cc_info::CcInfos>);
@@ -445,6 +452,27 @@ impl SealedCrateFields {
             ),
             outcome => Ok(outcome),
         }
+    }
+
+    pub(super) fn write_required_crate_overlay(
+        &mut self,
+        writer: &mut GraphReceiptWriter,
+        budget: &mut (usize, usize),
+        coordinate: (u32, usize),
+        provider: &ProviderOccurrence,
+        required_body_digest: &[u8; 32],
+    ) -> Result<Result<(), &'static str>, GraphReceiptError> {
+        let (Some(originals), Some(joint)) = (&mut self.0, &self.1) else {
+            return Ok(Err(cc_info::DEFINITION_LIMIT));
+        };
+        joint.write_required_crate_overlay(
+            originals,
+            writer,
+            budget,
+            coordinate,
+            provider,
+            required_body_digest,
+        )
     }
 
     pub(super) fn write_selected_build_info(

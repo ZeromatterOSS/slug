@@ -84,6 +84,22 @@ impl SealedArtifactWork {
 pub(super) struct SealedSourceArtifacts(Nodes);
 
 impl SealedSourceArtifacts {
+    /// Reuse a sealed definition with proved native File provenance.
+    pub(super) fn native_id(&self, root: &AnalysisDepset) -> Option<u32> {
+        self.native_definition(root).map(|(id, _)| id)
+    }
+
+    pub(super) fn native_default_empty_id(&self, root: &AnalysisDepset) -> Option<u32> {
+        let (id, proof) = self.native_definition(root)?;
+        (root.order() == DepsetOrder::Default && matches!(proof.definition, Definition::Empty))
+            .then_some(id)
+    }
+
+    fn native_definition(&self, root: &AnalysisDepset) -> Option<(u32, &Proof)> {
+        let (index, _, proof) = self.0.get_full(&root.node_identity())?;
+        (proof.height != 0 && proof.native_leaves == Some(true)).then_some((index as u32, proof))
+    }
+
     pub(super) fn selected_id(&self, root: &AnalysisDepset) -> Option<u32> {
         let (index, _, proof) = self.0.get_full(&root.node_identity())?;
         proof.selected_source.then_some(index as u32)

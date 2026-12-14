@@ -487,6 +487,21 @@ impl SealedOccurrenceResolver {
         )
     }
 
+    /// Inspect an already-paid omitted Target in this exact arena.
+    #[doc(hidden)]
+    pub fn resolved_target_matches(
+        &self,
+        value: &PublishedValueRef,
+        mut matches: impl FnMut(&crate::ConfiguredTargetValue) -> bool,
+    ) -> bool {
+        match self.arenas.get(&value.arena().identity()) {
+            Some(OccurrenceSlots::Prefix(prefix)) => {
+                prefix.resolved_target_matches(value, &mut matches)
+            }
+            _ => false,
+        }
+    }
+
     fn frozen_key(
         &mut self,
         value: &PublishedValueRef,

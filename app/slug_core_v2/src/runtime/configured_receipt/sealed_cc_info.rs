@@ -14,6 +14,7 @@ use slug_build_api_v2::AnalysisValueType;
 use slug_build_api_v2::CcHeaderInfo;
 use slug_build_api_v2::DepsetOrder;
 use slug_build_api_v2::ProviderIdentity;
+use slug_build_api_v2::ProviderOccurrence;
 use slug_build_api_v2::published_value::PublishedDepset;
 use slug_build_api_v2::published_value::PublishedEdgeRange;
 use slug_build_api_v2::published_value::PublishedNode;
@@ -34,9 +35,11 @@ use starlark_map::small_map::SmallMap;
 use super::super::CC_INFO_CONFIGURATION_UNAVAILABLE;
 use super::super::CC_INFO_CONFIGURATION_WORK_LIMIT;
 use super::super::REQUIRED_CRATE_FIELDS;
+use super::super::RequiredCrateLeaf;
 use super::super::build_info_shapes::BUILD_INFO_FIELDS;
 use super::super::build_info_shapes::PROVIDERS_SOURCE;
 use super::super::native_payloads::write_slot_fields;
+use super::super::required_crate_leaf;
 use super::super::write_artifact_with;
 use super::super::write_crate_label;
 use super::CC_ORIGINALS;
@@ -99,6 +102,9 @@ const RUST_VARIANT: u16 = 44;
 const RUST_CRATE: u16 = 45;
 const COMMITTED_CRATE_FRAME: u16 = 17;
 const DIRECT_CRATE_FRAME: u16 = 18;
+const REQUIRED_CRATE_OVERLAY: u16 = 21;
+const UNPROVED_CRATE_OVERLAY: GraphReceiptError =
+    GraphReceiptError::Unsupported("unproved CrateInfo overlay field");
 const RUST_BUILD_INFO: u16 = 46;
 const RUST_CRATE_GROUP: u16 = 47;
 const RUST_SOURCE_TARGET: u16 = 48;
@@ -324,7 +330,20 @@ fn plain(value: &AnalysisValue) -> Option<Scalar<'_>> {
     })
 }
 
-impl Scalar<'_> {
+impl<'a> Scalar<'a> {
+    fn required_crate_leaf(self) -> Option<RequiredCrateLeaf<'a>> {
+        use RequiredCrateLeaf as Leaf;
+
+        Some(match self {
+            Self::Literal(PublishedScalar::None) => Leaf::None,
+            Self::Literal(PublishedScalar::Boolean(value)) => Leaf::Boolean(value),
+            Self::Literal(PublishedScalar::String(value)) => Leaf::Text(value),
+            Self::Label(value) => Leaf::Label(value),
+            Self::File(value) => Leaf::File(value),
+            _ => return None,
+        })
+    }
+
     fn write(self, value: GraphReceiptValue<'_>, configs: &mut ReceiptConfigurations) -> Written {
         match self {
             Self::Literal(PublishedScalar::None) => value.absent(),
@@ -1487,6 +1506,109 @@ impl CcInfos {
         self.finish_trial_row(writer, budget, before, row)
     }
 
+    pub(super) fn write_required_crate_overlay(
+        &self,
+        originals: &mut Originals,
+        writer: &mut GraphReceiptWriter,
+        budget: &mut (usize, usize),
+        (node, slot): (u32, usize),
+        provider: &ProviderOccurrence,
+        required_body_digest: &[u8; 32],
+    ) -> Admission<()> {
+        if !self.terminal_shape_work
+            || self.writer_refusal.is_some()
+            || budget.0 == 0
+            || budget.1 == 0
+        {
+            return Ok(Err(DEFINITION_LIMIT));
+        }
+        let Some(root) = provider.original_origin() else {
+            return Ok(Err(DEFINITION_LIMIT));
+        };
+        let fields = provider.fields();
+        if take_work(&self.work, 1 + fields.len()).is_err() {
+            return Ok(Err(DEFINITION_LIMIT));
+        }
+        let Some(Form::Edges(RUST_CRATE, range, Some(populated))) = form(root)? else {
+            return Ok(Err(DEFINITION_LIMIT));
+        };
+        let arena = root.arena();
+        let edges = arena.edges(range).map_err(|_| INVALID)?;
+        if edges.len() != fields.len() || edges.len() > RUST_CRATE_FIELDS.len() {
+            return Err(INVALID);
+        }
+        // Decide the complete shape before spending original replay work or
+        // emitting any bytes. The existing schema bounds this stack array.
+        let mut committed = [None; RUST_CRATE_FIELDS.len()];
+        for (((name, field), edge), slot) in fields.iter().zip(edges.iter()).zip(&mut committed) {
+            if take_work(&self.work, 1).is_err() {
+                return Ok(Err(DEFINITION_LIMIT));
+            }
+            let child = arena.resolve(edge).map_err(|_| INVALID)?;
+            if let Some(body) = required_crate_leaf(name, field) {
+                let Some(Form::Plain(actual)) = form(&child)? else {
+                    return Ok(Err(DEFINITION_LIMIT));
+                };
+                if actual.required_crate_leaf().as_ref() != Some(&body) {
+                    return Ok(Err(DEFINITION_LIMIT));
+                }
+            } else {
+                if populated_dictionary(&child)?
+                    && (name != "rustc_env" || !self.admits_extended_rust_shapes())
+                {
+                    return Ok(Err(DEFINITION_LIMIT));
+                }
+                let Ok(Some(index)) = self.definition_index(Node::Sealed(child.identity())) else {
+                    return Ok(Err(DEFINITION_LIMIT));
+                };
+                *slot = Some(index as u32);
+            }
+        }
+        let slot = u32::try_from(slot).map_err(|_| INVALID)?;
+        let checkpoint = originals.ordinal_checkpoint();
+        let result = writer.try_supplement_within(REQUIRED_CRATE_OVERLAY, budget, |row| {
+            write_slot_fields(row, node, slot, |value| {
+                // The required section already encodes the ordered fields for
+                // this selected node and provider slot. Raw alias ordinals
+                // never choose the field body or a committed definition.
+                let alias = resolve_alias(originals, root)?.map_err(|_| UNPROVED_CRATE_OVERLAY)?;
+                let shell = [alias, populated].map(u32::to_be_bytes);
+                value.record(1, |row| {
+                    row.field(1, |value| {
+                        value.bytes_parts([required_body_digest, shell.as_flattened()])
+                    })?;
+                    row.field(2, |value| {
+                        value.sequence(edges.len(), |items| {
+                            for (edge, committed) in edges.iter().zip(committed) {
+                                let reference = if let Some(index) = committed {
+                                    (2u8, index)
+                                } else {
+                                    take_work(&self.work, 1).map_err(|_| UNPROVED_CRATE_OVERLAY)?;
+                                    let child = arena.resolve(edge).map_err(|_| INVALID)?;
+                                    let alias = resolve_alias(originals, &child)?
+                                        .map_err(|_| UNPROVED_CRATE_OVERLAY)?;
+                                    (1u8, alias)
+                                };
+                                items.item(|value| {
+                                    value.bytes_parts([&[reference.0], &reference.1.to_be_bytes()])
+                                })?;
+                            }
+                            Ok(())
+                        })
+                    })
+                })
+            })
+        });
+        if !matches!(result, Ok(Ok(()))) {
+            originals.discard_ordinals_after(checkpoint);
+        }
+        match result? {
+            Ok(()) => Ok(Ok(())),
+            Err(UNPROVED_CRATE_OVERLAY | GraphReceiptError::Limit(_)) => Ok(Err(DEFINITION_LIMIT)),
+            Err(error) => Err(error),
+        }
+    }
+
     pub(super) fn committed_build_info(
         &self,
         originals: &mut Originals,
@@ -2298,6 +2420,239 @@ fn seal_test_rows(
             .unwrap();
     }
     draft.seal(Arc::new(Originals(last.index() + 1))).unwrap()
+}
+
+#[test]
+fn terminal_crate_overlay_reuses_required_bodies_and_exact_committed_definitions() {
+    use std::sync::Arc;
+
+    use slug_build_api_v2::AnalysisDepset;
+    use slug_build_api_v2::published_value::PublishedEdge;
+    use slug_build_api_v2::published_value::PublishedProvider;
+    use slug_build_api_v2::published_value::PublishedValueArenaBuilder;
+    use slug_query_v2::receipt::GraphReceiptLimits;
+    use slug_query_v2::receipt::GraphReceiptVerb;
+
+    use super::super::ArtifactDepsets;
+    use super::super::CRATE_INFO_FIELD_SECTION;
+    use super::super::crate_receipt_memos;
+    use super::super::rust_crate_info_identity;
+    use super::super::write_crate_info_fields;
+    use super::SealedCrateFields;
+
+    let fixture = |file: &str| {
+        let source = |name| {
+            AnalysisValue::artifact(AnalysisArtifact::Source(
+                CanonicalLabel::parse(name).unwrap(),
+            ))
+        };
+        let files = AnalysisDepset::new(DepsetOrder::Default, vec![source(file)], vec![]).unwrap();
+        let provider = ProviderOccurrence::new(
+            rust_crate_info_identity(),
+            [
+                ("data", AnalysisValue::depset(files)),
+                ("edition", AnalysisValue::string("2024")),
+                ("name", AnalysisValue::string("overlay")),
+                ("output", source("@@//:output")),
+                (
+                    "owner",
+                    AnalysisValue::label(CanonicalLabel::parse("@@//:owner").unwrap()),
+                ),
+                ("root", source("@@//:input.rs")),
+                ("type", AnalysisValue::string("rlib")),
+            ],
+        )
+        .with_schema_classification(true);
+
+        let mut draft = PublishedValueArenaBuilder::new();
+        let mut crate_edges = Vec::new();
+        for (_, value) in provider.fields() {
+            let node = draft.reserve().unwrap();
+            let atom = match value.kind() {
+                AnalysisValueKind::String(text) => draft.string_leaf(text).unwrap(),
+                AnalysisValueKind::Depset(set) => {
+                    PublishedNode::Native(draft.depset_atom_borrowed(set).unwrap())
+                }
+                _ => PublishedNode::Native(draft.native_atom_borrowed(value).unwrap()),
+            };
+            draft.set_node(node, atom).unwrap();
+            crate_edges.push(PublishedEdge::Local(node));
+        }
+        let PublishedEdge::Local(data) = crate_edges[0] else {
+            unreachable!()
+        };
+        let crate_values = draft.append_edges(&crate_edges).unwrap();
+        let root = draft.reserve().unwrap();
+        draft
+            .set_node(
+                root,
+                PublishedNode::Provider(PublishedProvider {
+                    identity: provider.identity().clone().into(),
+                    has_schema: true,
+                    names: provider
+                        .fields()
+                        .keys()
+                        .cloned()
+                        .collect::<Arc<[_]>>()
+                        .into(),
+                    values: crate_values,
+                    files_to_run: None,
+                }),
+            )
+            .unwrap();
+
+        let none = draft.reserve().unwrap();
+        let atom = draft.none_leaf().unwrap();
+        draft.set_node(none, atom).unwrap();
+        let metadata = ProviderIdentity::user(
+            slug_build_api_v2::ProviderId::new(PROVIDERS_SOURCE, "DepInfo").unwrap(),
+        );
+        let (_, names) = schema(&metadata).unwrap();
+        let mut inputs = vec![PublishedEdge::Local(data); names.len()];
+        inputs[0] = PublishedEdge::Local(none);
+        let values = draft.append_edges(&inputs).unwrap();
+        let donor = draft.reserve().unwrap();
+        draft
+            .set_node(
+                donor,
+                PublishedNode::Provider(PublishedProvider {
+                    identity: metadata.into(),
+                    has_schema: true,
+                    names: names
+                        .iter()
+                        .map(|&name| compact_str::CompactString::from(name))
+                        .collect::<Arc<[_]>>()
+                        .into(),
+                    values,
+                    files_to_run: None,
+                }),
+            )
+            .unwrap();
+        let arena = seal_test_rows(draft, donor);
+        let provider =
+            ProviderOccurrence::with_original_origin(provider, arena.value(root).unwrap()).unwrap();
+        (
+            provider,
+            arena.value(donor).unwrap(),
+            arena.value(data).unwrap(),
+        )
+    };
+
+    let (exact, donor, data) = fixture("@@//:a");
+    let (alternate, _, foreign) = fixture("@@//:b");
+    assert!(!data.same_original(&foreign));
+    let raw_key = |value: &PublishedValueRef| {
+        value
+            .arena()
+            .originals()
+            .anchored_occurrence(value.original_slot().unwrap())
+    };
+    assert_eq!(raw_key(&data), raw_key(&foreign));
+
+    let mut configurations = ReceiptConfigurations::default();
+    let mut artifact_depsets = ArtifactDepsets::new().unwrap();
+    let (mut collections, mut schemas) = crate_receipt_memos().unwrap();
+    let mut fields = SealedCrateFields::default();
+    let mut required = GraphReceiptWriter::new(
+        GraphReceiptVerb::Cquery,
+        CRATE_INFO_FIELD_SECTION,
+        GraphReceiptLimits::new(2, 512, 8192, 12),
+    )
+    .unwrap();
+    for (node, provider) in [(3, &exact), (4, &alternate)] {
+        required
+            .record(1, |row| {
+                write_slot_fields(row, node, 0, |value| {
+                    write_crate_info_fields(
+                        value,
+                        provider,
+                        &mut configurations,
+                        &mut artifact_depsets,
+                        &mut collections,
+                        &mut schemas,
+                        &mut fields,
+                        &mut false,
+                    )
+                })
+            })
+            .unwrap();
+    }
+    let required = required.finish().unwrap();
+    let mut originals = fields.0.unwrap();
+    originals
+        .resolver
+        .open_reserved_ordinal_prefix(CC_ORIGINALS)
+        .unwrap();
+    let mut writer = GraphReceiptWriter::new(
+        GraphReceiptVerb::Cquery,
+        "crate_overlay",
+        GraphReceiptLimits::new(4, 8192, 65_536, 12),
+    )
+    .unwrap();
+    let mut joint = CcInfos::new().unwrap();
+    let mut budget = (8192, 65_536);
+    assert_eq!(
+        joint
+            .write_selected(
+                &mut originals,
+                &mut writer,
+                &mut configurations,
+                &mut budget,
+                (2, 0),
+                &donor
+            )
+            .unwrap(),
+        Ok(()),
+    );
+    let work = joint.begin_terminal_shape_work(1024);
+    let committed = joint.definition_count();
+    joint.definition_limit = committed;
+    assert_eq!(
+        joint
+            .write_selected(
+                &mut originals,
+                &mut writer,
+                &mut configurations,
+                &mut budget,
+                (3, 0),
+                exact.original_origin().unwrap(),
+            )
+            .unwrap(),
+        Err(DEFINITION_LIMIT),
+    );
+    let checkpoint = originals.resolver.ordinal_checkpoint();
+    let before = writer.finished_usage().unwrap();
+    assert_eq!(
+        joint
+            .write_required_crate_overlay(
+                &mut originals,
+                &mut writer,
+                &mut budget,
+                (4, 0),
+                &alternate,
+                &required.sha256,
+            )
+            .unwrap(),
+        Err(DEFINITION_LIMIT),
+    );
+    assert_eq!(writer.finished_usage().unwrap(), before);
+    assert_eq!(originals.resolver.ordinal_checkpoint(), checkpoint);
+    assert_eq!(
+        joint
+            .write_required_crate_overlay(
+                &mut originals,
+                &mut writer,
+                &mut budget,
+                (3, 0),
+                &exact,
+                &required.sha256,
+            )
+            .unwrap(),
+        Ok(()),
+    );
+    assert!(writer.finished_usage().unwrap().0 > before.0);
+    assert_eq!(joint.definition_count(), committed);
+    joint.finish_terminal_shape_work(1024, work);
 }
 
 #[test]

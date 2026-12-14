@@ -832,11 +832,8 @@ impl ReceiptOccurrencePrefix {
     }
 }
 
-impl PublishedOccurrencePrefix for ReceiptOccurrencePrefix {
-    fn resolved_omitted_occurrence(
-        &self,
-        value: &PublishedValueRef,
-    ) -> Option<std::num::NonZeroUsize> {
+impl ReceiptOccurrencePrefix {
+    fn resolved_omitted_value(&self, value: &PublishedValueRef) -> Option<FrozenValue> {
         let arena = value.arena();
         // Knowing a candidate cell is insufficient until all its earlier
         // carriers have been visited, just as for omitted_occurrence.
@@ -850,7 +847,27 @@ impl PublishedOccurrencePrefix for ReceiptOccurrencePrefix {
         let RootPosition::Omitted(rank) = binding.layout.position(value.original_slot()?.index()) else {
             return None;
         };
-        self.decoded.slots.get(rank).copied().flatten().map(FrozenValue::occurrence_key)
+        self.decoded.slots.get(rank).copied().flatten()
+    }
+}
+
+impl PublishedOccurrencePrefix for ReceiptOccurrencePrefix {
+    fn resolved_omitted_occurrence(
+        &self,
+        value: &PublishedValueRef,
+    ) -> Option<std::num::NonZeroUsize> {
+        self.resolved_omitted_value(value)
+            .map(FrozenValue::occurrence_key)
+    }
+
+    fn resolved_target_matches(
+        &self,
+        value: &PublishedValueRef,
+        matches: &mut dyn FnMut(&slug_build_api_v2::ConfiguredTargetValue) -> bool,
+    ) -> bool {
+        self.resolved_omitted_value(value)
+            .and_then(|frozen| super::configured_target_view(frozen.to_value()))
+            .is_some_and(|(target, _)| matches(target))
     }
 
     fn omitted_occurrence(

@@ -877,6 +877,192 @@ parent = rule(implementation = _parent, attrs = {"child": attr.label(cfg = left)
 }
 
 #[test]
+fn cquery_compile_data_target_joins_exact_transitioned_wrapper_and_file() {
+    use slug_analysis_v2::ConfiguredAttributeDependency;
+    use slug_analysis_v2::ConfiguredEdgeKind;
+    use slug_analysis_v2::ConfiguredNodeResult;
+    use slug_analysis_v2::receipt_dependency_target_matches;
+    use slug_build_api_v2::AnalysisArtifact;
+    use slug_build_api_v2::AnalysisValueKind;
+    use slug_build_api_v2::ProviderCollection;
+    use slug_build_api_v2::published_value::PublishedNode;
+    use slug_build_api_v2::published_value::SealedOccurrenceResolver;
+
+    let fixture = CqueryConfigurationFixture::new();
+    let append = |path, extra| {
+        let path = fixture.workspace.path().join(path);
+        let mut contents = fs::read_to_string(&path).unwrap();
+        contents.push_str(extra);
+        fs::write(path, contents).unwrap();
+    };
+    append(
+        "defs.bzl",
+        r#"
+CompileInputs = provider(fields = ["targets"])
+
+def _probe(ctx):
+    return [CompileInputs(targets = depset(ctx.attr.compile_data))]
+compile_probe = rule(implementation = _probe, attrs = {
+    "compile_data": attr.label_list(cfg = left),
+    "control": attr.label(),
+})
+
+def _wrapper(ctx):
+    return [DefaultInfo(files = depset([ctx.file.source]))]
+source_wrapper = rule(implementation = _wrapper, attrs = {
+    "source": attr.label(mandatory = True, allow_single_file = True),
+})
+"#,
+    );
+    let build = fixture.workspace.path().join("BUILD.bazel");
+    let existing = fs::read_to_string(&build).unwrap();
+    fs::write(
+        &build,
+        format!(
+            r#"load(":defs.bzl", "compile_probe", "source_wrapper")
+{existing}
+exports_files(["reviewed.txt"])
+label_flag(name = "pin", build_setting_default = ":reviewed.txt")
+source_wrapper(name = "wrapper", source = ":pin")
+compile_probe(name = "probe", compile_data = [":wrapper"], control = ":wrapper")
+"#
+        ),
+    )
+    .unwrap();
+    fs::write(fixture.workspace.path().join("reviewed.txt"), "reviewed\n").unwrap();
+    let runtime = test_runtime(fixture.workspace.path()).unwrap();
+    let accepted = runtime
+        .cquery_command_with_bzlmod_inputs(
+            "deps(//:probe)",
+            false,
+            true,
+            fixture.command_policy,
+            BzlmodEnvironmentPolicyKey::from_bzlmod_allow_yanked_versions(None).unwrap(),
+            LockfileMode::Update,
+            &[],
+            root_setting_overlay(None),
+        )
+        .unwrap();
+    let graph = accepted.terminal_for_test().as_ref().as_ref().unwrap();
+    let subject = graph
+        .analyses()
+        .find(|node| node.key().label().target().as_str() == "probe")
+        .unwrap();
+    let edge = |name| {
+        subject
+            .edges()
+            .iter()
+            .find(|edge| {
+                matches!(edge.kind(),
+        ConfiguredEdgeKind::Attribute { attribute, index: 0, hidden: false, .. }
+            if attribute.as_str() == name)
+            })
+            .unwrap()
+    };
+    let compile = edge("compile_data");
+    assert!(matches!(
+        compile.kind(),
+        ConfiguredEdgeKind::Attribute {
+            dependency: ConfiguredAttributeDependency::Starlark { .. },
+            ..
+        }
+    ));
+    let selected = |key| {
+        graph
+            .analysis_at(graph.selected_node_index(key).unwrap())
+            .unwrap()
+    };
+    let wrapper = selected(compile.target());
+    let other_configuration = selected(edge("control").target());
+    assert_eq!(wrapper.key().label(), other_configuration.key().label());
+    assert_ne!(wrapper.key(), other_configuration.key());
+
+    let provider = subject
+        .providers()
+        .occurrences()
+        .find(|provider| provider.field("targets").is_some())
+        .unwrap();
+    let carrier = provider.original_origin().unwrap();
+    let PublishedNode::Provider(row) = carrier.node() else {
+        panic!("missing frozen provider")
+    };
+    let root = carrier
+        .arena()
+        .resolve(carrier.arena().edges(row.values).unwrap().get(0).unwrap())
+        .unwrap();
+    let PublishedNode::Depset(set) = root.node() else {
+        panic!("missing frozen input depset")
+    };
+    let input = root
+        .arena()
+        .depset_inputs(set)
+        .unwrap()
+        .iter()
+        .next()
+        .unwrap();
+    assert!(!input.is_transitive());
+    let target = root.arena().resolve(input.edge()).unwrap();
+    let mut originals = SealedOccurrenceResolver::new(64, 4_096, 128 << 10).unwrap();
+    assert!(originals.identify(&target).unwrap().is_some());
+    assert!(receipt_dependency_target_matches(
+        &target, &originals, wrapper
+    ));
+    assert!(!receipt_dependency_target_matches(
+        &target,
+        &originals,
+        other_configuration
+    ));
+
+    let copied = ProviderCollection::new(
+        wrapper
+            .providers()
+            .iter()
+            .map(|(_, value)| value.clone())
+            .collect(),
+    )
+    .unwrap();
+    assert_eq!(&copied, wrapper.providers());
+    let foreign = ConfiguredNodeResult::new_rule(
+        wrapper.configured_target_key().unwrap().clone(),
+        copied,
+        None,
+        wrapper.runfiles_packages().clone(),
+    );
+    assert!(!receipt_dependency_target_matches(
+        &target, &originals, &foreign
+    ));
+
+    let pin_edge = wrapper
+        .edges()
+        .iter()
+        .find(|edge| {
+            matches!(edge.kind(),
+        ConfiguredEdgeKind::Attribute { attribute, index: 0, hidden: false, .. }
+            if attribute.as_str() == "source")
+        })
+        .unwrap();
+    let pin = selected(pin_edge.target());
+    let actual = pin
+        .edges()
+        .iter()
+        .find(|edge| matches!(edge.kind(), ConfiguredEdgeKind::AliasActual { .. }))
+        .unwrap();
+    assert_eq!(actual.target(), pin.actual_target());
+    assert!(actual.target().configured_target().is_none());
+    let file = wrapper
+        .providers()
+        .default_info()
+        .unwrap()
+        .files()
+        .singleton_value()
+        .unwrap();
+    assert!(
+        matches!(file.kind(), AnalysisValueKind::Artifact(AnalysisArtifact::Source(label))
+        if label == actual.target().label())
+    );
+}
+
+#[test]
 fn cquery_rule_visibility_distinguishes_declared_and_package_default_edges() {
     let workspace = tempfile::tempdir().unwrap();
     let command_policy = configured_test_command_policy(workspace.path());
