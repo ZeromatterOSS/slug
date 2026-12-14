@@ -1480,6 +1480,15 @@ impl AnalysisDepset {
         )
     }
 
+    pub(crate) fn visit_borrowed_members<B, E>(
+        &self,
+        budget: &mut B,
+        charge: impl FnMut(&mut B, usize, usize) -> Result<(), E>,
+        visit: impl FnMut(&mut B, &AnalysisValue) -> Result<(), E>,
+    ) -> Result<(), crate::depset::DepsetTraversalError<E>> {
+        crate::depset::visit_borrowed_members(&self.0, budget, charge, visit)
+    }
+
     pub(crate) fn visit<E>(
         &self,
         visitor: impl FnMut(&AnalysisValue) -> Result<(), E>,

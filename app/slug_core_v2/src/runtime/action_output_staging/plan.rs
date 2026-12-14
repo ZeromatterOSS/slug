@@ -27,6 +27,11 @@ impl PlannedActionOutputStaging {
     pub fn staging(&self) -> &ActionOutputStaging {
         &self.staging
     }
+    #[cfg(test)]
+    pub(in crate::runtime) fn covered_for_test(&self) -> &[PublishedPlannedActionOutputs] {
+        &self.covered
+    }
+
     pub(in crate::runtime) fn seal(&mut self) -> io::Result<()> {
         for backing in &mut self.backing {
             backing.seal()?;

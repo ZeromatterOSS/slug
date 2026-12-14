@@ -87,6 +87,10 @@ pub(super) use cpp_values::check_cpp_pic_callback_for_test;
 pub(super) use cpp_values::owner_contexts_for_test;
 #[path = "aquery_plain_file_owner.rs"]
 mod plain_file_owner;
+#[path = "aquery_requested_roots.rs"]
+mod requested_roots;
+#[cfg(test)]
+pub(super) use requested_roots::publication_coordinate as requested_publication_coordinate_for_test;
 #[path = "aquery_rust_dirname_owner.rs"]
 mod rust_dirname_owner;
 #[cfg(all(
@@ -171,6 +175,16 @@ impl<'a> AqueryDeclarationReceipt<'a> {
     #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
     pub(super) fn identity(&self) -> (&[u8; 32], usize) {
         (&self.declarations.sha256, self.action_count)
+    }
+
+    #[cfg(test)]
+    pub(super) fn requested_roots_for_test(
+        &self,
+        evaluation: &BuildCommandEvaluation,
+        budget: &mut (usize, usize),
+    ) -> Result<Vec<[u8; 32]>, GraphReceiptError> {
+        requested_roots::capture(evaluation, &self.producers, budget)
+            .map(|receipt| receipt.commitments().to_vec())
     }
 
     pub(super) fn action_fields(&self) -> ActionFields<'a> {
@@ -342,6 +356,9 @@ impl<'a> AqueryDeclarationReceipt<'a> {
                 .terminal_json(GraphReceiptVerb::Aquery, "aquery_declarations")?,
         );
 
+        let mut roots = Err(GraphReceiptError::Unsupported(
+            "requested roots residual unavailable",
+        ));
         let (fields, mut coverage, rustc_parameter) = fields.finish(self.action_count);
         let mut samples = std::mem::take(&mut coverage.samples);
         if let Some(fields) = fields {
@@ -549,8 +566,10 @@ impl<'a> AqueryDeclarationReceipt<'a> {
                     }
                 }
                 output.push_str(&authored.finish()?.terminal_json(GraphReceiptVerb::Aquery, authored_args::SECTION)?);
+                roots = requested_roots::capture(evaluation, &self.producers, &mut remaining);
             }
         }
+        requested_roots::append_terminal(&mut output, &self.declarations.sha256, roots);
         writeln!(output, concat!(
             r#"{{"slug_graph_coverage":{{"version":{},"verb":"aquery","input_roles_unprojected":{},"#,
             r#""extra_cpp_input_sources_unprojected":0,"spawn_recipe_details_unprojected":{},"#,

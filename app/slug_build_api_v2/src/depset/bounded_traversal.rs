@@ -19,6 +19,50 @@ pub enum DepsetTraversalError<E> {
 
 type Result<T, E> = std::result::Result<T, DepsetTraversalError<E>>;
 
+/// Visit leaves reachable from the exact logical root without copying leaf payloads.
+/// Only structural nodes are deduplicated. Consumers that use membership can
+/// admit exact leaf identities in their own table.
+pub(crate) fn visit_borrowed_members<T, M, B, E>(
+    root: &super::Depset<T, M>,
+    budget: &mut B,
+    mut charge: impl FnMut(&mut B, usize, usize) -> std::result::Result<(), E>,
+    mut visit: impl FnMut(&mut B, &T) -> std::result::Result<(), E>,
+) -> Result<(), E> {
+    let mut stack = Vec::new();
+    let mut nodes = Slots::new();
+    push(&mut stack, root.clone(), &mut |work, bytes| {
+        charge(budget, work, bytes)
+    })?;
+    while !stack.is_empty() {
+        pay(&mut |work, bytes| charge(budget, work, bytes), 1, 0)?;
+        let node = stack.pop().expect("nonempty traversal stack");
+        let key = node.node_key();
+        let hash = hash64(&key);
+        let mut debit = |work, bytes| charge(budget, work, bytes);
+        let Probe::Vacant(index) = nodes.probe(hash, |existing| existing == &key, &mut debit)?
+        else {
+            continue;
+        };
+        nodes.insert(index, hash, key, &mut debit)?;
+        let mut successors = node.successors();
+        loop {
+            pay(&mut |work, bytes| charge(budget, work, bytes), 1, 0)?;
+            match successors.next() {
+                Some(DepsetSuccessor::Direct(value)) => {
+                    visit(budget, value).map_err(DepsetTraversalError::Operation)?;
+                }
+                Some(DepsetSuccessor::Transitive(child)) => {
+                    push(&mut stack, child, &mut |work, bytes| {
+                        charge(budget, work, bytes)
+                    })?;
+                }
+                None => break,
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Flatten a depset using the same ordered walk and equality as
 /// [`super::traverse_depset`], admitting scratch allocation and work before use.
 ///

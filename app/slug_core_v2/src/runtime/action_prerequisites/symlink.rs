@@ -1,9 +1,25 @@
 //! Artifact-target aliases retain one exact dependency; unresolved paths are separate.
 
+use slug_build_api_v2::ActionOutput;
 use slug_build_api_v2::SymlinkSpec;
 use slug_build_api_v2::SymlinkTarget;
 
 use super::*;
+
+/// The extra declared output needed when a selected artifact alias is published.
+/// Source backings use a separate physical staging lane.
+pub(in crate::runtime) fn publication_backing(
+    action: &ConfiguredAction,
+) -> Result<Option<(&AnalysisArtifact, &ActionOutput)>, Arc<str>> {
+    let Some(spec) = action.symlink_spec() else {
+        return Ok(None);
+    };
+    let artifact = target(action, spec)?;
+    Ok(match artifact {
+        AnalysisArtifact::Derived { output, .. } => Some((artifact, output)),
+        _ => None,
+    })
+}
 
 pub(in crate::runtime) fn target<'a>(
     action: &ConfiguredAction,

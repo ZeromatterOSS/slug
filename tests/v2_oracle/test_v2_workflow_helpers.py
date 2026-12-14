@@ -1053,11 +1053,40 @@ class PublicBootstrapTest(unittest.TestCase):
                 self._check_bootstrap_warm_retry(mode, qualify=True)
         self._check_bootstrap_warm_retry("prewarm_single_mode", warm_republish_only=True)
 
+    def test_bootstrap_requires_independently_selected_validation_publication(self):
+        self._check_bootstrap_warm_retry("hit", qualify=True)
+        self._check_bootstrap_warm_retry("hit", qualify=True, drop_validation=True)
+        self._check_bootstrap_warm_retry("hit", qualify=True, wrong_root_producer=True)
+        self._check_bootstrap_warm_retry("hit", qualify=True, extra_publication=True)
+        self._check_bootstrap_warm_retry("hit", qualify=True, root_mismatch=True)
+
+    def test_aquery_requested_roots_bind_exact_declarations(self):
+        from tools.v2_oracle.typed_graph_capture import decode_aquery_requested_roots
+
+        anchor = "a" * 64
+        commitment = "b" * 64
+
+        def line(commitments):
+            return json.dumps({"slug_aquery_requested_roots": dict(
+                version=1, declarations_sha256=anchor, commitments=commitments,
+            )}, separators=(",", ":")).encode() + b"\n"
+
+        encoded = line([commitment])
+        self.assertEqual(decode_aquery_requested_roots(encoded, {"sha256": anchor}),
+                         ((commitment,), None))
+        with self.assertRaisesRegex(ValueError, "exact declaration"):
+            decode_aquery_requested_roots(encoded, {"sha256": "c" * 64})
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            decode_aquery_requested_roots(encoded + encoded, {"sha256": anchor})
+        with self.assertRaisesRegex(ValueError, "invalid Aquery requested root commitments"):
+            decode_aquery_requested_roots(line([commitment, commitment]), {"sha256": anchor})
+
     def _check_bootstrap_warm_retry(
         self, mode, *, cold_identical=True, parameter_placement_identical=True,
         retained_probe=False, warm_republish_only=False, directory_witness=None,
         witness_fault=None, graph_cutoff=None, qualify=False, stage1_graph_defect=None,
-        output_mismatch=None,
+        output_mismatch=None, drop_validation=False, wrong_root_producer=False,
+        extra_publication=False, root_mismatch=False,
     ) -> None:
         from tools.v2_oracle import public_bootstrap
         from tools.v2_oracle.bootstrap_action_witness import ROW_BYTES
@@ -1120,6 +1149,20 @@ class PublicBootstrapTest(unittest.TestCase):
                 "producer": 1, "manifest_sha256": "manifest", "digest": "executable",
                 "path": "bazel-out/fixture/bin/app/slug_cli_v2/slug", "mode": 0o555,
             }
+            producers = ["a" * 64, "b" * 64]
+            validation = {"producer": 0, "kind": "file", "path": output["path"] + ".validation"}
+            primary = {**output, "kind": "file"}
+            required_roots = tuple(
+                public_bootstrap._requested_publication_commitment(producers[item["producer"]], item)
+                for item in (validation, primary)
+            )
+            publications = [primary] if drop_validation else [validation, primary]
+            if wrong_root_producer:
+                publications[0] = {**validation, "producer": primary["producer"]}
+            if extra_publication:
+                publications.append({
+                    "producer": 0, "kind": "runfiles_tree", "path": output["path"] + ".runfiles",
+                })
             cold = ["first", "second"]
             second = cold if cold_identical else list(reversed(cold))
             results = iter((cold, second, second))
@@ -1153,7 +1196,7 @@ class PublicBootstrapTest(unittest.TestCase):
                 outputs = None if output_mismatch == "absent" else [
                     "c" * 64, ("e" if changed else "d") * 64,
                 ]
-                return next(results), output, (), ["a" * 64, "b" * 64], outputs
+                return next(results), output, (publications, []), producers, outputs
 
             real_graph_capture = public_bootstrap.graph_capture
 
@@ -1190,6 +1233,9 @@ class PublicBootstrapTest(unittest.TestCase):
                     if retained_probe:
                         rows["aquery"]["typed"]["coverage"]["spawn_recipe_details_unprojected"] = 1
                     rows["aquery"]["rustc_parameter_projection"] = parameter
+                    rows["aquery"]["requested_publication_roots"] = (
+                        required_roots[1:] if root_mismatch and stage == "stage2" else required_roots
+                    )
                 if stage == "stage1" and stage1_graph_defect == "omission":
                     rows["cquery"]["typed"]["coverage"]["provider_payloads_unprojected"] = 1
                 if (stage == "stage1" and stage1_graph_defect == "refusal"
@@ -1318,6 +1364,18 @@ class PublicBootstrapTest(unittest.TestCase):
                 self.assertFalse(report["receipt_checks_passed"])
                 reset.assert_not_called()
                 return
+            if drop_validation or wrong_root_producer or extra_publication:
+                self.assertFalse(report["receipt_checks_passed"])
+                self.assertEqual(report["stages"]["stage1"]["requested_publication_roots_status"],
+                                 "unverified_supplement" if extra_publication else "missing_requested")
+                self.assertEqual(report["stage1_refusal"], {
+                    "incomplete_graphs": [],
+                    "missing_witnesses": ["requested_publication_roots"],
+                })
+                self.assertEqual(retired, ["stage1"])
+                self.assertEqual([call.args[1] for call in cache_records.call_args_list], [[], cold])
+                reset.assert_not_called()
+                return
             if qualify and (graph_cutoff or stage1_graph_defect):
                 self.assertEqual(list(report["stages"]), ["stage1"])
                 self.assertIn("cquery", report["stage1_refusal"]["incomplete_graphs"])
@@ -1397,8 +1455,10 @@ class PublicBootstrapTest(unittest.TestCase):
                 self.assertEqual(report["receipt_checks_passed"],
                                  qualify and mode == "hit" and cold_identical
                                  and parameter_placement_identical and output_mismatch is None
+                                 and not root_mismatch
                                  and directory_witness in (None, "absent", "bounded"))
                 self.assertEqual(report["typed_graph_witness_passed"], options.typed_graphs and mode == "hit")
+                self.assertEqual(report["requested_publication_roots_passed"], qualify and not root_mismatch)
                 self.assertEqual(report["action_cas_witness_passed"],
                                  options.typed_graphs and parameter_placement_identical)
                 self.assertFalse(report["exhaustive_post_build_cas_audit_verified"])

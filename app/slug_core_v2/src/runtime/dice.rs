@@ -4672,6 +4672,10 @@ impl BuildCommandEvaluation {
             .map(|analysis| analysis.kind())
     }
 
+    pub(super) fn is_execution_representative(&self, owner: usize, action: usize) -> bool {
+        self.action_closure.execution_representative(owner, action)
+    }
+
     pub fn declared_action_count(&self) -> usize {
         self.analyses()
             .map(|analysis| analysis.actions().len())

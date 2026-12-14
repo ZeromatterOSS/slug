@@ -81,15 +81,29 @@ def _forest(ctx):
         OutputGroupInfo(default = depset([right, file, tree, GROUP_EXTRA]), _validation = depset([validation]), temp_files_INTERNAL_ = depset([temporary])),
     ]
 forest = rule(implementation = _forest, attrs = {"left": attr.output(mandatory = True), "tool": attr.label(allow_files = True), "source": attr.label(allow_files = True)})
+def _alias_forest(ctx):
+    backing = ctx.actions.declare_file("alias_backing")
+    middle = ctx.actions.declare_file("alias_middle")
+    outer = ctx.actions.declare_file("alias_outer")
+    source = ctx.actions.declare_file("alias_source")
+    unused = ctx.actions.declare_file("alias_unused")
+    ctx.actions.write(backing, "bytes")
+    ctx.actions.symlink(output=middle, target_file=backing)
+    ctx.actions.symlink(output=outer, target_file=middle)
+    ctx.actions.symlink(output=source, target_file=ctx.file.src)
+    ctx.actions.write(unused, "unused")
+    return [DefaultInfo(files=depset([middle, outer, source]))]
+alias_forest = rule(implementation=_alias_forest, attrs={"src": attr.label(allow_single_file=True)})
 def _empty(ctx): return []
 empty = rule(implementation = _empty)
 "#;
 
 const BUILD: &str = r#"
-load(":defs.bzl", "forest", "empty")
+load(":defs.bzl", "alias_forest", "forest", "empty")
 platform(name = "platform")
 exports_files(["input", "tool"])
 forest(name = "forest", left = "left", source = ":input", tool = ":tool")
+alias_forest(name = "alias_forest", src = ":input")
 alias(name = "forest_alias", actual = ":forest")
 alias(name = "source_alias", actual = ":input")
 empty(name = "empty")
@@ -269,6 +283,206 @@ fn native_requested_forest_preserves_membership_and_shares_diamond_and_cooutputs
         }
     }
     assert!(!workspace.root.path().join("left").exists());
+}
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[test]
+fn aquery_requested_roots_include_exact_derived_alias_backing() {
+    use crate::runtime::aquery_receipt::declarations;
+    use crate::runtime::aquery_receipt::requested_publication_coordinate_for_test;
+
+    let workspace = Workspace::new();
+    let accepted = workspace.build(&["//:alias_forest"]);
+    let evaluation = accepted.terminal_for_test().as_ref().as_ref().unwrap();
+    let receipt = declarations(evaluation).unwrap();
+    let mut budget = (200_000, 64 << 20);
+    let roots = receipt
+        .requested_roots_for_test(evaluation, &mut budget)
+        .unwrap();
+    let plan = evaluation.requested_action_prerequisites().unwrap();
+    assert_eq!(plan.selection().artifacts().len(), 3);
+    let mut paths = Vec::new();
+    for planned in plan.actions() {
+        let [output] = planned.action().outputs() else {
+            panic!("alias fixture requires one exact output per action");
+        };
+        paths.push(output.root_relative_path());
+        let producer = planned.bootstrap_producer_sha256().unwrap();
+        assert!(
+            roots.contains(
+                &requested_publication_coordinate_for_test(
+                    &producer,
+                    output.kind(),
+                    output.path().as_bytes(),
+                )
+                .unwrap()
+            )
+        );
+    }
+    paths.sort_unstable();
+    assert_eq!(
+        paths,
+        [
+            "alias_backing",
+            "alias_middle",
+            "alias_outer",
+            "alias_source"
+        ]
+    );
+    assert_eq!(roots.len(), paths.len());
+}
+
+#[test]
+fn aquery_requested_roots_require_validation_and_exclude_unrequested_actions() {
+    use crate::runtime::aquery_receipt::declarations;
+    use crate::runtime::aquery_receipt::requested_publication_coordinate_for_test;
+
+    let workspace = Workspace::new();
+    let accepted = workspace.build(&["//:forest"]);
+    let evaluation = accepted.terminal_for_test().as_ref().as_ref().unwrap();
+    let receipt = declarations(evaluation).unwrap();
+    let mut residual = (200_000, 64 << 20);
+    let admitted = residual;
+    let roots = receipt
+        .requested_roots_for_test(evaluation, &mut residual)
+        .unwrap();
+    let exact = (admitted.0 - residual.0, admitted.1 - residual.1);
+    let mut retry = exact;
+    assert_eq!(
+        receipt
+            .requested_roots_for_test(evaluation, &mut retry)
+            .unwrap(),
+        roots
+    );
+    let mut short = (exact.0, exact.1 - 1);
+    assert!(
+        receipt
+            .requested_roots_for_test(evaluation, &mut short)
+            .is_err()
+    );
+    let plan = evaluation.requested_action_prerequisites().unwrap();
+    let mut published = Vec::new();
+    let mut without_validation = Vec::new();
+    let mut memberships = Vec::new();
+    let mut paths = Vec::new();
+    for (artifact, producer) in plan
+        .selection()
+        .artifacts()
+        .iter()
+        .zip(plan.artifact_producers())
+    {
+        let AnalysisArtifact::Derived { output, .. } = artifact else {
+            continue;
+        };
+        let producer_index = producer.unwrap();
+        let producer = plan.actions()[producer_index]
+            .bootstrap_producer_sha256()
+            .unwrap();
+        let digest = requested_publication_coordinate_for_test(
+            &producer,
+            output.kind(),
+            output.path().as_bytes(),
+        )
+        .unwrap();
+        paths.push(output.root_relative_path());
+        published.push(digest);
+        memberships.push((producer_index, digest));
+        if output.root_relative_path() != "validation" {
+            without_validation.push(digest);
+        }
+    }
+    assert_eq!(
+        paths,
+        [
+            "validation",
+            "left",
+            "right",
+            "file",
+            "tree",
+            "extra_a",
+            "temporary"
+        ]
+    );
+    assert_eq!(roots.len(), paths.len());
+    assert!(roots.iter().all(|row| published.contains(row)));
+    assert_eq!(
+        roots
+            .iter()
+            .filter(|row| !without_validation.contains(row))
+            .count(),
+        1
+    );
+    // The intermediate really is bound into a consumer, but none of the
+    // publication rows attest its execution. Consistently omitting it from
+    // the reported plan therefore leaves the publication relation intact.
+    let seed = plan
+        .actions()
+        .iter()
+        .position(|step| {
+            step.action()
+                .outputs()
+                .iter()
+                .any(|output| output.root_relative_path() == "seed")
+        })
+        .unwrap();
+    assert!(
+        plan.actions()
+            .iter()
+            .flat_map(|step| step.inputs())
+            .any(|input| input.producer() == Some(seed))
+    );
+    let complete = plan
+        .actions()
+        .iter()
+        .map(|step| step.bootstrap_producer_sha256().unwrap())
+        .collect::<Vec<_>>();
+    let mut incomplete = complete.clone();
+    let missing = incomplete.remove(seed);
+    assert!(!incomplete.contains(&missing));
+    let joined_publications = |reported: &[[u8; 32]]| {
+        memberships
+            .iter()
+            .filter_map(|&(index, digest)| reported.contains(&complete[index]).then_some(digest))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(joined_publications(&incomplete), published);
+
+    // A same-count replacement is also invisible to the publication join.
+    let (owner, ordinal, action) = evaluation
+        .analyses()
+        .find_map(|owner| {
+            owner
+                .actions()
+                .iter()
+                .enumerate()
+                .find(|(_, action)| {
+                    action
+                        .outputs()
+                        .iter()
+                        .any(|output| output.root_relative_path() == "unused")
+                })
+                .map(|(ordinal, action)| (owner.configured_target_key().unwrap(), ordinal, action))
+        })
+        .unwrap();
+    let (unrelated, _) = PlannedAction::bootstrap_producer_digest(owner, ordinal, action, 512 * 1024)
+        .unwrap();
+    assert!(!complete.contains(&unrelated));
+    incomplete.insert(seed, unrelated);
+    assert_eq!(incomplete.len(), complete.len());
+    assert_ne!(incomplete, complete);
+    assert_eq!(joined_publications(&incomplete), published);
+
+    // Both consumed seed and two unrequested declarations remain in Aquery.
+    let declarations = evaluation
+        .analyses()
+        .flat_map(|node| node.actions())
+        .flat_map(|action| action.outputs())
+        .map(|output| output.root_relative_path())
+        .collect::<Vec<_>>();
+    for path in ["seed", "extra_b", "unused"] {
+        assert!(declarations.contains(&path));
+        assert!(!paths.contains(&path));
+    }
 }
 
 #[test]

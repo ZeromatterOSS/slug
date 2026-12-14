@@ -22,7 +22,7 @@ use super::configured_action_closure::scalar_file_write;
 use super::dice::source_staging::declared_artifacts;
 use super::symlink_action_equivalence::admitted_artifact_symlink;
 
-mod runfiles;
+pub(in crate::runtime) mod runfiles;
 pub(in crate::runtime) mod symlink;
 
 type Coordinate = (usize, usize);
@@ -168,12 +168,22 @@ impl PlannedAction {
             .owner
             .configured_target_key()
             .ok_or("bootstrap producer has no configured owner")?;
+        Self::bootstrap_producer_digest(owner, self.ordinal, self.action(), 512 * 1024)
+            .map(|(digest, _)| digest)
+    }
+
+    /// The existing Build producer framing, also used from independently selected roots.
+    pub(super) fn bootstrap_producer_digest(
+        owner: &ConfiguredTargetKey,
+        ordinal: usize,
+        action: &ConfiguredAction,
+        limit: usize,
+    ) -> Result<([u8; 32], usize), &'static str> {
         // Borrow the same native identity fields as ConfiguredTargetKey::artifact_owner.
         let configuration = owner
             .configuration()
             .slug_configuration()
             .ok_or("bootstrap producer requires a native configuration")?;
-        let action = self.action();
         let kind = match action.kind() {
             ActionKind::Spawn => 1,
             ActionKind::Write { .. } => 2,
@@ -193,9 +203,10 @@ impl PlannedAction {
             ActionKind::RunShell { .. } => 16,
             ActionKind::Symlink { .. } => 17,
         };
+        let limit = limit.min(512 * 1024);
         let mut encoder = BootstrapProducerEncoder {
             hash: Sha256::new(),
-            remaining: 512 * 1024,
+            remaining: limit,
         };
         encoder.fixed(b"slug.bootstrap-producer\0\x01")?;
         encoder.label(owner.label())?;
@@ -206,7 +217,7 @@ impl PlannedAction {
         } else {
             encoder.fixed(&[0])?;
         }
-        encoder.count(self.ordinal)?;
+        encoder.count(ordinal)?;
         encoder.fixed(&[kind])?;
         encoder.bytes(action.mnemonic().as_bytes())?;
         encoder.count(action.outputs().len())?;
@@ -227,7 +238,7 @@ impl PlannedAction {
             encoder.bytes(output.root_relative_path().as_bytes())?;
             encoder.fixed(&[kind, metadata])?;
         }
-        Ok(encoder.hash.finalize().into())
+        Ok((encoder.hash.finalize().into(), limit - encoder.remaining))
     }
 }
 

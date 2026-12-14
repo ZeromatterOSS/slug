@@ -14,6 +14,7 @@ use slug_build_api_v2::ProviderCollection;
 use starlark_map::small_map::SmallMap;
 
 use super::BuildCommandEvaluation;
+use super::BuildRequestedTarget;
 use super::BuildTargetCompletion;
 
 // OutputGroupInfo.determineOutputGroups returns a sorted set. Ordinary builds
@@ -101,19 +102,7 @@ impl BuildCommandEvaluation {
         let mut artifacts = SmallMap::new();
         let mut targets = Vec::with_capacity(self.targets.len());
         for target in &*self.targets {
-            let analysis = target
-                .analysis
-                .as_ref()
-                .filter(|_| target.completion != BuildTargetCompletion::LoadedOnly)
-                .filter(|analysis| {
-                    matches!(
-                        analysis.kind(),
-                        ConfiguredNodeKind::Rule
-                            | ConfiguredNodeKind::SourceFile
-                            | ConfiguredNodeKind::GeneratedFile
-                            | ConfiguredNodeKind::Alias
-                    )
-                })
+            let analysis = requested_analysis(target)
                 .ok_or_else(|| {
                     Arc::from(format!(
                         "requested artifact selection is unsupported for unactivated target {}",
@@ -134,6 +123,53 @@ impl BuildCommandEvaluation {
                 .collect(),
         })
     }
+
+    /// The protected receipt needs membership only. Borrow the same group
+    /// children without constructing the ordered union used by Build.
+    pub(in crate::runtime) fn requested_group_inputs_for_receipt(
+        &self,
+    ) -> Option<impl Iterator<Item = &AnalysisDepset>> {
+        let [target] = self.targets.as_ref() else {
+            return None;
+        };
+        let providers = requested_analysis(target)?.providers();
+        Some(
+            ORDINARY_GROUPS
+                .into_iter()
+                .flat_map(move |name| ordinary_group_inputs(providers, name).into_iter().flatten()),
+        )
+    }
+}
+
+fn requested_analysis(target: &BuildRequestedTarget) -> Option<&Arc<ConfiguredNodeResult>> {
+    target
+        .analysis
+        .as_ref()
+        .filter(|_| target.completion != BuildTargetCompletion::LoadedOnly)
+        .filter(|analysis| {
+            matches!(
+                analysis.kind(),
+                ConfiguredNodeKind::Rule
+                    | ConfiguredNodeKind::SourceFile
+                    | ConfiguredNodeKind::GeneratedFile
+                    | ConfiguredNodeKind::Alias
+            )
+        })
+}
+
+fn ordinary_group_inputs<'a>(
+    providers: &'a ProviderCollection,
+    name: &str,
+) -> [Option<&'a AnalysisDepset>; 2] {
+    [
+        providers
+            .default_info()
+            .filter(|_| name == "default")
+            .map(|info| info.files()),
+        providers
+            .output_group_info()
+            .and_then(|info| info.groups().get(name)),
+    ]
 }
 
 fn select_groups(
@@ -143,17 +179,12 @@ fn select_groups(
     let mut groups = Vec::new();
     for name in ORDINARY_GROUPS {
         let mut children = Vec::with_capacity(2);
-        if name == "default"
-            && let Some(default) = providers.default_info()
-        {
-            children.push(default.files().clone());
-        }
-        if let Some(files) = providers
-            .output_group_info()
-            .and_then(|info| info.groups().get(name))
-        {
-            children.push(files.clone());
-        }
+        children.extend(
+            ordinary_group_inputs(providers, name)
+                .into_iter()
+                .flatten()
+                .cloned(),
+        );
         // Keep the retained children intact. Flatten only this command view,
         // after the same stable union used by TopLevelArtifactHelper.
         let files = AnalysisDepset::new(DepsetOrder::Default, Vec::new(), children)

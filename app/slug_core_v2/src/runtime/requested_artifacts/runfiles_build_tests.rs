@@ -30,7 +30,54 @@ fn native_binary_preflight_observes_hidden_sources_and_couples_manifest_publicat
     let accepted = prepare(&workspace, "//:binary").unwrap();
     let inputs = accepted.terminal_for_test();
     let plan = inputs.plan().unwrap();
-    assert_eq!(plan.actions().len(), 6);
+    let evaluation = inputs.evaluation().unwrap();
+    let declarations = crate::runtime::aquery_receipt::declarations(evaluation).unwrap();
+    let admitted = (200_000, 64 << 20);
+    let mut budget = admitted;
+    let roots = declarations
+        .requested_roots_for_test(evaluation, &mut budget)
+        .unwrap();
+    let exact = (admitted.0 - budget.0, admitted.1 - budget.1);
+    let mut retry = exact;
+    assert_eq!(
+        declarations
+            .requested_roots_for_test(evaluation, &mut retry)
+            .unwrap(),
+        roots,
+    );
+    assert_eq!(
+        declarations.requested_roots_for_test(evaluation, &mut (exact.0 - 1, exact.1)),
+        Err(slug_query_v2::receipt::GraphReceiptError::Limit(
+            slug_query_v2::receipt::GraphReceiptLimit::Visits,
+        )),
+    );
+    let mut paths = Vec::new();
+    for step in plan.actions() {
+        let [output] = step.action().outputs() else {
+            panic!("binary fixture has one output per producer");
+        };
+        let coordinate = crate::runtime::aquery_receipt::requested_publication_coordinate_for_test(
+            &step.bootstrap_producer_sha256().unwrap(),
+            output.kind(),
+            output.path().as_bytes(),
+        )
+        .unwrap();
+        assert!(roots.contains(&coordinate));
+        paths.push(output.root_relative_path());
+    }
+    paths.sort_unstable();
+    assert_eq!(
+        paths,
+        [
+            "binary.bin",
+            "binary.bin.repo_mapping",
+            "binary.bin.runfiles",
+            "binary.bin.runfiles/MANIFEST",
+            "binary.bin.runfiles_manifest",
+            "hidden",
+        ],
+    );
+    assert_eq!(roots.len(), paths.len());
     assert_eq!(inputs.sources().len(), 1);
     let mut local = Vec::new();
     for (index, step) in plan.actions().iter().enumerate() {
@@ -110,8 +157,32 @@ fn native_binary_preflight_observes_hidden_sources_and_couples_manifest_publicat
             vec![tree_action.context().clone()],
         )
         .unwrap();
+        let forged = &node.actions()[0];
+        if !change_output {
+            use crate::runtime::action_prerequisites::runfiles;
+            let support = runfiles::coupled_publication_support(forged)
+                .unwrap()
+                .unwrap();
+            let error = runfiles::validate_support(
+                forged,
+                support,
+                |artifact| {
+                    let AnalysisArtifact::Derived { output, .. } = artifact else {
+                        panic!("support must use a generated artifact");
+                    };
+                    plan.actions()
+                        .iter()
+                        .map(|step| step.action())
+                        .find(|action| action.outputs().contains(output))
+                        .ok_or_else(|| "fixture support producer is absent".into())
+                },
+                Arc::ptr_eq,
+            )
+            .unwrap_err();
+            assert!(error.contains("exact retained support"));
+        }
         let error = inputs
-            .prepare_runfiles_action(&node.actions()[0])
+            .prepare_runfiles_action(forged)
             .unwrap_err();
         assert!(
             error.contains(if change_output {
@@ -134,7 +205,28 @@ fn native_binary_preflight_observes_hidden_sources_and_couples_manifest_publicat
         workspace.root.path().to_owned(),
     );
     let stages = owner.stage_prepared_outputs(inputs).unwrap();
-    assert_eq!(stages.last().unwrap().action_index(), tree_index);
+    let tree_stage = stages.last().unwrap();
+    assert_eq!(tree_stage.action_index(), tree_index);
+    let [covered] = tree_stage.covered_for_test() else {
+        panic!("tree replacement must cover exactly its public MANIFEST");
+    };
+    let [manifest] = covered.outputs().outputs() else {
+        panic!("covered producer must declare exactly its public MANIFEST");
+    };
+    let covered_producer = &plan.actions()[covered.action_index()];
+    assert!(matches!(
+        covered_producer.action().runfiles_support_spec(),
+        Some(slug_build_api_v2::RunfilesSupportActionSpec::SymlinkTree { .. }),
+    ));
+    assert_eq!(
+        manifest.root_relative_path(),
+        "binary.bin.runfiles/MANIFEST"
+    );
+    assert!(
+        stages
+            .iter()
+            .all(|stage| stage.action_index() != covered.action_index())
+    );
     let outputs = stages
         .iter()
         .flat_map(|stage| stage.staging().outputs())

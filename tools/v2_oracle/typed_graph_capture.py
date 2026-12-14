@@ -136,6 +136,45 @@ def slug_cquery_no_config_witness(stderr):
     return token
 
 
+def decode_aquery_requested_roots(stderr, declarations):
+    key = "slug_aquery_requested_roots"
+    prefix = b'{"slug_aquery_requested_roots":'
+    record = None
+    for line in BytesIO(stderr):
+        if line.startswith(prefix):
+            if record is not None or len(line) > 192 + 128 * 67:
+                raise ValueError("duplicate or oversized Aquery requested roots witness")
+            record = line
+    if record is None:
+        return None, None
+    envelope = json.loads(record, object_pairs_hook=_unique_object)
+    if not isinstance(envelope, dict) or set(envelope) != {key}:
+        raise ValueError("invalid Aquery requested roots envelope")
+    row = envelope[key]
+    fields = {"version", "declarations_sha256"}
+    if (not isinstance(row, dict) or type(row.get("version")) is not int or row["version"] != 1
+            or declarations is None or not isinstance(row.get("declarations_sha256"), str)
+            or SHA256.fullmatch(row["declarations_sha256"]) is None
+            or row["declarations_sha256"] != declarations.get("sha256")):
+        raise ValueError("Aquery requested roots lack their exact declaration commitment")
+    if set(row) == fields | {"refusal"}:
+        refusal = row["refusal"]
+        if not isinstance(refusal, str) or refusal not in {
+            "invalid_section", "field_order", "sequence_length", "row_limit", "visit_limit",
+            "byte_limit", "depth_limit", "unsupported_field", "coalesced_producer",
+            "residual_unavailable", "coupled_runfiles",
+        }:
+            raise ValueError("invalid Aquery requested roots refusal")
+        return None, refusal
+    commitments = row.get("commitments")
+    if (set(row) != fields | {"commitments"} or not isinstance(commitments, list)
+            or not 0 < len(commitments) <= 128
+            or any(not isinstance(value, str) or SHA256.fullmatch(value) is None for value in commitments)
+            or len(set(commitments)) != len(commitments)):
+        raise ValueError("invalid Aquery requested root commitments")
+    return tuple(commitments), None
+
+
 def decode_rustc_parameter_projection(stderr):
     record = None
     for line in BytesIO(stderr):

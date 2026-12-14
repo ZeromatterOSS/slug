@@ -46,7 +46,7 @@ from .scoped_run import REPO_ROOT, scratch_env
 from .typed_graph_capture import (
     compare_graph_evidence, decode_crate_info_shapes, decode_crate_source_targets,
     decode_native_default_auxiliary,
-    decode_graph_sidecar, decode_omission_samples,
+    decode_aquery_requested_roots, decode_graph_sidecar, decode_omission_samples,
     decode_rustc_crate_root_projection, decode_rustc_parameter_projection,
     rustc_parameter_matches,
 )
@@ -406,6 +406,33 @@ def validate_publications(publications, materialized, primary, count, *, require
         raise RuntimeError("publication inventory does not cover the selected Slug executable and all digests")
 
 
+def _requested_publication_commitment(producer, publication):
+    """Use the Aquery root framing, excluding local paths and Build plan positions."""
+    kind = {"file": 1, "directory": 2, "runfiles_tree": 4}[publication["kind"]]
+    path = publication["path"].encode("utf-8")
+    return hashlib.sha256(
+        b"slug.bootstrap-requested-root\0\x01" + bytes.fromhex(producer) + bytes([kind])
+        + len(path).to_bytes(8, "big") + path
+    ).hexdigest()
+
+
+def _requested_publication_roots_status(commitments, producers, publications):
+    if not commitments:
+        return "missing_witness"
+    expected = set(commitments)
+    actual = {
+        _requested_publication_commitment(producers[row["producer"]], row)
+        for row in publications
+    }
+    if not expected.issubset(actual):
+        return "missing_requested"
+    # Coupled runfiles and alias backing require the same graph proof as
+    # ordinary roots before strict qualification can accept them.
+    if len(publications) != len(commitments) or actual != expected:
+        return "unverified_supplement"
+    return "exact"
+
+
 def _json_digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
@@ -684,6 +711,15 @@ def graph_capture(run, repositories, configured, *, stage, report, typed=False, 
                             row["rustc_parameter_projection_error"] = True
                             row["rustc_parameter_projection_reason"] = str(error)[-96:]
                         declarations = row["typed"].get("sections", {}).get("aquery_declarations")
+                        try:
+                            roots, refusal = decode_aquery_requested_roots(result.stderr, declarations)
+                        except ValueError:
+                            row["requested_publication_roots_error"] = True
+                        else:
+                            if roots is not None:
+                                row["requested_publication_roots"] = roots
+                            if refusal is not None:
+                                row["requested_publication_roots_refusal"] = refusal
                         try:
                             crate_root = decode_rustc_crate_root_projection(
                                 result.stderr, declarations, row.get("rustc_parameter_projection"),
@@ -1086,6 +1122,12 @@ def _run_stages(
                 rows[name]["rustc_parameter_aquery"] = rustc_parameter_matches(
                     graphs.get("aquery", {}).get("rustc_parameter_projection"), parameter,
                 )
+            if qualify:
+                status = _requested_publication_roots_status(
+                    graphs.get("aquery", {}).get("requested_publication_roots"), producers, inventory[0],
+                )
+                stage["requested_publication_roots_status"] = status
+                stage["requested_publication_roots_match"] = status == "exact"
             if graph_abort is not None:
                 stage[f"graph_{graph_abort.kind}"] = {
                     "verb": graph_abort.verb,
@@ -1108,6 +1150,8 @@ def _run_stages(
                     verb for verb in GRAPH_VERBS if not _complete_graph(verb, graphs.get(verb, {}))
                 ]
                 missing_witnesses = [] if stage.get("rustc_parameter_aquery") else ["rustc_parameter_aquery"]
+                if not stage["requested_publication_roots_match"]:
+                    missing_witnesses.append("requested_publication_roots")
                 if incomplete_graphs or missing_witnesses:
                     refusal = {
                         "incomplete_graphs": incomplete_graphs,
@@ -1183,6 +1227,12 @@ def _run_stages(
                 rows[name]["rustc_parameter_aquery"] for name in ("stage1", "stage2")
             )
     typed_graph_witness_passed = typed and all(typed_matches.get(verb) is True for verb in GRAPH_VERBS)
+    requested_publication_roots_passed = (
+        qualify
+        and all(rows[name]["requested_publication_roots_match"] for name in ("stage1", "stage2"))
+        and rows["stage1"]["graphs"]["aquery"]["requested_publication_roots"]
+        == rows["stage2"]["graphs"]["aquery"]["requested_publication_roots"]
+    )
     action_cas_witness_passed = action_components_verified and all(
         graph_matches.get(key) is True
         for key in ("rustc_parameter", "rustc_parameter_placement", "rustc_parameter_aquery")
@@ -1191,6 +1241,7 @@ def _run_stages(
         "profile_sha256": profile_digest, "worker_pin": worker, "stages": rows,
         "cold_matches": cold_matches, "graph_matches": graph_matches,
         "typed_graph_witness_passed": typed_graph_witness_passed,
+        "requested_publication_roots_passed": requested_publication_roots_passed,
         "action_cas_witness_passed": action_cas_witness_passed,
         "exhaustive_post_build_cas_audit_verified": False,
         "typed_graph_matches": typed_matches,
@@ -1208,6 +1259,7 @@ def _run_stages(
             and all(graph_matches.get(verb) is True for verb in GRAPH_VERBS)
             and rows["stage2"]["warm"]["passed"] is True
             and typed_graph_witness_passed and action_cas_witness_passed
+            and requested_publication_roots_passed
             and (not directory_witness or directory_sample_collected)
         ),
     }

@@ -11,6 +11,15 @@ use crate::AnalysisArtifact;
 use crate::AnalysisValueKind;
 use crate::RunfilesConflictPolicy;
 use crate::RunfilesSupport;
+use crate::depset::DepsetTraversalError;
+use crate::depset::visit_borrowed_members;
+
+struct ConstituentRoots<'a> {
+    files: &'a crate::AnalysisDepset,
+    symlinks: &'a crate::RunfilesSymlinkDepset,
+    root_symlinks: &'a crate::RunfilesSymlinkDepset,
+    manifests: [Option<&'a AnalysisArtifact>; 3],
+}
 
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub enum RunfilesLayoutTarget {
@@ -126,14 +135,66 @@ impl<'a> RunfilesLayout<'a> {
 }
 
 impl RunfilesSupport {
+    fn constituent_roots(&self) -> ConstituentRoots<'_> {
+        ConstituentRoots {
+            files: &self.runfiles.files,
+            symlinks: &self.runfiles.symlinks,
+            root_symlinks: &self.runfiles.root_symlinks,
+            manifests: [
+                Some(&self.input_manifest),
+                self.manifest.as_ref(),
+                self.repo_mapping_manifest.as_ref(),
+            ],
+        }
+    }
+
+    /// Visit the same pre-obscuring membership used for physical publication.
+    /// Duplicate artifacts may occur across channels. The caller admits the
+    /// union and supplies the budget for traversal scratch and each encounter.
+    #[doc(hidden)]
+    pub fn visit_layout_constituents_charged<B, E>(
+        &self,
+        budget: &mut B,
+        mut charge: impl FnMut(&mut B, usize, usize) -> Result<(), E>,
+        mut visit: impl FnMut(&mut B, &AnalysisArtifact) -> Result<(), E>,
+        non_artifact: impl Fn() -> E,
+    ) -> Result<(), DepsetTraversalError<E>> {
+        let roots = self.constituent_roots();
+        let mut member = |budget: &mut B, artifact: &AnalysisArtifact| {
+            if artifact == &self.tree {
+                return Ok(());
+            }
+            visit(budget, artifact)
+        };
+        for links in [roots.symlinks, roots.root_symlinks] {
+            visit_borrowed_members(links, budget, &mut charge, |budget, link| {
+                member(budget, &link.artifact)
+            })?;
+        }
+        roots
+            .files
+            .visit_borrowed_members(budget, &mut charge, |budget, value| {
+                let AnalysisValueKind::Artifact(artifact) = value.kind() else {
+                    return Err(non_artifact());
+                };
+                member(budget, artifact)
+            })?;
+        for artifact in roots.manifests.into_iter().flatten() {
+            charge(budget, 1, 0).map_err(DepsetTraversalError::Operation)?;
+            member(budget, artifact).map_err(DepsetTraversalError::Operation)?;
+        }
+        Ok(())
+    }
+
     /// Pinned Bazel Runfiles.getRunfilesInputs ordering, with exact typed targets.
     pub fn layout(&self) -> Result<RunfilesLayout<'_>, RunfilesLayoutError> {
         let runfiles = &self.runfiles;
+        let roots = self.constituent_roots();
         validate_path(&runfiles.repository_prefix)?;
         let mut constituents = SmallSet::new();
         let mut diagnostics = Vec::new();
         let mut working = SmallMap::new();
-        runfiles.symlinks.visit(|link| {
+        roots.symlinks.visit(|link| {
             validate_path(&link.path)?;
             constituents.insert(link.artifact.clone());
             if let Some(artifact) = checked_artifact(&mut diagnostics, &link.path, &link.artifact) {
@@ -141,7 +202,7 @@ impl RunfilesSupport {
             }
             Ok::<_, RunfilesLayoutError>(())
         })?;
-        runfiles.files.visit(|value| {
+        roots.files.visit(|value| {
             let AnalysisValueKind::Artifact(artifact) = value.kind() else {
                 return Err(RunfilesLayoutError::NonArtifactFile);
             };
@@ -197,7 +258,7 @@ impl RunfilesSupport {
             };
             final_entries.insert(path, target);
         }
-        runfiles.root_symlinks.visit(|link| {
+        roots.root_symlinks.visit(|link| {
             validate_path(&link.path)?;
             constituents.insert(link.artifact.clone());
             saw_workspace |= below_prefix(&link.path, &runfiles.repository_prefix);
@@ -220,13 +281,7 @@ impl RunfilesSupport {
                 RunfilesLayoutTarget::Empty,
             );
         }
-        constituents.insert(self.input_manifest.clone());
-        if let Some(manifest) = &self.manifest {
-            constituents.insert(manifest.clone());
-        }
-        if let Some(mapping) = &self.repo_mapping_manifest {
-            constituents.insert(mapping.clone());
-        }
+        constituents.extend(roots.manifests.into_iter().flatten().cloned());
         let mut entries = final_entries
             .into_iter()
             .map(|(path, target)| RunfilesLayoutEntry { path, target })

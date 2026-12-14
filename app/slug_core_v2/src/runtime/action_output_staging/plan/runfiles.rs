@@ -1,5 +1,7 @@
 //! Coupled tree selection and exact producer backing expansion.
-use slug_build_api_v2::RunfilesSupportActionSpec;
+use super::*;
+use crate::runtime::action_prerequisites::runfiles::coupled_publication_support;
+use crate::runtime::action_prerequisites::runfiles::visit_publication_members;
 
 use super::*;
 
@@ -42,22 +44,19 @@ pub(super) fn expand_groups(
             continue;
         }
         let action = plan.actions()[index].action();
-        if let Some(spec) = action.symlink_spec() {
-            let input = crate::runtime::action_prerequisites::symlink::target(action, spec)
-                .map_err(|error| io::Error::other(error.to_string()))?;
-            if let AnalysisArtifact::Derived { output, .. } = input {
-                let producer = producer(plan, input)?;
-                groups
-                    .entry(producer)
-                    .or_insert_with(SmallSet::new)
-                    .insert(output.clone());
-                pending.push(producer);
-            }
+        if let Some((input, output)) =
+            crate::runtime::action_prerequisites::symlink::publication_backing(action)
+                .map_err(|error| io::Error::other(error.to_string()))?
+        {
+            let producer = producer(plan, input)?;
+            groups
+                .entry(producer)
+                .or_insert_with(SmallSet::new)
+                .insert(output.clone());
+            pending.push(producer);
         }
-        let Some(
-            spec @ (RunfilesSupportActionSpec::SymlinkTree { .. }
-            | RunfilesSupportActionSpec::RunfilesTree { .. }),
-        ) = action.runfiles_support_spec()
+        let Some(support) = coupled_publication_support(action)
+            .map_err(|error| io::Error::other(error.to_string()))?
         else {
             continue;
         };
@@ -67,7 +66,6 @@ pub(super) fn expand_groups(
         inputs
             .prepare_runfiles_action(action)
             .map_err(|error| io::Error::other(error.to_string()))?;
-        let support = spec.support();
         if supports.contains(&support) {
             continue;
         }
@@ -81,17 +79,27 @@ pub(super) fn expand_groups(
         let layout = support
             .layout()
             .map_err(|error| io::Error::other(error.to_string()))?;
-        for artifact in layout.constituents().iter().chain([&support.tree]) {
-            let AnalysisArtifact::Derived { output, .. } = artifact else {
-                continue;
-            };
-            let index = producer(plan, artifact)?;
-            groups
-                .entry(index)
-                .or_insert_with(SmallSet::new)
-                .insert(output.clone());
-            pending.push(index);
-        }
+        visit_publication_members(
+            support,
+            &mut (&mut *groups, &mut pending),
+            |state, visit| {
+                layout
+                    .constituents()
+                    .iter()
+                    .try_for_each(|artifact| visit(state, artifact))
+            },
+            |(groups, pending), artifact| {
+                if let AnalysisArtifact::Derived { output, .. } = artifact {
+                    let index = producer(plan, artifact)?;
+                    groups
+                        .entry(index)
+                        .or_insert_with(SmallSet::new)
+                        .insert(output.clone());
+                    pending.push(index);
+                }
+                Ok::<_, io::Error>(())
+            },
+        )?;
         let AnalysisArtifact::Derived { output, .. } = manifest else {
             unreachable!()
         };

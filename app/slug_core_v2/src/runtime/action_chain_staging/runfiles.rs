@@ -217,102 +217,33 @@ impl PreparedActionChainInputs {
         action: &slug_analysis_v2::ConfiguredAction,
         spec: &RunfilesSupportActionSpec,
     ) -> Result<(), Arc<str>> {
-        let expected = match spec {
-            RunfilesSupportActionSpec::RepoMappingManifest { support, .. } => {
-                support.repo_mapping_manifest.as_ref()
-            }
-            RunfilesSupportActionSpec::SourceSymlinkManifest { support, .. } => {
-                Some(&support.input_manifest)
-            }
-            RunfilesSupportActionSpec::SymlinkTree { support, .. } => support.manifest.as_ref(),
-            RunfilesSupportActionSpec::RunfilesTree { support, .. } => Some(&support.tree),
-        };
-        if !matches!(expected, Some(AnalysisArtifact::Derived { owner, output })
-            if owner == &action.context().owner().artifact_owner() && output == spec.output())
-            || action.outputs() != [spec.output().clone()]
-        {
-            return Err(error(
-                "runfiles action does not produce its exact support artifact",
-            ));
-        }
-        self.validate_support(action, spec.support())?;
+        use crate::runtime::action_prerequisites::runfiles;
+        runfiles::require_support_output(action, spec)?;
+        let evaluation = self.evaluation().map_err(error)?;
+        runfiles::validate_support(
+            action,
+            spec.support(),
+            |artifact| {
+                let AnalysisArtifact::Derived { output, .. } = artifact else {
+                    unreachable!("validate_support requires a derived artifact");
+                };
+                let mut matching = evaluation
+                    .analyses()
+                    .filter(|node| node.configured_target_key() == Some(action.context().owner()))
+                    .flat_map(|node| node.actions())
+                    .filter(|candidate| candidate.outputs().contains(output));
+                let candidate = matching
+                    .next()
+                    .ok_or_else(|| error("runfiles support producer is absent"))?;
+                if matching.next().is_some() {
+                    return Err(error("runfiles support producer is ambiguous"));
+                }
+                Ok(candidate)
+            },
+            |a, b| Arc::ptr_eq(a, b) || a == b,
+        )?;
         // Includes late path conflicts even for metadata-only support actions.
         self.runfiles_links_for(spec.support())?;
-        Ok(())
-    }
-
-    fn validate_support(
-        &self,
-        action: &slug_analysis_v2::ConfiguredAction,
-        support: &Arc<RunfilesSupport>,
-    ) -> Result<(), Arc<str>> {
-        let owner = action.context().owner();
-        let expected_owner = owner.artifact_owner();
-        let public = support
-            .manifest
-            .as_ref()
-            .ok_or_else(|| error("runfiles public manifest is absent"))?;
-        let mapping = support
-            .repo_mapping_manifest
-            .as_ref()
-            .ok_or_else(|| error("runfiles repository manifest is absent"))?;
-        let expected = [&support.input_manifest, public, mapping, &support.tree];
-        for (kind, artifact) in expected.iter().enumerate() {
-            let AnalysisArtifact::Derived {
-                owner: artifact_owner,
-                output,
-            } = artifact
-            else {
-                return Err(error("runfiles support artifact is not derived"));
-            };
-            if artifact_owner != &expected_owner
-                || output.kind()
-                    != if kind == 3 {
-                        ActionOutputKind::RunfilesTree
-                    } else {
-                        ActionOutputKind::File
-                    }
-            {
-                return Err(error("runfiles support artifact owner or kind differs"));
-            }
-            let mut matching = self
-                .evaluation()
-                .map_err(error)?
-                .analyses()
-                .filter(|node| node.configured_target_key() == Some(owner))
-                .flat_map(|node| node.actions())
-                .filter(|candidate| candidate.outputs().contains(output));
-            let candidate = matching
-                .next()
-                .ok_or_else(|| error("runfiles support producer is absent"))?;
-            if matching.next().is_some()
-                || candidate.context().owner() != owner
-                || candidate.outputs() != [output.clone()]
-            {
-                return Err(error("runfiles support producer is ambiguous"));
-            }
-            let spec = candidate
-                .runfiles_support_spec()
-                .ok_or_else(|| error("runfiles artifact has the wrong producer family"))?;
-            let expected_kind = matches!(
-                (kind, spec),
-                (0, RunfilesSupportActionSpec::SourceSymlinkManifest { .. })
-                    | (1, RunfilesSupportActionSpec::SymlinkTree { .. })
-                    | (2, RunfilesSupportActionSpec::RepoMappingManifest { .. })
-                    | (3, RunfilesSupportActionSpec::RunfilesTree { .. })
-            );
-            if !expected_kind || spec.support() != support || spec.output() != output {
-                return Err(error(
-                    "runfiles artifacts do not share the exact retained support",
-                ));
-            }
-        }
-        let tree_path = support.tree.path();
-        if public.path() != format!("{tree_path}/MANIFEST") {
-            return Err(error(
-                "runfiles public manifest is outside its support tree",
-            ));
-        }
         Ok(())
     }
 

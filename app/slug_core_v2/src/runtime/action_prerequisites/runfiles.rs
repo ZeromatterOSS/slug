@@ -40,6 +40,122 @@ pub(super) fn require_tree_producer<'a>(
     Ok(support)
 }
 
+
+/// Select only the action families whose public Manifest and tree share a
+/// physical replacement. The remaining two manifest writers are ordinary rows.
+pub(in crate::runtime) fn coupled_publication_support(
+    action: &ConfiguredAction,
+) -> Result<Option<&Arc<RunfilesSupport>>, Arc<str>> {
+    let Some(
+        spec @ (RunfilesSupportActionSpec::SymlinkTree { .. }
+        | RunfilesSupportActionSpec::RunfilesTree { .. }),
+    ) = action.runfiles_support_spec()
+    else {
+        return Ok(None);
+    };
+    require_support_output(action, spec)?;
+    Ok(Some(spec.support()))
+}
+
+pub(in crate::runtime) fn require_support_output(
+    action: &ConfiguredAction,
+    spec: &RunfilesSupportActionSpec,
+) -> Result<(), Arc<str>> {
+    let expected = match spec {
+        RunfilesSupportActionSpec::RepoMappingManifest { support, .. } => {
+            support.repo_mapping_manifest.as_ref()
+        }
+        RunfilesSupportActionSpec::SourceSymlinkManifest { support, .. } => {
+            Some(&support.input_manifest)
+        }
+        RunfilesSupportActionSpec::SymlinkTree { support, .. } => support.manifest.as_ref(),
+        RunfilesSupportActionSpec::RunfilesTree { support, .. } => Some(&support.tree),
+    };
+    if !matches!(expected, Some(AnalysisArtifact::Derived { owner, output })
+        if owner == &action.context().owner().artifact_owner() && output == spec.output())
+        || action.outputs() != [spec.output().clone()]
+    {
+        return Err("runfiles action does not produce its exact support artifact".into());
+    }
+    Ok(())
+}
+
+/// The coupled publication adds pre-obscuring constituents and the physical
+/// tree. Prepared Build and bounded Aquery supply their own membership reader.
+pub(in crate::runtime) fn visit_publication_members<S, E>(
+    support: &RunfilesSupport,
+    state: &mut S,
+    visit_constituents: impl FnOnce(
+        &mut S,
+        &mut dyn FnMut(&mut S, &AnalysisArtifact) -> Result<(), E>,
+    ) -> Result<(), E>,
+    mut visit: impl FnMut(&mut S, &AnalysisArtifact) -> Result<(), E>,
+) -> Result<(), E> {
+    visit_constituents(state, &mut visit)?;
+    visit(state, &support.tree)
+}
+
+/// Validate the four producers of a support group without observing any bytes.
+pub(in crate::runtime) fn validate_support<'a>(
+    action: &ConfiguredAction,
+    support: &Arc<RunfilesSupport>,
+    mut resolve: impl FnMut(&AnalysisArtifact) -> Result<&'a ConfiguredAction, Arc<str>>,
+    same_support: impl Fn(&Arc<RunfilesSupport>, &Arc<RunfilesSupport>) -> bool,
+) -> Result<(), Arc<str>> {
+    let owner = action.context().owner();
+    let expected_owner = owner.artifact_owner();
+    let public = support
+        .manifest
+        .as_ref()
+        .ok_or("runfiles public manifest is absent")?;
+    let mapping = support
+        .repo_mapping_manifest
+        .as_ref()
+        .ok_or("runfiles repository manifest is absent")?;
+    let members = [&support.input_manifest, public, mapping, &support.tree];
+    for (kind, artifact) in members.into_iter().enumerate() {
+        let AnalysisArtifact::Derived {
+            owner: actual_owner,
+            output,
+        } = artifact
+        else {
+            return Err("runfiles support artifact is not derived".into());
+        };
+        if actual_owner != &expected_owner
+            || output.kind()
+                != if kind == 3 {
+                    ActionOutputKind::RunfilesTree
+                } else {
+                    ActionOutputKind::File
+                }
+        {
+            return Err("runfiles support artifact owner or kind differs".into());
+        }
+        let candidate = resolve(artifact)?;
+        if candidate.context().owner() != owner || candidate.outputs() != [output.clone()] {
+            return Err("runfiles support producer is ambiguous".into());
+        }
+        let spec = candidate
+            .runfiles_support_spec()
+            .ok_or("runfiles artifact has the wrong producer family")?;
+        let expected = matches!(
+            (kind, spec),
+            (0, RunfilesSupportActionSpec::SourceSymlinkManifest { .. })
+                | (1, RunfilesSupportActionSpec::SymlinkTree { .. })
+                | (2, RunfilesSupportActionSpec::RepoMappingManifest { .. })
+                | (3, RunfilesSupportActionSpec::RunfilesTree { .. })
+        );
+        if !expected || !same_support(spec.support(), support) || spec.output() != output {
+            return Err("runfiles artifacts do not share the exact retained support".into());
+        }
+    }
+    let tree = support.tree.path();
+    if public.path().strip_prefix(tree.as_ref()) != Some("/MANIFEST") {
+        return Err("runfiles public manifest is outside its support tree".into());
+    }
+    Ok(())
+}
+
 pub(super) fn validate_providers<'a>(
     spawn: &SpawnSpec,
     resolve: impl Fn(&AnalysisArtifact) -> Result<&'a ConfiguredAction, Arc<str>>,
