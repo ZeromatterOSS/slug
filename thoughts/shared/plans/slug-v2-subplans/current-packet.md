@@ -40,7 +40,7 @@ name-construction credit. The retained replay at `f774a54c3` refuses earlier
 at `ExpectedRequest` after 424.92 s. It has 12,219 bytes free against 14,326
 for the second request reservation. Authorized Execute 1 returns 903 entries.
 The O3 request control reuses the paid exact predecessor request at that
-headroom and verifies fallback admission for independent requests and replay.
+headroom and checks the one-byte-short fallback for independent requests and replay.
 Whole typed coverage and the isolated REAPI fixed point remain open.
 
 Fourteen focused O3 checks pass at `065fc2752`. The installed first-Archive
@@ -74,7 +74,9 @@ retirement. The full O3 cold self-build at `f774a54c3` takes 3,925.61 s with
 2,571 REAPI misses and zero direct-local actions. Its cleared-output replay
 refuses initial Archive root verification after 221.45 s with 9,135 bytes free
 against 22,436. Both executable observers close and scratch retires. The
-independent Stage 2 and warm fixed point remain open.
+installed O3 Archive fixture now verifies and publishes at 9,135 bytes free,
+then replays the committed result. The full warm replay and independent
+Stage 2 remain open.
 
 The O3 archive action fixture proves a configured string mapper across
 attribute and dependency A/B/A changes. C++ controls prove native package

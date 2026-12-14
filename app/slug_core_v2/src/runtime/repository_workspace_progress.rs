@@ -132,7 +132,18 @@ impl RepositoryWorkspaceProgress {
         {
             return Err(PhysicalRootError::Reservation);
         }
+        // The projected seed checks the bound descriptors and admits only
+        // empty predecessor metadata. Reuse the comparison credit during
+        // that physical phase and restore it before any snapshot/body work.
+        let resources = builder.resources.clone();
+        let verification = workspace.physical_phase(&resources)?;
         let mut progress = Self::initial(builder, body_ledger, Some(&request), scope, active)?;
+        verification.finish().map_err(|error| {
+            error.at_workspace_allocation(
+                scope,
+                WorkspaceAllocationPhase::InitialRootVerificationDecoderRestore,
+            )
+        })?;
         let request = progress
             .transcript()
             .bind_next_request(request)

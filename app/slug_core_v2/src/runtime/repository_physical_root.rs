@@ -269,6 +269,7 @@ pub(in crate::runtime) enum WorkspaceAllocationPhase {
     OperationDecoderRestore,
     InitialRootBinding,
     InitialRootVerification,
+    InitialRootVerificationDecoderRestore,
     LayerSeedIo,
     SnapshotCapture,
     SnapshotCaptureWorking,

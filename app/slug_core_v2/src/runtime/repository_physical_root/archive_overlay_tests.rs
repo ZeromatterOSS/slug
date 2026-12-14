@@ -619,17 +619,21 @@ fn installed_archive_projection_publishes_complete_command_successors() {
             &|| true,
             |_| {
                 if let Some(pressure) = pressure {
-                    // The real lower/overlay setup has reaped and the command
-                    // comparison allowance is armed again. Start pressure
-                    // just before constructing the projected progress.
-                    const REMAINING: usize = 86_529;
+                    // The real overlay helper has reaped and the command's
+                    // comparison workspace is armed. Leave the installed
+                    // headroom, plus the progress control admitted before
+                    // the initial verification quote.
+                    const VERIFICATION_ROOM: usize = 9_135;
+                    let progress_control =
+                        std::mem::size_of::<progress::RepositoryWorkspaceProgress>();
+                    let remaining = VERIFICATION_ROOM + progress_control;
                     let used = resources.snapshot().retained_bytes;
-                    *pressure = Some(resources.reserve(RETAINED_LIMIT - used - REMAINING, 0, 0)?);
+                    *pressure = Some(resources.reserve(RETAINED_LIMIT - used - remaining, 0, 0)?);
                     assert_eq!(
-                        resources.snapshot().retained_bytes,
-                        RETAINED_LIMIT - REMAINING
+                        resources.snapshot().retained_bytes + progress_control,
+                        RETAINED_LIMIT - VERIFICATION_ROOM
                     );
-                    assert!(REMAINING < IO_SCRATCH);
+                    assert!(VERIFICATION_ROOM < IO_METADATA_SCRATCH);
                 }
                 Ok(None)
             },
