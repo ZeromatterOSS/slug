@@ -9,23 +9,21 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 Fresh installed O3 Query at `75b8afd10` completes in 878.87 s with complete
 typed coverage. Its 20,773 nodes and 50,299 edges match pinned Bazel 9.2.
 
-At `6b84c7f30`, pinned Bazel matches all 18,008 configured nodes and 68,899
-edges across five configurations. It pairs 4,027 action declarations and
-385,935 input memberships. The RepoMappingManifest and all four nonempty
-literal FileWrite bodies match exactly. Empty FileWrite coverage is pending.
+At `65ec9e9d8`, pinned Bazel matches all 18,009 configured nodes, 68,901
+edges across five configurations, 4,027 action declarations, and 385,937
+input memberships. All 130 literal FileWrite bodies and the RepoMappingManifest
+match exactly. Bazel reproduced the Stage 0 binary from the captured 319-line
+Rustc parameter. Its paired Slug crate-root proof is open.
 
-Installed O3 Cquery at `6b84c7f30` completes in 1,045.68 s. It leaves 2,855
-provider omissions and proves all 74 allocators. Of 65,536 work units, 50,998
-roll back, with 46,744 charged to definition refusals and 281 extra index
-probes. The prior CcInfo order trial raised total omissions to 2,866 at
-`ae979e9b0`. The original order is restored at `34b779406`.
+Installed O3 Cquery at that revision completes in 1,044.13 s with 2,855
+provider omissions and all 74 allocators proved. Of 65,536 work units,
+50,973 roll back. The original CcInfo admission order stays in use.
 
-Installed O3 Aquery at `0550e7009` completes in 1,451.24 s from a fresh
-managed daemon and emits all 4,027 action declarations. It passes the former
-Delete source-selection boundary and commits the 319-line Rustc parameter and
-crate-root projections. Strict coverage still needs 1,073 authored Spawn
-recipes, eight BuildInfo callbacks and eight other action fields. The
-supervised scope retires and restores the original output root.
+Fresh O3 Aquery at `0550e7009` emits all 4,027 actions and the Rustc parameter
+and crate-root projections. It leaves 1,073 authored Spawn recipes, eight
+BuildInfo callbacks and eight other action fields. Retained Aquery at
+`65ec9e9d8` reaches archive sealing and is 32,695 bytes short of launch
+admission. Disjoint decoder and helper phases are the next check.
 
 The protected O3 self-query returned the exact Slug CLI label. Scoped configured
 Rust comparisons passed on both CLI routes. Protected cold Build produced and
