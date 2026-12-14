@@ -321,45 +321,79 @@ fn native_delete_releases_preflight_scratch_before_scoped_discovery() {
     use std::time::Duration;
     use std::time::Instant;
 
-    let fixture = tempfile::tempdir().unwrap();
-    let display = fixture.path().join("logical-root");
-    let selected = reservation(&display, 949);
-    let bank = resources();
-    let baseline = bank.snapshot().retained_bytes;
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let scope = SourceServiceScope::new_command(
-        selected.workspace().clone(),
-        deadline,
-        deadline + Duration::from_secs(1),
-        Default::default(),
-        bank.clone(),
-    )
-    .unwrap();
-    let builder = empty_builder(selected, bank.clone(), &scope);
-    let fd = builder.file.as_raw_fd();
-    let progress = RepositoryWorkspaceProgress::new(builder, &scope, &|| true).unwrap();
-    let progress = apply(progress, write("tree/child", b"payload"), &scope);
-    let request = progress
-        .transcript()
-        .request(RepositoryWorkspaceOperation::Delete("tree".into()))
-        .unwrap();
-    let candidates = progress.body_ledger().candidates().unwrap();
-    let mut workspace = CommandComparisonWorkspace::new(&bank).unwrap();
-    let room = IO_METADATA_SCRATCH + 45_070;
-    let fill = bank
-        .reserve(8 * 1024 * 1024 - bank.snapshot().retained_bytes - room, 0, 0)
-        .unwrap();
-    let progress = progress
-        .apply_with_candidates(
-            request, candidates, &scope, &|| true, None, None, Some(&mut workspace),
+    const LIMIT: usize = 8 * 1024 * 1024;
+    for (command, room) in [(true, 15_606), (false, IO_METADATA_SCRATCH - 1)] {
+        let fixture = tempfile::tempdir().unwrap();
+        let display = fixture.path().join("logical-root");
+        let selected = reservation(&display, 949);
+        let bank = resources();
+        let baseline = bank.snapshot().retained_bytes;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let scope = SourceServiceScope::new_command(
+            selected.workspace().clone(),
+            deadline,
+            deadline + Duration::from_secs(1),
+            Default::default(),
+            bank.clone(),
         )
         .unwrap();
-    assert_eq!(progress.transcript().records().len(), 2);
-    assert!(progress.transcript().current().entry("tree").is_none());
-    assert_eq!(scope.snapshot().live_buffer_bytes, 0);
-    assert!(workspace.loan(&bank).is_ok());
-    drop((fill, progress, workspace, scope));
-    assert_released(&bank, baseline, fd);
+        let builder = empty_builder(selected, bank.clone(), &scope);
+        let fd = builder.file.as_raw_fd();
+        let progress = RepositoryWorkspaceProgress::new(builder, &scope, &|| true).unwrap();
+        let mut progress = apply(progress, write("tree/child", b"payload"), &scope);
+        let mut incoming = IncomingOperation {
+            request: progress
+                .transcript()
+                .request(RepositoryWorkspaceOperation::Delete("tree".into()))
+                .unwrap(),
+            candidates: progress.body_ledger().candidates().unwrap(),
+        };
+        // The trusted command already has the incoming transcript bodies and
+        // current link authority before entering this physical operation.
+        incoming.cover(&|| true).unwrap();
+        progress
+            .admit_link_sources(SourceLinkSet::empty(&bank, &scope, &|| true).unwrap())
+            .unwrap();
+        assert!(progress.transcript().is_exact_next_request(&incoming.request));
+
+        let mut workspace = command.then(|| CommandComparisonWorkspace::new(&bank).unwrap());
+        let fill = bank
+            .reserve(LIMIT - bank.snapshot().retained_bytes - room, 0, 0)
+            .unwrap();
+        let result = progress.apply_with_candidates(
+            incoming.request,
+            incoming.candidates,
+            &scope,
+            &|| true,
+            None,
+            None,
+            workspace.as_mut(),
+        );
+        if let Some(workspace) = &mut workspace {
+            let progress = result.unwrap();
+            assert_eq!(progress.transcript().records().len(), 2);
+            assert!(matches!(
+                progress.transcript().records()[1].result(),
+                RepositoryWorkspaceResult::Delete(true)
+            ));
+            assert!(progress.transcript().current().entry("tree").is_none());
+            assert!(progress.transcript().current().entry("tree/child").is_none());
+            assert!(workspace.loan(&bank).is_ok());
+        } else {
+            assert!(matches!(
+                result,
+                Err(PhysicalRootError::ResourceLimit {
+                    bank: NativeResourceBank::RetainedBytes,
+                    used,
+                    requested,
+                    limit,
+                }) if requested == IO_METADATA_SCRATCH as u64 && used + requested == limit + 1
+            ));
+        }
+        assert_eq!(scope.snapshot().live_buffer_bytes, 0);
+        drop((fill, workspace, scope));
+        assert_released(&bank, baseline, fd);
+    }
 }
 
 #[test]

@@ -585,6 +585,20 @@ impl RepositoryWorkspaceProgress {
         };
         #[cfg(all(test, feature = "native-probe-observer"))]
         let operation = span(Stage::FilesystemOperation);
+        // Replay has settled. Delete needs no decoder while its writable
+        // backing, rooted traversal and mutation plan are live.
+        let (delete_phase, mutation_workspace) = if matches!(
+            incoming.request.operation(),
+            RepositoryWorkspaceOperation::Delete(_)
+        ) {
+            let phase = workspace
+                .as_deref_mut()
+                .map(|workspace| workspace.physical_phase(&self.builder.resources))
+                .transpose()?;
+            (phase, None)
+        } else {
+            (None, workspace.as_deref_mut())
+        };
         let mut captured_read = None;
         let result = {
             let mut scratch = self
@@ -610,7 +624,7 @@ impl RepositoryWorkspaceProgress {
                     path, body, mode, ..
                 } => {
                     let _decode = WorkspaceDecoderCredit::admit(
-                        workspace.as_deref_mut(),
+                        mutation_workspace,
                         &self.builder.resources,
                         WorkspaceDecoders::Single,
                     )
@@ -716,6 +730,15 @@ impl RepositoryWorkspaceProgress {
         #[cfg(all(test, feature = "native-probe-observer"))]
         if let Some(operation) = operation {
             operation.finish();
+        }
+        if let Some(phase) = delete_phase {
+            check(scope, active)?;
+            phase.finish().map_err(|error| {
+                error.at_workspace_allocation(
+                    scope,
+                    WorkspaceAllocationPhase::OperationDecoderRestore,
+                )
+            })?;
         }
         #[cfg(all(test, feature = "native-probe-observer"))]
         let snapshot = span(Stage::FilesystemSnapshot);

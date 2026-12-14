@@ -264,6 +264,7 @@ pub(in crate::runtime) enum WorkspaceAllocationPhase {
     SemanticWorking,
     OperationIo,
     OperationWriteDecode,
+    OperationDecoderRestore,
     InitialRootBinding,
     InitialRootVerification,
     LayerSeedIo,
