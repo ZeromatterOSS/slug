@@ -19,6 +19,12 @@ mod body_pool_work;
 mod body_pool_work_tests;
 
 const BODY_INDEX_CONTROL_BYTES: usize = 1024;
+
+struct CompletionBodyIndexes {
+    capacity: usize,
+    scratch: usize,
+}
+
 type BodyIndexes<Key> = (
     SmallMap<Key, ()>,
     SmallSet<RepositoryWorkspaceBodyAllocation>,
@@ -775,7 +781,7 @@ impl RepositoryWorkspaceTranscript {
         entries: &[RepositoryWorkspaceEntry],
         budget: RepositoryWorkspaceRetentionLimits,
         process_body_limit: u64,
-    ) -> Result<(RepositoryWorkspaceRetention, usize, usize), RepositoryWorkspaceError> {
+    ) -> Result<(RepositoryWorkspaceRetention, Option<CompletionBodyIndexes>), RepositoryWorkspaceError> {
         if self.replay(request)?.is_some() {
             return Err(RepositoryWorkspaceError::WrongIndex);
         }
@@ -793,24 +799,27 @@ impl RepositoryWorkspaceTranscript {
             RepositoryWorkspaceState::validate_base(&self.reservation, mode, entries)?,
             state_sources::BindingSelection::for_request(request, entries)?.owned_bytes()?,
         )?;
-        validate_result(request, result, entries)?;
-        // Each completed body is canonicalized once. Earlier states may
-        // reference it many times without needing more lookup table entries.
-        let mut refs = self.retention.body_allocations;
-        request.operation.bodies(&mut |_| {
-            refs = refs.saturating_add(1);
-        });
-        result.bodies(&mut |_| {
-            refs = refs.saturating_add(1);
-        });
-        refs = add(
-            refs,
-            entries
-                .iter()
-                .filter(|e| matches!(e.node(), RepositoryWorkspaceNode::File(_)))
-                .count(),
-        )?;
-        let scratch = body_index_scratch::<RepositoryWorkspaceBody>(refs)?;
+        let current = self.records.last().map(|record| record.next.as_ref());
+        let reuse_body_pool = validate_result(request, result, entries, current)?;
+        let body_indexes = if reuse_body_pool {
+            None
+        } else {
+            // Earlier states may reference the same canonical allocation
+            // many times without needing more lookup table entries.
+            let mut capacity = self.retention.body_allocations;
+            request.operation.bodies(&mut |_| capacity = capacity.saturating_add(1));
+            result.bodies(&mut |_| capacity = capacity.saturating_add(1));
+            capacity = add(
+                capacity,
+                entries.iter()
+                    .filter(|entry| matches!(entry.node(), RepositoryWorkspaceNode::File(_)))
+                    .count(),
+            )?;
+            Some(CompletionBodyIndexes {
+                capacity,
+                scratch: body_index_scratch::<RepositoryWorkspaceBody>(capacity)?,
+            })
+        };
         let mut retention = self.retention;
         retention.state_versions = add(retention.state_versions, 1)?;
         if matches!(&request.operation, RepositoryWorkspaceOperation::Execute(_)) {
@@ -830,11 +839,15 @@ impl RepositoryWorkspaceTranscript {
             retention.metadata_bytes,
             add(state_metadata, record_metadata)?,
         )?;
-        retention.check_completion(budget, mode == RepositoryWorkspaceMode::Process, scratch)?;
+        retention.check_completion(
+            budget,
+            mode == RepositoryWorkspaceMode::Process,
+            body_indexes.as_ref().map_or(0, |indexes| indexes.scratch),
+        )?;
         if mode == RepositoryWorkspaceMode::Process && retention.body_bytes > process_body_limit {
             return Err(RepositoryWorkspaceError::RetentionLimit);
         }
-        Ok((retention, refs, scratch))
+        Ok((retention, body_indexes))
     }
 
     /// Conservative complete native lifetime guard. Projected source allocations are reported
@@ -893,7 +906,7 @@ impl RepositoryWorkspaceTranscript {
         mode: RepositoryWorkspaceMode,
         entries: &[RepositoryWorkspaceEntry],
     ) -> Result<(RepositoryWorkspaceStoragePartition, usize), RepositoryWorkspaceError> {
-        let (retention, _, scratch) = self.completion_metadata(
+        let (retention, body_indexes) = self.completion_metadata(
             request,
             result,
             mode,
@@ -936,7 +949,7 @@ impl RepositoryWorkspaceTranscript {
         })?;
         Ok((
             RepositoryWorkspaceStoragePartition::new(bytes, sources)?,
-            scratch,
+            body_indexes.map_or(0, |indexes| indexes.scratch),
         ))
     }
     pub fn completion_storage_bytes(
@@ -1015,7 +1028,7 @@ impl RepositoryWorkspaceTranscript {
         let mut request = self
             .bind_next_request(request)?
             .ok_or(RepositoryWorkspaceError::WrongIndex)?;
-        let (mut retention, refs, scratch) = self.completion_metadata(
+        let (mut retention, body_indexes) = self.completion_metadata(
             &request,
             &result,
             mode,
@@ -1023,8 +1036,19 @@ impl RepositoryWorkspaceTranscript {
             budget,
             process_body_limit,
         )?;
+        let prepared = |request, result, entries, retention| PreparedRepositoryWorkspaceCompletion {
+            previous: self,
+            request,
+            result,
+            mode,
+            entries,
+            retention,
+        };
+        let Some(CompletionBodyIndexes { capacity, scratch }) = body_indexes else {
+            return Ok(prepared(request, result, entries, retention));
+        };
         let (mut pool, mut seen) =
-            allocate_body_indexes::<RepositoryWorkspaceBody>(refs, scratch)?;
+            allocate_body_indexes::<RepositoryWorkspaceBody>(capacity, scratch)?;
         let mut foreign_count = false;
         self.visit_bodies(&mut |body| {
             let allocation = body.allocation_identity();
@@ -1098,14 +1122,7 @@ impl RepositoryWorkspaceTranscript {
                 canonicalize(body)?;
             }
         }
-        Ok(PreparedRepositoryWorkspaceCompletion {
-            previous: self,
-            request,
-            result,
-            mode,
-            entries,
-            retention,
-        })
+        Ok(prepared(request, result, entries, retention))
     }
     /// Complete retained realization plus fixed digest construction scratch.
     /// Native producers reserve this before realization clones or digest output.
@@ -1221,7 +1238,8 @@ fn validate_result(
     request: &RepositoryWorkspaceRequest,
     result: &RepositoryWorkspaceResult,
     next: &[RepositoryWorkspaceEntry],
-) -> Result<(), RepositoryWorkspaceError> {
+    current: Option<&RepositoryWorkspaceState>,
+) -> Result<bool, RepositoryWorkspaceError> {
     let previous = request.predecessor.entries();
     let lookup = |path: &str| {
         next.binary_search_by(|entry| entry.path().cmp(path))
@@ -1261,6 +1279,11 @@ fn validate_result(
             if *removed != request.predecessor.entry(path).is_some() {
                 return Err(RepositoryWorkspaceError::InvalidResult);
             }
+            // Replay proved the supplied predecessor's contents. In both
+            // forecast and preparation, compare allocations against the
+            // actual completed transcript before claiming its body pool.
+            let mut reuse_body_pool = current.is_some();
+            let previous = current.map_or(previous, RepositoryWorkspaceState::entries);
             let mut kept = previous.iter().filter(|entry| {
                 !(entry.path() == path
                     || entry
@@ -1269,13 +1292,21 @@ fn validate_result(
                         .is_some_and(|tail| tail.starts_with('/')))
             });
             for entry in next {
-                if kept.next() != Some(entry) {
-                    return Err(RepositoryWorkspaceError::InvalidResult);
+                let old = kept.next().filter(|old| *old == entry)
+                    .ok_or(RepositoryWorkspaceError::InvalidResult)?;
+                if let (RepositoryWorkspaceNode::File(old), RepositoryWorkspaceNode::File(new)) =
+                    (old.node(), entry.node())
+                {
+                    reuse_body_pool &= old.ptr_eq(new);
                 }
             }
             if kept.next().is_some() {
                 return Err(RepositoryWorkspaceError::InvalidResult);
             }
+            // Delete has no request or result bodies. Its surviving same-path
+            // allocations were canonicalized by the previous completion, and
+            // all earlier states and operation bodies remain in history.
+            return Ok(reuse_body_pool);
         }
         (
             RepositoryWorkspaceOperation::Symlink { path, target, .. },
@@ -1332,7 +1363,7 @@ fn validate_result(
         }
         _ => return Err(RepositoryWorkspaceError::InvalidResult),
     }
-    Ok(())
+    Ok(false)
 }
 
 /// Pure content proof tied to its immutable state. Native callers establish

@@ -322,7 +322,7 @@ fn native_delete_releases_preflight_scratch_before_scoped_discovery() {
     use std::time::Instant;
 
     const LIMIT: usize = 8 * 1024 * 1024;
-    for (command, room) in [(true, 15_606), (false, IO_METADATA_SCRATCH - 1)] {
+    for (command, room) in [(true, 5_895), (false, IO_METADATA_SCRATCH - 1)] {
         let fixture = tempfile::tempdir().unwrap();
         let display = fixture.path().join("logical-root");
         let selected = reservation(&display, 949);
@@ -341,6 +341,20 @@ fn native_delete_releases_preflight_scratch_before_scoped_discovery() {
         let fd = builder.file.as_raw_fd();
         let progress = RepositoryWorkspaceProgress::new(builder, &scope, &|| true).unwrap();
         let mut progress = apply(progress, write("tree/child", b"payload"), &scope);
+        let survivor = if command {
+            // Keep many distinct bodies in history and just one small file
+            // in the captured successor after Delete.
+            for value in 0..96u8 {
+                progress = apply(progress, write("keep", &[value]), &scope);
+            }
+            let keep = progress.transcript().current().entry("keep").unwrap();
+            let RepositoryWorkspaceNode::File(body) = keep.node() else {
+                panic!("expected the retained canonical file");
+            };
+            Some(body.allocation_identity())
+        } else {
+            None
+        };
         let mut incoming = IncomingOperation {
             request: progress
                 .transcript()
@@ -355,7 +369,23 @@ fn native_delete_releases_preflight_scratch_before_scoped_discovery() {
             .admit_link_sources(SourceLinkSet::empty(&bank, &scope, &|| true).unwrap())
             .unwrap();
         assert!(progress.transcript().is_exact_next_request(&incoming.request));
-
+        if command {
+            let transcript = progress.transcript();
+            let prior = transcript.current();
+            let foreign: slug_bzlmod_v2::RepositoryWorkspaceBody =
+                Arc::<[u8]>::from([95u8].as_slice()).into();
+            let entries = [
+                prior.entries()[0].clone(),
+                slug_bzlmod_v2::RepositoryWorkspaceEntry::new(
+                    "keep".into(), 0o644, RepositoryWorkspaceNode::File(foreign),
+                ).unwrap(),
+            ];
+            let (_, scratch) = transcript.completion_body_covered_storage_parts(
+                &incoming.request, &RepositoryWorkspaceResult::Delete(true), prior.mode(), &entries,
+            ).unwrap();
+            assert!(scratch > room);
+        }
+        let record = progress.transcript().records().len();
         let mut workspace = command.then(|| CommandComparisonWorkspace::new(&bank).unwrap());
         let fill = bank
             .reserve(LIMIT - bank.snapshot().retained_bytes - room, 0, 0)
@@ -371,13 +401,19 @@ fn native_delete_releases_preflight_scratch_before_scoped_discovery() {
         );
         if let Some(workspace) = &mut workspace {
             let progress = result.unwrap();
-            assert_eq!(progress.transcript().records().len(), 2);
+            assert_eq!(progress.transcript().records().len(), record + 1);
+            assert_eq!(progress.completion_scratch_bytes(), 0);
             assert!(matches!(
-                progress.transcript().records()[1].result(),
+                progress.transcript().records()[record].result(),
                 RepositoryWorkspaceResult::Delete(true)
             ));
             assert!(progress.transcript().current().entry("tree").is_none());
             assert!(progress.transcript().current().entry("tree/child").is_none());
+            let keep = progress.transcript().current().entry("keep").unwrap();
+            let RepositoryWorkspaceNode::File(body) = keep.node() else {
+                panic!("expected the surviving canonical file");
+            };
+            assert_eq!(Some(body.allocation_identity()), survivor);
             assert!(workspace.loan(&bank).is_ok());
         } else {
             assert!(matches!(

@@ -101,6 +101,36 @@ fn actual_unchanged_exists_and_read_completion_avoid_canonical_body_hashes() {
 }
 
 #[test]
+fn delete_quotes_no_body_indexes_only_for_the_exact_completed_pool() {
+    let current = write(&initial(), vec![7; BYTES].into());
+    let equal = write(&initial(), vec![7; BYTES].into());
+    assert_eq!(current, equal);
+    assert!(!body(current.current()).ptr_eq(body(equal.current())));
+    let request = equal.request(RepositoryWorkspaceOperation::Delete("missing".into())).unwrap();
+    let result = RepositoryWorkspaceResult::Delete(false);
+    let mode = current.current().mode();
+    let forecast = |entries: &[RepositoryWorkspaceEntry]| {
+        current.completion_storage_parts(&request, &result, mode, entries).unwrap().1
+    };
+    let exact = current.current().entries();
+    let foreign = equal.current().entries();
+    assert_eq!(forecast(exact), 0);
+    let full_scratch = body_index_scratch::<RepositoryWorkspaceBody>(2).unwrap();
+    assert_eq!(forecast(foreign), full_scratch);
+
+    for (entries, expected_seed) in [(exact, 0), (foreign, 1)] {
+        body_pool_work::reset();
+        let completed = current.complete(request.clone(), result.clone(), mode, entries.to_vec())
+            .unwrap();
+        assert_eq!(body_pool_work::snapshot().calls[0], expected_seed);
+        assert!(body(completed.current()).ptr_eq(body(current.current())));
+        assert_eq!(completed.retention.body_allocations, 1);
+        assert_eq!(completed.retention.body_bytes, BYTES as u64);
+        assert!(current.shares_completed_history(&completed));
+    }
+}
+
+#[test]
 fn body_lookup_capacity_counts_allocations_across_repeated_state_references() {
     let mut history = write(&initial(), vec![7; BYTES].into());
     let mut expected_scratch = None;
@@ -175,7 +205,7 @@ fn archive_successor_file_uses_the_exact_fresh_body_index_peak() {
         RepositoryWorkspaceEntry::new("next".into(), 0o644, RepositoryWorkspaceNode::File(body))
             .unwrap(),
     );
-    let (_, refs, scratch) = prior
+    let (_, indexes) = prior
         .completion_metadata(
             &request,
             &result,
@@ -185,6 +215,10 @@ fn archive_successor_file_uses_the_exact_fresh_body_index_peak() {
             REPOSITORY_WORKSPACE_PROCESS_BODY_BYTES,
         )
         .unwrap();
+    let CompletionBodyIndexes {
+        capacity: refs,
+        scratch,
+    } = indexes.unwrap();
     assert_eq!(refs, 184);
     assert!(scratch < 29_291);
     assert!(allocate_body_indexes::<RepositoryWorkspaceBody>(refs, scratch - 1).is_err());
