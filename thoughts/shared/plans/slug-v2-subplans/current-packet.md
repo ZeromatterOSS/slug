@@ -9,22 +9,21 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 Fresh installed O3 Query at `75b8afd10` completes in 878.87 s with complete
 typed coverage. Its 20,773 nodes and 50,299 edges match pinned Bazel 9.2.
 
-At `3e8960e6b`, pinned Bazel matches all 18,012 configured nodes, 68,907
-edges across five configurations, 4,027 action declarations, and 385,943
-input memberships. The 130 literal FileWrite bodies and RepoMappingManifest
-match. Bazel reproduced Stage 0 exactly from the captured 319-line Rustc
-parameter. Slug's paired crate-root proof remains open.
+At `13560139a`, pinned Bazel matches all 18,013 configured nodes, 68,909
+edges, 4,027 action declarations and 385,945 input memberships. The 130
+literal FileWrite bodies, RepoMappingManifest and selected Rustc crate-root
+binding match. Bazel reproduced Stage 0 exactly from the 319-line parameter.
 
-Installed O3 Cquery completes in 1,044 s with 2,779 provider omissions and
-all 74 allocators proved. The terminal residual proves 76 additional DepInfo
-payloads. This run proves 48 of 861 CrateInfo source-target fields.
+Installed O3 Cquery completes in 1,047.04 s with 2,799 provider omissions.
+BuildInfo omissions fall from 188 to 140 and DepInfo omissions rise from 811
+to 879. Source-target fields prove 48 of 861, with 810 original refusals and
+three shape refusals.
 
-Fresh O3 Aquery at `0550e7009` emits all 4,027 actions and the Rustc parameter
-and crate-root projections. It leaves 1,073 authored Spawn recipes, eight
-BuildInfo callbacks and eight other action fields. Retained Aquery at
-`3e8960e6b` clears runtime initialization and reaches final verification,
-773 bytes short. The independent check proves the pinned Rust File mapper
-shares one occurrence across Args, the action input and selected toolchain.
+Fresh O3 Aquery completes in 1,457.99 s and projects all BuildInfo callbacks.
+It leaves 1,073 authored Spawn recipes and eight other action fields. The first
+other refusal is CppCompile writer depth. Retained Aquery clears the previous
+seal refusal and reaches the Delete snapshot, 2,352 bytes short. The fresh
+retry and independent comparison reuse one supervised scratch.
 
 The protected O3 self-query returned the exact Slug CLI label. Scoped configured
 Rust comparisons passed on both CLI routes. Protected cold Build produced and
