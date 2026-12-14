@@ -48,7 +48,7 @@ impl PreparedAqueryText<'_> {
             return self.render().map(|stdout| (stdout, String::new()));
         }
         let evaluation = self.evaluation.as_ref().as_ref().map_err(Clone::clone)?;
-        let receipt = aquery_receipt::declarations(evaluation);
+        let receipt = aquery_receipt::declarations_with_prerequisites(evaluation);
         let mut fields = receipt.as_ref().ok().map(|receipt| receipt.action_fields());
         let stdout = self.render_with_fields(fields.as_mut())?;
         let stderr = receipt

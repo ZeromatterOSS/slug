@@ -290,6 +290,30 @@ impl RetainedArtifactInputs {
         }
     }
 
+    /// Test exact artifact membership in the logical retained root under the
+    /// caller's work and storage allowance, without cloning the stored leaves.
+    #[doc(hidden)]
+    pub fn contains_charged<E>(
+        &self,
+        expected: &AnalysisArtifact,
+        mut charge: impl FnMut(usize, usize) -> Result<(), E>,
+        invalid: impl Fn() -> E,
+    ) -> Result<bool, crate::depset::DepsetTraversalError<E>> {
+        let mut found = false;
+        self.0.visit_borrowed_members(
+            &mut (),
+            |_, work, bytes| charge(work, bytes),
+            |_, value| {
+                let AnalysisValueKind::Artifact(artifact) = value.kind() else {
+                    return Err(invalid());
+                };
+                found |= artifact == expected;
+                Ok(())
+            },
+        )?;
+        Ok(found)
+    }
+
     fn publication_eq_with(&self, other: &Self, state: &mut PublicationEqState) -> bool {
         self.0.publication_eq_with(&other.0, state)
     }

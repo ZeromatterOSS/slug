@@ -166,6 +166,64 @@ fn exact_files_to_run_occurrences_share_support_and_retain_source_bindings() {
 }
 
 #[test]
+fn charged_files_to_run_checks_shared_support_and_its_exact_files() {
+    let tool = key("tool_owner", true);
+    let target = key("consumer", false);
+    let (provider, actions, source) = fixture(&tool);
+    let check = |provider, actions| {
+        let owner = node(tool.clone(), actions);
+        let consumer = node(target.clone(), vec![consumer(provider, 0, "tool_consumer")]);
+        let spawn = consumer.actions()[0].spawn_spec().unwrap();
+        let mut budget = (1_000_usize, 32_768_usize);
+        super::runfiles::validate_providers_charged(
+            spawn,
+            |artifact| {
+                let AnalysisArtifact::Derived { output, .. } = artifact else {
+                    panic!("fixture support tree is derived");
+                };
+                Ok(owner
+                    .actions()
+                    .iter()
+                    .find(|action| action.outputs().contains(output))
+                    .unwrap())
+            },
+            |work, bytes| {
+                budget.0 = budget.0.checked_sub(work).ok_or(
+                    slug_query_v2::receipt::GraphReceiptError::Limit(
+                        slug_query_v2::receipt::GraphReceiptLimit::Visits,
+                    ),
+                )?;
+                budget.1 = budget.1.checked_sub(bytes).ok_or(
+                    slug_query_v2::receipt::GraphReceiptError::Limit(
+                        slug_query_v2::receipt::GraphReceiptLimit::Bytes,
+                    ),
+                )?;
+                Ok(())
+            },
+        )
+    };
+    check(provider.clone(), actions.clone()).unwrap();
+
+    // Ordinary declared members still list the same executable and tree.
+    // The body must come from the exact support retained by the producer.
+    let mut changed = provider.clone();
+    let support = Arc::make_mut(changed.support.as_mut().unwrap());
+    support.runfiles = RetainedRunfiles::empty().with_artifact(source).unwrap();
+    assert!(check(changed.clone(), actions.clone()).is_err());
+
+    // Even a support jointly owned by both sides must contain the actual
+    // executable among its files, independently of the provider member list.
+    let mut absent = actions;
+    let tree = absent.last_mut().unwrap();
+    let output = tree.outputs()[0].clone();
+    *tree = ActionSpec::runfiles_support(RunfilesSupportActionSpec::RunfilesTree {
+        support: changed.support.as_ref().unwrap().clone(),
+        output,
+    });
+    assert!(check(changed, absent).is_err());
+}
+
+#[test]
 fn malformed_files_to_run_fails_the_whole_forest_in_every_occurrence() {
     let tool = key("tool_owner", true);
     let target = key("consumer", false);

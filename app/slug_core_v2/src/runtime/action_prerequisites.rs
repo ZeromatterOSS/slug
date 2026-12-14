@@ -366,6 +366,36 @@ struct PlannedForest {
     producers: Vec<Option<usize>>,
 }
 
+pub(super) fn execution_prerequisite_coordinate(
+    closure: &ValidatedActionClosure,
+    coordinate: Coordinate,
+) -> Result<Coordinate, Arc<str>> {
+    let (owner, action) = coordinate;
+    let representative = closure.execution_coordinate(owner, action);
+    if representative == coordinate {
+        return Ok(coordinate);
+    }
+    let owners = closure.owners();
+    let value = &owners[owner].actions()[action];
+    if !scalar_file_write(value) && admitted_artifact_symlink(value).is_none() {
+        return Err("unsupported shared action prerequisite".into());
+    }
+    let (representative_owner, representative_action) = representative;
+    let retained = &owners[representative_owner].actions()[representative_action];
+    let owner_identity = |index: usize| {
+        owners[index]
+            .configured_target_key()
+            .unwrap()
+            .artifact_owner()
+    };
+    if owner_identity(representative_owner).configuration() != owner_identity(owner).configuration()
+        || retained.outputs() != value.outputs()
+    {
+        return Err("shared action representative is absent".into());
+    }
+    Ok(representative)
+}
+
 fn plan_roots(
     closure: &ValidatedActionClosure,
     roots: PlanRoots<'_>,
@@ -378,7 +408,6 @@ fn plan_roots(
         .collect::<Vec<_>>();
     let mut owner_index = SmallMap::new();
     let mut declared: SmallMap<_, Coordinate> = SmallMap::new();
-    let mut physical = SmallMap::new();
     for (owner, node) in owners.iter().enumerate() {
         if owner_index.insert(&artifact_owners[owner], owner).is_some() {
             return Err("ambiguous retained artifact owner in validated closure".into());
@@ -401,31 +430,12 @@ fn plan_roots(
                 } else {
                     declared.insert(declared_key, (owner, action));
                 }
-                if closure.execution_representative(owner, action) {
-                    physical.insert(
-                        (artifact_owners[owner].configuration(), output),
-                        (owner, action),
-                    );
-                }
             }
         }
     }
     // Canonicalize only coordinates already admitted as shared by the
     // closure. Exact declared owner/output lookup always precedes this.
-    let canonical = |coordinate: Coordinate| -> Result<Coordinate, Arc<str>> {
-        let (owner, action) = coordinate;
-        if closure.execution_representative(owner, action) {
-            return Ok(coordinate);
-        }
-        let value = &owners[owner].actions()[action];
-        if !scalar_file_write(value) && admitted_artifact_symlink(value).is_none() {
-            return Err("unsupported shared action prerequisite".into());
-        }
-        physical
-            .get(&(artifact_owners[owner].configuration(), &value.outputs()[0]))
-            .copied()
-            .ok_or_else(|| "shared action representative is absent".into())
-    };
+    let canonical = |coordinate| execution_prerequisite_coordinate(closure, coordinate);
     let producer = |artifact: &AnalysisArtifact| -> Result<Option<Coordinate>, Arc<str>> {
         let (owner, output) = match artifact {
             AnalysisArtifact::Source(_) => return Ok(None),

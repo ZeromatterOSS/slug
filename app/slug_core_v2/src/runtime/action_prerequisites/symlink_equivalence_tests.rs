@@ -259,6 +259,9 @@ fn symlink_equivalence_same_owner_coordinates_keep_first_canonical_producer() {
         let closure = ValidatedActionClosure::new(owners.into()).unwrap();
         let local_index = usize::from(earlier_owner);
         assert!(!closure.execution_representative(local_index, 1));
+        assert_eq!(closure.execution_coordinate(local_index, 1), (0, 0));
+        assert_eq!(closure.execution_coordinate(local_index, 0), (0, 0));
+        assert_eq!(closure.execution_coordinate(0, 0), (0, 0));
         if earlier_owner {
             assert!(!closure.execution_representative(local_index, 0));
         }

@@ -63,9 +63,10 @@ impl<'a> Selected<'a, '_> {
         &mut self,
         artifact: &AnalysisArtifact,
         budget: &mut (usize, usize),
-    ) -> Result<(), GraphReceiptError> {
+    ) -> Result<Option<u32>, GraphReceiptError> {
         let chain = self.len as u8;
         let mut artifact = &*artifact;
+        let mut original = None;
         loop {
             let (owner, output) = match artifact {
                 AnalysisArtifact::Source(_) => break,
@@ -75,6 +76,7 @@ impl<'a> Selected<'a, '_> {
             charge(budget, 2 * self.len + 1, 0)?;
             let producer = self.producers.get(&(owner.clone(), output)).ok_or(SCOPE)?;
             let action = producer.declaration;
+            original.get_or_insert(producer.ordinal);
             let coordinate = (producer.ordinal, producer.slot);
             let index = match self.coordinates[..self.len]
                 .binary_search_by_key(&coordinate, |&(producer, slot, _)| (producer, slot))
@@ -120,7 +122,7 @@ impl<'a> Selected<'a, '_> {
             };
             artifact = backing;
         }
-        Ok(())
+        Ok(original)
     }
 
     fn enqueue_support(
@@ -188,17 +190,32 @@ impl<'a> Selected<'a, '_> {
                             _ => BYTES,
                         })
                 },
-                |(selected, budget), artifact| selected.select(artifact, budget),
+                |(selected, budget), artifact| selected.select(artifact, budget).map(|_| ()),
             )?;
         }
         Ok(())
     }
 }
 
+#[cfg(test)]
 pub(super) fn capture(
     evaluation: &BuildCommandEvaluation,
     producers: &Producers<'_>,
     budget: &mut (usize, usize),
+) -> Result<RequestedRoots, GraphReceiptError> {
+    capture_with_seeds(evaluation, producers, budget, |_| {})
+}
+
+pub(super) enum OrdinarySeed {
+    Producer(u32),
+    Complete,
+}
+
+pub(super) fn capture_with_seeds(
+    evaluation: &BuildCommandEvaluation,
+    producers: &Producers<'_>,
+    budget: &mut (usize, usize),
+    mut seed: impl FnMut(OrdinarySeed),
 ) -> Result<RequestedRoots, GraphReceiptError> {
     // Cover the sorted coordinate scratch and its fixed terminal commitment rows.
     charge(
@@ -229,9 +246,12 @@ pub(super) fn capture(
             let AnalysisValueKind::Artifact(artifact) = value.kind() else {
                 return Err(SCOPE);
             };
-            selected.select(artifact, budget)?;
+            if let Some(ordinal) = selected.select(artifact, budget)? {
+                seed(OrdinarySeed::Producer(ordinal));
+            }
         }
     }
+    seed(OrdinarySeed::Complete);
     selected.expand_supports(budget)?;
     let len = selected.len;
     if len == 0 {

@@ -94,16 +94,33 @@ def _alias_forest(ctx):
     ctx.actions.write(unused, "unused")
     return [DefaultInfo(files=depset([middle, outer, source]))]
 alias_forest = rule(implementation=_alias_forest, attrs={"src": attr.label(allow_single_file=True)})
+def _shared_prerequisite(ctx):
+    output = ctx.actions.declare_file("shared_prerequisite")
+    ctx.actions.symlink(output=output, target_file=ctx.file.src)
+    return [DefaultInfo(files=depset([output]))]
+shared_prerequisite = rule(implementation=_shared_prerequisite, attrs={"src": attr.label(allow_single_file=True)})
+def _shared_consumer(ctx):
+    output = ctx.actions.declare_file("shared_consumer")
+    ctx.actions.run(executable=ctx.file.tool, inputs=[ctx.file.first, ctx.file.second], outputs=[output])
+    return [DefaultInfo(files=depset([output]))]
+shared_consumer = rule(implementation=_shared_consumer, attrs={
+    "first": attr.label(allow_single_file=True),
+    "second": attr.label(allow_single_file=True),
+    "tool": attr.label(allow_single_file=True),
+})
 def _empty(ctx): return []
 empty = rule(implementation = _empty)
 "#;
 
 const BUILD: &str = r#"
-load(":defs.bzl", "alias_forest", "forest", "empty")
+load(":defs.bzl", "alias_forest", "forest", "empty", "shared_consumer", "shared_prerequisite")
 platform(name = "platform")
 exports_files(["input", "tool"])
 forest(name = "forest", left = "left", source = ":input", tool = ":tool")
 alias_forest(name = "alias_forest", src = ":input")
+shared_prerequisite(name = "shared_first", src = ":input")
+shared_prerequisite(name = "shared_second", src = ":input")
+shared_consumer(name = "shared_consumer", first = ":shared_first", second = ":shared_second", tool = ":tool")
 alias(name = "forest_alias", actual = ":forest")
 alias(name = "source_alias", actual = ":input")
 empty(name = "empty")
@@ -332,15 +349,51 @@ fn aquery_requested_roots_include_exact_derived_alias_backing() {
     assert_eq!(roots.len(), paths.len());
 }
 
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[test]
+fn aquery_prerequisite_commitment_uses_exact_execution_representative() {
+    use crate::runtime::aquery_receipt::declarations_with_prerequisites;
+    use crate::runtime::aquery_receipt::prerequisite_commitment_for_test;
+
+    let workspace = Workspace::new();
+    let accepted = workspace.build(&["//:shared_consumer"]);
+    let evaluation = accepted.terminal_for_test().as_ref().as_ref().unwrap();
+    assert_eq!(evaluation.declared_action_count(), 3);
+    let plan = evaluation.requested_action_prerequisites().unwrap();
+    let [link, consumer] = plan.actions() else {
+        panic!("equivalent declared aliases must share one executed producer");
+    };
+    assert_eq!(
+        consumer
+            .inputs()
+            .iter()
+            .filter_map(|input| input.producer())
+            .collect::<Vec<_>>(),
+        [0, 0],
+    );
+    let mut expected = [
+        link.bootstrap_producer_sha256().unwrap(),
+        consumer.bootstrap_producer_sha256().unwrap(),
+    ];
+    let receipt = declarations_with_prerequisites(evaluation).unwrap();
+    assert_eq!(
+        receipt
+            .requested_prerequisites_for_test(evaluation, &mut (200_000, 64 << 20))
+            .unwrap(),
+        prerequisite_commitment_for_test(&mut expected).unwrap(),
+    );
+}
+
 #[test]
 fn aquery_requested_roots_require_validation_and_exclude_unrequested_actions() {
-    use crate::runtime::aquery_receipt::declarations;
+    use crate::runtime::aquery_receipt::declarations_with_prerequisites;
     use crate::runtime::aquery_receipt::requested_publication_coordinate_for_test;
 
     let workspace = Workspace::new();
     let accepted = workspace.build(&["//:forest"]);
     let evaluation = accepted.terminal_for_test().as_ref().as_ref().unwrap();
-    let receipt = declarations(evaluation).unwrap();
+    let receipt = declarations_with_prerequisites(evaluation).unwrap();
+    receipt.check_refused_prerequisite_capture_for_test(evaluation);
     let mut residual = (200_000, 64 << 20);
     let admitted = residual;
     let roots = receipt
@@ -431,7 +484,7 @@ fn aquery_requested_roots_require_validation_and_exclude_unrequested_actions() {
             .flat_map(|step| step.inputs())
             .any(|input| input.producer() == Some(seed))
     );
-    let complete = plan
+    let mut complete = plan
         .actions()
         .iter()
         .map(|step| step.bootstrap_producer_sha256().unwrap())
@@ -471,6 +524,28 @@ fn aquery_requested_roots_require_validation_and_exclude_unrequested_actions() {
     assert_eq!(incomplete.len(), complete.len());
     assert_ne!(incomplete, complete);
     assert_eq!(joined_publications(&incomplete), published);
+
+    let prerequisites = receipt
+        .requested_prerequisites_for_test(evaluation, &mut (200_000, 64 << 20))
+        .unwrap();
+    use crate::runtime::aquery_receipt::prerequisite_commitment_for_test;
+    let mut without_seed = complete
+        .iter()
+        .copied()
+        .filter(|producer| *producer != missing)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        prerequisites,
+        prerequisite_commitment_for_test(&mut complete).unwrap()
+    );
+    assert_ne!(
+        prerequisites,
+        prerequisite_commitment_for_test(&mut without_seed).unwrap()
+    );
+    assert_ne!(
+        prerequisites,
+        prerequisite_commitment_for_test(&mut incomplete).unwrap()
+    );
 
     // Both consumed seed and two unrequested declarations remain in Aquery.
     let declarations = evaluation

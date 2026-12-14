@@ -87,6 +87,8 @@ pub(super) use cpp_values::check_cpp_pic_callback_for_test;
 pub(super) use cpp_values::owner_contexts_for_test;
 #[path = "aquery_plain_file_owner.rs"]
 mod plain_file_owner;
+#[path = "aquery_prerequisite_membership.rs"]
+mod prerequisite_membership;
 #[path = "aquery_requested_roots.rs"]
 mod requested_roots;
 #[cfg(test)]
@@ -169,6 +171,112 @@ pub(super) struct AqueryDeclarationReceipt<'a> {
     declarations: GraphReceiptDigest,
     action_count: usize,
     input_roles_unprojected: usize,
+    prerequisites: Option<Result<PrerequisiteCapture<'a>, GraphReceiptError>>,
+}
+
+#[cfg(test)]
+pub(super) fn prerequisite_commitment_for_test(
+    members: &mut [[u8; 32]],
+) -> Result<(usize, [u8; 32]), GraphReceiptError> {
+    let commitment =
+        prerequisite_membership::Commitment::from_fingerprints(members, &mut (200_000, 64 << 20))?;
+    Ok((commitment.count, commitment.digest))
+}
+
+struct PrerequisiteCapture<'a> {
+    evaluation: &'a BuildCommandEvaluation,
+    graph: prerequisite_membership::PrerequisiteGraph,
+    allowance: (usize, usize),
+}
+
+impl<'a> PrerequisiteCapture<'a> {
+    // This temporary capture is bounded by the declaration shape. The normal
+    // declaration writer has independent failure custody.
+    const BUDGET: (usize, usize) = (MAX_VISITS, MAX_DECLARATION_BYTES);
+
+    fn new(
+        evaluation: &'a BuildCommandEvaluation,
+        actions: usize,
+        edge_limit: usize,
+    ) -> Result<Self, GraphReceiptError> {
+        let mut allowance = Self::BUDGET;
+        let graph =
+            prerequisite_membership::PrerequisiteGraph::new(actions, edge_limit, &mut allowance)?;
+        Ok(Self {
+            evaluation,
+            graph,
+            allowance,
+        })
+    }
+
+    fn close(
+        &self,
+        evaluation: &BuildCommandEvaluation,
+        producers: &Producers<'_>,
+        seeds: PendingActions,
+        budget: &mut (usize, usize),
+    ) -> Result<prerequisite_membership::Commitment, GraphReceiptError> {
+        use prerequisite_membership::Commitment;
+        use prerequisite_membership::charge;
+        const SCOPE: GraphReceiptError =
+            GraphReceiptError::Unsupported("prerequisite fingerprint owner");
+
+        if !std::ptr::eq(self.evaluation, evaluation) {
+            return Err(SCOPE);
+        }
+        charge(
+            budget,
+            Self::BUDGET.0 - self.allowance.0 + seeds.0.len(),
+            Self::BUDGET.1 - self.allowance.1 + std::mem::size_of::<PendingActions>(),
+        )?;
+        let membership = self.graph.select(seeds.ordinals(), budget)?;
+        let mut owners = self.evaluation.analyses();
+        let mut owner = owners.next().ok_or(SCOPE)?;
+        let mut start = 0;
+        let mut end = owner.actions().len();
+        let result = Commitment::from_membership(membership, budget, |global, budget| {
+            while global >= end {
+                charge(budget, 1, 0)?;
+                owner = owners.next().ok_or(SCOPE)?;
+                start = end;
+                end += owner.actions().len();
+            }
+            let ordinal = global.checked_sub(start).ok_or(SCOPE)?;
+            let action = owner.actions().get(ordinal).ok_or(SCOPE)?;
+            let owner = owner.configured_target_key().ok_or(SCOPE)?;
+            charge(budget, 1 + action.outputs().len(), 0)?;
+            if let Some(spawn) = action.spawn_spec() {
+                super::action_prerequisites::runfiles::validate_providers_charged(
+                    spawn,
+                    |artifact| {
+                        let missing =
+                            GraphReceiptError::Unsupported("FilesToRun prerequisite producer");
+                        let AnalysisArtifact::Derived { owner, output } = artifact else {
+                            return Err(missing);
+                        };
+                        producers
+                            .get(&(owner.clone(), output))
+                            .map(|producer| producer.declaration)
+                            .ok_or(missing)
+                    },
+                    |work, bytes| charge(budget, work, bytes),
+                )?;
+            }
+            let (fingerprint, bytes) = crate::runtime::PlannedAction::bootstrap_producer_digest(
+                owner, ordinal, action, budget.1,
+            )
+            .map_err(|error| match error {
+                "bootstrap producer encoding exceeds 512 KiB" => {
+                    GraphReceiptError::Limit(GraphReceiptLimit::Bytes)
+                }
+                _ => SCOPE,
+            })?;
+            charge(budget, 0, bytes)?;
+            Ok(fingerprint)
+        })?;
+        charge(budget, 1, 256)?;
+        Ok(result)
+    }
 }
 
 impl<'a> AqueryDeclarationReceipt<'a> {
@@ -185,6 +293,43 @@ impl<'a> AqueryDeclarationReceipt<'a> {
     ) -> Result<Vec<[u8; 32]>, GraphReceiptError> {
         requested_roots::capture(evaluation, &self.producers, budget)
             .map(|receipt| receipt.commitments().to_vec())
+    }
+
+    #[cfg(test)]
+    pub(super) fn requested_prerequisites_for_test(
+        &self,
+        evaluation: &BuildCommandEvaluation,
+        budget: &mut (usize, usize),
+    ) -> Result<(usize, [u8; 32]), GraphReceiptError> {
+        let capture = self
+            .prerequisites
+            .as_ref()
+            .expect("fixture opted into prerequisite capture")
+            .as_ref()
+            .map_err(|error| *error)?;
+        let mut seeds = PendingActions::default();
+        requested_roots::capture_with_seeds(evaluation, &self.producers, budget, |seed| {
+            if let requested_roots::OrdinarySeed::Producer(ordinal) = seed {
+                seeds.insert(ordinal);
+            }
+        })?;
+        let commitment = capture.close(evaluation, &self.producers, seeds, budget)?;
+        Ok((commitment.count, commitment.digest))
+    }
+
+    #[cfg(test)]
+    pub(super) fn check_refused_prerequisite_capture_for_test(
+        &self,
+        evaluation: &BuildCommandEvaluation,
+    ) {
+        let refused = declarations_inner(evaluation, Some(0)).unwrap();
+        assert_eq!(refused.configurations, self.configurations);
+        assert_eq!(refused.declarations, self.declarations);
+        assert_eq!(refused.action_count, self.action_count);
+        assert!(matches!(
+            refused.prerequisites,
+            Some(Err(GraphReceiptError::Limit(GraphReceiptLimit::Rows))),
+        ));
     }
 
     pub(super) fn action_fields(&self) -> ActionFields<'a> {
@@ -338,7 +483,7 @@ impl<'a> AqueryDeclarationReceipt<'a> {
     }
 
     pub(super) fn terminal_json(
-        self,
+        mut self,
         fields: ActionFields<'_>,
         evaluation: &BuildCommandEvaluation,
     ) -> Result<String, GraphReceiptError> {
@@ -347,6 +492,7 @@ impl<'a> AqueryDeclarationReceipt<'a> {
                 "Aquery fields from a different declaration owner",
             ));
         }
+        let mut prerequisite_capture = self.prerequisites.take();
         let mut output = self
             .configurations
             .terminal_json(GraphReceiptVerb::Aquery, "configurations")?;
@@ -359,6 +505,7 @@ impl<'a> AqueryDeclarationReceipt<'a> {
         let mut roots = Err(GraphReceiptError::Unsupported(
             "requested roots residual unavailable",
         ));
+        let mut prerequisites = None;
         let (fields, mut coverage, rustc_parameter) = fields.finish(self.action_count);
         let mut samples = std::mem::take(&mut coverage.samples);
         if let Some(fields) = fields {
@@ -566,10 +713,51 @@ impl<'a> AqueryDeclarationReceipt<'a> {
                     }
                 }
                 output.push_str(&authored.finish()?.terminal_json(GraphReceiptVerb::Aquery, authored_args::SECTION)?);
-                roots = requested_roots::capture(evaluation, &self.producers, &mut remaining);
+                let mut seeds = prerequisite_capture
+                    .as_ref()
+                    .is_some_and(Result::is_ok)
+                    .then(PendingActions::default);
+                let mut seeds_complete = false;
+                roots = requested_roots::capture_with_seeds(
+                    evaluation,
+                    &self.producers,
+                    &mut remaining,
+                    |seed| match seed {
+                        requested_roots::OrdinarySeed::Producer(ordinal) => {
+                            if let Some(seeds) = seeds.as_mut() {
+                                seeds.insert(ordinal);
+                            }
+                        }
+                        requested_roots::OrdinarySeed::Complete => seeds_complete = true,
+                    },
+                );
+                prerequisites = prerequisite_capture.take().map(|capture| {
+                    let capture = capture?;
+                    if !seeds_complete {
+                        return Err(GraphReceiptError::Unsupported(
+                            "requested prerequisite seeds",
+                        ));
+                    }
+                    capture.close(
+                        evaluation,
+                        &self.producers,
+                        seeds.expect("capture owns seed table"),
+                        &mut remaining,
+                    )
+                });
             }
         }
         requested_roots::append_terminal(&mut output, &self.declarations.sha256, roots);
+        match (prerequisites, prerequisite_capture) {
+            (Some(Ok(proof)), _) => proof.append_terminal(&self.declarations.sha256, &mut output),
+            (Some(Err(error)), _) | (None, Some(Err(error))) => {
+                samples.prerequisite_capture_refusal = Some(refusal_reason(error));
+            }
+            (None, Some(Ok(_))) => {
+                samples.prerequisite_capture_refusal = Some("residual_unavailable");
+            }
+            (None, None) => {}
+        }
         writeln!(output, concat!(
             r#"{{"slug_graph_coverage":{{"version":{},"verb":"aquery","input_roles_unprojected":{},"#,
             r#""extra_cpp_input_sources_unprojected":0,"spawn_recipe_details_unprojected":{},"#,
@@ -761,6 +949,7 @@ struct OmissionSamples {
     mapped_depset_families: [Option<(CompactString, u32)>; MAPPED_DEPSET_FAMILY_SLOTS],
     mapped_depset_other: u32,
     cargo_manifest_inputs: cargo_manifest_inputs::Census,
+    prerequisite_capture_refusal: Option<&'static str>,
 }
 
 impl OmissionSamples {
@@ -806,7 +995,7 @@ impl OmissionSamples {
                 sample.map(|(ordinal, reason)| (ordinal, category, reason))
             })
             .collect::<Vec<_>>();
-        if samples.is_empty() {
+        if samples.is_empty() && self.prerequisite_capture_refusal.is_none() {
             return;
         }
         // The whole-field refusal suppresses all other samples, so at most
@@ -891,6 +1080,13 @@ impl OmissionSamples {
                 if output.len() - start + "}}\n".len() > 2_048 {
                     output.truncate(before_families);
                 }
+            }
+        }
+        if let Some(reason) = self.prerequisite_capture_refusal {
+            let without_refusal = output.len();
+            write!(output, r#","prerequisite_capture_refusal":"{reason}""#).unwrap();
+            if output.len() - start + "}}\n".len() > 2_048 {
+                output.truncate(without_refusal);
             }
         }
         output.push_str("}}\n");
@@ -1191,6 +1387,20 @@ impl PendingActions {
         self.0[ordinal / 64] & (1 << (ordinal % 64)) != 0
     }
 
+
+    fn ordinals(&self) -> impl Iterator<Item = usize> + '_ {
+        self.0.iter().enumerate().flat_map(|(index, &word)| {
+            let mut pending = word;
+            std::iter::from_fn(move || {
+                if pending == 0 {
+                    return None;
+                }
+                let bit = pending.trailing_zeros() as usize;
+                pending &= pending - 1;
+                Some(index * 64 + bit)
+            })
+        })
+    }
 
     fn first(&self) -> Option<u32> {
         self.0.iter().enumerate().find_map(|(index, word)| {
@@ -1591,6 +1801,19 @@ fn member_refusal(
 pub(super) fn declarations(
     evaluation: &BuildCommandEvaluation,
 ) -> anyhow::Result<AqueryDeclarationReceipt<'_>> {
+    declarations_inner(evaluation, None)
+}
+
+pub(super) fn declarations_with_prerequisites(
+    evaluation: &BuildCommandEvaluation,
+) -> anyhow::Result<AqueryDeclarationReceipt<'_>> {
+    declarations_inner(evaluation, Some(MAX_DECLARATION_ROWS))
+}
+
+fn declarations_inner(
+    evaluation: &BuildCommandEvaluation,
+    prerequisite_edge_limit: Option<usize>,
+) -> anyhow::Result<AqueryDeclarationReceipt<'_>> {
     let actions = || evaluation.analyses().flat_map(|node| node.actions());
     let mut producers = Producers::new();
     let mut action_count = 0;
@@ -1634,7 +1857,15 @@ pub(super) fn declarations(
     let mut members = 0;
     let mut member_sources = MemberSources::with_limits(8_192, 2 << 20);
     let mut runfiles_dag = None;
-    for (ordinal, action) in actions().enumerate() {
+    let mut prerequisites = prerequisite_edge_limit
+        .map(|limit| PrerequisiteCapture::new(evaluation, action_count, limit));
+    let indexed = evaluation.analyses().enumerate().flat_map(|(owner, node)| {
+        node.actions()
+            .iter()
+            .enumerate()
+            .map(move |(local, action)| (owner, local, action))
+    });
+    for (ordinal, (owner_index, local, action)) in indexed.enumerate() {
         let remaining_rows = MAX_DECLARATION_ROWS
             .checked_sub(ordinal + 1 + members)
             .ok_or(GraphReceiptError::Limit(GraphReceiptLimit::Rows))?;
@@ -1703,6 +1934,28 @@ pub(super) fn declarations(
             }
             Ok(())
         })?;
+        let mut opened = if let Some(Ok(capture)) = prerequisites.as_mut() {
+            let PrerequisiteCapture {
+                graph, allowance, ..
+            } = capture;
+            let admission = prerequisite_admission(
+                evaluation,
+                &producers,
+                owner_index,
+                local,
+                action,
+                allowance,
+            );
+            Some(match admission {
+                Ok(admission) => match graph.begin(admission, allowance) {
+                    Ok(row) => Ok((row, allowance)),
+                    Err(error) => Err(error),
+                },
+                Err(error) => Err(error),
+            })
+        } else {
+            None
+        };
         let mut traversal_refused = false;
         let result = writer.record(5, |row| {
             row.field(1, |value| {
@@ -1720,7 +1973,13 @@ pub(super) fn declarations(
                                     resolve_input(artifact, &producers, evaluation.workspace())
                                 })
                                 .transpose()?;
-                            write_member(
+                            let generated = match &resolved {
+                                Some(ResolvedInput::Generated { action, .. }) => Some(*action),
+                                _ => None,
+                            };
+                            let workspace_status =
+                                matches!(&resolved, Some(ResolvedInput::Status(_)));
+                            let written = write_member(
                                 value,
                                 ordinal as u32,
                                 slot,
@@ -1728,7 +1987,15 @@ pub(super) fn declarations(
                                 input,
                                 resolved,
                                 &mut member_sources,
-                            )
+                            )?;
+                            if let Some(Ok((capture, allowance))) = opened.as_mut() {
+                                if workspace_status {
+                                    capture.unsupported_source();
+                                } else if let Some(action) = generated {
+                                    let _ = capture.edge(action as usize, allowance);
+                                }
+                            }
+                            Ok(written)
                         });
                         match result {
                             Ok(()) => {
@@ -1754,6 +2021,9 @@ pub(super) fn declarations(
             }
             return Err(member_refusal(&writer, ordinal, members, cause));
         }
+        if let Some(Err(error)) = opened.map(|result| result.and_then(|(row, _)| row.finish())) {
+            prerequisites = Some(Err(error));
+        }
     }
     if let Some(runfiles_dag) = runfiles_dag {
         let remaining_rows = MAX_DECLARATION_ROWS - action_count - members;
@@ -1768,7 +2038,136 @@ pub(super) fn declarations(
         declarations: writer.finish()?,
         action_count,
         input_roles_unprojected: 0,
+        prerequisites,
     })
+}
+
+fn prerequisite_admission(
+    evaluation: &BuildCommandEvaluation,
+    producers: &Producers<'_>,
+    owner: usize,
+    local: usize,
+    action: &ConfiguredAction,
+    allowance: &mut (usize, usize),
+) -> Result<prerequisite_membership::Admission, GraphReceiptError> {
+    use prerequisite_membership::Admission;
+    use slug_build_api_v2::RetainedSpawnInvocation;
+    use slug_build_api_v2::SpawnExecutable;
+
+    prerequisite_membership::charge(allowance, 1 + action.outputs().len(), 0)?;
+    let Ok(representative) = evaluation.execution_prerequisite_action(owner, local) else {
+        return Ok(Admission::Unsupported);
+    };
+    if !std::ptr::eq(representative, action) {
+        let [output] = representative.outputs() else {
+            return Ok(Admission::Unsupported);
+        };
+        return Ok(producers
+            .get(&(representative.context().owner().artifact_owner(), output))
+            .filter(|producer| std::ptr::eq(producer.declaration, representative))
+            .map_or(Admission::Unsupported, |producer| Admission::Equivalent {
+                representative: producer.ordinal as usize,
+            }));
+    }
+    if action.outputs().iter().any(|output| {
+        output.metadata() == ActionOutputMetadata::Constant
+            || !matches!(
+                output.kind(),
+                ActionOutputKind::File | ActionOutputKind::Directory
+            ) && !(output.kind() == ActionOutputKind::RunfilesTree
+                && matches!(
+                    action.runfiles_support_spec(),
+                    Some(RunfilesSupportActionSpec::RunfilesTree { .. })
+                ))
+    }) {
+        return Ok(Admission::Unsupported);
+    }
+    if let Some(spawn) = action.spawn_spec() {
+        if spawn.unused_inputs_list().is_some()
+            || matches!(
+                spawn.invocation(),
+                RetainedSpawnInvocation::Executable(SpawnExecutable::Path(_))
+            )
+        {
+            return Ok(Admission::Unsupported);
+        }
+        return Ok(Admission::Execute { deferred: None });
+    }
+    if let Some(spec) = action.runfiles_support_spec() {
+        use super::action_prerequisites::runfiles;
+        if runfiles::require_support_output(action, spec).is_err() {
+            return Ok(Admission::Unsupported);
+        }
+        let support = spec.support();
+        if matches!(
+            spec,
+            RunfilesSupportActionSpec::SymlinkTree { .. }
+                | RunfilesSupportActionSpec::RunfilesTree { .. }
+        ) {
+            for artifact in [&support.input_manifest, &support.tree]
+                .into_iter()
+                .chain(support.manifest.iter())
+                .chain(support.repo_mapping_manifest.iter())
+            {
+                let AnalysisArtifact::Derived { output, .. } = artifact else {
+                    return Ok(Admission::Unsupported);
+                };
+                prerequisite_membership::charge(allowance, output.path().len() + 2, 0)?;
+            }
+            if runfiles::validate_support(
+                action,
+                support,
+                |artifact| {
+                    let AnalysisArtifact::Derived { owner, output } = artifact else {
+                        return Err("prerequisite support requires a derived artifact".into());
+                    };
+                    producers
+                        .get(&(owner.clone(), output))
+                        .map(|producer| producer.declaration)
+                        .ok_or_else(|| "prerequisite support producer is absent".into())
+                },
+                Arc::ptr_eq,
+            )
+            .is_err()
+            {
+                return Ok(Admission::Unsupported);
+            }
+        }
+        return Ok(match spec {
+            RunfilesSupportActionSpec::SymlinkTree { support, .. } => declared_artifact_coordinate(
+                producers,
+                &support.tree,
+            )
+            .map_or(Admission::Unsupported, |(deferred, _)| Admission::Execute {
+                deferred: Some(deferred as usize),
+            }),
+            _ => Admission::Execute { deferred: None },
+        });
+    }
+    if let Some(spec) = action.symlink_spec() {
+        let target = match spec.target() {
+            SymlinkTarget::Artifact {
+                input: AnalysisArtifact::Derived { output, .. },
+                ..
+            } => output.path().len(),
+            _ => 0,
+        };
+        let work = spec
+            .output()
+            .path()
+            .len()
+            .checked_add(target)
+            .and_then(|bytes| bytes.checked_mul(3))
+            .ok_or(GraphReceiptError::Limit(GraphReceiptLimit::Visits))?;
+        prerequisite_membership::charge(allowance, work, 0)?;
+        if super::action_prerequisites::symlink::target(action, spec).is_ok() {
+            return Ok(Admission::Execute { deferred: None });
+        }
+    }
+    if super::configured_action_closure::scalar_file_write(action) {
+        return Ok(Admission::Execute { deferred: None });
+    }
+    Ok(Admission::Unsupported)
 }
 
 fn cpp_fragment_configuration(fragment: &RetainedCppFragment) -> &Arc<[u8]> {

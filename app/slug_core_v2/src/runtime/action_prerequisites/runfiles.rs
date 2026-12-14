@@ -1,6 +1,9 @@
 //! Exact support validation at the existing prerequisite producer boundary.
 
+use slug_build_api_v2::FilesToRunProvider;
 use slug_build_api_v2::RetainedArtifactInputs;
+use slug_build_api_v2::depset::DepsetTraversalError;
+use slug_query_v2::receipt::{GraphReceiptError, GraphReceiptLimit};
 use slug_build_api_v2::RunfilesSupport;
 use slug_build_api_v2::RunfilesSupportActionSpec;
 use slug_build_api_v2::SpawnSpec;
@@ -156,31 +159,80 @@ pub(in crate::runtime) fn validate_support<'a>(
     Ok(())
 }
 
+fn validate_provider<'a, E>(
+    provider: &FilesToRunProvider,
+    resolve: impl FnOnce(&AnalysisArtifact) -> Result<&'a ConfiguredAction, E>,
+    same_support: impl FnOnce(&Arc<RunfilesSupport>, &Arc<RunfilesSupport>) -> bool,
+    contains: impl FnOnce(&RunfilesSupport, &AnalysisArtifact) -> Result<bool, E>,
+    error: impl Fn(Arc<str>) -> E,
+) -> Result<(), E> {
+    let Some(support) = &provider.support else {
+        return Ok(());
+    };
+    let retained = require_tree_producer(&support.tree, resolve(&support.tree)?).map_err(&error)?;
+    if !same_support(support, retained) {
+        return Err(error("FilesToRun support differs from its exact runfiles producer".into()));
+    }
+    let executable = provider
+        .executable()
+        .ok_or_else(|| error("FilesToRun runfiles support has no executable".into()))?;
+    if !contains(support, executable)? {
+        return Err(error("FilesToRun executable is absent from its runfiles support".into()));
+    }
+    Ok(())
+}
+
 pub(super) fn validate_providers<'a>(
     spawn: &SpawnSpec,
     resolve: impl Fn(&AnalysisArtifact) -> Result<&'a ConfiguredAction, Arc<str>>,
 ) -> Result<(), Arc<str>> {
     visit_files_to_run(spawn, |provider| {
-        let Some(support) = &provider.support else {
-            return Ok(());
-        };
-        let retained = require_tree_producer(&support.tree, resolve(&support.tree)?)?;
-        if !Arc::ptr_eq(support, retained) && support != retained {
-            return Err("FilesToRun support differs from its exact runfiles producer".into());
-        }
-        let executable = provider
-            .executable()
-            .ok_or_else(|| Arc::<str>::from("FilesToRun runfiles support has no executable"))?;
-        let mut found = false;
-        RetainedArtifactInputs::new(support.runfiles.files.clone())
-            .map_err(|error| Arc::<str>::from(error.to_string()))?
-            .visit(|artifact| {
-                found |= artifact == executable;
-            })
-            .map_err(|error| Arc::<str>::from(error.to_string()))?;
-        if !found {
-            return Err("FilesToRun executable is absent from its runfiles support".into());
-        }
-        Ok(())
+        validate_provider(
+            provider,
+            &resolve,
+            |support, retained| Arc::ptr_eq(support, retained) || support == retained,
+            |support, executable| {
+                let mut found = false;
+                RetainedArtifactInputs::new(support.runfiles.files.clone())
+                    .map_err(|error| Arc::<str>::from(error.to_string()))?
+                    .visit(|artifact| found |= artifact == executable)
+                    .map_err(|error| Arc::<str>::from(error.to_string()))?;
+                Ok(found)
+            },
+            |error| error,
+        )
+    })
+}
+
+/// Admit already-selected Spawn provider bindings inside a bounded proof.
+/// The ordinary lane still admits structurally equal independent support.
+pub(in crate::runtime) fn validate_providers_charged<'a>(
+    spawn: &SpawnSpec,
+    resolve: impl Fn(&AnalysisArtifact) -> Result<&'a ConfiguredAction, GraphReceiptError>,
+    mut charge: impl FnMut(usize, usize) -> Result<(), GraphReceiptError>,
+) -> Result<(), GraphReceiptError> {
+    const SUPPORT: GraphReceiptError = GraphReceiptError::Unsupported("FilesToRun prerequisite support");
+    let shells = spawn.inputs().sources().len()
+        .checked_add(spawn.tools().sources().len())
+        .and_then(|sources| sources.checked_add(1))
+        .ok_or(GraphReceiptError::Limit(GraphReceiptLimit::Visits))?;
+    charge(shells, 0)?;
+    visit_files_to_run(spawn, |provider| {
+        charge(1, 0)?;
+        validate_provider(
+            provider,
+            &resolve,
+            Arc::ptr_eq,
+            |support, executable| {
+                RetainedArtifactInputs::new(support.runfiles.files.clone())
+                    .map_err(|_| SUPPORT)?
+                    .contains_charged(executable, &mut charge, || SUPPORT)
+                    .map_err(|error| match error {
+                        DepsetTraversalError::Operation(error) => error,
+                        _ => GraphReceiptError::Limit(GraphReceiptLimit::Bytes),
+                    })
+            },
+            |_| SUPPORT,
+        )
     })
 }

@@ -175,6 +175,33 @@ def decode_aquery_requested_roots(stderr, declarations):
     return tuple(commitments), None
 
 
+def decode_aquery_prerequisites(stderr, declarations, action_limit):
+    key = "slug_aquery_prerequisites"
+    prefix = b'{"slug_aquery_prerequisites":'
+    record = None
+    for line in BytesIO(stderr):
+        if line.startswith(prefix):
+            if record is not None or len(line) > 256:
+                raise ValueError("duplicate or oversized Aquery prerequisite witness")
+            record = line
+    if record is None:
+        return None
+    envelope = json.loads(record, object_pairs_hook=_unique_object)
+    if not isinstance(envelope, dict) or set(envelope) != {key}:
+        raise ValueError("invalid Aquery prerequisite envelope")
+    row = envelope[key]
+    if (not isinstance(row, dict) or set(row) != {"version", "declarations_sha256", "count", "sha256"}
+            or type(row["version"]) is not int or row["version"] != 1
+            or declarations is None or not isinstance(row["declarations_sha256"], str)
+            or SHA256.fullmatch(row["declarations_sha256"]) is None
+            or row["declarations_sha256"] != declarations.get("sha256")):
+        raise ValueError("Aquery prerequisites lack their exact declaration commitment")
+    if (type(row["count"]) is not int or not 0 < row["count"] <= action_limit
+            or not isinstance(row["sha256"], str) or SHA256.fullmatch(row["sha256"]) is None):
+        raise ValueError("invalid Aquery prerequisite commitment")
+    return row["count"], row["sha256"]
+
+
 def decode_rustc_parameter_projection(stderr):
     record = None
     for line in BytesIO(stderr):
@@ -358,6 +385,15 @@ def decode_omission_samples(stderr, verb):
             raise ValueError("invalid graph omission envelope")
         record = envelope["slug_graph_omissions"]
         keys = {"version", "verb", "samples"}
+        if verb == "aquery" and isinstance(record, dict) and "prerequisite_capture_refusal" in record:
+            keys.add("prerequisite_capture_refusal")
+            reason = record["prerequisite_capture_refusal"]
+            if not isinstance(reason, str) or reason not in {
+                "invalid_section", "field_order", "sequence_length", "row_limit",
+                "visit_limit", "byte_limit", "depth_limit", "unsupported_field",
+                "residual_unavailable",
+            }:
+                raise ValueError("invalid prerequisite capture refusal")
         if verb == "cquery":
             keys.add("oversize_identity_skipped")
             if isinstance(record, dict):

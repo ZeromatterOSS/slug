@@ -21,7 +21,7 @@ use super::symlink_action_equivalence::equivalent_artifact_symlinks;
 #[derive(Debug, Clone, Eq, PartialEq, Allocative)]
 pub(super) struct ValidatedActionClosure {
     owners: Arc<[Arc<ConfiguredNodeResult>]>,
-    duplicate_execution_actions: Arc<[ActionCoordinate]>,
+    execution_aliases: Arc<[(ActionCoordinate, ActionCoordinate)]>,
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Allocative)]
@@ -62,7 +62,7 @@ impl ValidatedActionClosure {
     pub(super) fn empty() -> Self {
         Self {
             owners: Arc::from([]),
-            duplicate_execution_actions: Arc::from([]),
+            execution_aliases: Arc::from([]),
         }
     }
 
@@ -82,13 +82,13 @@ impl ValidatedActionClosure {
                 .then_with(|| left.ordinal.cmp(&right.ordinal))
         });
 
-        let mut duplicate_execution_actions = validate_exact_outputs(&rows)?;
+        let mut execution_aliases = validate_exact_outputs(&rows)?;
         validate_prefix_outputs(&rows)?;
-        duplicate_execution_actions.sort_unstable();
-        duplicate_execution_actions.dedup();
+        execution_aliases.sort_unstable();
+        execution_aliases.dedup();
         Ok(Self {
             owners,
-            duplicate_execution_actions: duplicate_execution_actions.into(),
+            execution_aliases: execution_aliases.into(),
         })
     }
 
@@ -97,13 +97,27 @@ impl ValidatedActionClosure {
     }
 
     pub(super) fn execution_representative(&self, owner: usize, action: usize) -> bool {
+        self.execution_coordinate(owner, action) == (owner, action)
+    }
+
+    /// Return the exact producer already proved equivalent during output
+    /// validation. Its coordinate is independent of output spelling lookups.
+    pub(super) fn execution_coordinate(&self, owner: usize, action: usize) -> (usize, usize) {
         let coordinate = ActionCoordinate {
             owner: u32::try_from(owner).expect("closure owner index fits u32"),
             action: u32::try_from(action).expect("closure action index fits u32"),
         };
-        self.duplicate_execution_actions
-            .binary_search(&coordinate)
-            .is_err()
+        let Ok(index) = self
+            .execution_aliases
+            .binary_search_by_key(&coordinate, |&(alias, _)| alias)
+        else {
+            return (owner, action);
+        };
+        let (_, representative) = self.execution_aliases[index];
+        (
+            representative.owner as usize,
+            representative.action as usize,
+        )
     }
 }
 
@@ -157,7 +171,7 @@ fn collect_output_rows<'a>(
 
 fn validate_exact_outputs(
     rows: &[OutputRow<'_>],
-) -> Result<Vec<ActionCoordinate>, ConfiguredActionClosureError> {
+) -> Result<Vec<(ActionCoordinate, ActionCoordinate)>, ConfiguredActionClosureError> {
     let mut duplicates = Vec::new();
     let mut group_start = 0usize;
     while group_start < rows.len() {
@@ -208,7 +222,8 @@ fn validate_exact_outputs(
                 return Err(error(false));
             }
             if row.coordinate != first.coordinate {
-                duplicates.push(row.coordinate);
+                // The admitted equivalence families above each declare one output.
+                duplicates.push((row.coordinate, first.coordinate));
             }
         }
         group_start = group_end;

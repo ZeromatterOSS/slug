@@ -225,10 +225,10 @@ fn declared_sources(spawn: &SpawnSpec) -> Result<SmallSet<AnalysisArtifact>, Arc
 }
 
 /// Visit typed provider occurrences without flattening or copying their depsets.
-pub(in crate::runtime) fn visit_files_to_run(
+pub(in crate::runtime) fn visit_files_to_run<E>(
     spawn: &SpawnSpec,
-    mut visitor: impl FnMut(&FilesToRunProvider) -> Result<(), Arc<str>>,
-) -> Result<(), Arc<str>> {
+    mut visitor: impl FnMut(&FilesToRunProvider) -> Result<(), E>,
+) -> Result<(), E> {
     for inputs in [spawn.inputs(), spawn.tools()] {
         for input in inputs.sources() {
             if let ArtifactInputSource::FilesToRun(provider) = input {

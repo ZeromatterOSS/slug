@@ -1,0 +1,703 @@
+//! Bounded producer membership over the exact generated-input ordinals.
+
+use std::fmt::Write as _;
+use std::mem::size_of;
+
+use sha2::Digest;
+use sha2::Sha256;
+use slug_query_v2::receipt::GraphReceiptError;
+use slug_query_v2::receipt::GraphReceiptLimit;
+
+const WORK: GraphReceiptError = GraphReceiptError::Limit(GraphReceiptLimit::Visits);
+const BYTES: GraphReceiptError = GraphReceiptError::Limit(GraphReceiptLimit::Bytes);
+const ROWS: GraphReceiptError = GraphReceiptError::Limit(GraphReceiptLimit::Rows);
+const BINDING: GraphReceiptError = GraphReceiptError::Unsupported("prerequisite producer binding");
+const FAMILY: GraphReceiptError = GraphReceiptError::Unsupported("prerequisite execution family");
+const CYCLE: GraphReceiptError = GraphReceiptError::Unsupported("generated prerequisite cycle");
+
+type Budget = (usize, usize);
+type Result<T> = std::result::Result<T, GraphReceiptError>;
+const UNSUPPORTED: u16 = u16::MAX;
+const ACTIVE: u8 = 1;
+const COMPLETE: u8 = 2;
+const EDGE_PAGE_CELLS: usize = 4096;
+
+pub(super) enum Admission {
+    Execute { deferred: Option<usize> },
+    Equivalent { representative: usize },
+    Unsupported,
+}
+
+#[derive(Clone, Copy)]
+struct Row {
+    end: u32,
+    representative: u16,
+    deferred: u16, // One-based. Zero carries no deferred publication root.
+}
+
+pub(super) struct PrerequisiteGraph {
+    rows: Vec<Row>,
+    edges: EdgePages,
+    action_count: usize,
+    seen: Vec<u16>,
+    generation: u16,
+}
+
+pub(super) fn charge(budget: &mut Budget, work: usize, bytes: usize) -> Result<()> {
+    let visits = budget.0.checked_sub(work).ok_or(WORK)?;
+    let bytes = budget.1.checked_sub(bytes).ok_or(BYTES)?;
+    *budget = (visits, bytes);
+    Ok(())
+}
+
+fn reserve<T>(values: &mut Vec<T>, capacity: usize, budget: &mut Budget) -> Result<()> {
+    // The old allocation can remain alive during replacement. Price the full
+    // new capacity and copy work without refunding the already paid old buffer.
+    let bytes = capacity.checked_mul(size_of::<T>()).ok_or(BYTES)?;
+    charge(budget, values.len().checked_add(1).ok_or(WORK)?, bytes)?;
+    values
+        .try_reserve_exact(capacity - values.len())
+        .map_err(|_| BYTES)
+}
+
+struct EdgePages {
+    pages: Vec<Vec<u16>>,
+    len: usize,
+    limit: usize,
+}
+
+impl EdgePages {
+    fn new(limit: usize, budget: &mut Budget) -> Result<Self> {
+        let mut pages = Vec::new();
+        reserve(&mut pages, limit.div_ceil(EDGE_PAGE_CELLS), budget)?;
+        Ok(Self {
+            pages,
+            len: 0,
+            limit,
+        })
+    }
+
+    fn push(&mut self, producer: u16, budget: &mut Budget) -> Result<()> {
+        if self.len == self.limit {
+            return Err(ROWS);
+        }
+        let page = self.len / EDGE_PAGE_CELLS;
+        if page == self.pages.len() {
+            let mut values = Vec::new();
+            let capacity = (self.limit - self.len).min(EDGE_PAGE_CELLS);
+            reserve(&mut values, capacity, budget)?;
+            self.pages.push(values);
+        }
+        self.pages[page].push(producer);
+        self.len += 1;
+        Ok(())
+    }
+
+    fn at(&self, index: usize) -> u16 {
+        self.pages[index / EDGE_PAGE_CELLS][index % EDGE_PAGE_CELLS]
+    }
+
+    fn truncate(&mut self, len: usize) {
+        self.pages.truncate(len.div_ceil(EDGE_PAGE_CELLS));
+        if let Some(tail) = self.pages.last_mut() {
+            let remainder = len % EDGE_PAGE_CELLS;
+            if remainder != 0 {
+                tail.truncate(remainder);
+            }
+        }
+        self.len = len;
+    }
+}
+
+impl PrerequisiteGraph {
+    pub(super) fn new(action_count: usize, edge_limit: usize, budget: &mut Budget) -> Result<Self> {
+        if action_count == 0
+            || action_count >= UNSUPPORTED as usize
+            || u32::try_from(edge_limit).is_err()
+        {
+            return Err(ROWS);
+        }
+        let mut rows = Vec::new();
+        reserve(&mut rows, action_count, budget)?;
+        let mut seen = Vec::new();
+        reserve(&mut seen, action_count, budget)?;
+        charge(budget, action_count, 0)?;
+        seen.resize(action_count, 0);
+        let edges = EdgePages::new(edge_limit, budget)?;
+        Ok(Self {
+            rows,
+            edges,
+            action_count,
+            seen,
+            generation: 0,
+        })
+    }
+
+    fn ordinal(&self, action: usize) -> Result<u16> {
+        if action >= self.action_count {
+            return Err(BINDING);
+        }
+        Ok(action as u16)
+    }
+
+    /// Keep the optional graph row provisional until the ordinary declaration
+    /// writer accepts its complete input sequence.
+    pub(super) fn begin(
+        &mut self,
+        admission: Admission,
+        budget: &mut Budget,
+    ) -> Result<RecordingRow<'_>> {
+        let ordinal = self.ordinal(self.rows.len())?;
+        charge(budget, 1, 0)?;
+        let (representative, deferred) = match admission {
+            Admission::Execute { deferred } => (
+                ordinal,
+                deferred
+                    .map(|id| self.ordinal(id).map(|id| id + 1))
+                    .transpose()?
+                    .unwrap_or(0),
+            ),
+            Admission::Equivalent { representative } => {
+                let representative = self.ordinal(representative)?;
+                if representative >= ordinal {
+                    return Err(BINDING);
+                }
+                match self.rows[representative as usize].representative {
+                    UNSUPPORTED => (UNSUPPORTED, 0),
+                    exact if exact == representative => (representative, 0),
+                    _ => return Err(BINDING),
+                }
+            }
+            Admission::Unsupported => (UNSUPPORTED, 0),
+        };
+        // A refused row retires its generation along with its edges. Reusing
+        // committed row ordinals here would lose edges during a retry.
+        if self.generation == u16::MAX {
+            charge(budget, self.seen.len(), 0)?;
+            self.seen.fill(0);
+            self.generation = 0;
+        }
+        self.generation += 1;
+        let start = self.edges.len;
+        Ok(RecordingRow {
+            graph: self,
+            start,
+            row: Row {
+                end: 0,
+                representative,
+                deferred,
+            },
+            refused: None,
+            committed: false,
+        })
+    }
+
+    #[cfg(test)]
+    fn record(
+        &mut self,
+        admission: Admission,
+        budget: &mut Budget,
+        emit: impl FnOnce(&mut dyn FnMut(usize) -> Result<()>) -> Result<()>,
+    ) -> Result<()> {
+        let mut row = self.begin(admission, budget)?;
+        emit(&mut |action| row.edge(action, budget))?;
+        row.finish()
+    }
+
+    pub(super) fn check_complete(&self) -> Result<()> {
+        if self.rows.len() != self.action_count {
+            return Err(BINDING);
+        }
+        Ok(())
+    }
+
+    fn push_edge(&mut self, action: usize, budget: &mut Budget) -> Result<()> {
+        let producer = self.ordinal(action)?;
+        charge(budget, 1, 0)?;
+        let slot = &mut self.seen[producer as usize];
+        if *slot != self.generation {
+            self.edges.push(producer, budget)?;
+            *slot = self.generation;
+        }
+        Ok(())
+    }
+
+    pub(super) fn select(
+        &self,
+        roots: impl IntoIterator<Item = usize>,
+        budget: &mut Budget,
+    ) -> Result<Membership> {
+        self.check_complete()?;
+        let mut walk = Walk {
+            graph: self,
+            state: Vec::new(),
+            pending: Vec::new(),
+            deferred: Vec::new(),
+            complete: 0,
+        };
+        reserve(&mut walk.state, self.action_count, budget)?;
+        reserve(&mut walk.pending, self.action_count, budget)?;
+        reserve(&mut walk.deferred, self.action_count, budget)?;
+        charge(budget, self.action_count, 0)?;
+        walk.state.resize(self.action_count, 0);
+        let mut roots = roots.into_iter();
+        loop {
+            charge(budget, 1, 0)?;
+            let Some(root) = roots.next() else {
+                break;
+            };
+            walk.visit(self.ordinal(root)?, budget)?;
+        }
+        // Deferred edges are demand completion only. Traverse them after the
+        // active direct-input path so tree -> public MANIFEST stays legal.
+        while !walk.deferred.is_empty() {
+            charge(budget, 1, 0)?;
+            let root = walk.deferred.pop().expect("nonempty deferred worklist");
+            walk.visit(root, budget)?;
+        }
+        charge(budget, self.action_count, 0)?;
+        Ok(Membership {
+            state: walk.state,
+            count: walk.complete,
+        })
+    }
+}
+
+pub(super) struct RecordingRow<'a> {
+    graph: &'a mut PrerequisiteGraph,
+    start: usize,
+    row: Row,
+    refused: Option<GraphReceiptError>,
+    committed: bool,
+}
+
+impl RecordingRow<'_> {
+    pub(super) fn edge(&mut self, producer: usize, budget: &mut Budget) -> Result<()> {
+        if let Some(error) = self.refused {
+            return Err(error);
+        }
+        if self.row.representative as usize != self.graph.rows.len() {
+            return Ok(());
+        }
+        let result = self.graph.push_edge(producer, budget);
+        self.refused = result.as_ref().err().copied();
+        result
+    }
+
+    pub(super) fn unsupported_source(&mut self) {
+        self.graph.edges.truncate(self.start);
+        self.row.representative = UNSUPPORTED;
+        self.row.deferred = 0;
+    }
+
+    pub(super) fn finish(mut self) -> Result<()> {
+        if let Some(error) = self.refused {
+            return Err(error);
+        }
+        self.row.end = self.graph.edges.len as u32;
+        self.graph.rows.push(self.row);
+        self.committed = true;
+        Ok(())
+    }
+}
+
+impl Drop for RecordingRow<'_> {
+    fn drop(&mut self) {
+        if !self.committed {
+            self.graph.edges.truncate(self.start);
+        }
+    }
+}
+
+pub(super) struct Membership {
+    state: Vec<u8>,
+    count: usize,
+}
+
+impl Membership {
+    pub(super) fn into_actions(self) -> impl Iterator<Item = usize> {
+        self.state
+            .into_iter()
+            .enumerate()
+            .filter_map(|(ordinal, state)| (state == COMPLETE).then_some(ordinal))
+    }
+}
+
+struct Frame {
+    action: u16,
+    next_edge: u32,
+}
+
+struct Walk<'a> {
+    graph: &'a PrerequisiteGraph,
+    state: Vec<u8>,
+    pending: Vec<Frame>,
+    deferred: Vec<u16>,
+    complete: usize,
+}
+
+impl Walk<'_> {
+    fn enter(&mut self, raw: u16, budget: &mut Budget) -> Result<()> {
+        charge(budget, 1, 0)?;
+        let action = self.graph.rows[raw as usize].representative;
+        if action == UNSUPPORTED {
+            return Err(FAMILY);
+        }
+        match self.state[action as usize] {
+            ACTIVE => return Err(CYCLE),
+            COMPLETE => return Ok(()),
+            _ => {}
+        }
+        let index = action as usize;
+        let next_edge = index
+            .checked_sub(1)
+            .map_or(0, |previous| self.graph.rows[previous].end);
+        self.state[index] = ACTIVE;
+        self.pending.push(Frame { action, next_edge });
+        if let Some(root) = self.graph.rows[index].deferred.checked_sub(1) {
+            self.deferred.push(root);
+        }
+        Ok(())
+    }
+
+    fn visit(&mut self, root: u16, budget: &mut Budget) -> Result<()> {
+        self.enter(root, budget)?;
+        while !self.pending.is_empty() {
+            charge(budget, 1, 0)?;
+            let frame = self
+                .pending
+                .last_mut()
+                .expect("nonempty prerequisite worklist");
+            let action = frame.action as usize;
+            if frame.next_edge < self.graph.rows[action].end {
+                let producer = self.graph.edges.at(frame.next_edge as usize);
+                frame.next_edge += 1;
+                self.enter(producer, budget)?;
+            } else {
+                self.state[action] = COMPLETE;
+                self.complete += 1;
+                self.pending.pop();
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Commitment {
+    pub(super) count: usize,
+    pub(super) digest: [u8; 32],
+}
+
+const DOMAIN: &[u8] = b"slug.bootstrap-prerequisite-membership\0\x01";
+
+impl Commitment {
+    pub(super) fn from_membership(
+        membership: Membership,
+        budget: &mut Budget,
+        mut fingerprint: impl FnMut(usize, &mut Budget) -> Result<[u8; 32]>,
+    ) -> Result<Self> {
+        let count = membership.count;
+        if !(1..=super::super::MAX_BOOTSTRAP_ACTIONS).contains(&count) {
+            return Err(ROWS);
+        }
+        let mut members = Vec::new();
+        reserve(&mut members, count, budget)?;
+        for action in membership.into_actions() {
+            charge(budget, 1, 0)?;
+            members.push(fingerprint(action, budget)?);
+        }
+        Self::from_fingerprints(&mut members, budget)
+    }
+
+    pub(super) fn from_fingerprints(values: &mut [[u8; 32]], budget: &mut Budget) -> Result<Self> {
+        let count = values.len();
+        if !(1..=super::super::MAX_BOOTSTRAP_ACTIONS).contains(&count) {
+            return Err(ROWS);
+        }
+        // Sort fixed fingerprints in place. A failed comparison stops before
+        // further sort work. There is no secondary table or comparator debt.
+        for parent in (0..count / 2).rev() {
+            sift(values, parent, count, budget)?;
+        }
+        for last in (1..count).rev() {
+            charge(budget, 1, 0)?;
+            values.swap(0, last);
+            sift(values, 0, last, budget)?;
+        }
+        charge(budget, 2 * count, DOMAIN.len() + 8 + count * 32)?;
+        if values.windows(2).any(|pair| pair[0] == pair[1]) {
+            return Err(BINDING);
+        }
+        let mut hash = Sha256::new();
+        hash.update(DOMAIN);
+        hash.update((count as u64).to_be_bytes());
+        for digest in values.iter() {
+            hash.update(digest);
+        }
+        Ok(Self {
+            count,
+            digest: hash.finalize().into(),
+        })
+    }
+
+    pub(super) fn append_terminal(self, anchor: &[u8; 32], output: &mut String) {
+        writeln!(
+            output,
+            r#"{{"slug_aquery_prerequisites":{{"version":1,"declarations_sha256":"{}","count":{},"sha256":"{}"}}}}"#,
+            hex::encode(anchor),
+            self.count,
+            hex::encode(self.digest),
+        ).unwrap();
+    }
+}
+
+fn sift(values: &mut [[u8; 32]], mut parent: usize, end: usize, budget: &mut Budget) -> Result<()> {
+    while 2 * parent + 1 < end {
+        let mut child = 2 * parent + 1;
+        if child + 1 < end {
+            charge(budget, 1, 0)?;
+            if values[child] < values[child + 1] {
+                child += 1;
+            }
+        }
+        charge(budget, 1, 0)?;
+        if values[parent] >= values[child] {
+            break;
+        }
+        charge(budget, 1, 0)?;
+        values.swap(parent, child);
+        parent = child;
+    }
+    Ok(())
+}
+
+#[test]
+fn prerequisite_commitment_preserves_exact_set_and_budget() {
+    let mut raised = [[2; 32], [3; 32], [1; 32]];
+    let initial = (500, 500);
+    let mut budget = initial;
+    let exact = Commitment::from_fingerprints(&mut raised, &mut budget).unwrap();
+    assert_eq!(
+        hex::encode(exact.digest),
+        "43d2b95840e02c85d8425a244c6690b4e626320ef36f9bd5fadd367890e8ddf4"
+    );
+    let mut reordered = [[1; 32], [3; 32], [2; 32]];
+    assert_eq!(
+        Commitment::from_fingerprints(&mut reordered, &mut (500, 500)).unwrap(),
+        exact,
+    );
+    let mut same_count_replacement = [[2; 32], [4; 32], [1; 32]];
+    assert_ne!(
+        Commitment::from_fingerprints(&mut same_count_replacement, &mut (500, 500)).unwrap(),
+        exact,
+    );
+    let mut replay = [[2; 32], [3; 32], [1; 32]];
+    let work = initial.0 - budget.0;
+    let bytes = initial.1 - budget.1;
+    assert_eq!(
+        Commitment::from_fingerprints(&mut replay, &mut (work, bytes)).unwrap(),
+        exact,
+    );
+    let mut replay = [[2; 32], [3; 32], [1; 32]];
+    assert_eq!(
+        Commitment::from_fingerprints(&mut replay, &mut (work - 1, bytes)),
+        Err(WORK),
+    );
+}
+
+#[test]
+fn deferred_runfiles_is_distinct_from_direct_cycle_and_alias_use() {
+    let mut budget = (1_000, 8_192);
+    let mut graph = PrerequisiteGraph::new(6, 6, &mut budget).unwrap();
+    graph
+        .record(Admission::Execute { deferred: None }, &mut budget, |_| {
+            Ok(())
+        })
+        .unwrap();
+    graph
+        .record(
+            Admission::Equivalent { representative: 0 },
+            &mut budget,
+            |_| Ok(()),
+        )
+        .unwrap();
+    graph
+        .record(
+            Admission::Execute { deferred: Some(3) },
+            &mut budget,
+            |edge| edge(1),
+        )
+        .unwrap();
+    graph
+        .record(Admission::Execute { deferred: None }, &mut budget, |edge| {
+            edge(2)
+        })
+        .unwrap();
+    graph
+        .record(Admission::Unsupported, &mut budget, |_| Ok(()))
+        .unwrap();
+    graph
+        .record(Admission::Execute { deferred: None }, &mut budget, |edge| {
+            edge(5)
+        })
+        .unwrap();
+    let starting_budget = budget;
+    let membership = graph.select([2], &mut budget).unwrap();
+    assert_eq!(membership.into_actions().collect::<Vec<_>>(), [0, 2, 3]);
+    let exact = (starting_budget.0 - budget.0, starting_budget.1 - budget.1);
+    let mut repeat = exact;
+    assert_eq!(
+        graph
+            .select([2], &mut repeat)
+            .unwrap()
+            .into_actions()
+            .collect::<Vec<_>>(),
+        [0, 2, 3]
+    );
+    assert!(matches!(
+        graph.select([2], &mut (exact.0 - 1, exact.1)),
+        Err(WORK)
+    ));
+    assert!(matches!(
+        graph.select([2], &mut (exact.0, exact.1 - 1)),
+        Err(BYTES)
+    ));
+    assert!(matches!(graph.select([4], &mut budget), Err(FAMILY)));
+    assert!(matches!(graph.select([5], &mut budget), Err(CYCLE)));
+}
+
+#[test]
+fn prerequisite_dedup_reuses_ordinals_only_within_one_attempt() {
+    let mut budget = (1_000, 8_192);
+    let mut graph = PrerequisiteGraph::new(3, 2, &mut budget).unwrap();
+    graph
+        .record(Admission::Execute { deferred: None }, &mut budget, |_| {
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(
+        graph.record(Admission::Execute { deferred: None }, &mut budget, |edge| {
+            edge(0)?;
+            edge(3)
+        }),
+        Err(BINDING),
+    );
+    graph
+        .record(Admission::Execute { deferred: None }, &mut budget, |edge| {
+            edge(0)?;
+            edge(0)
+        })
+        .unwrap();
+    graph
+        .record(Admission::Execute { deferred: None }, &mut budget, |edge| {
+            edge(0)?;
+            edge(0)
+        })
+        .unwrap();
+    assert_eq!(graph.edges.len, 2);
+    assert_eq!(
+        graph
+            .select([1], &mut budget)
+            .unwrap()
+            .into_actions()
+            .collect::<Vec<_>>(),
+        [0, 1]
+    );
+    assert_eq!(
+        graph
+            .select([2], &mut budget)
+            .unwrap()
+            .into_actions()
+            .collect::<Vec<_>>(),
+        [0, 2]
+    );
+}
+
+#[test]
+fn unselected_alias_of_unsupported_producer_does_not_abort_capture() {
+    let mut budget = (1_000, 8_192);
+    let mut graph = PrerequisiteGraph::new(3, 0, &mut budget).unwrap();
+    graph
+        .record(Admission::Unsupported, &mut budget, |_| Ok(()))
+        .unwrap();
+    graph
+        .record(
+            Admission::Equivalent { representative: 0 },
+            &mut budget,
+            |_| Ok(()),
+        )
+        .unwrap();
+    graph
+        .record(Admission::Execute { deferred: None }, &mut budget, |_| {
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(
+        graph
+            .select([2], &mut budget)
+            .unwrap()
+            .into_actions()
+            .collect::<Vec<_>>(),
+        [2]
+    );
+    assert!(matches!(graph.select([1], &mut budget), Err(FAMILY)));
+}
+
+#[test]
+fn prerequisite_edge_pages_preflight_partial_final_page() {
+    let mut budget = (
+        100,
+        2 * size_of::<Vec<u16>>() + (EDGE_PAGE_CELLS + 1) * size_of::<u16>(),
+    );
+    let mut edges = EdgePages::new(EDGE_PAGE_CELLS + 1, &mut budget).unwrap();
+    for index in 0..EDGE_PAGE_CELLS {
+        edges.push(index as u16, &mut budget).unwrap();
+    }
+    let mut short = (budget.0, budget.1 - 1);
+    assert_eq!(edges.push(17, &mut short), Err(BYTES));
+    assert_eq!(edges.len, EDGE_PAGE_CELLS);
+    assert_eq!(edges.at(EDGE_PAGE_CELLS - 1), (EDGE_PAGE_CELLS - 1) as u16);
+    edges.push(17, &mut budget).unwrap();
+    assert_eq!(edges.len, EDGE_PAGE_CELLS + 1);
+    assert_eq!(edges.at(EDGE_PAGE_CELLS), 17);
+}
+
+#[test]
+fn refused_member_does_not_attach_a_partial_row() {
+    let mut budget = (1_000, 8_192);
+    let mut graph = PrerequisiteGraph::new(3, 4, &mut budget).unwrap();
+    graph
+        .record(Admission::Execute { deferred: None }, &mut budget, |_| {
+            Ok(())
+        })
+        .unwrap();
+    graph
+        .record(Admission::Execute { deferred: None }, &mut budget, |edge| {
+            edge(0)
+        })
+        .unwrap();
+    let row = Admission::Execute { deferred: None };
+    assert_eq!(
+        graph.record(row, &mut budget, |edge| {
+            edge(1)?;
+            let _ = edge(3);
+            Ok(())
+        }),
+        Err(BINDING)
+    );
+    assert!(matches!(graph.select([2], &mut budget), Err(BINDING)));
+    graph
+        .record(Admission::Execute { deferred: None }, &mut budget, |_| {
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(
+        graph
+            .select([2], &mut budget)
+            .unwrap()
+            .into_actions()
+            .collect::<Vec<_>>(),
+        [2]
+    );
+}

@@ -4676,6 +4676,18 @@ impl BuildCommandEvaluation {
         self.action_closure.execution_representative(owner, action)
     }
 
+    pub(super) fn execution_prerequisite_action(
+        &self,
+        owner: usize,
+        action: usize,
+    ) -> Result<&slug_analysis_v2::ConfiguredAction, Arc<str>> {
+        let (owner, action) = super::action_prerequisites::execution_prerequisite_coordinate(
+            &self.action_closure,
+            (owner, action),
+        )?;
+        Ok(&self.action_closure.owners()[owner].actions()[action])
+    }
+
     pub fn declared_action_count(&self) -> usize {
         self.analyses()
             .map(|analysis| analysis.actions().len())

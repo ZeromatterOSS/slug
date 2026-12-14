@@ -31,7 +31,8 @@ fn native_binary_preflight_observes_hidden_sources_and_couples_manifest_publicat
     let inputs = accepted.terminal_for_test();
     let plan = inputs.plan().unwrap();
     let evaluation = inputs.evaluation().unwrap();
-    let declarations = crate::runtime::aquery_receipt::declarations(evaluation).unwrap();
+    let declarations =
+        crate::runtime::aquery_receipt::declarations_with_prerequisites(evaluation).unwrap();
     let admitted = (200_000, 64 << 20);
     let mut budget = admitted;
     let roots = declarations
@@ -78,6 +79,17 @@ fn native_binary_preflight_observes_hidden_sources_and_couples_manifest_publicat
         ],
     );
     assert_eq!(roots.len(), paths.len());
+    let mut expected = plan
+        .actions()
+        .iter()
+        .map(|step| step.bootstrap_producer_sha256().unwrap())
+        .collect::<Vec<_>>();
+    let members = declarations
+        .requested_prerequisites_for_test(evaluation, &mut (200_000, 64 << 20))
+        .unwrap();
+    let expected =
+        crate::runtime::aquery_receipt::prerequisite_commitment_for_test(&mut expected).unwrap();
+    assert_eq!(members, expected);
     assert_eq!(inputs.sources().len(), 1);
     let mut local = Vec::new();
     for (index, step) in plan.actions().iter().enumerate() {

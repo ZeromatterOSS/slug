@@ -1060,6 +1060,36 @@ class PublicBootstrapTest(unittest.TestCase):
         self._check_bootstrap_warm_retry("hit", qualify=True, extra_publication=True)
         self._check_bootstrap_warm_retry("hit", qualify=True, root_mismatch=True)
 
+    def test_bootstrap_requires_consumed_prerequisite_membership(self):
+        for mismatch in ("missing_consumed", "same_count_substitution"):
+            with self.subTest(mismatch=mismatch):
+                self._check_bootstrap_warm_retry("hit", qualify=True, prerequisite_mismatch=mismatch)
+
+    def test_aquery_prerequisites_bind_exact_declarations(self):
+        from tools.v2_oracle.public_bootstrap import _prerequisite_commitment
+        from tools.v2_oracle.typed_graph_capture import decode_aquery_prerequisites
+
+        self.assertEqual(
+            _prerequisite_commitment(["02" * 32, "03" * 32, "01" * 32]),
+            (3, "43d2b95840e02c85d8425a244c6690b4e626320ef36f9bd5fadd367890e8ddf4"),
+        )
+
+        anchor = "a" * 64
+        digest = "b" * 64
+
+        def line(count):
+            row = {"version": 1, "declarations_sha256": anchor, "count": count, "sha256": digest}
+            return json.dumps({"slug_aquery_prerequisites": row}, separators=(",", ":")).encode() + b"\n"
+
+        encoded = line(3)
+        self.assertEqual(decode_aquery_prerequisites(encoded, {"sha256": anchor}, 4096), (3, digest))
+        with self.assertRaisesRegex(ValueError, "exact declaration"):
+            decode_aquery_prerequisites(encoded, {"sha256": "c" * 64}, 4096)
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            decode_aquery_prerequisites(encoded + encoded, {"sha256": anchor}, 4096)
+        with self.assertRaisesRegex(ValueError, "invalid Aquery prerequisite commitment"):
+            decode_aquery_prerequisites(line(True), {"sha256": anchor}, 4096)
+
     def test_aquery_requested_roots_bind_exact_declarations(self):
         from tools.v2_oracle.typed_graph_capture import decode_aquery_requested_roots
 
@@ -1086,7 +1116,7 @@ class PublicBootstrapTest(unittest.TestCase):
         retained_probe=False, warm_republish_only=False, directory_witness=None,
         witness_fault=None, graph_cutoff=None, qualify=False, stage1_graph_defect=None,
         output_mismatch=None, drop_validation=False, wrong_root_producer=False,
-        extra_publication=False, root_mismatch=False,
+        extra_publication=False, root_mismatch=False, prerequisite_mismatch=None,
     ) -> None:
         from tools.v2_oracle import public_bootstrap
         from tools.v2_oracle.bootstrap_action_witness import ROW_BYTES
@@ -1151,6 +1181,13 @@ class PublicBootstrapTest(unittest.TestCase):
             }
             producers = ["a" * 64, "b" * 64]
             validation = {"producer": 0, "kind": "file", "path": output["path"] + ".validation"}
+            expected_producers = producers
+            if prerequisite_mismatch == "same_count_substitution":
+                validation["producer"] = output["producer"]
+                expected_producers = ["c" * 64, producers[1]]
+            elif prerequisite_mismatch == "missing_consumed":
+                expected_producers = [*producers, "c" * 64]
+            expected_prerequisites = public_bootstrap._prerequisite_commitment(expected_producers)
             primary = {**output, "kind": "file"}
             required_roots = tuple(
                 public_bootstrap._requested_publication_commitment(producers[item["producer"]], item)
@@ -1233,6 +1270,7 @@ class PublicBootstrapTest(unittest.TestCase):
                     if retained_probe:
                         rows["aquery"]["typed"]["coverage"]["spawn_recipe_details_unprojected"] = 1
                     rows["aquery"]["rustc_parameter_projection"] = parameter
+                    rows["aquery"]["prerequisite_membership"] = expected_prerequisites
                     rows["aquery"]["requested_publication_roots"] = (
                         required_roots[1:] if root_mismatch and stage == "stage2" else required_roots
                     )
@@ -1364,6 +1402,17 @@ class PublicBootstrapTest(unittest.TestCase):
                 self.assertFalse(report["receipt_checks_passed"])
                 reset.assert_not_called()
                 return
+            if prerequisite_mismatch:
+                self.assertFalse(report["receipt_checks_passed"])
+                self.assertEqual(report["stage1_refusal"], {
+                    "incomplete_graphs": [],
+                    "missing_witnesses": ["prerequisite_membership"],
+                })
+                self.assertTrue(report["stages"]["stage1"]["requested_publication_roots_match"])
+                self.assertFalse(report["stages"]["stage1"]["prerequisite_membership_match"])
+                self.assertEqual(retired, ["stage1"])
+                reset.assert_not_called()
+                return
             if drop_validation or wrong_root_producer or extra_publication:
                 self.assertFalse(report["receipt_checks_passed"])
                 self.assertEqual(report["stages"]["stage1"]["requested_publication_roots_status"],
@@ -1459,6 +1508,7 @@ class PublicBootstrapTest(unittest.TestCase):
                                  and directory_witness in (None, "absent", "bounded"))
                 self.assertEqual(report["typed_graph_witness_passed"], options.typed_graphs and mode == "hit")
                 self.assertEqual(report["requested_publication_roots_passed"], qualify and not root_mismatch)
+                self.assertEqual(report["prerequisite_membership_passed"], qualify)
                 self.assertEqual(report["action_cas_witness_passed"],
                                  options.typed_graphs and parameter_placement_identical)
                 self.assertFalse(report["exhaustive_post_build_cas_audit_verified"])
