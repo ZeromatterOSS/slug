@@ -503,6 +503,7 @@ const ALIAS_BITS: u32 = 15;
 const ALIAS_MASK: u32 = (1 << ALIAS_BITS) - 1;
 const DEPSET_BITS: u32 = 12;
 const DEPSET_MASK: u32 = (1 << DEPSET_BITS) - 1;
+pub(super) const PACKED_DEPSET_OCCURRENCES: usize = DEPSET_MASK as usize;
 // This proof is local to the exact immutable definition and the CrateGroup role.
 const GROUP_MEMBERS_PROVED: u32 = 1 << (ALIAS_BITS + DEPSET_BITS);
 // BuildInfo rows reuse their empty depset ordinal for an intrusive link.
@@ -546,7 +547,7 @@ impl Definition {
         };
         let depset = match depset {
             None => 0,
-            Some(ordinal) if (ordinal as usize) < MAX_DEPSET_OCCURRENCES => ordinal + 1,
+            Some(ordinal) if (ordinal as usize) < PACKED_DEPSET_OCCURRENCES => ordinal + 1,
             Some(_) => return Err(INVALID),
         };
         Ok(Self(alias | (depset << ALIAS_BITS)))
@@ -957,9 +958,13 @@ impl CcInfos {
         Ok(())
     }
 
+    pub(super) fn has_reserved_rust_definitions(&self) -> bool {
+        self.ordinals.capacity() > self.nodes.capacity()
+    }
+
     pub(super) fn begin_terminal_shape_work(&mut self, allowance: usize) -> usize {
         debug_assert!(!self.terminal_shape_work);
-        debug_assert!(self.late.is_some());
+        debug_assert!(!self.has_reserved_rust_definitions() || self.late.is_some());
         debug_assert_eq!(self.rust_shape_reserved, 0);
         self.definition_limit = self.ordinals.capacity();
         self.terminal_shape_work = true;
@@ -2027,7 +2032,7 @@ fn joint_definition_storage_keeps_exact_keys_through_the_late_index_frontier() {
 fn packed_definition_ordinals_keep_the_existing_wire_domain() {
     let last_frozen = FROZEN_ORIGINALS as u32 - 1;
     let last_synthetic = SYNTHETIC_ORIGINAL_BIT | (MAX_SYNTHETIC as u32 - 1);
-    let last_depset = MAX_DEPSET_OCCURRENCES as u32 - 1;
+    let last_depset = PACKED_DEPSET_OCCURRENCES as u32 - 1;
     for alias in [
         None,
         Some(0),
@@ -2757,6 +2762,20 @@ fn crate_group_member_proofs_reuse_only_exact_definitions_and_survive_parent_rol
     assert!(!joint.ordinals[definitions].group_members_proved());
     assert_eq!(joint.frame_work, [committed, rolled_back]);
     assert_eq!(joint.proof_work()[0], (committed + rolled_back) as usize + 1);
+}
+
+#[cfg(test)]
+#[test]
+fn terminal_cc_only_loan_keeps_the_original_definition_frontier() {
+    let mut joint = CcInfos::new().unwrap();
+    assert!(!joint.has_reserved_rust_definitions());
+    let previous = joint.begin_terminal_shape_work(3);
+    take_work(&joint.work, 3).unwrap();
+    assert_eq!(take_work(&joint.work, 1), Err(WALK_WORK));
+    assert_eq!(joint.finish_terminal_shape_work(3, previous), 3);
+    assert_eq!(joint.definition_limit, MAX_NODES);
+    assert!(joint.late.is_none());
+    assert_eq!(joint.proof_work(), [0, 0]);
 }
 
 #[cfg(test)]

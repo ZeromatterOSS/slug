@@ -100,14 +100,23 @@ const BUILD_INFO_LATE_REFUSALS: [&str; 8] = [
 
 const BUILD_INFO_REFUSAL_COUNT: usize =
     BUILD_INFO_LATE_REFUSALS.len() + BuildInfoRefusal::NAMES.len() + 1;
+const BUILD_INFO_EARLY_WORK: u8 = 1 << (u8::BITS - 1);
+const _: () = assert!(BUILD_INFO_REFUSAL_COUNT <= BUILD_INFO_EARLY_WORK as usize);
 
 fn build_info_late_refusal_names() -> impl Iterator<Item = &'static str> {
     BUILD_INFO_LATE_REFUSALS.into_iter().chain(BuildInfoRefusal::NAMES)
 }
 
+fn build_info_refusal_code(reason: &str) -> Option<u8> {
+    build_info_late_refusal_names()
+        .position(|known| known == reason)
+        .map(|code| (code + 1) as u8)
+}
+
 struct PendingBuildInfos {
     rows: [u16; MAX_PENDING_BUILD_INFOS],
-    // Zero means no terminal refusal. Other values index the ordered reason names.
+    // Low bits index refusal names, with zero meaning none.
+    // The high bit marks a work refusal from selected baseline capture.
     refusals: [u8; MAX_PENDING_BUILD_INFOS],
     len: usize,
 }
@@ -125,6 +134,27 @@ impl PendingBuildInfos {
     }
 
     fn push(&mut self, node: u32, retry: BuildInfoRetry) -> Result<(), GraphReceiptError> {
+        self.push_row(node, retry as u16, 0)
+    }
+
+    fn push_early_work(
+        &mut self,
+        node: u32,
+        refusal: BuildInfoRefusal,
+    ) -> Result<bool, GraphReceiptError> {
+        let reason = refusal.reason();
+        if self.len == MAX_PENDING_BUILD_INFOS || !BuildInfoRefusal::is_work_refusal(reason) {
+            return Ok(false);
+        }
+        // CompileDataWork paid a baseline frame, like the classic retries.
+        // ProviderWork cannot spend a subsequent frame, so it takes only
+        // the capacity those rows leave available.
+        let code = build_info_refusal_code(reason).ok_or(Self::INVALID)?;
+        self.push_row(node, 0, BUILD_INFO_EARLY_WORK | code)?;
+        Ok(true)
+    }
+
+    fn push_row(&mut self, node: u32, tag: u16, refusal: u8) -> Result<(), GraphReceiptError> {
         let node = u16::try_from(node)
             .ok()
             .filter(|&node| (node as usize) < TOPOLOGY_NODES)
@@ -135,49 +165,166 @@ impl PendingBuildInfos {
         {
             return Err(Self::INVALID);
         }
-        *self.rows.get_mut(self.len).ok_or(Self::INVALID)? = node | retry as u16;
+        *self.rows.get_mut(self.len).ok_or(Self::INVALID)? = node | tag;
+        self.refusals[self.len] = refusal;
         self.len += 1;
         Ok(())
     }
 
+    fn is_standard_retry(row: u16, refusal: u8, retry: BuildInfoRetry) -> bool {
+        refusal & BUILD_INFO_EARLY_WORK == 0 && row & BUILD_INFO_LATE_TAG == retry as u16
+    }
+
     #[cfg(test)]
     fn nodes(&self, retry: BuildInfoRetry) -> impl Iterator<Item = usize> + '_ {
-        self.rows[..self.len].iter().filter_map(move |&row| {
-            (row & BUILD_INFO_LATE_TAG == retry as u16).then_some((row & !BUILD_INFO_LATE_TAG) as usize)
-        })
+        self.rows[..self.len].iter().zip(&self.refusals[..self.len])
+            .filter_map(move |(&row, &refusal)| {
+                Self::is_standard_retry(row, refusal, retry)
+                    .then_some((row & !BUILD_INFO_LATE_TAG) as usize)
+            })
     }
 }
 
-// The DepInfo coordinates share the existing BuildInfo pending quote.
-const TERMINAL_DEP_INFO_ROWS: usize =
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum TerminalBuildInfoPass {
+    Reference,
+    LateWork,
+    EarlyWork,
+}
+
+impl TerminalBuildInfoPass {
+    fn reason(self, refusal: u8) -> Result<Option<&'static str>, GraphReceiptError> {
+        let early = refusal & BUILD_INFO_EARLY_WORK != 0;
+        if early != (self == Self::EarlyWork) {
+            return Ok(None);
+        }
+        let Some(code) = (refusal & !BUILD_INFO_EARLY_WORK).checked_sub(1) else {
+            return Ok(None);
+        };
+        let reason = build_info_late_refusal_names().nth(usize::from(code))
+            .ok_or(PendingBuildInfos::INVALID)?;
+        Ok((self == Self::Reference || BuildInfoRefusal::is_work_refusal(reason)).then_some(reason))
+    }
+}
+
+// Keep the existing sparse DepInfo capacity when the actual selected
+// provider ranks do not fit the shared BuildInfo pending quote.
+const TERMINAL_SHAPE_WORDS: usize =
     (LATE_BUILD_INFO_PROOF_STORAGE - std::mem::size_of::<PendingBuildInfos>()
         - std::mem::size_of::<[usize; 3]>()) / std::mem::size_of::<u16>();
 
-struct TerminalDepInfos {
-    rows: [u16; TERMINAL_DEP_INFO_ROWS],
-    len: usize,
+#[derive(Clone, Copy)]
+enum TerminalShapeMode {
+    Dense([u16; 2]),
+    Sparse { len: u16, baseline_end: u16, primary_end: u16 },
+}
+
+struct TerminalShapes {
+    rows: [u16; TERMINAL_SHAPE_WORDS],
+    mode: TerminalShapeMode,
 }
 
 const _: () = assert!(
-    std::mem::size_of::<(PendingBuildInfos, TerminalDepInfos, [usize; 2])>()
+    std::mem::size_of::<(PendingBuildInfos, TerminalShapes, [usize; 2])>()
         <= LATE_BUILD_INFO_PROOF_STORAGE
 );
 
-impl TerminalDepInfos {
+impl TerminalShapes {
+    const PER_WORD: usize = u16::BITS as usize / 2;
     const DEFINITION_REFUSAL: u16 = 1 << (u16::BITS - 1);
 
-    fn new() -> Self {
-        Self { rows: [0; TERMINAL_DEP_INFO_ROWS], len: 0 }
+    fn new(counts: [u16; 2]) -> Self {
+        let total = counts.into_iter().map(usize::from).sum::<usize>();
+        let mode = if total <= TERMINAL_SHAPE_WORDS * Self::PER_WORD {
+            TerminalShapeMode::Dense(counts)
+        } else {
+            TerminalShapeMode::Sparse { len: 0, baseline_end: 0, primary_end: 0 }
+        };
+        Self { rows: [0; TERMINAL_SHAPE_WORDS], mode }
     }
 
-    fn push(&mut self, node: usize, reason: &'static str) -> bool {
-        debug_assert!(node < TOPOLOGY_NODES);
-        debug_assert!(matches!(reason, DEFINITION_LIMIT | SHAPE_WORK_LIMIT));
-        let Some(row) = self.rows.get_mut(self.len) else { return false };
-        *row = node as u16 | if reason == DEFINITION_LIMIT { Self::DEFINITION_REFUSAL } else { 0 };
-        self.len += 1;
+    fn is_empty(&self) -> bool {
+        match self.mode {
+            TerminalShapeMode::Dense(_) => self.rows.iter().all(|&row| row == 0),
+            TerminalShapeMode::Sparse { len, .. } => len == 0,
+        }
+    }
+
+    fn dense_count(&self, family: usize) -> Option<usize> {
+        match self.mode {
+            TerminalShapeMode::Dense(counts) => Some(usize::from(counts[family])),
+            TerminalShapeMode::Sparse { .. } => None,
+        }
+    }
+
+    fn dense_position(counts: [u16; 2], family: usize, rank: usize) -> (usize, usize) {
+        assert!(rank < usize::from(counts[family]));
+        let index = if family == 0 { rank } else { usize::from(counts[0]) + rank };
+        (index / Self::PER_WORD, 2 * (index % Self::PER_WORD))
+    }
+
+    fn dense_refusal(&self, family: usize, rank: usize) -> Option<&'static str> {
+        let TerminalShapeMode::Dense(counts) = self.mode else { return None };
+        let (word, shift) = Self::dense_position(counts, family, rank);
+        match (self.rows[word] >> shift) & 3 {
+            0 => None,
+            1 => Some(SHAPE_WORK_LIMIT),
+            2 => Some(DEFINITION_LIMIT),
+            _ => unreachable!("invalid terminal refusal"),
+        }
+    }
+
+    fn record(&mut self, family: usize, node: usize, rank: Option<usize>, reason: &'static str) -> bool {
+        let state = match reason {
+            SHAPE_WORK_LIMIT => 1,
+            DEFINITION_LIMIT => 2,
+            _ => return false,
+        };
+        match &mut self.mode {
+            TerminalShapeMode::Dense(counts) => {
+                let (word, shift) = Self::dense_position(*counts, family, rank.expect("selected provider rank"));
+                debug_assert_eq!((self.rows[word] >> shift) & 3, 0);
+                self.rows[word] |= state << shift;
+            }
+            TerminalShapeMode::Sparse { len, .. } if family == 0 => {
+                let Some(row) = self.rows.get_mut(usize::from(*len)) else { return false };
+                debug_assert!(node < TOPOLOGY_NODES);
+                *row = node as u16 | if state == 2 { Self::DEFINITION_REFUSAL } else { 0 };
+                *len += 1;
+            }
+            TerminalShapeMode::Sparse { .. } => return false,
+        }
         true
     }
+
+    fn end_baseline(&mut self) {
+        if let TerminalShapeMode::Sparse { len, baseline_end, .. } = &mut self.mode {
+            *baseline_end = *len;
+        }
+    }
+
+    fn end_primary(&mut self) {
+        if let TerminalShapeMode::Sparse { len, primary_end, .. } = &mut self.mode {
+            *primary_end = *len;
+        }
+    }
+
+    fn sparse_cohorts(&self) -> [&[u16]; 3] {
+        let TerminalShapeMode::Sparse { len, baseline_end, primary_end } = self.mode else {
+            return [&[]; 3];
+        };
+        let [len, baseline_end, primary_end] = [len, baseline_end, primary_end].map(usize::from);
+        [&self.rows[..baseline_end], &self.rows[baseline_end..primary_end], &self.rows[primary_end..len]]
+    }
+}
+
+fn previous_terminal_rank(remaining: &mut Option<usize>, occurs: impl FnOnce() -> bool) -> Option<usize> {
+    let rank = remaining.as_mut()?;
+    if !occurs() {
+        return None;
+    }
+    *rank = rank.checked_sub(1).expect("exact selected provider count");
+    Some(*rank)
 }
 
 fn mark_pending(pending: &mut PendingProofs, node: usize) {
@@ -2065,7 +2212,7 @@ fn write_pending_build_infos(
     let mut analyses = evaluation.analyses();
     let mut next = 0;
     for (&row, refusal) in pending.rows[..pending.len].iter().zip(&mut pending.refusals[..pending.len]) {
-        if row & BUILD_INFO_LATE_TAG != pass as u16 {
+        if !PendingBuildInfos::is_standard_retry(row, *refusal, pass) {
             continue;
         }
         let node = usize::from(row & !BUILD_INFO_LATE_TAG);
@@ -2094,9 +2241,7 @@ fn write_pending_build_infos(
                         | "selected_build_info_late_byte_limit"
                         | CC_INFO_CONFIGURATION_WORK_LIMIT
                 );
-                let code = build_info_late_refusal_names().position(|known| known == reason)
-                    .ok_or_else(invalid)?;
-                *refusal = (code + 1) as u8;
+                *refusal = build_info_refusal_code(reason).ok_or_else(invalid)?;
             }
         }
     }
@@ -2106,6 +2251,7 @@ fn write_pending_build_infos(
 #[allow(clippy::too_many_arguments)]
 fn finish_pending_build_infos(
     pending: &mut PendingBuildInfos,
+    passes: &[TerminalBuildInfoPass],
     evaluation: &CqueryCommandEvaluation,
     writer: &mut CqueryReceiptSection,
     fields: &mut sealed_crate_fields::SealedCrateFields,
@@ -2115,18 +2261,11 @@ fn finish_pending_build_infos(
     unprojected: &mut usize,
 ) -> ReceiptResult<()> {
     let invalid = || CqueryReceiptFailure::section(PROVIDER_IDENTITY_SECTION, PendingBuildInfos::INVALID);
-    // Give every compact reference its original turn before any full-body
-    // capture spends the residual. Early selected omissions never enter here.
-    for use_residual in [false, true] {
+    for &pass in passes {
         let mut analyses = evaluation.analyses();
         let mut next = 0;
         for (&row, refusal) in pending.rows[..pending.len].iter().zip(&mut pending.refusals[..pending.len]) {
-            let Some(code) = refusal.checked_sub(1) else { continue };
-            let reason = build_info_late_refusal_names().nth(usize::from(code)).ok_or_else(invalid)?;
-            let work_refusal = BuildInfoRefusal::is_work_refusal(reason);
-            if use_residual && !work_refusal {
-                continue;
-            }
+            let Some(reason) = pass.reason(*refusal).map_err(|_| invalid())? else { continue };
             let node = usize::from(row & !BUILD_INFO_LATE_TAG);
             let analysis = analyses.nth(node.checked_sub(next).ok_or_else(invalid)?).ok_or_else(invalid)?;
             next = node + 1;
@@ -2134,7 +2273,7 @@ fn finish_pending_build_infos(
                 .find(|(_, (identity, _))| is_build_info(identity)).ok_or_else(invalid)?;
             let ProviderValue::Occurrence(provider) = provider else { return Err(invalid()) };
             let coordinate = (node as u32, slot);
-            let result = if use_residual {
+            let result = if pass != TerminalBuildInfoPass::Reference {
                 writer.write(|writer| fields.write_terminal_build_info_work(
                     writer, budget, coordinate, provider, configurations,
                 ))?
@@ -2142,7 +2281,7 @@ fn finish_pending_build_infos(
                 writer, budget, coordinate, provider,
             ))? {
                 Ok(())
-            } else if work_refusal {
+            } else if BuildInfoRefusal::is_work_refusal(reason) {
                 continue;
             } else {
                 Err(reason)
@@ -2163,9 +2302,9 @@ fn terminal_dep_info_visit_budget(remaining: usize, (used, limit): (usize, usize
 }
 
 #[allow(clippy::too_many_arguments)]
-fn finish_terminal_dep_infos(
-    pending: &TerminalDepInfos,
-    [baseline_end, primary_end]: [usize; 2],
+fn finish_terminal_shapes(
+    pending: &TerminalShapes,
+    identities: &[ProviderIdentity; 2],
     evaluation: &CqueryCommandEvaluation,
     writer: &mut CqueryReceiptSection,
     fields: &mut sealed_crate_fields::SealedCrateFields,
@@ -2175,7 +2314,7 @@ fn finish_terminal_dep_infos(
     omissions: &mut ProviderOmissions,
     unprojected: &mut usize,
 ) -> ReceiptResult<()> {
-    if pending.len == 0 {
+    if pending.is_empty() {
         return Ok(());
     }
     let wrap = |error| CqueryReceiptFailure::section(PROVIDER_IDENTITY_SECTION, error);
@@ -2191,38 +2330,56 @@ fn finish_terminal_dep_infos(
     }
     let mut wire_budget = (wire, budget.1);
     let (result, shape_used) = fields.with_terminal_shape_work(shape, |fields, opened| {
-        let mut baseline = pending.rows[..baseline_end].iter().rev().peekable();
-        let mut primary = pending.rows[baseline_end..primary_end].iter().peekable();
-        let mut final_round = pending.rows[primary_end..pending.len].iter().peekable();
-        for (node, analysis) in evaluation.analyses().enumerate().rev() {
-            let matches = |&&row: &&u16| usize::from(row & !TerminalDepInfos::DEFINITION_REFUSAL) == node;
-            let Some(&row) = baseline.next_if(matches)
-                .or_else(|| primary.next_if(matches))
-                .or_else(|| final_round.next_if(matches))
-            else {
+        for (family, identity) in identities.iter().enumerate() {
+            let mut ranks = pending.dense_count(family);
+            if ranks.is_none() && family != 0 {
                 continue;
-            };
-            let prior = if row & TerminalDepInfos::DEFINITION_REFUSAL == 0 { SHAPE_WORK_LIMIT } else { DEFINITION_LIMIT };
-            let (slot, (identity, provider)) = analysis.providers().iter().enumerate()
-                .find(|(_, (identity, _))| selected_rust_payload_kind(identity) == Some(0))
-                .ok_or_else(|| wrap(GraphReceiptError::Unsupported("invalid terminal DepInfo coordinate")))?;
-            let ProviderValue::Occurrence(provider) = provider else {
-                return Err(wrap(GraphReceiptError::Unsupported("invalid terminal DepInfo original")));
-            };
-            let result = if opened {
-                writer.write(|writer| fields.write_selected_link_payload(
-                    writer, node as u32, slot, provider, configurations, &mut wire_budget,
-                ))?
-            } else {
-                Err(prior)
-            };
-            match result {
-                Ok(()) => *unprojected -= 1,
-                Err(reason) => omissions.record(node, slot, identity, reason),
             }
-        }
-        if baseline.next().is_some() || primary.next().is_some() || final_round.next().is_some() {
-            return Err(wrap(GraphReceiptError::Unsupported("unresolved terminal DepInfo coordinate")));
+            let [baseline, primary, final_round] = pending.sparse_cohorts();
+            let mut baseline = baseline.iter().rev().peekable();
+            let mut primary = primary.iter().peekable();
+            let mut final_round = final_round.iter().peekable();
+            for (node, analysis) in evaluation.analyses().enumerate().rev() {
+                let providers = analysis.providers();
+                let prior = if ranks.is_some() {
+                    previous_terminal_rank(&mut ranks, || matches!(
+                        providers.get(identity), Some(ProviderValue::Occurrence(_)),
+                    )).and_then(|rank| pending.dense_refusal(family, rank))
+                } else {
+                    let matches = |&&row: &&u16| usize::from(row & !TerminalShapes::DEFINITION_REFUSAL) == node;
+                    baseline.next_if(matches)
+                        .or_else(|| primary.next_if(matches))
+                        .or_else(|| final_round.next_if(matches))
+                        .map(|&row| if row & TerminalShapes::DEFINITION_REFUSAL == 0 {
+                            SHAPE_WORK_LIMIT
+                        } else {
+                            DEFINITION_LIMIT
+                        })
+                };
+                let Some(prior) = prior else { continue };
+                let (slot, (identity, provider)) = providers.iter().enumerate()
+                    .find(|(_, (candidate, _))| *candidate == identity)
+                    .ok_or_else(|| wrap(GraphReceiptError::Unsupported("invalid terminal provider coordinate")))?;
+                let ProviderValue::Occurrence(provider) = provider else {
+                    return Err(wrap(GraphReceiptError::Unsupported("invalid terminal provider original")));
+                };
+                let result = if opened {
+                    writer.write(|writer| fields.write_selected_link_payload(
+                        writer, node as u32, slot, provider, configurations, &mut wire_budget,
+                    ))?
+                } else {
+                    Err(prior)
+                };
+                match result {
+                    Ok(()) => *unprojected -= 1,
+                    Err(reason) => omissions.record(node, slot, identity, reason),
+                }
+            }
+            if ranks.is_some_and(|remaining| remaining != 0) || baseline.next().is_some()
+                || primary.next().is_some() || final_round.next().is_some()
+            {
+                return Err(wrap(GraphReceiptError::Unsupported("unresolved terminal provider coordinate")));
+            }
         }
         Ok(())
     }).map_err(wrap)?;
@@ -2277,7 +2434,15 @@ fn cquery_receipt(
     // Each selected node has at most one exact CrateInfo provider slot.
     let mut source_pending = [0u64; TOPOLOGY_NODES.div_ceil(64)];
     let mut build_info_pending = PendingBuildInfos::new();
-    let mut terminal_dep_infos = TerminalDepInfos::new();
+    let terminal_identities = [
+        ProviderIdentity::user(
+            ProviderId::new(build_info_shapes::PROVIDERS_SOURCE, "DepInfo").unwrap(),
+        ),
+        ProviderIdentity::user(
+            ProviderId::new("@@rules_cc+//cc/private:cc_info.bzl", "CcInfo").unwrap(),
+        ),
+    ];
+    let mut terminal_counts = [0u16; 2];
     let mut allocator_archive_pending = [0; TOPOLOGY_NODES.div_ceil(64)];
     let mut source_target_fields = (0, 0);
     let mut has_sealed_rust_payload = false;
@@ -2334,6 +2499,11 @@ fn cquery_receipt(
         })?;
         let mut unprojected = providers.len();
         for (ordinal, (identity, provider)) in providers.iter().enumerate() {
+            if matches!(provider, ProviderValue::Occurrence(_))
+                && let Some(family) = terminal_identities.iter().position(|known| known == identity)
+            {
+                terminal_counts[family] += 1;
+            }
             if let ProviderValue::RunEnvironmentInfo(info) = provider {
                 provider_identities.write(|writer| {
                     let slot = u32::try_from(ordinal)
@@ -2364,7 +2534,13 @@ fn cquery_receipt(
                     Err(refusal) => match refusal.retry() {
                         Some(retry) => build_info_pending.push(index, retry)
                             .map_err(|cause| CqueryReceiptFailure::section(PROVIDER_IDENTITY_SECTION, cause))?,
-                        None => provider_omissions.record(index as usize, ordinal, identity, refusal.reason()),
+                        None => {
+                            let pending = build_info_pending.push_early_work(index, refusal)
+                                .map_err(|cause| CqueryReceiptFailure::section(PROVIDER_IDENTITY_SECTION, cause))?;
+                            if !pending {
+                                provider_omissions.record(index as usize, ordinal, identity, refusal.reason());
+                            }
+                        }
                     },
                 }
                 continue;
@@ -2554,6 +2730,7 @@ fn cquery_receipt(
             .reserve_selected_rust_shape_work()
             .map_err(|cause| CqueryReceiptFailure::section(PROVIDER_IDENTITY_SECTION, cause))?;
     }
+    let mut terminal_shapes = TerminalShapes::new(terminal_counts);
     let mut proof_work = [[0; 3]; 3];
     let mut extended = [[0u64; TOPOLOGY_NODES.div_ceil(64)]; 2];
     let mut has_extended = false;
@@ -2562,6 +2739,7 @@ fn cquery_receipt(
             sealed_crate_fields.release_selected_rust_shape_work();
         }
         proof_work[checkpoint] = sealed_crate_fields.proof_work();
+        let mut ranks = [0; 2];
         for (node, analysis) in evaluation.analyses().enumerate() {
             for (slot, (identity, provider)) in analysis.providers().iter().enumerate() {
                 let rust_kind = selected_rust_payload_kind(identity);
@@ -2576,6 +2754,12 @@ fn cquery_receipt(
                 let ProviderValue::Occurrence(provider) = provider else {
                     continue;
                 };
+                let ranked = terminal_identities.iter().position(|known| known == identity)
+                    .map(|family| {
+                        let rank = ranks[family];
+                        ranks[family] += 1;
+                        (family, rank)
+                    });
                 match provider_identities.write(|writer| {
                     let node = u32::try_from(node)
                         .map_err(|_| GraphReceiptError::Limit(GraphReceiptLimit::Rows))?;
@@ -2593,14 +2777,16 @@ fn cquery_receipt(
                         mark_pending(&mut extended[rust_kind.expect("selected Rust payload")], node);
                         has_extended = true;
                     }
-                    Err(SHAPE_WORK_LIMIT) if dep_info && rust_kind == Some(0)
-                        && terminal_dep_infos.push(node, SHAPE_WORK_LIMIT) => {}
+                    Err(reason @ (DEFINITION_LIMIT | SHAPE_WORK_LIMIT))
+                        if ranked.is_some_and(|(family, rank)| {
+                            terminal_shapes.record(family, node, Some(rank), reason)
+                        }) => {}
                     Err(reason) => provider_omissions.record(node, slot, identity, reason),
                 }
             }
         }
     }
-    let terminal_dep_baseline = terminal_dep_infos.len;
+    terminal_shapes.end_baseline();
     let mut source_writer_exhausted = false;
     if let Some(source_artifacts) = source_artifacts
         && !sealed_crate_fields.optional_writer_exhausted()
@@ -2675,7 +2861,11 @@ fn cquery_receipt(
         }
         // Prefer deeper BFS rows for optional admission. The original node
         // ordinals and exact sealed proofs remain the authority.
+        let mut dep_ranks = terminal_shapes.dense_count(0);
         for (node, analysis) in evaluation.analyses().enumerate().rev() {
+            let rank = previous_terminal_rank(&mut dep_ranks, || matches!(
+                analysis.providers().get(&terminal_identities[0]), Some(ProviderValue::Occurrence(_)),
+            ));
             if !extended.iter().any(|pending| is_pending(pending, node)) {
                 continue;
             }
@@ -2710,7 +2900,7 @@ fn cquery_receipt(
                 match result {
                     Ok(()) => provider_payloads_unprojected -= 1,
                     Err(SHAPE_WORK_LIMIT) if kind == 0
-                        && terminal_dep_infos.push(node, SHAPE_WORK_LIMIT) => {}
+                        && terminal_shapes.record(0, node, rank, SHAPE_WORK_LIMIT) => {}
                     Err(reason) => provider_omissions.record(node, slot, identity, reason),
                 }
             }
@@ -2744,7 +2934,7 @@ fn cquery_receipt(
             }
         }
     }
-    let terminal_dep_primary = terminal_dep_infos.len;
+    terminal_shapes.end_primary();
     let mut build_info_writer_exhausted = source_writer_exhausted;
     write_pending_build_infos(
         &mut build_info_pending,
@@ -2817,7 +3007,11 @@ fn cquery_receipt(
             && link_payload_budget.0 != 0
             && link_payload_budget.1 != 0
             && sealed_crate_fields.open_remaining_rust_definitions();
+        let mut dep_ranks = terminal_shapes.dense_count(0);
         for (node, analysis) in evaluation.analyses().enumerate().rev() {
+            let rank = previous_terminal_rank(&mut dep_ranks, || matches!(
+                analysis.providers().get(&terminal_identities[0]), Some(ProviderValue::Occurrence(_)),
+            ));
             let pending_crate = is_pending(&crate_pending, node);
             if !pending_crate && !extended.iter().any(|pending| is_pending(pending, node)) {
                 continue;
@@ -2857,7 +3051,7 @@ fn cquery_receipt(
                     Ok(()) => provider_payloads_unprojected -= 1,
                     Err(reason @ (DEFINITION_LIMIT | SHAPE_WORK_LIMIT))
                         if selected_rust_payload_kind(identity) == Some(0)
-                            && terminal_dep_infos.push(node, reason) => {}
+                            && terminal_shapes.record(0, node, rank, reason) => {}
                     Err(reason) => provider_omissions.record(node, slot, identity, reason),
                 }
             }
@@ -2877,6 +3071,7 @@ fn cquery_receipt(
     )?;
     finish_pending_build_infos(
         &mut build_info_pending,
+        &[TerminalBuildInfoPass::Reference, TerminalBuildInfoPass::LateWork],
         evaluation,
         &mut provider_identities,
         &mut sealed_crate_fields,
@@ -2886,15 +3081,27 @@ fn cquery_receipt(
         &mut provider_payloads_unprojected,
     )?;
     provider_omissions.late_rust_shape = sealed_crate_fields.late_rust_shape();
-    finish_terminal_dep_infos(
-        &terminal_dep_infos,
-        [terminal_dep_baseline, terminal_dep_primary],
+    finish_terminal_shapes(
+        &terminal_shapes,
+        &terminal_identities,
         evaluation,
         &mut provider_identities,
         &mut sealed_crate_fields,
         &mut configurations,
         &mut link_payload_budget,
         source_writer_exhausted,
+        &mut provider_omissions,
+        &mut provider_payloads_unprojected,
+    )?;
+    // Newly eligible baseline work runs after every existing terminal turn.
+    finish_pending_build_infos(
+        &mut build_info_pending,
+        &[TerminalBuildInfoPass::EarlyWork],
+        evaluation,
+        &mut provider_identities,
+        &mut sealed_crate_fields,
+        &mut configurations,
+        &mut link_payload_budget,
         &mut provider_omissions,
         &mut provider_payloads_unprojected,
     )?;
@@ -3044,25 +3251,93 @@ fn crate_info_shapes_distinguish_target_label_absent_and_empty_roots() {
 }
 
 #[test]
+fn terminal_shape_ranks_preserve_family_order_and_full_sparse_fallback() {
+    let capacity = (TERMINAL_SHAPE_WORDS * TerminalShapes::PER_WORD) as u16;
+    let mut dense = TerminalShapes::new([7, capacity - 7]);
+    assert!(dense.is_empty());
+    assert_eq!(dense.dense_count(0), Some(7));
+    assert_eq!(dense.dense_count(1), Some(usize::from(capacity - 7)));
+    for (family, rank, reason) in [
+        (0, 6, SHAPE_WORK_LIMIT),
+        (1, 0, DEFINITION_LIMIT),
+        (1, 1, SHAPE_WORK_LIMIT),
+        (1, usize::from(capacity - 8), DEFINITION_LIMIT),
+    ] {
+        assert!(dense.record(family, 9, Some(rank), reason));
+        assert_eq!(dense.dense_refusal(family, rank), Some(reason));
+    }
+    assert_eq!(dense.dense_refusal(0, 0), None);
+    assert_eq!(dense.dense_refusal(0, 6), Some(SHAPE_WORK_LIMIT));
+    assert_eq!(dense.dense_refusal(1, 0), Some(DEFINITION_LIMIT));
+    assert!(!dense.record(0, 4, Some(4), "cc_info_unadmitted_payload"));
+    assert_eq!(dense.dense_refusal(0, 4), None);
+
+    let mut ranks = Some(2);
+    assert_eq!(previous_terminal_rank(&mut ranks, || false), None);
+    assert_eq!(previous_terminal_rank(&mut ranks, || true), Some(1));
+    assert_eq!(previous_terminal_rank(&mut ranks, || false), None);
+    assert_eq!(previous_terminal_rank(&mut ranks, || true), Some(0));
+    assert_eq!(ranks, Some(0));
+
+    let mut sparse = TerminalShapes::new([capacity, 1]);
+    assert_eq!(sparse.dense_count(0), None);
+    assert!(!sparse.record(1, 1, None, DEFINITION_LIMIT));
+    let baseline = TERMINAL_SHAPE_WORDS - 2;
+    for node in 0..baseline {
+        assert!(sparse.record(0, node, None, SHAPE_WORK_LIMIT));
+    }
+    sparse.end_baseline();
+    assert!(sparse.record(0, baseline, None, SHAPE_WORK_LIMIT));
+    sparse.end_primary();
+    let last = TOPOLOGY_NODES - 1;
+    assert!(sparse.record(0, last, None, DEFINITION_LIMIT));
+    assert!(!sparse.record(0, last - 1, None, DEFINITION_LIMIT));
+    let [initial, primary, final_round] = sparse.sparse_cohorts();
+    assert_eq!(initial.len(), baseline);
+    assert_eq!(primary, [baseline as u16]);
+    assert_eq!(final_round, [last as u16 | TerminalShapes::DEFINITION_REFUSAL]);
+}
+
+#[test]
 fn pending_build_info_coordinates_keep_dag_priority_and_the_prepaid_bound() {
     use BuildInfoRetry::*;
 
     let mut pending = PendingBuildInfos::new();
     pending.push(0, OrdinalEntries).unwrap();
+    assert!(pending.push_early_work(2, BuildInfoRefusal::CompileDataWork).unwrap());
     pending.push(3, Transitive).unwrap();
     pending.push(4, OrdinalEntries).unwrap();
-    pending.push(TOPOLOGY_NODES as u32 - 1, Transitive).unwrap();
-    assert!(pending.nodes(Transitive).eq([3, TOPOLOGY_NODES - 1]));
+    pending.push(6, Transitive).unwrap();
+    assert!(pending.push_early_work(TOPOLOGY_NODES as u32 - 1, BuildInfoRefusal::ProviderWork).unwrap());
+    assert!(pending.nodes(Transitive).eq([3, 6]));
     assert!(pending.nodes(OrdinalEntries).eq([0, 4]));
+    pending.refusals[2] = build_info_refusal_code(BuildInfoRefusal::ProviderWork.reason()).unwrap();
+    for (pass, expected) in [
+        (TerminalBuildInfoPass::Reference, vec![(3, BuildInfoRefusal::ProviderWork)]),
+        (TerminalBuildInfoPass::LateWork, vec![(3, BuildInfoRefusal::ProviderWork)]),
+        (TerminalBuildInfoPass::EarlyWork, vec![
+            (2, BuildInfoRefusal::CompileDataWork),
+            (TOPOLOGY_NODES - 1, BuildInfoRefusal::ProviderWork),
+        ]),
+    ] {
+        let selected = pending.rows[..pending.len].iter().zip(&pending.refusals[..pending.len])
+            .filter_map(|(&row, &refusal)| pass.reason(refusal).unwrap()
+                .map(|reason| (usize::from(row & !BUILD_INFO_LATE_TAG), reason)));
+        assert!(selected.eq(expected.into_iter().map(|(node, refusal)| (node, refusal.reason()))));
+    }
     assert_eq!(pending.push(TOPOLOGY_NODES as u32 - 1, OrdinalEntries), Err(PendingBuildInfos::INVALID));
     assert_eq!(pending.push(TOPOLOGY_NODES as u32, Transitive), Err(PendingBuildInfos::INVALID));
 
     let mut full = PendingBuildInfos::new();
-    for node in 0..MAX_PENDING_BUILD_INFOS as u32 {
+    assert!(full.push_early_work(0, BuildInfoRefusal::CompileDataWork).unwrap());
+    assert!(!full.push_early_work(1, BuildInfoRefusal::OptionalFile).unwrap());
+    for node in 1..MAX_PENDING_BUILD_INFOS as u32 - 1 {
         full.push(node, OrdinalEntries).unwrap();
     }
+    assert!(full.push_early_work(MAX_PENDING_BUILD_INFOS as u32 - 1, BuildInfoRefusal::ProviderWork).unwrap());
+    assert!(!full.push_early_work(MAX_PENDING_BUILD_INFOS as u32, BuildInfoRefusal::ProviderWork).unwrap());
     assert_eq!(full.push(MAX_PENDING_BUILD_INFOS as u32, Transitive), Err(PendingBuildInfos::INVALID));
-    assert_eq!(full.nodes(OrdinalEntries).count(), MAX_PENDING_BUILD_INFOS);
+    assert_eq!(full.nodes(OrdinalEntries).count(), MAX_PENDING_BUILD_INFOS - 2);
 }
 
 #[test]

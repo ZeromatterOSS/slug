@@ -46,6 +46,15 @@ const MAX_DEPSET_OCCURRENCES: usize = 2_048;
 const MAX_REPLAY_WORK: usize = 262_144;
 const MAX_SCRATCH: usize = 3 << 20;
 type Depsets = SmallMap<AnalysisDepsetOccurrence, ()>;
+const LATE_DEPSET_OCCURRENCES: usize =
+    cc_info::PACKED_DEPSET_OCCURRENCES - MAX_DEPSET_OCCURRENCES;
+
+enum DepsetOrdinalSuffix {
+    Closed,
+    Ready,
+    Refused,
+    Open(Depsets),
+}
 type FileNodes = SmallMap<AnalysisDepsetNodeIdentity, ()>;
 const MAX_SOURCE_MEMBERS_PER_FIELD: usize = 256;
 const MAX_SOURCE_MEMBERS: usize = 2_048;
@@ -75,6 +84,7 @@ struct Originals {
     resolver: SealedOccurrenceResolver,
     late_ordinals: bool,
     depsets: Depsets,
+    depset_suffix: DepsetOrdinalSuffix,
     file_nodes: FileNodes,
     source_probes: usize,
     source_members: usize,
@@ -245,7 +255,10 @@ impl SealedCrateFields {
         if allowance == 0 || self.1.is_none() || self.optional_writer_exhausted() {
             return Ok((run(self, false), 0));
         }
-        self.begin_extended_rust()?;
+        if self.1.as_ref().is_some_and(cc_info::CcInfos::has_reserved_rust_definitions) {
+            self.begin_extended_rust()?;
+            self.0.as_mut().expect("admitted originals").allow_terminal_depsets();
+        }
         let previous = self.1.as_mut().expect("admitted joint proof")
             .begin_terminal_shape_work(allowance);
         let result = run(self, true);
@@ -429,6 +442,7 @@ impl SealedCrateFields {
         let slot = u32::try_from(slot).map_err(|_| GraphReceiptError::Limit(GraphReceiptLimit::Rows))?;
         let mut refusal = BuildInfoRefusal::Schema;
         let prepaid = if use_residual {
+            originals.allow_terminal_depsets();
             build_info::AdmittedBuildInfoBody::capture_from_residual(
                 originals, origin, &mut refusal, &mut budget.0,
             ).and_then(|body| body.map(Some).ok_or(UNPROVED))
@@ -720,7 +734,10 @@ impl Originals {
         OriginalOrdinalCheckpoint {
             frozen: self.resolver.ordinal_checkpoint(),
             synthetic: self.build_info.synthetic_checkpoint(),
-            depsets: self.depsets.len(),
+            depsets: self.depsets.len() + match &self.depset_suffix {
+                DepsetOrdinalSuffix::Open(suffix) => suffix.len(),
+                _ => 0,
+            },
             file_nodes: self.file_nodes.len(),
         }
     }
@@ -728,6 +745,12 @@ impl Originals {
     fn discard_ordinals_after(&mut self, checkpoint: OriginalOrdinalCheckpoint) {
         self.resolver.discard_ordinals_after(checkpoint.frozen);
         self.build_info.discard_synthetic_after(checkpoint.synthetic);
+        if let DepsetOrdinalSuffix::Open(suffix) = &mut self.depset_suffix {
+            let keep = checkpoint.depsets.saturating_sub(self.depsets.len());
+            while suffix.len() > keep {
+                let _ = suffix.pop();
+            }
+        }
         while self.depsets.len() > checkpoint.depsets {
             let _ = self.depsets.pop();
         }
@@ -755,6 +778,7 @@ impl Originals {
                 MAX_SCRATCH
                     .checked_sub(depsets)?
                     .checked_sub(file_nodes)?
+                    .checked_sub(std::mem::size_of::<DepsetOrdinalSuffix>())?
                     .checked_sub(MAX_SOURCE_FRAME_BYTES)?
                     .checked_sub(build_info::Budget::scratch_bytes()?)
             })
@@ -772,6 +796,7 @@ impl Originals {
             resolver,
             late_ordinals: false,
             depsets: Depsets::with_capacity(MAX_DEPSET_OCCURRENCES),
+            depset_suffix: DepsetOrdinalSuffix::Closed,
             file_nodes: FileNodes::with_capacity(MAX_SOURCE_MEMBERS),
             source_probes: MAX_SOURCE_PROBES,
             source_members: MAX_SOURCE_MEMBERS,
@@ -840,16 +865,39 @@ impl Originals {
         Ok(Some(frame))
     }
 
+    fn allow_terminal_depsets(&mut self) {
+        if matches!(self.depset_suffix, DepsetOrdinalSuffix::Closed) {
+            self.depset_suffix = DepsetOrdinalSuffix::Ready;
+        }
+    }
+
     fn depset_ordinal(&mut self, key: &AnalysisDepsetOccurrence) -> Option<u32> {
         if let Some(id) = self.depsets.get_index_of(key) {
             return Some(id as u32);
         }
         let id = self.depsets.len();
-        if id == MAX_DEPSET_OCCURRENCES {
+        if id < MAX_DEPSET_OCCURRENCES {
+            return self.resolver.append_sibling_ordinal(&mut self.depsets, key.clone())
+                .ok().map(|index| index as u32);
+        }
+        if matches!(self.depset_suffix, DepsetOrdinalSuffix::Ready) {
+            self.depset_suffix = match self.resolver.reserve_sibling_index(LATE_DEPSET_OCCURRENCES) {
+                Ok(suffix) => DepsetOrdinalSuffix::Open(suffix),
+                Err(_) => DepsetOrdinalSuffix::Refused,
+            };
+        }
+        let DepsetOrdinalSuffix::Open(suffix) = &mut self.depset_suffix else {
+            return None;
+        };
+        if let Some(ordinal) = suffix.get_index_of(key) {
+            return Some((MAX_DEPSET_OCCURRENCES + ordinal) as u32);
+        }
+        let ordinal = suffix.len();
+        if ordinal == LATE_DEPSET_OCCURRENCES {
             return None;
         }
-        self.depsets.insert(key.clone(), ());
-        Some(id as u32)
+        self.resolver.append_sibling_ordinal(suffix, key.clone()).ok()
+            .map(|index| (MAX_DEPSET_OCCURRENCES + index) as u32)
     }
 
     fn file_node_ordinal(&mut self, key: AnalysisDepsetNodeIdentity) -> Option<u32> {
@@ -1523,6 +1571,30 @@ mod tests {
             Err(BuildInfoRefusal::MissingOriginal)
         );
         assert_eq!(writer.finish().unwrap().rows, 0);
+    }
+
+    #[test]
+    fn terminal_depset_ordinals_preserve_the_paid_prefix_and_exact_tail() {
+        let mut originals = Originals::new().unwrap();
+        let first = AnalysisDepsetOccurrence::new();
+        assert_eq!(originals.depset_ordinal(&first), Some(0));
+        for index in 1..MAX_DEPSET_OCCURRENCES {
+            assert_eq!(originals.depset_ordinal(&AnalysisDepsetOccurrence::new()), Some(index as u32));
+        }
+        let rejected = AnalysisDepsetOccurrence::new();
+        assert_eq!(originals.depset_ordinal(&rejected), None);
+
+        let checkpoint = originals.ordinal_checkpoint();
+        originals.allow_terminal_depsets();
+        assert_eq!(originals.depset_ordinal(&rejected), Some(MAX_DEPSET_OCCURRENCES as u32));
+        assert_eq!(originals.depset_ordinal(&rejected), Some(MAX_DEPSET_OCCURRENCES as u32));
+        originals.discard_ordinals_after(checkpoint);
+        for index in MAX_DEPSET_OCCURRENCES..cc_info::PACKED_DEPSET_OCCURRENCES {
+            assert_eq!(originals.depset_ordinal(&AnalysisDepsetOccurrence::new()), Some(index as u32));
+        }
+        assert_eq!(originals.depset_ordinal(&first), Some(0));
+        assert_eq!(originals.depset_ordinal(&rejected), None);
+        assert_eq!(originals.ordinal_checkpoint().depsets, cc_info::PACKED_DEPSET_OCCURRENCES);
     }
 
     #[test]

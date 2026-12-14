@@ -180,6 +180,40 @@ impl SealedOccurrenceResolver {
         Ok(())
     }
 
+    /// Allocate a sibling ordinal index from the same retained proof bank.
+    /// The caller keeps that index within this resolver's receipt lifetime.
+    #[doc(hidden)]
+    pub fn reserve_sibling_index<K: Eq + std::hash::Hash, V>(
+        &mut self,
+        entries: usize,
+    ) -> Result<SmallMap<K, V>, PublishedValueError> {
+        let mut debit = 0;
+        let index = SmallMap::try_with_capacity_bounded(entries, &mut |work, bytes| {
+            if bytes > self.remaining_bytes {
+                return Err(PublishedValueError::Limit("receipt original occurrence bytes"));
+            }
+            spend_receipt_work(&mut self.remaining_work, work)?;
+            debit = bytes;
+            Ok(())
+        })
+        .map_err(|error| match error {
+            BoundedMapError::Operation(error) => error,
+            _ => PublishedValueError::Limit("receipt original occurrence bytes"),
+        })?;
+        self.remaining_bytes -= debit;
+        Ok(index)
+    }
+
+    /// Append a known-absent key without growing its prepaid sibling index.
+    #[doc(hidden)]
+    pub fn append_sibling_ordinal<K: Eq + std::hash::Hash>(
+        &mut self,
+        index: &mut SmallMap<K, ()>,
+        key: K,
+    ) -> Result<usize, PublishedValueError> {
+        Self::append_ordinal(index, Hashed::new(key), &mut self.remaining_work)
+    }
+
     #[doc(hidden)]
     pub fn remaining_work(&self) -> usize {
         self.remaining_work
@@ -365,28 +399,15 @@ impl SealedOccurrenceResolver {
             return Ok(SealedOccurrenceOrdinal(index as u32));
         }
         if self.ordinals.len() < self.ordinal_limit {
-            return Self::append_ordinal(&mut self.ordinals, key, 0, &mut self.remaining_work);
+            return Self::append_ordinal(&mut self.ordinals, key, &mut self.remaining_work)
+                .map(|index| SealedOccurrenceOrdinal(index as u32));
         }
         let limit = "receipt original occurrence entries";
         if self.suffix_limit == 0 {
             return Err(PublishedValueError::Limit(limit));
         }
         if self.ordinal_suffix.is_none() {
-            let mut debit = 0;
-            let suffix = SmallMap::try_with_capacity_bounded(self.suffix_limit, &mut |work, bytes| {
-                if bytes > self.remaining_bytes {
-                    return Err(PublishedValueError::Limit("receipt original occurrence bytes"));
-                }
-                spend_receipt_work(&mut self.remaining_work, work)?;
-                debit = bytes;
-                Ok(())
-            })
-            .map_err(|error| match error {
-                BoundedMapError::Operation(error) => error,
-                _ => PublishedValueError::Limit("receipt original occurrence bytes"),
-            })?;
-            self.remaining_bytes -= debit;
-            self.ordinal_suffix = Some(suffix);
+            self.ordinal_suffix = Some(self.reserve_sibling_index(self.suffix_limit)?);
         }
         let suffix = self.ordinal_suffix.as_mut().expect("admitted late ordinal suffix");
         spend_receipt_work(&mut self.remaining_work, 1)?;
@@ -397,15 +418,15 @@ impl SealedOccurrenceResolver {
         if suffix.len() == self.suffix_limit {
             return Err(PublishedValueError::Limit(limit));
         }
-        Self::append_ordinal(suffix, key, base, &mut self.remaining_work)
+        Self::append_ordinal(suffix, key, &mut self.remaining_work)
+            .map(|index| SealedOccurrenceOrdinal((base + index) as u32))
     }
 
-    fn append_ordinal(
-        table: &mut SmallMap<NonZeroUsize, ()>,
-        key: Hashed<NonZeroUsize>,
-        base: usize,
+    fn append_ordinal<K>(
+        table: &mut SmallMap<K, ()>,
+        key: Hashed<K>,
         work: &mut usize,
-    ) -> Result<SealedOccurrenceOrdinal, PublishedValueError> {
+    ) -> Result<usize, PublishedValueError> {
         let index = table.len();
         // Tombstones from rolled-back rows must never grow either paid index.
         table.prepare_reserved_append(|charge| spend_receipt_work(work, charge))
@@ -414,7 +435,7 @@ impl SealedOccurrenceResolver {
                 _ => PublishedValueError::Invalid("receipt original occurrence index"),
             })?;
         table.insert_hashed_unique_unchecked(key, ());
-        Ok(SealedOccurrenceOrdinal((base + index) as u32))
+        Ok(index)
     }
 }
 
