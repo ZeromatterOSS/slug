@@ -1506,6 +1506,8 @@ pub struct StarlarkDepsetGen<V> {
     #[trace(unsafe_ignore)]
     order: DepsetOrder,
     #[trace(unsafe_ignore)]
+    evaluator_successors: bool,
+    #[trace(unsafe_ignore)]
     element_type: Option<CompactString>,
     #[trace(unsafe_ignore)]
     occurrence: AnalysisDepsetOccurrence,
@@ -1515,6 +1517,18 @@ pub struct StarlarkDepsetGen<V> {
     depth: usize,
     successors: Vec<StarlarkDepsetSuccessorGen<V>>,
 }
+
+const _: () = assert!(
+    std::mem::size_of::<StarlarkDepset<'static>>()
+        == std::mem::size_of::<(
+            DepsetOrder,
+            Option<CompactString>,
+            AnalysisDepsetOccurrence,
+            Option<AnalysisDepset>,
+            usize,
+            Vec<StarlarkDepsetSuccessorGen<Value<'static>>>,
+        )>()
+);
 
 pub type StarlarkDepset<'v> = StarlarkDepsetGen<Value<'v>>;
 type FrozenStarlarkDepset = StarlarkDepsetGen<FrozenValue>;
@@ -1594,6 +1608,22 @@ impl<'v> StarlarkDepset<'v> {
         match Self::from_value(value)? {
             Either::Left(value) => Some(view(value, Either::Left(&value.successors))),
             Either::Right(value) => Some(view(value, Either::Right(&value.successors))),
+        }
+    }
+
+    /// Check the actual nonempty File row, not a native materialization.
+    #[doc(hidden)]
+    pub fn has_evaluator_file_successors(value: Value<'v>) -> bool {
+        fn check<V>(row: &StarlarkDepsetGen<V>) -> bool {
+            row.evaluator_successors
+                && row.retained.is_none()
+                && row.element_type.as_deref() == Some(AnalysisValueType::Artifact.as_str())
+                && !row.successors.is_empty()
+        }
+        match Self::from_value(value) {
+            Some(Either::Left(row)) => check(row),
+            Some(Either::Right(row)) => check(row),
+            None => false,
         }
     }
 
@@ -1807,6 +1837,7 @@ pub fn alloc_starlark_depset_parts(
 ) -> FrozenValue {
     heap.alloc(StarlarkDepsetGen {
         order,
+        evaluator_successors: false,
         element_type,
         occurrence,
         retained,
@@ -1851,6 +1882,7 @@ pub fn alloc_budgeted_starlark_depset_parts(
 ) -> Result<FrozenValue, ExecutionLimit> {
     heap.alloc_budgeted_simple(budget, || StarlarkDepsetGen {
         order,
+        evaluator_successors: false,
         element_type: element_type.map(CompactString::const_new),
         occurrence,
         retained,
@@ -2244,6 +2276,7 @@ pub(crate) fn empty_evaluator_depset<'v>(
         let retained = AnalysisDepset::empty(order);
         eval.heap().alloc_complex(StarlarkDepset {
             order,
+            evaluator_successors: false,
             element_type: None,
             occurrence: retained.occurrence(),
             retained: Some(retained),
@@ -2474,6 +2507,7 @@ impl<'v> StarlarkValue<'v> for AnalysisBuiltinCallable {
                 };
                 Ok(eval.heap().alloc_complex(StarlarkDepset {
                     order,
+                    evaluator_successors: true,
                     element_type: element_type.into_inner(),
                     occurrence: AnalysisDepsetOccurrence::new(),
                     retained: None,

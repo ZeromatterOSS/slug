@@ -2011,6 +2011,7 @@ impl<'v> AnalysisValueLowerer<'v> {
             }
             let (order, _, occurrence, _, depth, successors) =
                 StarlarkDepset::parts_from_value(value).expect("depset frame remains a depset");
+            let mut inspected = StarlarkDepset::has_evaluator_file_successors(value);
             let successors = successors
                 .into_iter()
                 .enumerate()
@@ -2019,6 +2020,9 @@ impl<'v> AnalysisValueLowerer<'v> {
                         .lower(value, &format!("{path}.successor[{index}]"))
                         .map(AnalysisDepsetGraphInput::Direct),
                     StarlarkDepsetSuccessorGen::Transitive(value) => {
+                        if inspected {
+                            inspected = StarlarkDepset::has_evaluator_file_successors(value);
+                        }
                         let identity = value.identity();
                         if let Some(node) = local_ids.get(&identity) {
                             Ok(AnalysisDepsetGraphInput::Local(*node))
@@ -2049,7 +2053,10 @@ impl<'v> AnalysisValueLowerer<'v> {
             local_ids.insert(identity, node);
             local_identities.push(identity);
             local_orders.push(order);
-            graph.push(AnalysisDepsetGraphNode::new(occurrence, order, depth, row));
+            graph.push(
+                AnalysisDepsetGraphNode::new(occurrence, order, depth, row)
+                    .with_evaluator_file_successors(inspected),
+            );
         }
         let depsets =
             AnalysisDepset::from_local_graph(graph).map_err(|error| format!("{path}: {error}"))?;

@@ -288,6 +288,7 @@ mod tests {
         }
 
         let set = heap.alloc_complex(StarlarkDepset {
+            evaluator_successors: false,
             order: DepsetOrder::Default,
             element_type: Some("struct".into()),
             occurrence: AnalysisDepsetOccurrence::new(),

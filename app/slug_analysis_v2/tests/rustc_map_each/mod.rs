@@ -510,10 +510,13 @@ async fn pinned_rustc_file_dirnames_preserve_order_and_generated_root() {
 
 #[tokio::test]
 async fn pinned_rustc_dependencies_select_aliases_metadata_and_restore() {
+    use slug_build_api_v2::AnalysisDepsetSuccessor;
     use slug_build_api_v2::RetainedArgCall;
+    use slug_build_api_v2::RetainedArgsDepset;
     use slug_build_api_v2::RetainedArgsInputs;
     use slug_build_api_v2::RetainedVectorSource;
     use slug_build_api_v2::published_value::PublishedNode;
+    use starlark::values::ValueLike;
 
     let workspace = workspace();
     let files = [
@@ -537,23 +540,80 @@ async fn pinned_rustc_dependencies_select_aliases_metadata_and_restore() {
     let build_path = workspace.join("rules_rust/BUILD.bazel");
     let dice = Arc::new(Dice::builder().build(DetectCycles::Enabled));
     let mut initial = None;
-    for (objects, direct, alias) in [
-        (false, false, "renamed"),
-        (true, false, "renamed"),
-        (false, true, "renamed"),
-        (false, false, "edited"),
-        (false, false, "renamed"),
+    for (objects, direct, alias, flags_cross_order) in [
+        (false, false, "renamed", false),
+        (true, false, "renamed", false),
+        (false, true, "renamed", false),
+        (false, false, "edited", false),
+        (false, false, "renamed", true),
+        (false, false, "renamed", false),
     ] {
         let build = format!(
-            "load(':proof.bzl', 'subject')\nsubject(name = 'subject', src = '@@//:lib.rs', dependency_files = {labels:?}, force_objects = {}, force_direct = {}, dependency_alias = '{alias}')\n",
+            "load(':proof.bzl', 'subject')\nsubject(name = 'subject', src = '@@//:lib.rs', dependency_files = {labels:?}, force_objects = {}, force_direct = {}, dependency_alias = '{alias}', flags_cross_order = {})\n",
             if objects { "True" } else { "False" },
-            if direct { "True" } else { "False" }
+            if direct { "True" } else { "False" },
+            if flags_cross_order { "True" } else { "False" },
         );
         fs::write(&build_path, build).unwrap();
         let result = request(&dice, &workspace).await.unwrap();
         assert_eq!(result.actions().len(), 1);
         let spawn = result.actions()[0].spawn_spec().unwrap();
         let argv = spawn.render_argv().unwrap();
+        let operand = spawn
+            .command_line()
+            .segments()
+            .iter()
+            .find_map(|segment| {
+                let RetainedCommandLineSegment::ArgsSnapshot(args) = segment else {
+                    return None;
+                };
+                args.recipe().calls().iter().find_map(|call| match call {
+                    RetainedArgCall::AddAll(vector)
+                        if vector.options().before_each.as_deref() == Some("--arg-file") =>
+                    {
+                        Some(vector.source())
+                    }
+                    _ => None,
+                })
+            })
+            .unwrap();
+        assert_eq!(
+            argv.windows(2)
+                .filter(|pair| pair[0] == "--arg-file")
+                .map(|pair| pair[1].as_str())
+                .collect::<Vec<_>>(),
+            vec![files[0], files[1], files[2]],
+        );
+        if flags_cross_order {
+            assert!(matches!(operand, RetainedVectorSource::Depset(_)));
+            assert!(operand.authored_file_depset().is_none());
+        } else {
+            let proven = operand.authored_file_depset().unwrap();
+            let slots = proven.successors().collect::<Vec<_>>();
+            let [
+                AnalysisDepsetSuccessor::Transitive(left),
+                AnalysisDepsetSuccessor::Transitive(right),
+                AnalysisDepsetSuccessor::Direct(_),
+            ] = slots.as_slice()
+            else {
+                panic!("the two independent children precede the direct flag File");
+            };
+            assert!(!left.shares_occurrence_with(right));
+            assert_eq!(left.to_list(), right.to_list());
+            let heap = starlark::values::FrozenHeap::new();
+            let opaque =
+                slug_loading_v2::provider::alloc_starlark_depset(&heap, proven.clone(), Vec::new());
+            let inspected =
+                slug_loading_v2::provider::StarlarkDepset::has_evaluator_file_successors(
+                    opaque.to_value(),
+                );
+            let fallback = RetainedVectorSource::from_evaluator_depset(
+                RetainedArgsDepset::new(proven.clone()).unwrap(),
+                inspected,
+            );
+            assert!(matches!(fallback, RetainedVectorSource::Depset(_)));
+            assert!(fallback.authored_file_depset().is_none());
+        }
         let selected = if objects {
             "deps/a/liba.rlib"
         } else {
@@ -617,7 +677,7 @@ async fn pinned_rustc_dependencies_select_aliases_metadata_and_restore() {
             assert!(text.contains(&format!("\n{flag}\n")), "{text}");
         }
         assert!(text.contains("\n-Ldependency=deps/a\n-Ldependency=deps/b\n"));
-        if !objects && !direct && alias == "renamed" {
+        if !objects && !direct && alias == "renamed" && !flags_cross_order {
             if let Some(first) = &initial {
                 assert_eq!(first, &result);
             } else {

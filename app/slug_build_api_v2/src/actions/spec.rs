@@ -472,17 +472,57 @@ impl RetainedArgsDepset {
     }
 }
 
+/// An exact nonempty File DAG kept in the existing ordinary execution operand.
+#[derive(Debug, Clone, Allocative)]
+pub struct RetainedEvaluatorFileDepset(RetainedArgsDepset);
+
 #[derive(Debug, Clone, Allocative)]
 pub enum RetainedVectorSource {
     Sequence(Arc<[RetainedScalarValue]>),
     Depset(RetainedArgsDepset),
+    EvaluatorFileDepset(RetainedEvaluatorFileDepset),
     Mapped {
         inputs: RetainedArgsInputs,
         mapper: RetainedArgsMapper,
         registration_location: Option<CompactString>,
     },
 }
+// Preserve the enclosing native action allocation and its existing quote.
+const _: () = {
+    #[allow(dead_code)]
+    enum PriorLayout {
+        Sequence(Arc<[RetainedScalarValue]>),
+        Depset(RetainedArgsDepset),
+        Mapped {
+            inputs: RetainedArgsInputs,
+            mapper: RetainedArgsMapper,
+            registration_location: Option<CompactString>,
+        },
+    }
+    assert!(std::mem::size_of::<RetainedVectorSource>() == std::mem::size_of::<PriorLayout>());
+};
+
 impl RetainedVectorSource {
+    /// The caller checked the actual evaluator wrapper before ordinary lowering.
+    #[doc(hidden)]
+    pub fn from_evaluator_depset(depset: RetainedArgsDepset, inspected: bool) -> Self {
+        if inspected && depset.0.has_evaluator_file_successors() {
+            Self::EvaluatorFileDepset(RetainedEvaluatorFileDepset(depset))
+        } else {
+            Self::Depset(depset)
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn authored_file_depset(&self) -> Option<&AnalysisDepset> {
+        match self {
+            Self::EvaluatorFileDepset(RetainedEvaluatorFileDepset(RetainedArgsDepset(depset))) => {
+                Some(depset)
+            }
+            _ => None,
+        }
+    }
+
     fn render(
         &self,
         context: &dyn ArgsDirectoryContext,
@@ -490,7 +530,8 @@ impl RetainedVectorSource {
     ) -> Result<Vec<String>, ArgsExpansionError> {
         match self {
             Self::Sequence(values) => Ok(values.iter().map(RetainedScalarValue::render).collect()),
-            Self::Depset(values) => Ok(values.render()),
+            Self::Depset(values)
+            | Self::EvaluatorFileDepset(RetainedEvaluatorFileDepset(values)) => Ok(values.render()),
             Self::Mapped {
                 inputs,
                 mapper,
@@ -507,7 +548,12 @@ impl RetainedVectorSource {
     fn publication_eq_with(&self, other: &Self, state: &mut PublicationEqState) -> bool {
         match (self, other) {
             (Self::Sequence(l), Self::Sequence(r)) => l == r,
-            (Self::Depset(l), Self::Depset(r)) => l.publication_eq_with(r, state),
+            (Self::Depset(l), Self::Depset(r))
+            | (
+                Self::EvaluatorFileDepset(RetainedEvaluatorFileDepset(l)),
+                Self::EvaluatorFileDepset(RetainedEvaluatorFileDepset(r)),
+            ) => l.publication_eq_with(r, state),
+
             (
                 Self::Mapped {
                     inputs: l,

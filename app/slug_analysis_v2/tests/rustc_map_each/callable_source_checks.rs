@@ -245,7 +245,11 @@ impl Check {
             (RetainedVectorSource::Sequence(l), RetainedVectorSource::Sequence(r)) => {
                 assert_eq!(l, r)
             }
-            (RetainedVectorSource::Depset(_), RetainedVectorSource::Depset(_)) => {
+            (RetainedVectorSource::Depset(_), RetainedVectorSource::Depset(_))
+            | (
+                RetainedVectorSource::EvaluatorFileDepset(_),
+                RetainedVectorSource::EvaluatorFileDepset(_),
+            ) => {
                 unreachable!("ordinary calls are compared in the joint native publication path")
             }
             _ => panic!("vector source kind changed"),

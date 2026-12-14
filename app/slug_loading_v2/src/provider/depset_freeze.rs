@@ -95,6 +95,7 @@ impl Freeze for StarlarkDepset<'_> {
             prime(&self.successors, freezer)?;
             Ok(StarlarkDepsetGen {
                 order: self.order,
+                evaluator_successors: self.evaluator_successors,
                 element_type: self.element_type,
                 occurrence: self.occurrence,
                 retained: self.retained,

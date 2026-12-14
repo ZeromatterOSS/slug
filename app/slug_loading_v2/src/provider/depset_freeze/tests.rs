@@ -11,6 +11,7 @@ fn node<'v>(
     successors: Vec<StarlarkDepsetSuccessorGen<Value<'v>>>,
 ) -> Value<'v> {
     module.heap().alloc_complex(StarlarkDepset {
+        evaluator_successors: false,
         order: DepsetOrder::Default,
         element_type: Some("string".into()),
         occurrence: AnalysisDepsetOccurrence::new(),

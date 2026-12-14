@@ -251,6 +251,7 @@ fn borrowed_provider_fields_visit_mutable_frozen_schema_and_stop_on_error() {
 fn borrowed_depset_frontier_charges_header_and_stops_before_owned_projection() {
     let module = starlark::environment::Module::new();
     let child = module.heap().alloc_complex(StarlarkDepset {
+        evaluator_successors: false,
         order: DepsetOrder::Default,
         element_type: Some("string".into()),
         occurrence: AnalysisDepsetOccurrence::new(),
@@ -261,6 +262,7 @@ fn borrowed_depset_frontier_charges_header_and_stops_before_owned_projection() {
         )],
     });
     let parent = module.heap().alloc_complex(StarlarkDepset {
+        evaluator_successors: false,
         order: DepsetOrder::Default,
         element_type: Some("string".into()),
         occurrence: AnalysisDepsetOccurrence::new(),

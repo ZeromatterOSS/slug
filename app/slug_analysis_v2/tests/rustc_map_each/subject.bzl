@@ -136,6 +136,14 @@ def _impl(ctx):
         wrapped_crate_type = None,
         is_test = False,
     )
+    build_flags_files = depset()
+    if len(dependency_files) >= 3:
+        child_order = "postorder" if ctx.attr.flags_cross_order else "default"
+        # Equal leaves still belong to independent non-singleton children.
+        left = depset(dependency_files[:2], order = child_order)
+        right = depset(dependency_files[:2], order = child_order)
+        mixed = depset([dependency_files[2]], order = child_order, transitive = [left, right])
+        build_flags_files = depset(transitive = [mixed])
     args, env = construct_arguments(
         ctx = argument_ctx,
         attr = struct(name = "probe"),
@@ -151,7 +159,7 @@ def _impl(ctx):
         rust_flags = [],
         out_dir = None,
         build_env_files = [],
-        build_flags_files = depset(),
+        build_flags_files = build_flags_files,
         tool_path = "rustc",
         emit = ["link"] if ctx.attr.native_files else [],
         include_link_flags = ctx.attr.include_native_flags,
@@ -179,5 +187,6 @@ subject = rule(implementation = _impl, attrs = {
     "include_native_flags": attr.bool(default = True),
     "native_user_flag": attr.string(default = "-z,now"),
     "force_objects": attr.bool(default = False),
+    "flags_cross_order": attr.bool(default = False),
     "force_direct": attr.bool(default = False),
 })

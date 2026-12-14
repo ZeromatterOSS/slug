@@ -205,6 +205,10 @@ fn write_vector(
                 });
                 value.record(2, |row| row.field(1, |value| value.absent()))
             }
+            RetainedVectorSource::EvaluatorFileDepset(_) => {
+                omission.note(BlockedRecipe::FileDepset);
+                value.record(2, |row| row.field(1, |value| value.absent()))
+            }
             RetainedVectorSource::Mapped { inputs, .. } => value.record(3, |row| {
                 row.field(1, |value| match inputs {
                     RetainedArgsInputs::Sequence(values) => {

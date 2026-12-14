@@ -256,7 +256,12 @@ impl<'v> Publisher<'v> {
                     } else {
                         RetainedArgsDepset::new_unexpanded(depset.clone())
                     }?;
-                    RetainedVectorSource::Depset(retained)
+                    RetainedVectorSource::from_evaluator_depset(
+                        retained,
+                        slug_loading_v2::provider::StarlarkDepset::has_evaluator_file_successors(
+                            value,
+                        ),
+                    )
                 }
             };
             let vector = RetainedVectorArg::new(source, value.options);

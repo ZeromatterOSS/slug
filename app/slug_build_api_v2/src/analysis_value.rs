@@ -977,7 +977,13 @@ impl Hash for AnalysisDepsetOccurrence {
 struct AnalysisDepsetMetadata {
     occurrence: AnalysisDepsetOccurrence,
     element_type: AnalysisValueType,
+    evaluator_file_successors: bool,
 }
+
+const _: () = assert!(
+    std::mem::size_of::<AnalysisDepsetMetadata>()
+        == std::mem::size_of::<(AnalysisDepsetOccurrence, AnalysisValueType)>()
+);
 
 #[derive(Debug, Clone)]
 pub enum AnalysisDepsetSuccessor<'a> {
@@ -1011,7 +1017,18 @@ pub struct AnalysisDepsetGraphNode {
     order: DepsetOrder,
     depth: usize,
     row: AnalysisDepsetGraphRow,
+    evaluator_file_successors: bool,
 }
+
+const _: () = assert!(
+    std::mem::size_of::<AnalysisDepsetGraphNode>()
+        == std::mem::size_of::<(
+            AnalysisDepsetOccurrence,
+            DepsetOrder,
+            usize,
+            AnalysisDepsetGraphRow
+        )>()
+);
 
 impl AnalysisDepsetGraphNode {
     pub fn new(
@@ -1025,7 +1042,15 @@ impl AnalysisDepsetGraphNode {
             order,
             depth,
             row,
+            evaluator_file_successors: false,
         }
+    }
+
+    /// The loader checked the actual row and every immediate child wrapper.
+    #[doc(hidden)]
+    pub fn with_evaluator_file_successors(mut self, inspected: bool) -> Self {
+        self.evaluator_file_successors = inspected;
+        self
     }
 }
 
@@ -1070,6 +1095,7 @@ impl AnalysisDepset {
             AnalysisDepsetMetadata {
                 occurrence: AnalysisDepsetOccurrence::new(),
                 element_type: AnalysisValueType::Empty,
+                evaluator_file_successors: false,
             },
         ))
     }
@@ -1116,6 +1142,7 @@ impl AnalysisDepset {
             AnalysisDepsetMetadata {
                 occurrence,
                 element_type,
+                evaluator_file_successors: false,
             },
         )?;
         if let Some(child) = transitive
@@ -1176,6 +1203,7 @@ impl AnalysisDepset {
             AnalysisDepsetMetadata {
                 occurrence,
                 element_type,
+                evaluator_file_successors: false,
             },
         )?))
     }
@@ -1198,6 +1226,7 @@ impl AnalysisDepset {
             AnalysisDepsetMetadata {
                 occurrence,
                 element_type: child.element_type(),
+                evaluator_file_successors: false,
             },
         )))
     }
@@ -1230,7 +1259,8 @@ impl AnalysisDepset {
     ) -> Result<Vec<Self>, AnalysisValueError> {
         let mut element_types = Vec::with_capacity(inputs.len());
         let mut orders = Vec::with_capacity(inputs.len());
-        let mut dense = Vec::with_capacity(inputs.len());
+        let mut dense: Vec<DenseDepsetNodeInput<AnalysisValue, AnalysisDepsetMetadata>> =
+            Vec::with_capacity(inputs.len());
         for input in inputs {
             if input.depth > MAX_DEPTH {
                 return Err(DepsetError::DepthLimitExceeded {
@@ -1239,6 +1269,7 @@ impl AnalysisDepset {
                 }
                 .into());
             }
+            let mut evaluator_file_successors = input.evaluator_file_successors;
             let (element_type, row) = match input.row {
                 AnalysisDepsetGraphRow::Successors(successors) => {
                     let mut element_type = AnalysisValueType::Empty;
@@ -1252,6 +1283,18 @@ impl AnalysisDepset {
                                     });
                                 }
                                 merge_depset_type(&mut element_type, value.value_type())?;
+                                if evaluator_file_successors {
+                                    evaluator_file_successors = value.original_origin().is_none()
+                                        && match value.kind() {
+                                            AnalysisValueKind::Artifact(
+                                                AnalysisArtifact::Source(_),
+                                            ) => true,
+                                            AnalysisValueKind::Artifact(
+                                                AnalysisArtifact::Derived { output, .. },
+                                            ) => output.kind() == crate::ActionOutputKind::File,
+                                            _ => false,
+                                        };
+                                }
                                 dense_successors.push(DenseDepsetInput::Direct(value));
                             }
                             AnalysisDepsetGraphInput::Local(node) => {
@@ -1271,6 +1314,8 @@ impl AnalysisDepset {
                                     .into());
                                 }
                                 merge_depset_type(&mut element_type, child_type)?;
+                                evaluator_file_successors &=
+                                    dense[node].metadata.evaluator_file_successors;
                                 let node = u32::try_from(node).map_err(|_| {
                                     DepsetError::StorageLimitExceeded {
                                         kind: "node",
@@ -1288,6 +1333,7 @@ impl AnalysisDepset {
                                     .into());
                                 }
                                 merge_depset_type(&mut element_type, child.element_type())?;
+                                evaluator_file_successors &= child.has_evaluator_file_successors();
                                 dense_successors.push(DenseDepsetInput::External(child.0));
                             }
                         }
@@ -1298,6 +1344,7 @@ impl AnalysisDepset {
                     )
                 }
                 AnalysisDepsetGraphRow::Local(node) => {
+                    evaluator_file_successors = false;
                     let Some(element_type) = element_types.get(node).copied() else {
                         return Err(DepsetError::InvalidLocalReference {
                             node,
@@ -1321,6 +1368,7 @@ impl AnalysisDepset {
                     (element_type, DenseDepsetRowSource::Local(node))
                 }
                 AnalysisDepsetGraphRow::External(child) => {
+                    evaluator_file_successors = false;
                     if !input.order.compatible_with(child.order()) {
                         return Err(DepsetError::IncompatibleOrder {
                             parent: input.order,
@@ -1343,6 +1391,8 @@ impl AnalysisDepset {
                 metadata: AnalysisDepsetMetadata {
                     occurrence: input.occurrence,
                     element_type,
+                    evaluator_file_successors: evaluator_file_successors
+                        && element_type == AnalysisValueType::Artifact,
                 },
             });
         }
@@ -1358,6 +1408,10 @@ impl AnalysisDepset {
 
     pub fn element_type(&self) -> AnalysisValueType {
         self.0.metadata().element_type
+    }
+
+    pub(crate) fn has_evaluator_file_successors(&self) -> bool {
+        self.0.metadata().evaluator_file_successors
     }
 
     pub fn successors(&self) -> impl ExactSizeIterator<Item = AnalysisDepsetSuccessor<'_>> {
