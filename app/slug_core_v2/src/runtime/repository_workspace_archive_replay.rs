@@ -1579,6 +1579,43 @@ mod tests {
     }
 
     #[test]
+    fn archive_digest_cache_growth_preserves_packed_replay_encoder() {
+        use crate::runtime::repository_physical_root::admit_archive_digest_cache_for_test;
+
+        const LIMIT: usize = 1 << 20;
+        let resources = bank();
+        let owner = resources.enable_archive_replay(2).unwrap();
+        let baseline = resources.snapshot().retained_bytes;
+        let digest = [3; 32];
+        let mut writer = owner.record(MIN_PACKED_SOURCE_BYTES, Some(digest)).unwrap();
+        writer.record(b"keep the optional packed recording");
+        let live = resources.snapshot().retained_bytes;
+
+        let cache = admit_archive_digest_cache_for_test(&resources).unwrap();
+        let cache_bytes = resources.snapshot().retained_bytes - live;
+        assert!(cache_bytes > 0 && cache_bytes < live - baseline);
+        drop(cache);
+
+        for shortage in [0, 1] {
+            let pressure = resources
+                .reserve_optional(LIMIT - live - cache_bytes + shortage, 0, 0)
+                .unwrap();
+            let before = resources.snapshot().retained_bytes;
+            let cache = admit_archive_digest_cache_for_test(&resources);
+            assert_eq!(cache.is_some(), shortage == 0);
+            let charged = if cache.is_some() { cache_bytes } else { 0 };
+            assert_eq!(resources.snapshot().retained_bytes, before + charged);
+            drop((cache, pressure));
+            assert_eq!(resources.snapshot().retained_bytes, live);
+        }
+
+        writer.publish(digest);
+        let (tar, _) = owner.get(&digest).unwrap();
+        assert!(matches!(tar.as_ref(), StoredDecodedTar::Packed(_)));
+        assert_eq!(owner.history(digest).unwrap().other_abandoned, 0);
+    }
+
+    #[test]
     fn required_backing_evicts_packed_source_before_xz() {
         let resources = RepositoryRootResources::new(
             RepositoryRootResourceLimits::new(1024 * 1024, 8, 2 * BACKING_STEP).unwrap(),

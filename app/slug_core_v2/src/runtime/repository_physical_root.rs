@@ -1218,6 +1218,13 @@ mod native_fixture;
 #[cfg(test)]
 mod native_tests;
 #[cfg(test)]
+fn admit_archive_digest_cache_for_test(
+    resources: &Arc<RepositoryRootResources>,
+) -> Option<ArchiveDigestReceipts> {
+    ArchiveDigestReceipts::admit_initial_rows_for_test(resources)
+}
+
+#[cfg(test)]
 mod tests;
 
 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]

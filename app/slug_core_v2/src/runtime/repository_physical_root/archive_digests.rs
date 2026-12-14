@@ -74,7 +74,8 @@ impl ArchiveDigestReceipts {
         }
         // Hold the previous credit while the replacement allocates/moves.
         let bytes = capacity * size_of::<(usize, ArchiveFileEvidence)>() + 64;
-        let Ok(credit) = resources.reserve(bytes, 0, 0) else {
+        // Growing this acceleration table cannot displace other replay storage.
+        let Ok(credit) = resources.reserve_optional(bytes, 0, 0) else {
             return false;
         };
         // Allocate separately so allocator over-reservation can safely fall
@@ -87,6 +88,14 @@ impl ArchiveDigestReceipts {
         self.rows = rows;
         self.credit = Some(credit);
         true
+    }
+
+    #[cfg(test)]
+    pub(super) fn admit_initial_rows_for_test(
+        resources: &Arc<RepositoryRootResources>,
+    ) -> Option<Self> {
+        let mut receipts = Self::default();
+        receipts.grow(resources).then_some(receipts)
     }
 }
 
