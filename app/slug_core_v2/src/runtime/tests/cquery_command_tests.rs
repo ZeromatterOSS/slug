@@ -898,13 +898,20 @@ fn cquery_compile_data_target_joins_exact_transitioned_wrapper_and_file() {
     append(
         "defs.bzl",
         r#"
-CompileInputs = provider(fields = ["targets"])
+CompileInputs = provider(fields = ["compile_data_targets"])
+ForeignCompileInputs = provider(fields = ["compile_data_targets"])
 
 def _probe(ctx):
-    return [CompileInputs(targets = depset(ctx.attr.compile_data))]
+    return [
+        CompileInputs(compile_data_targets = depset(ctx.attr.compile_data)),
+        ForeignCompileInputs(compile_data_targets = depset([
+            ctx.attr.compile_data[0], ctx.attr.foreign,
+        ])),
+    ]
 compile_probe = rule(implementation = _probe, attrs = {
     "compile_data": attr.label_list(cfg = left),
     "control": attr.label(),
+    "foreign": attr.label(),
 })
 
 def _wrapper(ctx):
@@ -921,15 +928,22 @@ source_wrapper = rule(implementation = _wrapper, attrs = {
         format!(
             r#"load(":defs.bzl", "compile_probe", "source_wrapper")
 {existing}
-exports_files(["reviewed.txt"])
+exports_files(["reviewed.txt", "other.txt"])
 label_flag(name = "pin", build_setting_default = ":reviewed.txt")
 source_wrapper(name = "wrapper", source = ":pin")
-compile_probe(name = "probe", compile_data = [":wrapper"], control = ":wrapper")
+filegroup(name = "runtime_files", srcs = [":reviewed.txt", ":other.txt"])
+compile_probe(
+    name = "probe",
+    compile_data = [":wrapper", ":runtime_files"],
+    control = ":wrapper",
+    foreign = ":runtime_files",
+)
 "#
         ),
     )
     .unwrap();
     fs::write(fixture.workspace.path().join("reviewed.txt"), "reviewed\n").unwrap();
+    fs::write(fixture.workspace.path().join("other.txt"), "other\n").unwrap();
     let runtime = test_runtime(fixture.workspace.path()).unwrap();
     let accepted = runtime
         .cquery_command_with_bzlmod_inputs(
@@ -980,8 +994,19 @@ compile_probe(name = "probe", compile_data = [":wrapper"], control = ":wrapper")
     let provider = subject
         .providers()
         .occurrences()
-        .find(|provider| provider.field("targets").is_some())
+        .find(|provider| provider.identity().name() == "CompileInputs")
         .unwrap();
+    let foreign_provider = subject
+        .providers()
+        .occurrences()
+        .find(|provider| provider.identity().name() == "ForeignCompileInputs")
+        .unwrap();
+    crate::runtime::configured_receipt::check_native_filegroup_source_target_for_test(
+        graph,
+        subject,
+        provider,
+        foreign_provider,
+    );
     let carrier = provider.original_origin().unwrap();
     let PublishedNode::Provider(row) = carrier.node() else {
         panic!("missing frozen provider")

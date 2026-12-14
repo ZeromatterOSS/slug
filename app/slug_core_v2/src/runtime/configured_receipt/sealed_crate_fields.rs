@@ -93,8 +93,7 @@ const SOURCE_TERMINAL_BYTES: usize = TERMINAL_ORDINAL_CONTROL_BYTES
 pub(super) const NATIVE_TARGET_RETRY_ROWS: usize = (MAX_SOURCE_FRAME_BYTES
     - SOURCE_TERMINAL_BYTES
     - std::mem::size_of::<super::NativeTargetRetries>()
-    - std::mem::size_of::<NativeTargetContext<'_>>()
-    - source_targets::NATIVE_TARGET_MEMBER_BYTES
+    - source_targets::NATIVE_TARGET_BASELINE_BYTES
     - std::mem::size_of::<[usize; 12]>())
     / std::mem::size_of::<u16>();
 const _: () = assert!(NATIVE_TARGET_RETRY_ROWS > 0);

@@ -19,9 +19,10 @@ crate-root binding matched. Bazel reproduced Stage 0 from the 319-line parameter
 Installed O3 Cquery at `ff806c295` completes in 1,041.40 s with the same
 configured output, proving 125 of 861 SourceTarget fields, up from 92 at
 `14481fc58`. The 2,706 provider omissions include 965 CrateInfo, 815 CcInfo,
-811 DepInfo, and 115 BuildInfo. `5f15ad494` binds inherited CrateInfo proof
-fields to their committed selected rows in O3 controls. Measure installed
-coverage on the next replay.
+811 DepInfo, and 115 BuildInfo. `5f15ad494` binds inherited CrateInfo fields
+to their committed rows. The O3 native filegroup control proves mixed source
+targets and rejects a foreign configuration. Measure both installed gains
+on the next replay.
 
 Fresh O3 Aquery at `07c7db8ad` completes in 1,453.41 s and commits five exact
 publication roots. It reports 1,073 authored recipe omissions and eight C++

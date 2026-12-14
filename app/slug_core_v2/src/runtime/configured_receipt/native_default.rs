@@ -64,6 +64,13 @@ struct AuxiliaryOmission {
 struct AuxiliaryOmissions([Option<AuxiliaryOmission>; AuxiliaryReason::ALL.len()]);
 
 impl NativeDefaultReceipt {
+    pub(super) fn complete_digest(&self) -> Option<&[u8; 32]> {
+        (self.auxiliary_unprojected == 0
+            && self.artifact_provenance_unprojected == 0
+            && self.wrappers_unprojected == 0)
+            .then_some(&self.digest.sha256)
+    }
+
     pub(super) fn write_auxiliary_omissions(&self, stderr: &mut String) {
         if self.auxiliary_unprojected == 0 {
             return;

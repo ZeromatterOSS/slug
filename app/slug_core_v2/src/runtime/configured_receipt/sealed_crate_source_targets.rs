@@ -8,6 +8,7 @@ use slug_analysis_v2::receipt_dependency_target_matches;
 use slug_build_api_v2::AnalysisDepset;
 use slug_build_api_v2::AnalysisValueType;
 use slug_build_api_v2::ProviderOccurrence;
+use slug_build_api_v2::ProviderValue;
 use slug_build_api_v2::published_value::PublishedNode;
 use slug_build_api_v2::published_value::PublishedValueError;
 use slug_build_api_v2::published_value::PublishedValueRef;
@@ -29,9 +30,22 @@ use super::source_target_parts;
 const FRAME_TAG: u16 = 16;
 const NATIVE_TARGET_FRAME_TAG: u16 = 20;
 const NATIVE_TARGET_MEMBER_WORDS: usize = 9;
+const NATIVE_FILEGROUP_FRAME_TAG: u16 = 23;
+const FILEGROUP_ROOTS: usize = 4;
+const FILEGROUP_WORDS: usize = 1 + FILEGROUP_ROOTS * 3;
+// Two passes over at most three provider slots and four sealed File roots,
+// including their links into the existing joint ordinal table.
+const FILEGROUP_MEMBER_WORK: usize = 48;
 const HIDDEN_OUTPUT_GROUP: &str = "_hidden_top_level_INTERNAL_";
-pub(super) const NATIVE_TARGET_MEMBER_BYTES: usize = std::mem::size_of::<NativeTargetMember<'_>>()
+// Preserve the existing retry capacity: its admission already pays for
+// four context references, the files-only member, and its two wire arrays.
+pub(super) const NATIVE_TARGET_BASELINE_BYTES: usize = std::mem::size_of::<[usize; 8]>()
+    + std::mem::size_of::<[u32; 2]>()
     + std::mem::size_of::<[[u32; NATIVE_TARGET_MEMBER_WORDS]; 2]>();
+const NATIVE_TARGET_MEMBER_BYTES: usize = std::mem::size_of::<NativeTargetMember<'_>>()
+    + std::mem::size_of::<[[u32; NATIVE_TARGET_MEMBER_WORDS]; 2]>()
+    + 2 * std::mem::size_of::<Option<FilegroupMember<'_>>>()
+    + std::mem::size_of::<[[u32; FILEGROUP_WORDS]; 2]>();
 const UNPROVED_ORIGINAL: GraphReceiptError =
     GraphReceiptError::Unsupported("unproved CrateInfo source Target original");
 const UNPROVED_SHAPE: GraphReceiptError =
@@ -43,8 +57,8 @@ const UNPROVED_SELECTED_FILE: GraphReceiptError =
     GraphReceiptError::Unsupported("unproved CrateInfo source Target selected File");
 const WORDS: usize = 5;
 const CHUNK: usize = 64;
-pub(super) const TERMINAL_FRAME_BYTES: usize =
-    std::mem::size_of::<[[[u8; 4]; WORDS]; CHUNK]>()
+const SOURCE_CHUNK_BYTES: usize = std::mem::size_of::<[[[u8; 4]; WORDS]; CHUNK]>();
+pub(super) const TERMINAL_FRAME_BYTES: usize = SOURCE_CHUNK_BYTES
         + std::mem::size_of::<[[u32; 6]; 2]>()
         + std::mem::size_of::<[[u32; WORDS]; 2]>()
         + std::mem::size_of::<super::OriginalOrdinalCheckpoint>()
@@ -84,7 +98,16 @@ pub(in super::super) struct NativeTargetContext<'a> {
     pub(in super::super) sources: &'a SealedSourceArtifacts,
     pub(in super::super) topology_digest: &'a [u8; 32],
     pub(in super::super) artifacts_digest: &'a [u8; 32],
+    pub(in super::super) complete_native_default: Option<&'a [u8; 32]>,
 }
+
+// The context survives both passes. Only the source writer owns its
+// membership chunk, and it retires before any native member processing.
+const _: () = assert!(
+    std::mem::size_of::<NativeTargetContext<'_>>() <= NATIVE_TARGET_BASELINE_BYTES
+        && std::mem::size_of::<NativeTargetContext<'_>>() + NATIVE_TARGET_MEMBER_BYTES
+            <= NATIVE_TARGET_BASELINE_BYTES + SOURCE_CHUNK_BYTES
+);
 
 fn compile_data_edges(
     analysis: &ConfiguredNodeResult,
@@ -102,10 +125,21 @@ struct NativeTargetMember<'a> {
     files_id: u32,
     hidden_files: &'a AnalysisDepset,
     hidden_id: u32,
+    filegroup: Option<FilegroupMember<'a>>,
+}
+
+struct FilegroupMember<'a> {
+    default_slot: u32,
+    roots: [(&'a AnalysisDepset, u32); FILEGROUP_ROOTS],
 }
 
 impl NativeTargetContext<'_> {
-    fn member(&self, edge: &ConfiguredEdge, expected: usize) -> Option<NativeTargetMember<'_>> {
+    fn member(
+        &self,
+        edge: &ConfiguredEdge,
+        expected: usize,
+        charge_filegroup: impl FnOnce() -> bool,
+    ) -> Option<NativeTargetMember<'_>> {
         if !matches!(edge.kind(), ConfiguredEdgeKind::Attribute {
             index, dependency: ConfiguredAttributeDependency::Target
                 | ConfiguredAttributeDependency::Starlark { exec_group: None, .. }, ..
@@ -116,12 +150,22 @@ impl NativeTargetContext<'_> {
         let index = self.evaluation.selected_node_index(edge.target())?;
         let node = self.evaluation.analysis_at(index)?;
         let providers = node.providers();
-        if providers.len() != 2
-            || !matches!(node.kind(), slug_analysis_v2::ConfiguredNodeKind::Rule)
-        {
+        if !matches!(node.kind(), slug_analysis_v2::ConfiguredNodeKind::Rule) {
             return None;
         }
-        let files = providers.default_info()?.receipt_files_only()?;
+        let default = providers.default_info()?;
+        let (files, filegroup) = match providers.len() {
+            2 => (default.receipt_files_only()?, None),
+            3 if self.complete_native_default.is_some()
+                && node.prerequisite_rule_class() == Some("filegroup") =>
+            {
+                if !charge_filegroup() {
+                    return None;
+                }
+                (default.files(), Some(self.filegroup_member(node)?))
+            }
+            _ => return None,
+        };
         let groups = providers.output_group_info()?.groups();
         if groups.len() != 1 {
             return None;
@@ -134,6 +178,51 @@ impl NativeTargetContext<'_> {
             files_id: self.sources.native_id(files)?,
             hidden_files,
             hidden_id: self.sources.native_default_empty_id(hidden_files)?,
+            filegroup,
+        })
+    }
+
+    fn filegroup_member<'a>(&self, node: &'a ConfiguredNodeResult) -> Option<FilegroupMember<'a>> {
+        let providers = node.providers();
+        let default = providers.default_info()?;
+        let default_runfiles = default.default_runfiles();
+        let data_runfiles = default.data_runfiles();
+        if default.executable().is_some()
+            || default.files_to_run().support.is_some()
+            || default.files_to_run().files().node_identity() != default.files().node_identity()
+            || [default_runfiles, data_runfiles]
+                .into_iter()
+                .any(|runfiles| {
+                    !runfiles.symlinks.is_empty()
+                        || !runfiles.root_symlinks.is_empty()
+                        || !runfiles.empty_filenames.is_empty()
+                })
+        {
+            return None;
+        }
+        let default_slot = providers
+            .iter()
+            .position(|(_, provider)| matches!(provider, ProviderValue::DefaultInfo(_)))?;
+        let [instrumented, metadata] = providers
+            .occurrences()
+            .find_map(ProviderOccurrence::receipt_native_empty_coverage)?;
+        Some(FilegroupMember {
+            default_slot: default_slot as u32,
+            roots: [
+                (
+                    &default_runfiles.files,
+                    self.sources.native_id(&default_runfiles.files)?,
+                ),
+                (
+                    &data_runfiles.files,
+                    self.sources.native_id(&data_runfiles.files)?,
+                ),
+                (
+                    instrumented,
+                    self.sources.native_default_empty_id(instrumented)?,
+                ),
+                (metadata, self.sources.native_default_empty_id(metadata)?),
+            ],
         })
     }
 }
@@ -357,16 +446,29 @@ impl SealedCrateFields {
         if originals.resolver.charge_terminal_work(shape_work).is_err() {
             return Ok(OriginalUnproved(SourceOriginalGate::FrozenWork));
         }
+        let mut uses_filegroup = false;
+        let mut exhausted = false;
         let mut edges = compile_data_edges(analysis);
         for (index, input) in inputs.iter().enumerate() {
-            if input.is_transitive()
-                || edges
-                    .next()
-                    .and_then(|(_, edge)| context.member(edge, index))
-                    .is_none()
-            {
+            if input.is_transitive() {
                 return Ok(ShapeUnproved);
             }
+            let Some(member) = edges.next().and_then(|(_, edge)| {
+                context.member(edge, index, || {
+                    exhausted = originals
+                        .resolver
+                        .charge_terminal_work(FILEGROUP_MEMBER_WORK)
+                        .is_err();
+                    !exhausted
+                })
+            }) else {
+                return Ok(if exhausted {
+                    OriginalUnproved(SourceOriginalGate::FrozenWork)
+                } else {
+                    ShapeUnproved
+                });
+            };
+            uses_filegroup |= member.filegroup.is_some();
         }
         if edges.next().is_some() {
             return Ok(ShapeUnproved);
@@ -374,7 +476,13 @@ impl SealedCrateFields {
 
         let checkpoint = originals.ordinal_checkpoint();
         let mut gate = SourceOriginalGate::RootOriginal;
-        let result = writer.try_supplement_within(NATIVE_TARGET_FRAME_TAG, budget, |row| {
+        let native_digest = context.complete_native_default.filter(|_| uses_filegroup);
+        let tag = if native_digest.is_some() {
+            NATIVE_FILEGROUP_FRAME_TAG
+        } else {
+            NATIVE_TARGET_FRAME_TAG
+        };
+        let result = writer.try_supplement_within(tag, budget, |row| {
             write_slot_fields(row, node, provider_slot, |value| {
                 let frozen = source_frozen_ordinal(
                     originals,
@@ -402,6 +510,7 @@ impl SealedCrateFields {
                             coordinates.as_flattened(),
                             context.topology_digest,
                             context.artifacts_digest,
+                            native_digest.map_or(&[][..], |digest| digest.as_slice()),
                         ])
                     })?;
                     row.field(2, |value| {
@@ -410,7 +519,9 @@ impl SealedCrateFields {
                             for (index, (input, (raw, edge))) in
                                 inputs.iter().zip(edges).enumerate()
                             {
-                                let member = context.member(edge, index).ok_or(UNPROVED_SHAPE)?;
+                                // The second pass uses the same immutable rows and paid work.
+                                let member =
+                                    context.member(edge, index, || true).ok_or(UNPROVED_SHAPE)?;
                                 let target = root
                                     .arena()
                                     .resolve(input.edge())
@@ -447,7 +558,28 @@ impl SealedCrateFields {
                                     hidden_backing,
                                 ];
                                 let entry = entry.map(u32::to_be_bytes);
-                                rows.item(|value| value.bytes(entry.as_flattened()))?;
+                                rows.item(|value| {
+                                    if native_digest.is_none() {
+                                        return value.bytes(entry.as_flattened());
+                                    }
+                                    let mut additional = [0; FILEGROUP_WORDS];
+                                    if let Some(filegroup) = member.filegroup {
+                                        // Zero denotes a files-only member of a mixed field.
+                                        additional[0] = filegroup.default_slot + 1;
+                                        for (words, (root, id)) in
+                                            additional[1..].chunks_exact_mut(3).zip(filegroup.roots)
+                                        {
+                                            let [occurrence, backing] =
+                                                originals.source_target_file_aliases(root);
+                                            words.copy_from_slice(&[id, occurrence, backing]);
+                                        }
+                                    }
+                                    let additional = additional.map(u32::to_be_bytes);
+                                    value.bytes_parts([
+                                        entry.as_flattened(),
+                                        additional.as_flattened(),
+                                    ])
+                                })?;
                             }
                             Ok(())
                         })

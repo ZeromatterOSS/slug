@@ -2482,6 +2482,124 @@ pub(super) fn cquery_direct_crates_for_test(
 }
 
 #[cfg(test)]
+pub(super) fn check_native_filegroup_source_target_for_test(
+    evaluation: &CqueryCommandEvaluation,
+    subject: &slug_analysis_v2::ConfiguredNodeResult,
+    exact: &ProviderOccurrence,
+    foreign: &ProviderOccurrence,
+) {
+    use sealed_crate_fields::SourceFieldAdmission;
+    let topology = cquery_receipt(evaluation, &mut None).unwrap().topology;
+    let mut configurations = ReceiptConfigurations::default();
+    let mut artifacts = ArtifactDepsets::new().unwrap();
+    let mut writer = GraphReceiptWriter::new(
+        GraphReceiptVerb::Cquery,
+        PROVIDER_IDENTITY_SECTION,
+        GraphReceiptLimits::new(64, 8_192, 65_536, 20),
+    )
+    .unwrap();
+    for (node, analysis) in evaluation.analyses().enumerate() {
+        for (slot, (_, provider)) in analysis.providers().iter().enumerate() {
+            if let ProviderValue::OutputGroupInfo(groups) = provider {
+                assert!(
+                    write_output_group_roots(
+                        &mut writer,
+                        &mut artifacts,
+                        node as u32,
+                        slot as u32,
+                        groups,
+                    )
+                    .unwrap()
+                );
+            } else {
+                native_payloads::write_empty_instrumented_files(
+                    &mut writer,
+                    node as u32,
+                    slot,
+                    provider,
+                    &mut artifacts,
+                )
+                .unwrap();
+            }
+        }
+    }
+    let native = native_default::capture(
+        evaluation,
+        &mut configurations,
+        &mut artifacts,
+        8_192,
+        65_536,
+        &mut ProviderOmissions::default(),
+    )
+    .unwrap();
+    let (artifacts, sources, artifact_work) = artifacts.seal(&mut configurations).unwrap();
+    let mut context = sealed_crate_fields::NativeTargetContext {
+        evaluation,
+        sources: &sources,
+        topology_digest: &topology.sha256,
+        artifacts_digest: &artifacts.sha256,
+        complete_native_default: None,
+    };
+    let mut fields = sealed_crate_fields::SealedCrateFields::default();
+    fields.reserve_selected_rust_shape_work().unwrap();
+    fields.prepare_extended_rust_for_test().unwrap();
+    assert!(
+        fields
+            .begin_terminal_source_targets(artifact_work)
+            .unwrap()
+            .0
+    );
+    let node = evaluation.selected_node_index(subject.key()).unwrap() as u32;
+    let slot = subject
+        .providers()
+        .iter()
+        .position(|(id, _)| id == exact.identity())
+        .unwrap() as u32;
+    let before = writer.finished_usage().unwrap();
+    let mut budget = (1_024, 8_192);
+    {
+        let mut write =
+            |provider: &ProviderOccurrence,
+             context: &sealed_crate_fields::NativeTargetContext<'_>| {
+                fields
+                    .write_native_target_field(
+                        &mut writer,
+                        &mut budget,
+                        (node, slot),
+                        provider,
+                        subject,
+                        context,
+                    )
+                    .unwrap()
+            };
+        assert!(matches!(
+            write(exact, &context),
+            SourceFieldAdmission::ShapeUnproved
+        ));
+        context.complete_native_default = Some(native.complete_digest().unwrap());
+        assert!(matches!(
+            write(foreign, &context),
+            SourceFieldAdmission::ShapeUnproved
+        ));
+    }
+    assert_eq!(writer.finished_usage().unwrap(), before);
+    assert!(matches!(
+        fields
+            .write_native_target_field(
+                &mut writer,
+                &mut budget,
+                (node, slot),
+                exact,
+                subject,
+                &context,
+            )
+            .unwrap(),
+        SourceFieldAdmission::Written
+    ));
+    assert!(writer.finished_usage().unwrap().1 > before.1);
+}
+
+#[cfg(test)]
 fn test_joint_payload_receipt(
     providers: &[(u32, &ProviderOccurrence)],
     config: Option<&ConfiguredTargetKey>,
@@ -3837,6 +3955,7 @@ fn cquery_receipt(
                 sources: &sources,
                 topology_digest: &topology.sha256,
                 artifacts_digest: &artifact_depsets.sha256,
+                complete_native_default: native_default.complete_digest(),
             },
             &crate_info_identity,
             &mut provider_identities,

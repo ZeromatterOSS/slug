@@ -831,6 +831,24 @@ impl ProviderOccurrence {
         ])
     }
 
+    /// Native coverage roots in filegroup field order, with no original.
+    #[doc(hidden)]
+    pub fn receipt_native_empty_coverage(&self) -> Option<[&AnalysisDepset; 2]> {
+        let roots = self.empty_instrumented_files_roots()?;
+        if self.original_origin().is_some()
+            || self.files_to_run.is_some()
+            || self.has_schema
+            || !self
+                .fields
+                .iter()
+                .map(|(name, value)| (name.as_str(), value.original_origin().is_none()))
+                .eq([("instrumented_files", true), ("metadata_files", true)])
+        {
+            return None;
+        }
+        Some(roots)
+    }
+
     pub(crate) fn with_files_to_run(mut self, value: Arc<FilesToRunProvider>) -> Self {
         self.files_to_run = Some(value);
         self
