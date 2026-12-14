@@ -73,6 +73,7 @@ const _: () = assert!(
     MAX_SOURCE_MEMBERS_PER_FIELD * std::mem::size_of::<SourceTarget>()
         + std::mem::size_of::<SourceTargets>()
         + TERMINAL_ORDINAL_CONTROL_BYTES
+        + std::mem::size_of::<Option<super::TerminalSourceRetry>>()
         <= MAX_SOURCE_FRAME_BYTES,
 );
 // The direct-capture Vec has retired before the optional membership bitmap
@@ -84,6 +85,9 @@ const _: () = assert!(
         + std::mem::size_of::<bool>()
         + std::mem::size_of::<Option<[usize; 4]>>()
         + std::mem::size_of::<Option<[usize; 2]>>()
+        + std::mem::size_of::<Option<super::TerminalSourceRetry>>()
+        + std::mem::size_of::<super::TerminalSourceRetry>()
+        + std::mem::size_of::<[usize; 6]>()
         + source_targets::TERMINAL_FRAME_BYTES
         <= MAX_SOURCE_FRAME_BYTES,
 );
@@ -348,6 +352,17 @@ impl SealedCrateFields {
 
     pub(super) fn terminal_source_frontier(&self) -> [usize; 4] {
         self.0.as_ref().expect("admitted original proof").resolver.terminal_frontier()
+    }
+
+    pub(super) fn terminal_source_depset_frontier(&self) -> [usize; 2] {
+        let originals = self.0.as_ref().expect("admitted original proof");
+        let suffix = match &originals.depset_suffix {
+            DepsetOrdinalSuffix::Closed => 0,
+            DepsetOrdinalSuffix::Ready => 1,
+            DepsetOrdinalSuffix::Refused => 2,
+            DepsetOrdinalSuffix::Open(_) => 3,
+        };
+        [originals.ordinal_checkpoint().depsets, suffix]
     }
 
     pub(super) fn charge_terminal_source_work(&mut self, work: usize) -> bool {
@@ -941,6 +956,24 @@ impl Originals {
         }
     }
 
+    fn existing_depset_ordinal(&self, key: &AnalysisDepsetOccurrence) -> Option<u32> {
+        if let Some(ordinal) = self.depsets.get_index_of(key) {
+            return Some(ordinal as u32);
+        }
+        let DepsetOrdinalSuffix::Open(suffix) = &self.depset_suffix else {
+            return None;
+        };
+        suffix.get_index_of(key).map(|ordinal| (MAX_DEPSET_OCCURRENCES + ordinal) as u32)
+    }
+
+    fn source_target_file_aliases(&self, files: &slug_build_api_v2::AnalysisDepset) -> [u32; 2] {
+        [
+            self.existing_depset_ordinal(&files.occurrence()).unwrap_or(u32::MAX),
+            self.file_nodes.get_index_of(&files.node_identity())
+                .map_or(u32::MAX, |index| index as u32),
+        ]
+    }
+
     fn depset_ordinal(&mut self, key: &AnalysisDepsetOccurrence) -> Option<u32> {
         if let Some(id) = self.depsets.get_index_of(key) {
             return Some(id as u32);
@@ -1357,6 +1390,26 @@ mod tests {
                 assert_eq!(ordinal(&mut short, &independent), Ok(Some(2)));
                 assert_eq!(ordinal(&mut short, &first), Ok(Some(1)));
                 assert_eq!(ordinal(&mut short, &root), Ok(Some(0)));
+
+                // Exercise the exact terminal member link on this sealed source
+                // Target. A prior packed occurrence and a native backing have
+                // independent coordinates, and hits allocate neither one.
+                let (label, files) = source_target_parts(&first).unwrap();
+                let other = DefaultInfo::from_source_file_target(label.clone(), None);
+                let mut packed = Originals::new().unwrap();
+                for index in 0..MAX_DEPSET_OCCURRENCES {
+                    assert_eq!(packed.depset_ordinal(&AnalysisDepsetOccurrence::new()), Some(index as u32));
+                }
+                packed.allow_terminal_depsets();
+                assert_eq!(packed.file_node_ordinal(files.node_identity()), Some(0));
+                let checkpoint = packed.ordinal_checkpoint();
+                let id = MAX_DEPSET_OCCURRENCES as u32;
+                assert_eq!(packed.depset_ordinal(&files.occurrence()), Some(id));
+                assert_eq!(packed.source_target_file_aliases(files), [id, 0]);
+                assert_eq!(packed.source_target_file_aliases(other.files()), [u32::MAX; 2]);
+                assert_eq!(packed.ordinal_checkpoint().depsets, checkpoint.depsets + 1);
+                packed.discard_ordinals_after(checkpoint);
+                assert_eq!(packed.source_target_file_aliases(files), [u32::MAX, 0]);
             }
             let before = originals.resolver.remaining_work();
             let evidence = originals
@@ -1775,8 +1828,11 @@ mod tests {
         let originals = fields.0.as_mut().unwrap();
         let checkpoint = originals.ordinal_checkpoint();
         assert_eq!(originals.depset_ordinal(&rejected), Some(MAX_DEPSET_OCCURRENCES as u32));
-        assert_eq!(originals.depset_ordinal(&rejected), Some(MAX_DEPSET_OCCURRENCES as u32));
+        assert_eq!(originals.existing_depset_ordinal(&rejected), Some(MAX_DEPSET_OCCURRENCES as u32));
+        assert_eq!(originals.existing_depset_ordinal(&first), Some(0));
+        assert_eq!(originals.existing_depset_ordinal(&AnalysisDepsetOccurrence::new()), None);
         originals.discard_ordinals_after(checkpoint);
+        assert_eq!(originals.existing_depset_ordinal(&rejected), None);
         for index in MAX_DEPSET_OCCURRENCES..cc_info::PACKED_DEPSET_OCCURRENCES {
             assert_eq!(originals.depset_ordinal(&AnalysisDepsetOccurrence::new()), Some(index as u32));
         }

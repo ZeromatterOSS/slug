@@ -1830,12 +1830,66 @@ fn write_crate_info_fields<'a>(
 struct SourceTargetFields {
     terminal: Option<[usize; 4]>,
     terminal_work_transfer: Option<[usize; 2]>,
+    terminal_retry: Option<TerminalSourceRetry>,
     pending: usize,
     proved: usize,
     origins: [u16; SourceOriginalGate::COUNT],
     shape: usize,
     selected_file: usize,
     writer_limit: usize,
+}
+
+const SOURCE_CENSUS_BYTES: usize = 320;
+const SOURCE_CENSUS_WITH_RETRY_BYTES: usize = 448;
+
+#[derive(Clone, Copy, Debug, Default)]
+#[repr(u8)]
+enum SourceRetryStop {
+    #[default]
+    Complete,
+    Setup,
+    ScanWork,
+    Writer,
+    FrozenWork,
+}
+
+#[derive(Debug, Default)]
+struct TerminalSourceRetry {
+    // Written, shape, selected File, writer limit, then SourceOriginalGate order.
+    gates: [u16; 4 + SourceOriginalGate::COUNT],
+    stop: SourceRetryStop,
+    // Original proof work, wire visits and wire bytes spent after setup.
+    spent: [usize; 3],
+    // Committed depset ordinals and the packed suffix state.
+    depsets: [usize; 2],
+}
+
+impl TerminalSourceRetry {
+    fn observe(&mut self, outcome: &sealed_crate_fields::SourceFieldAdmission) {
+        use sealed_crate_fields::SourceFieldAdmission;
+        let gate = match *outcome {
+            SourceFieldAdmission::Written => 0,
+            SourceFieldAdmission::ShapeUnproved => 1,
+            SourceFieldAdmission::SelectedFileUnproved => 2,
+            SourceFieldAdmission::Limit => 3,
+            SourceFieldAdmission::OriginalUnproved(gate) => 4 + gate as usize,
+        };
+        self.gates[gate] += 1;
+    }
+
+    fn write_stderr(&self, output: &mut String) {
+        output.push_str(r#","terminal_retry":[["#);
+        for (index, count) in self.gates.iter().enumerate() {
+            if index != 0 {
+                output.push(',');
+            }
+            write!(output, "{count}").unwrap();
+        }
+        let [original, visits, bytes] = self.spent;
+        let [depsets, state] = self.depsets;
+        let stop = self.stop as u8;
+        write!(output, "],{stop},{original},{visits},{bytes},{depsets},{state}]").unwrap();
+    }
 }
 
 /// Retained edges cover each selected configured node's ordered edge records,
@@ -1979,6 +2033,7 @@ impl CqueryGraphReceipt {
         let SourceTargetFields {
             terminal,
             terminal_work_transfer,
+            terminal_retry,
             pending,
             proved,
             origins,
@@ -2017,12 +2072,15 @@ impl CqueryGraphReceipt {
             if let Some([original, artifact]) = terminal_work_transfer {
                 let before_transfer = stderr.len();
                 write!(stderr, r#","terminal_work_transfer":[{original},{artifact}]"#).unwrap();
-                if stderr.len() - start + "}}\n".len() > 320 {
+                if stderr.len() - start + "}}\n".len() > SOURCE_CENSUS_BYTES {
                     stderr.truncate(before_transfer);
                 }
             }
+            if let Some(retry) = terminal_retry {
+                retry.write_stderr(&mut stderr);
+            }
             stderr.push_str("}}\n");
-            debug_assert!(stderr.len() - start <= 320);
+            debug_assert!(stderr.len() - start <= SOURCE_CENSUS_WITH_RETRY_BYTES);
         }
         Ok(stderr)
     }
@@ -2605,47 +2663,71 @@ fn finish_terminal_source_targets(
 ) -> ReceiptResult<()> {
     let failure = |cause| CqueryReceiptFailure::section(PROVIDER_IDENTITY_SECTION, cause);
     let (ready, transfer) = fields.begin_terminal_source_targets(artifact_work).map_err(failure)?;
-    coverage.terminal = Some(fields.terminal_source_frontier());
+    let frontier = fields.terminal_source_frontier();
+    let wire = *budget;
+    coverage.terminal = Some(frontier);
     coverage.terminal_work_transfer = Some(transfer);
-    if !ready {
-        return Ok(());
-    }
-    for (block, mut bits) in pending.iter().copied().enumerate() {
+    let mut retry = TerminalSourceRetry::default();
+    let pending = if ready {
+        pending
+    } else {
+        retry.stop = SourceRetryStop::Setup;
+        &[]
+    };
+    'scan: for (block, mut bits) in pending.iter().copied().enumerate() {
         if !fields.charge_terminal_source_work(1) {
-            return Ok(());
+            retry.stop = SourceRetryStop::ScanWork;
+            break 'scan;
         }
         while bits != 0 {
             let node = block * 64 + bits.trailing_zeros() as usize;
             bits &= bits - 1;
             if !fields.charge_terminal_source_work(1) {
-                return Ok(());
+                retry.stop = SourceRetryStop::ScanWork;
+                break 'scan;
             }
             let analysis = evaluation.analysis_at(node).ok_or_else(|| {
                 failure(GraphReceiptError::Unsupported("invalid terminal source target coordinate"))
             })?;
             if !fields.charge_terminal_source_work(analysis.providers().len()) {
-                return Ok(());
+                retry.stop = SourceRetryStop::ScanWork;
+                break 'scan;
             }
             let Some((slot, (_, ProviderValue::Occurrence(provider)))) = analysis.providers()
                 .iter().enumerate().find(|(_, (candidate, _))| *candidate == identity)
             else {
                 return Err(failure(GraphReceiptError::Unsupported("missing terminal source target provider")));
             };
-            match writer.write(|writer| fields.write_selected_source_field(
+            let outcome = writer.write(|writer| fields.write_selected_source_field(
                 writer, budget, (node as u32, slot as u32), provider, sources, artifacts_digest, true,
-            ))? {
+            ))?;
+            retry.observe(&outcome);
+            match outcome {
                 sealed_crate_fields::SourceFieldAdmission::Written => {
                     coverage.proved += 1;
                     coverage.origins[SourceOriginalGate::FrozenEntries as usize] -= 1;
                 }
-                sealed_crate_fields::SourceFieldAdmission::Limit
-                | sealed_crate_fields::SourceFieldAdmission::OriginalUnproved(
+                sealed_crate_fields::SourceFieldAdmission::Limit => {
+                    retry.stop = SourceRetryStop::Writer;
+                    break 'scan;
+                }
+                sealed_crate_fields::SourceFieldAdmission::OriginalUnproved(
                     SourceOriginalGate::FrozenWork,
-                ) => return Ok(()),
+                ) => {
+                    retry.stop = SourceRetryStop::FrozenWork;
+                    break 'scan;
+                }
                 _ => {}
             }
         }
     }
+    retry.spent = [
+        frontier[2] - fields.terminal_source_frontier()[2],
+        wire.0 - budget.0,
+        wire.1 - budget.1,
+    ];
+    retry.depsets = fields.terminal_source_depset_frontier();
+    coverage.terminal_retry = Some(retry);
     Ok(())
 }
 

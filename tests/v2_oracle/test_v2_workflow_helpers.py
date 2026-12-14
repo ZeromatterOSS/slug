@@ -382,6 +382,11 @@ class PublicBootstrapTest(unittest.TestCase):
                            terminal_work_transfer=[0, 262_144])
         self.assertEqual(typed.decode_crate_source_targets(source_census(transferred), 2),
                          transferred)
+        retried = dict(transferred, terminal_retry=[
+            [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1], 0, 42, 6, 90, 4095, 3])
+        self.assertEqual(typed.decode_crate_source_targets(source_census(retried), 2), retried)
+        self.assertEqual(typed.decode_sections(evidence + source_census(retried), "cquery"),
+                         typed.decode_sections(evidence, "cquery"))
         self.assertEqual(typed.decode_sections(evidence + terminal_line, "cquery"),
                          typed.decode_sections(evidence, "cquery"))
         for invalid, rows in (
@@ -396,6 +401,10 @@ class PublicBootstrapTest(unittest.TestCase):
             (source_census(dict(source_targets, terminal_frontier=terminal["terminal_frontier"])), 2),
             (source_census(dict(original, terminal_frontier=[2, 1, 0, 0])), 2),
             (source_census(dict(transferred, terminal_work_transfer=[0, 262_143])), 2),
+            (source_census(dict(retried, terminal_retry=[retried["terminal_retry"][0],
+                                                       3, 42, 6, 90, 4095, 3])), 2),
+            (source_census(dict(retried, terminal_retry=[retried["terminal_retry"][0],
+                                                       0, 42, 6, 90, 4096, 3])), 2),
             (source_census(dict(original, terminal_work_transfer=[0, 1])), 2),
             (source_census(dict(original, terminal_frontier=[1, 2, True, 0])), 2),
             (source_census(dict(original, terminal_frontier=[1, 2, 0, (3 << 20) + 1])), 2),

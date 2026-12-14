@@ -533,7 +533,7 @@ def decode_crate_source_targets(stderr, expected_rows):
     start = 0 if stderr.startswith(prefix) else stderr.find(b"\n" + prefix) + 1
     if not stderr.startswith(prefix, start):
         return None
-    end = stderr.find(b"\n", start, start + 320)
+    end = stderr.find(b"\n", start, start + 448)
     if end < 0 or stderr.find(b"\n" + prefix, end) != -1:
         raise ValueError("duplicate or oversized CrateInfo source Target census")
     envelope = json.loads(stderr[start:end], object_pairs_hook=_unique_object)
@@ -543,7 +543,7 @@ def decode_crate_source_targets(stderr, expected_rows):
     counts = ("proved", "unprojected")
     fields = {"version", "verb", *counts}
     if (not isinstance(row, dict)
-            or set(row) - {"terminal_frontier", "terminal_work_transfer"} not in (
+            or set(row) - {"terminal_frontier", "terminal_work_transfer", "terminal_retry"} not in (
                 fields, fields | {"first_gates"}, fields | {"first_gates", "origins"},
             )
             or type(row["version"]) is not int or row["version"] != 1
@@ -585,6 +585,25 @@ def decode_crate_source_targets(stderr, expected_rows):
                 or any(type(value) is not int or not 0 <= value <= 262_144 for value in transfer)
                 or row["terminal_frontier"][2] > sum(transfer)):
             raise ValueError("invalid CrateInfo source Target terminal work transfer")
+    if "terminal_retry" in row:
+        retry = row["terminal_retry"]
+        if "terminal_frontier" not in row or not isinstance(retry, list) or len(retry) != 7:
+            raise ValueError("invalid CrateInfo source Target terminal retry")
+        # Wire order matches TerminalSourceRetry and SourceRetryStop.
+        gates, stop, original, visits, byte_count, depsets, suffix = retry
+        limits = (4, row["terminal_frontier"][2], 2_000_000, 64 << 20, 4095, 3)
+        if (any(type(value) is not int or not 0 <= value <= limit
+                for value, limit in zip(retry[1:], limits))
+                or not isinstance(gates, list) or len(gates) != 11
+                or any(type(count) is not int or not 0 <= count <= expected_rows for count in gates)
+                or gates[0] > row["proved"]
+                or sum(gates[1:]) > row.get("origins", [0] * 7)[3]
+                or gates[3] != (stop == 3) or gates[8] != (stop == 4)
+                or (stop == 1 and (any(gates) or original or visits or byte_count))
+                or (suffix != 3 and depsets > 2048)):
+            raise ValueError("invalid CrateInfo source Target terminal retry bounds")
+    elif end - start >= 320:
+        raise ValueError("oversized CrateInfo source Target census")
     return row
 
 

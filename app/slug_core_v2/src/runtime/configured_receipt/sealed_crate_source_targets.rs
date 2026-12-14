@@ -172,15 +172,13 @@ impl SealedCrateFields {
                                         sources.selected_id(files).ok_or(UNPROVED_SELECTED_FILE)?;
                                     // Preserve aliases in the existing occurrence domains
                                     // used by required fields and optional providers.
-                                    let occurrence =
-                                        originals.depsets.get_index_of(&files.occurrence());
-                                    let backing =
-                                        originals.file_nodes.get_index_of(&files.node_identity());
+                                    let [occurrence, backing] =
+                                        originals.source_target_file_aliases(files);
                                     *entry = [
                                         alias,
                                         id,
-                                        occurrence.map_or(u32::MAX, |index| index as u32),
-                                        backing.map_or(u32::MAX, |index| index as u32),
+                                        occurrence,
+                                        backing,
                                         files.depth() as u32,
                                     ]
                                     .map(u32::to_be_bytes);
