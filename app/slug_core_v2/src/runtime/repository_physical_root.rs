@@ -247,6 +247,7 @@ pub(in crate::runtime) enum WorkspaceAllocationPhase {
     RequestComparison,
     SemanticWorking,
     OperationIo,
+    OperationWriteDecode,
     SnapshotCapture,
     SnapshotCaptureWorking,
     SnapshotCaptureRows,

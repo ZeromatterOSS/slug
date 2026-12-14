@@ -16,6 +16,8 @@ use super::body_coverage::NativeBodyCandidates;
 use super::body_coverage::NativeBodyLedger;
 use super::snapshot::CreditedWorkspaceTranscript;
 use super::view_comparison::CommandComparisonWorkspace;
+use super::view_comparison::WorkspaceDecoderCredit;
+use super::view_comparison::WorkspaceDecoders;
 use super::*;
 #[cfg(all(test, feature = "native-probe-observer"))]
 use crate::runtime::probe_observer::capture;
@@ -42,14 +44,14 @@ fn filesystem_request_already_replayed(
     request: &RepositoryWorkspaceRequest,
     resources: &Arc<RepositoryRootResources>,
     scope: &SourceServiceScope,
+    workspace: Option<&mut CommandComparisonWorkspace>,
 ) -> Result<bool, PhysicalRootError> {
     if transcript.is_exact_next_request(request) {
         return Ok(false);
     }
     // Foreign owners or replayed records can compare independently allocated
     // bodies. This workspace retires before mutation and snapshot admission.
-    let _working = resources
-        .reserve(2 * RepositoryWorkspaceBody::decode_scratch_bytes(), 0, 0)
+    let _working = WorkspaceDecoderCredit::admit(workspace, resources, WorkspaceDecoders::Pair)
         .map_err(|error| {
             error.at_workspace_allocation(scope, WorkspaceAllocationPhase::SemanticWorking)
         })?;
@@ -529,7 +531,7 @@ impl RepositoryWorkspaceProgress {
         active: &dyn Fn() -> bool,
         write_origin: Option<command::ArchiveWriteOrigin>,
         accepted: Option<&mut AcceptedBodyComparison<'_>>,
-        workspace: Option<&mut CommandComparisonWorkspace>,
+        mut workspace: Option<&mut CommandComparisonWorkspace>,
     ) -> Result<Self, PhysicalRootError> {
         let mut incoming = IncomingOperation {
             request,
@@ -553,6 +555,7 @@ impl RepositoryWorkspaceProgress {
             &incoming.request,
             &self.builder.resources,
             scope,
+            workspace.as_deref_mut(),
         )? {
             return Ok(self);
         }
@@ -590,11 +593,17 @@ impl RepositoryWorkspaceProgress {
                 | RepositoryWorkspaceOperation::Template {
                     path, body, mode, ..
                 } => {
-                    let _decode = self.builder.resources.reserve(
-                        RepositoryWorkspaceBody::decode_scratch_bytes(),
-                        0,
-                        0,
-                    )?;
+                    let _decode = WorkspaceDecoderCredit::admit(
+                        workspace.as_deref_mut(),
+                        &self.builder.resources,
+                        WorkspaceDecoders::Single,
+                    )
+                    .map_err(|error| {
+                        error.at_workspace_allocation(
+                            scope,
+                            WorkspaceAllocationPhase::OperationWriteDecode,
+                        )
+                    })?;
                     let path = Path::new(path.as_str());
                     if let Some(parent) = path.parent() {
                         io.ensure_directory(parent, 0o777)?;

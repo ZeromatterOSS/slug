@@ -107,6 +107,35 @@ struct NativeComparisonCoverage {
 /// writer lends it only while no other operation can use its allowance.
 pub(super) struct CommandComparisonWorkspace(ResourceCredit);
 
+pub(super) enum WorkspaceDecoders {
+    Single,
+    Pair,
+}
+
+pub(super) enum WorkspaceDecoderCredit<'a> {
+    Owned { _credit: ResourceCredit },
+    Borrowed { _loan: &'a mut CommandComparisonWorkspace },
+}
+
+impl<'a> WorkspaceDecoderCredit<'a> {
+    /// Synchronous work can borrow the exclusive command allowance.
+    /// Standalone operations pay for their simultaneous decoders.
+    pub(super) fn admit(
+        workspace: Option<&'a mut CommandComparisonWorkspace>,
+        resources: &Arc<RepositoryRootResources>,
+        decoders: WorkspaceDecoders,
+    ) -> Result<Self, PhysicalRootError> {
+        if let Some(workspace) = workspace {
+            return Ok(Self::Borrowed { _loan: workspace.loan(resources)? });
+        }
+        let bytes = match decoders {
+            WorkspaceDecoders::Single => RepositoryWorkspaceBody::decode_scratch_bytes(),
+            WorkspaceDecoders::Pair => comparison_working_bytes(),
+        };
+        Ok(Self::Owned { _credit: resources.reserve(bytes, 0, 0)? })
+    }
+}
+
 #[must_use = "complete the physical phase before using command comparisons"]
 pub(super) struct WorkspacePhysicalPhase<'a> {
     workspace: &'a mut CommandComparisonWorkspace,

@@ -274,7 +274,9 @@ fn filesystem_replay_admits_comparison_only_for_independent_owners_or_old_index(
     let foreign = request(&equal);
     let invalid = request(&different);
     assert_eq!(exact, foreign);
-    let compare = |request| filesystem_request_already_replayed(&transcript, request, &bank, &scope);
+    let compare = |request| {
+        filesystem_request_already_replayed(&transcript, request, &bank, &scope, None)
+    };
 
     let full = bank.reserve(LIMIT - baseline, 0, 0).unwrap();
     assert!(!compare(&exact).unwrap());
@@ -302,6 +304,13 @@ fn filesystem_replay_admits_comparison_only_for_independent_owners_or_old_index(
         ))
     ));
     assert_eq!(bank.snapshot().retained_bytes, LIMIT - working);
+    let mut workspace = CommandComparisonWorkspace::new(&bank).unwrap();
+    assert!(
+        filesystem_request_already_replayed(&transcript, &replay, &bank, &scope, Some(&mut workspace))
+            .unwrap()
+    );
+    assert_eq!(bank.snapshot().retained_bytes, LIMIT);
+    drop(workspace);
     drop(pressure);
     assert_eq!(bank.snapshot().retained_bytes, baseline);
 }
@@ -361,7 +370,7 @@ fn native_file_and_template_separate_replay_and_mutation_credits() {
     let fixture = tempfile::tempdir().unwrap();
     let selected = reservation(&fixture.path().join("root"), 949);
     let decode = RepositoryWorkspaceBody::decode_scratch_bytes();
-    let run = |template, headroom: Option<usize>, refuse| {
+    let run = |template, command_workspace: bool, headroom: Option<usize>, refuse| {
         let bank = resources();
         let baseline = bank.snapshot().retained_bytes;
         let scope = scope();
@@ -398,6 +407,8 @@ fn native_file_and_template_separate_replay_and_mutation_credits() {
         };
         let body = body.downgrade();
         let request = progress.transcript().request(operation).unwrap();
+        let mut workspace = command_workspace
+            .then(|| CommandComparisonWorkspace::new(&bank).unwrap());
 
         // Make this operation, rather than predecessor construction, set the
         // peak on each fresh bank. The request reuses the already paid body.
@@ -411,7 +422,14 @@ fn native_file_and_template_separate_replay_and_mutation_credits() {
             .unwrap();
         let before = bank.snapshot();
         assert_eq!(before.peak_retained_bytes, before.retained_bytes);
-        let result = progress.apply(request, &scope, &|| true);
+        let result = if let Some(workspace) = &mut workspace {
+            let candidates = progress.body_ledger().candidates().unwrap();
+            progress.apply_with_candidates(
+                request, candidates, &scope, &|| true, None, None, Some(workspace),
+            )
+        } else {
+            progress.apply(request, &scope, &|| true)
+        };
         let peak = bank.snapshot().peak_retained_bytes;
         drop(fill);
         if refuse {
@@ -425,6 +443,7 @@ fn native_file_and_template_separate_replay_and_mutation_credits() {
                     limit,
                 } if used + requested == limit + 1 && limit == LIMIT as u64
             ));
+            drop(workspace);
             assert!(body.upgrade().is_none());
             assert_released(&bank, baseline, fd);
             return 0;
@@ -432,10 +451,14 @@ fn native_file_and_template_separate_replay_and_mutation_credits() {
 
         let progress = result.unwrap();
         let additional = peak - before.retained_bytes;
-        assert!(additional >= 2 * decode);
-        // Baseline always reaches this combined charge during File/Template
-        // write, even with all body allocations already retained.
-        assert!(additional < IO_SCRATCH + 3 * decode);
+        if let Some(workspace) = &mut workspace {
+            assert!(additional < IO_SCRATCH + decode);
+            workspace.loan(&bank).unwrap();
+        } else {
+            assert!(additional >= 2 * decode);
+            assert!(additional < IO_SCRATCH + 3 * decode);
+        }
+        drop(workspace);
         if let Some(room) = headroom {
             assert_eq!(additional, room);
             assert_eq!(peak, LIMIT);
@@ -462,9 +485,11 @@ fn native_file_and_template_separate_replay_and_mutation_credits() {
     };
 
     for template in [false, true] {
-        let headroom = run(template, None, false);
-        run(template, Some(headroom), false);
-        run(template, Some(headroom - 1), true);
+        for command_workspace in [false, true] {
+            let headroom = run(template, command_workspace, None, false);
+            run(template, command_workspace, Some(headroom), false);
+            run(template, command_workspace, Some(headroom - 1), true);
+        }
     }
 }
 
