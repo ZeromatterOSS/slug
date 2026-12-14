@@ -79,6 +79,10 @@ pub(in crate::runtime::configured_receipt) enum BuildInfoRefusal {
     NativeNodeOrdinal,
     Transitive,
     CompileDataDag,
+    OriginalWork,
+    OriginalBytes,
+    OriginalSlots,
+    OriginalArenas,
 }
 
 impl BuildInfoRefusal {
@@ -116,8 +120,20 @@ impl BuildInfoRefusal {
         "build_info_compile_data_dag",
     ];
 
+    pub(in crate::runtime::configured_receipt) const ORIGINAL_BUDGET_DETAIL_NAMES: [&str; 4] = [
+        "build_info_original_work_limit",
+        "build_info_original_byte_limit",
+        "build_info_original_slot_limit",
+        "build_info_original_arena_limit",
+    ];
+
     pub(in crate::runtime::configured_receipt) fn reason(self) -> &'static str {
-        Self::NAMES[self as usize]
+        let index = self as usize;
+        if index < Self::NAMES.len() {
+            Self::NAMES[index]
+        } else {
+            Self::ORIGINAL_BUDGET_DETAIL_NAMES[index - Self::NAMES.len()]
+        }
     }
 }
 
@@ -648,8 +664,14 @@ fn original_ordinal_with_refusal(
                 *refusal = BuildInfoRefusal::OrdinalEntries;
                 Ok(None)
             }
-            Err(PublishedValueError::Limit(_)) => {
-                *refusal = BuildInfoRefusal::OriginalBudget;
+            Err(PublishedValueError::Limit(limit)) => {
+                *refusal = match limit {
+                    "receipt original occurrence work" => BuildInfoRefusal::OriginalWork,
+                    "receipt original occurrence bytes" => BuildInfoRefusal::OriginalBytes,
+                    "receipt original occurrence slots" => BuildInfoRefusal::OriginalSlots,
+                    "receipt original occurrence arenas" => BuildInfoRefusal::OriginalArenas,
+                    _ => BuildInfoRefusal::OriginalBudget,
+                };
                 Ok(None)
             }
             Err(cause) => Err(descriptor_error(cause)),

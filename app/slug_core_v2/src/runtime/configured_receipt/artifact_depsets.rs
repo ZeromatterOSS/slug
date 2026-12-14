@@ -40,7 +40,7 @@ use text_atoms::TextFrame;
 pub(super) const SECTION: &str = "provider_artifact_depsets";
 const MAX_HEIGHT: usize = 128;
 const MAX_SCRATCH: usize = 2 << 20;
-const MAX_WORK: usize = 262_144;
+pub(super) const MAX_WORK: usize = 262_144;
 pub(super) const MAX_ENCODED_VISITS: usize = 220_000;
 pub(super) const MAX_ENCODED_BYTES: usize = 6 << 20;
 // Tags 3 and 4 used literal lengths. Each new tag uses receipt-local atoms.
@@ -70,6 +70,15 @@ struct Proof {
 const _: () = assert!(MAX_HEIGHT <= u8::MAX as usize && std::mem::size_of::<Proof>() == 8);
 
 type Nodes = SmallMap<AnalysisDepsetNodeIdentity, Proof>;
+
+/// The unspent part of the artifact registry's fixed proof allowance.
+pub(super) struct SealedArtifactWork(usize);
+
+impl SealedArtifactWork {
+    pub(super) fn into_remaining(self) -> usize {
+        self.0
+    }
+}
 
 /// Read-only coordinates of completed definitions from selected source rows.
 pub(super) struct SealedSourceArtifacts(Nodes);
@@ -354,7 +363,7 @@ impl ArtifactDepsets {
         self,
         configurations: &mut ReceiptConfigurations,
     ) -> ReceiptResult<GraphReceiptDigest> {
-        self.seal(configurations).map(|(digest, _)| digest)
+        self.seal(configurations).map(|(digest, _, _)| digest)
     }
 
     // The root bindings are emitted by the provider record. This flat table
@@ -362,7 +371,7 @@ impl ArtifactDepsets {
     pub(super) fn seal(
         mut self,
         configurations: &mut ReceiptConfigurations,
-    ) -> ReceiptResult<(GraphReceiptDigest, SealedSourceArtifacts)> {
+    ) -> ReceiptResult<(GraphReceiptDigest, SealedSourceArtifacts, SealedArtifactWork)> {
         if let Some(cause) = self.refusal {
             return Err(self.registration_failure(CqueryReceiptFailure::section(SECTION, cause)));
         }
@@ -448,7 +457,8 @@ impl ArtifactDepsets {
                 })
             })?;
         }
-        Ok((writer.finish()?, SealedSourceArtifacts(self.nodes)))
+        let digest = writer.finish()?;
+        Ok((digest, SealedSourceArtifacts(self.nodes), SealedArtifactWork(self.work)))
     }
 
     pub(super) fn write_root(
@@ -853,7 +863,7 @@ fn packed_artifact_depsets_preserve_mapping_order_and_distinct_occurrences() {
     assert_eq!(selected.register(&first).unwrap(), 1);
     assert_eq!(selected.register(&same_body).unwrap(), 2);
     selected.mark_selected_source(&first);
-    let (digest, sources) = selected.seal(&mut ReceiptConfigurations::default()).unwrap();
+    let (digest, sources, _) = selected.seal(&mut ReceiptConfigurations::default()).unwrap();
     assert_eq!(digest, split.1);
     assert_eq!(sources.selected_id(&first.clone()), Some(1));
     assert_eq!(sources.selected_id(&same_body), None);

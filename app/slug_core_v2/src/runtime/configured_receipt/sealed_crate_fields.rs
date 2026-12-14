@@ -45,6 +45,8 @@ const MAX_ORIGINALS: usize = 8_192;
 const CC_ORIGINALS: usize = MAX_ORIGINALS + cc_info::MAX_NODES;
 const MAX_DEPSET_OCCURRENCES: usize = 2_048;
 const MAX_REPLAY_WORK: usize = 262_144;
+// Only the final source-target phase may use the artifact registry's unused work.
+const _: () = assert!(MAX_REPLAY_WORK + super::artifact_depsets::MAX_WORK == 524_288);
 const MAX_SCRATCH: usize = 3 << 20;
 type Depsets = SmallMap<AnalysisDepsetOccurrence, ()>;
 const LATE_DEPSET_OCCURRENCES: usize =
@@ -61,15 +63,27 @@ const MAX_SOURCE_MEMBERS_PER_FIELD: usize = 256;
 const MAX_SOURCE_MEMBERS: usize = 2_048;
 const MAX_SOURCE_PROBES: usize = 8_192;
 const MAX_SOURCE_ENCODED_BYTES: usize = 512 << 10;
+// Keep the original five-word-per-member frame allowance. Order and depth
+// now come from the immutable File backing already borrowed by the writer.
 const MAX_SOURCE_FRAME_BYTES: usize =
-    MAX_SOURCE_MEMBERS_PER_FIELD * std::mem::size_of::<SourceTarget>();
+    MAX_SOURCE_MEMBERS_PER_FIELD * std::mem::size_of::<(PublishedValueRef, [u32; 5])>();
+const TERMINAL_ORDINAL_CONTROL_BYTES: usize =
+    SealedOccurrenceResolver::TERMINAL_ORDINAL_CONTROL_BYTES;
+const _: () = assert!(
+    MAX_SOURCE_MEMBERS_PER_FIELD * std::mem::size_of::<SourceTarget>()
+        + std::mem::size_of::<SourceTargets>()
+        + TERMINAL_ORDINAL_CONTROL_BYTES
+        <= MAX_SOURCE_FRAME_BYTES,
+);
 // The direct-capture Vec has retired before the optional membership bitmap
 // and streaming chunk are live together.
 const _: () = assert!(
-    std::mem::size_of::<super::PendingProofs>()
+    TERMINAL_ORDINAL_CONTROL_BYTES
+        + std::mem::size_of::<super::PendingProofs>()
         + std::mem::size_of::<Option<Vec<u64>>>()
         + std::mem::size_of::<bool>()
         + std::mem::size_of::<Option<[usize; 4]>>()
+        + std::mem::size_of::<Option<[usize; 2]>>()
         + source_targets::TERMINAL_FRAME_BYTES
         <= MAX_SOURCE_FRAME_BYTES,
 );
@@ -309,20 +323,27 @@ impl SealedCrateFields {
             .map_err(descriptor_error)
     }
 
-    pub(super) fn begin_terminal_source_targets(&mut self) -> Result<bool, GraphReceiptError> {
+    pub(super) fn begin_terminal_source_targets(
+        &mut self,
+        artifact_work: super::artifact_depsets::SealedArtifactWork,
+    ) -> Result<(bool, [usize; 2]), GraphReceiptError> {
         self.open_late_ordinals()?;
         let originals = self.0.as_mut().expect("admitted original proof");
         let credit = originals.build_info.retire_for_source_targets()
             .expect("terminal source phase entered once");
         drop(self.1.take());
-        match originals.resolver.extend_final_ordinals(
+        let before = originals.resolver.remaining_work();
+        let unused = artifact_work.into_remaining();
+        let ready = match originals.resolver.extend_final_ordinals(
             slug_build_api_v2::published_value::RETAINED_FACT_LIMIT,
             credit,
+            unused,
         ) {
-            Ok(()) => Ok(true),
-            Err(PublishedValueError::Limit(_)) => Ok(false),
-            Err(error) => Err(descriptor_error(error)),
-        }
+            Ok(()) => true,
+            Err(PublishedValueError::Limit(_)) => false,
+            Err(error) => return Err(descriptor_error(error)),
+        };
+        Ok((ready, [before, unused]))
     }
 
     pub(super) fn terminal_source_frontier(&self) -> [usize; 4] {
@@ -828,7 +849,6 @@ impl Originals {
                     .checked_sub(file_nodes)?
                     .checked_sub(std::mem::size_of::<DepsetOrdinalSuffix>())?
                     .checked_sub(SealedOccurrenceResolver::SUFFIX_GROWTH_CONTROL_BYTES)?
-                    .checked_sub(SealedOccurrenceResolver::TERMINAL_ORDINAL_CONTROL_BYTES)?
                     .checked_sub(MAX_SOURCE_FRAME_BYTES)?
                     .checked_sub(build_info::Budget::scratch_bytes()?)
             })
@@ -1012,7 +1032,7 @@ impl Originals {
                 .arena()
                 .resolve(input.edge())
                 .map_err(descriptor_error)?;
-            let Some((label, files)) = source_target_parts(&target) else {
+            let Some((label, _)) = source_target_parts(&target) else {
                 return Ok(None);
             };
             let ([repo, package, name], mapping) = label_components(label);
@@ -1024,8 +1044,10 @@ impl Originals {
                 return Ok(None);
             };
             remaining_bytes = after;
-            let coordinates = [0, 0, 0, order_tag(files.order()), files.depth() as u32];
-            members.push(SourceTarget { target, coordinates });
+            members.push(SourceTarget {
+                target,
+                coordinates: [0; 3],
+            });
         }
         let Some(original) = self.ordinal(root)? else {
             return Ok(None);
@@ -1044,7 +1066,7 @@ impl Originals {
             let Some(node) = self.file_node_ordinal(files.node_identity()) else {
                 return Ok(None);
             };
-            member.coordinates[..3].copy_from_slice(&[original, occurrence, node]);
+            member.coordinates = [original, occurrence, node];
         }
         self.source_members -= count;
         self.source_bytes = remaining_bytes;
@@ -1091,7 +1113,7 @@ fn source_target_parts(
 
 struct SourceTarget {
     target: PublishedValueRef,
-    coordinates: [u32; 5],
+    coordinates: [u32; 3],
 }
 
 struct SourceTargets {
@@ -1107,9 +1129,16 @@ impl SourceTargets {
             row.field(2, |value| {
                 value.sequence(self.members.len(), |items| {
                     for member in &self.members {
-                        let (label, _) = source_target_parts(&member.target)
+                        let (label, files) = source_target_parts(&member.target)
                             .expect("exact retained source Target");
-                        let coordinates = member.coordinates.map(u32::to_be_bytes);
+                        let [original, occurrence, node] = member.coordinates;
+                        let coordinates = [
+                            original,
+                            occurrence,
+                            node,
+                            order_tag(files.order()),
+                            files.depth() as u32,
+                        ].map(u32::to_be_bytes);
                         items.item(|value| {
                             value.record(1, |row| {
                                 row.field(1, |value| value.bytes(coordinates.as_flattened()))?;
@@ -1324,7 +1353,7 @@ mod tests {
                     ordinal(&mut short, &independent),
                     Err(PublishedValueError::Limit("receipt original occurrence entries")),
                 ));
-                short.extend_final_ordinals(16, 0).unwrap();
+                short.extend_final_ordinals(16, 0, 0).unwrap();
                 assert_eq!(ordinal(&mut short, &independent), Ok(Some(2)));
                 assert_eq!(ordinal(&mut short, &first), Ok(Some(1)));
                 assert_eq!(ordinal(&mut short, &root), Ok(Some(0)));

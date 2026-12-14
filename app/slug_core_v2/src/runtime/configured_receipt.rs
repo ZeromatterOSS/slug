@@ -103,14 +103,21 @@ const BUILD_INFO_LATE_REFUSALS: [&str; 8] = [
 const BUILD_INFO_REFUSAL_COUNT: usize =
     BUILD_INFO_LATE_REFUSALS.len() + BuildInfoRefusal::NAMES.len() + 1;
 const BUILD_INFO_EARLY_WORK: u8 = 1 << (u8::BITS - 1);
-const _: () = assert!(BUILD_INFO_REFUSAL_COUNT <= BUILD_INFO_EARLY_WORK as usize);
+const _: () = assert!(
+    BUILD_INFO_REFUSAL_COUNT + BuildInfoRefusal::ORIGINAL_BUDGET_DETAIL_NAMES.len()
+        <= BUILD_INFO_EARLY_WORK as usize
+);
 
 fn build_info_late_refusal_names() -> impl Iterator<Item = &'static str> {
     BUILD_INFO_LATE_REFUSALS.into_iter().chain(BuildInfoRefusal::NAMES)
 }
 
+fn build_info_pending_refusal_names() -> impl Iterator<Item = &'static str> {
+    build_info_late_refusal_names().chain(BuildInfoRefusal::ORIGINAL_BUDGET_DETAIL_NAMES)
+}
+
 fn build_info_refusal_code(reason: &str) -> Option<u8> {
-    build_info_late_refusal_names()
+    build_info_pending_refusal_names()
         .position(|known| known == reason)
         .map(|code| (code + 1) as u8)
 }
@@ -203,7 +210,7 @@ impl TerminalBuildInfoPass {
         let Some(code) = (refusal & !BUILD_INFO_EARLY_WORK).checked_sub(1) else {
             return Ok(None);
         };
-        let reason = build_info_late_refusal_names().nth(usize::from(code))
+        let reason = build_info_pending_refusal_names().nth(usize::from(code))
             .ok_or(PendingBuildInfos::INVALID)?;
         Ok((self == Self::Reference || BuildInfoRefusal::is_work_refusal(reason)).then_some(reason))
     }
@@ -504,10 +511,12 @@ struct ProviderOmissions {
     dep_info_refusals: [u32; sealed_crate_fields::DEP_INFO_REFUSALS.len()],
     allocator_archive_refusals: [u32; AllocatorArchiveRefusal::NAMES.len()],
     build_info_refusals: [u32; BUILD_INFO_REFUSAL_COUNT],
+    // Work, bytes, slots, arenas, initial selected capture, and terminal work.
+    build_info_original_budget_causes: [u32; 6],
 }
 
 impl ProviderOmissions {
-    fn record(&mut self, node: usize, slot: usize, identity: &ProviderIdentity, reason: &'static str) {
+    fn record(&mut self, node: usize, slot: usize, identity: &ProviderIdentity, mut reason: &'static str) {
         let coordinate = (node, slot);
         // The ordered baseline and late passes record only terminal omissions.
         if selected_rust_payload_kind(identity) == Some(0) {
@@ -516,6 +525,12 @@ impl ProviderOmissions {
             self.dep_info_refusals[bucket] += 1;
         }
         if is_build_info(identity) {
+            if let Some(cause) = BuildInfoRefusal::ORIGINAL_BUDGET_DETAIL_NAMES
+                .iter().position(|&name| name == reason)
+            {
+                self.build_info_original_budget_causes[cause] += 1;
+                reason = BuildInfoRefusal::OriginalBudget.reason();
+            }
             let bucket = build_info_late_refusal_names()
                 .position(|name| name == reason)
                 .unwrap_or(BUILD_INFO_REFUSAL_COUNT - 1);
@@ -555,6 +570,18 @@ impl ProviderOmissions {
         }
         let index = self.samples.partition_point(|sample| sample.coordinate < coordinate);
         self.samples.insert(index, OmissionSample { coordinate, identity: identity.clone(), reason });
+    }
+
+    fn record_build_info_attempt(
+        &mut self, node: usize, slot: usize, identity: &ProviderIdentity, reason: &'static str,
+        terminal: bool,
+    ) {
+        if reason == BuildInfoRefusal::OriginalBudget.reason()
+            || BuildInfoRefusal::ORIGINAL_BUDGET_DETAIL_NAMES.contains(&reason)
+        {
+            self.build_info_original_budget_causes[4 + usize::from(terminal)] += 1;
+        }
+        self.record(node, slot, identity, reason);
     }
 
     fn record_allocator_archive(
@@ -675,6 +702,18 @@ impl ProviderOmissions {
                 }
             }
             stderr.push('}');
+        }
+        // Preserve the required envelope even if the optional suffix cannot fit.
+        const DETAIL_MAX: usize = r#","build_info_original_budget_causes":[,,,,,]"#.len()
+            + 6 * 10; // Maximum decimal widths of the six u32 counters.
+        let [work, bytes, slots, arenas, selected, terminal] = self.build_info_original_budget_causes;
+        if self.build_info_original_budget_causes.iter().any(|&count| count != 0)
+            && stderr.len() - start <= (48 << 10) - DETAIL_MAX - "}}\n".len()
+        {
+            write!(stderr, concat!(
+                r#","build_info_original_budget_causes":["#,
+                "{},{},{},{},{},{}]",
+            ), work, bytes, slots, arenas, selected, terminal).unwrap();
         }
         stderr.push_str("}}\n");
         // The sample envelope stays below 8 KiB. The identity in each of the
@@ -1790,6 +1829,7 @@ fn write_crate_info_fields<'a>(
 #[derive(Debug, Default)]
 struct SourceTargetFields {
     terminal: Option<[usize; 4]>,
+    terminal_work_transfer: Option<[usize; 2]>,
     pending: usize,
     proved: usize,
     origins: [u16; SourceOriginalGate::COUNT],
@@ -1938,6 +1978,7 @@ impl CqueryGraphReceipt {
         self.native_default.write_auxiliary_omissions(&mut stderr);
         let SourceTargetFields {
             terminal,
+            terminal_work_transfer,
             pending,
             proved,
             origins,
@@ -1972,6 +2013,13 @@ impl CqueryGraphReceipt {
             }
             if let Some([used, entries, work, bytes]) = terminal {
                 write!(stderr, r#","terminal_frontier":[{used},{entries},{work},{bytes}]"#).unwrap();
+            }
+            if let Some([original, artifact]) = terminal_work_transfer {
+                let before_transfer = stderr.len();
+                write!(stderr, r#","terminal_work_transfer":[{original},{artifact}]"#).unwrap();
+                if stderr.len() - start + "}}\n".len() > 320 {
+                    stderr.truncate(before_transfer);
+                }
             }
             stderr.push_str("}}\n");
             debug_assert!(stderr.len() - start <= 320);
@@ -2378,7 +2426,10 @@ fn finish_pending_build_infos(
             };
             match result {
                 Ok(()) => *unprojected = unprojected.checked_sub(1).ok_or_else(invalid)?,
-                Err(reason) => omissions.record(node, slot, identity, reason),
+                Err(reason) if pass == TerminalBuildInfoPass::Reference => {
+                    omissions.record(node, slot, identity, reason);
+                }
+                Err(reason) => omissions.record_build_info_attempt(node, slot, identity, reason, true),
             }
             *refusal = 0;
         }
@@ -2543,6 +2594,7 @@ fn finish_terminal_crates(
 fn finish_terminal_source_targets(
     pending: &[u64],
     sources: &artifact_depsets::SealedSourceArtifacts,
+    artifact_work: artifact_depsets::SealedArtifactWork,
     artifacts_digest: &[u8; 32],
     identity: &ProviderIdentity,
     evaluation: &CqueryCommandEvaluation,
@@ -2552,13 +2604,12 @@ fn finish_terminal_source_targets(
     coverage: &mut SourceTargetFields,
 ) -> ReceiptResult<()> {
     let failure = |cause| CqueryReceiptFailure::section(PROVIDER_IDENTITY_SECTION, cause);
-    let ready = fields.begin_terminal_source_targets().map_err(failure)?;
+    let (ready, transfer) = fields.begin_terminal_source_targets(artifact_work).map_err(failure)?;
     coverage.terminal = Some(fields.terminal_source_frontier());
+    coverage.terminal_work_transfer = Some(transfer);
     if !ready {
         return Ok(());
     }
-    let mut analyses = evaluation.analyses();
-    let mut next = 0;
     for (block, mut bits) in pending.iter().copied().enumerate() {
         if !fields.charge_terminal_source_work(1) {
             return Ok(());
@@ -2566,14 +2617,12 @@ fn finish_terminal_source_targets(
         while bits != 0 {
             let node = block * 64 + bits.trailing_zeros() as usize;
             bits &= bits - 1;
-            let skip = node - next;
-            if !fields.charge_terminal_source_work(1 + skip) {
+            if !fields.charge_terminal_source_work(1) {
                 return Ok(());
             }
-            let analysis = analyses.nth(skip).ok_or_else(|| {
+            let analysis = evaluation.analysis_at(node).ok_or_else(|| {
                 failure(GraphReceiptError::Unsupported("invalid terminal source target coordinate"))
             })?;
-            next = node + 1;
             if !fields.charge_terminal_source_work(analysis.providers().len()) {
                 return Ok(());
             }
@@ -2750,7 +2799,9 @@ fn cquery_receipt(
                             let pending = build_info_pending.push_early_work(index, refusal)
                                 .map_err(|cause| CqueryReceiptFailure::section(PROVIDER_IDENTITY_SECTION, cause))?;
                             if !pending {
-                                provider_omissions.record(index as usize, ordinal, identity, refusal.reason());
+                                provider_omissions.record_build_info_attempt(
+                                    index as usize, ordinal, identity, refusal.reason(), false,
+                                );
                             }
                         }
                     },
@@ -2926,7 +2977,8 @@ fn cquery_receipt(
         native_bytes,
         &mut provider_omissions,
     )?;
-    let (artifact_depsets, source_artifacts) = artifact_depsets.seal(&mut configurations)?;
+    let (artifact_depsets, source_artifacts, artifact_work) =
+        artifact_depsets.seal(&mut configurations)?;
     let source_artifacts = (source_target_fields.pending != 0).then_some(source_artifacts);
     let configuration_digest = configurations.finish(GraphReceiptVerb::Cquery)
         .map_err(|cause| CqueryReceiptFailure::section(CONFIGURATION_SECTION, cause))?;
@@ -3383,6 +3435,7 @@ fn cquery_receipt(
         finish_terminal_source_targets(
             &pending,
             &sources,
+            artifact_work,
             &artifact_depsets.sha256,
             &crate_info_identity,
             evaluation,
@@ -3691,6 +3744,14 @@ fn provider_omission_samples_keep_first_typed_identity_and_refusal() {
     samples.record(906, 0, &build_info, BuildInfoRefusal::CompileDataWork.reason());
     samples.record(907, 0, &build_info, "selected_build_info_late_row_limit");
     samples.record(908, 0, &build_info, "other_unmodeled");
+    samples.record_build_info_attempt(909, 0, &build_info, BuildInfoRefusal::OriginalBytes.reason(), false);
+    let late = BuildInfoRefusal::OriginalWork;
+    assert!(late.retry().is_none());
+    let code = build_info_refusal_code(late.reason()).unwrap();
+    assert_eq!(TerminalBuildInfoPass::Reference.reason(code).unwrap(), Some(late.reason()));
+    assert_eq!(TerminalBuildInfoPass::LateWork.reason(code).unwrap(), None);
+    samples.record(910, 0, &build_info, late.reason());
+    samples.record_build_info_attempt(911, 0, &build_info, BuildInfoRefusal::OriginalSlots.reason(), true);
     for index in samples.counts.len()..MAX_OMISSION_COUNT_KINDS {
         samples.record(1_000 + index, 0, &ProviderIdentity::builtin(format!("filler{index}")), "late");
     }
@@ -3758,10 +3819,12 @@ fn provider_omission_samples_keep_first_typed_identity_and_refusal() {
         diagnostic["build_info_refusals"],
         serde_json::json!({
             "build_info_compile_data_work": 1,
+            "build_info_original_budget": 3,
             "selected_build_info_late_row_limit": 1,
             "other": 1,
         }),
     );
+    assert_eq!(diagnostic["build_info_original_budget_causes"], serde_json::json!([1, 1, 1, 0, 1, 1]));
     let counts = &diagnostic["counts"];
     assert_eq!(counts["outside_slots"], 1);
     assert_eq!(counts["oversize"], 1);

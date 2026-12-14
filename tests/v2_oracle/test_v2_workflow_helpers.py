@@ -109,6 +109,19 @@ class PublicBootstrapTest(unittest.TestCase):
                             counts=build_counts, build_info_refusals=bad)
             with self.assertRaises(ValueError):
                 typed.decode_omission_samples(wire, "cquery")
+        budget_refusals = {"build_info_original_budget": 3}
+        budget_causes = [1, 1, 0, 0, 1, 1]
+        for causes in (budget_causes, [True, 1, 0, 0, 1, 1], [2, 2, 0, 0, 1, 1], [1, 1, 0, 0, 2, 2]):
+            wire = envelope("cquery", [provider], oversize_identity_skipped=True,
+                            counts=build_counts, build_info_refusals=budget_refusals,
+                            build_info_original_budget_causes=causes)
+            if causes is budget_causes:
+                self.assertEqual(
+                    typed.decode_omission_samples(wire, "cquery")["build_info_original_budget_causes"], causes,
+                )
+            else:
+                with self.assertRaises(ValueError):
+                    typed.decode_omission_samples(wire, "cquery")
         filler = [dict(identity, source="@@//:a.bzl", name=f"Filler{i}", count=1) for i in range(32)]
         for outside_slots in (25, 26):
             wire = envelope("cquery", [provider], oversize_identity_skipped=False,
@@ -349,6 +362,10 @@ class PublicBootstrapTest(unittest.TestCase):
         terminal = dict(wide, terminal_frontier=[15_872, 16_384, 262_144, 3 << 20])
         terminal_line = source_census(terminal)
         self.assertEqual(typed.decode_crate_source_targets(terminal_line, 32_768), terminal)
+        transferred = dict(original, terminal_frontier=terminal["terminal_frontier"],
+                           terminal_work_transfer=[0, 262_144])
+        self.assertEqual(typed.decode_crate_source_targets(source_census(transferred), 2),
+                         transferred)
         self.assertEqual(typed.decode_sections(evidence + terminal_line, "cquery"),
                          typed.decode_sections(evidence, "cquery"))
         for invalid, rows in (
@@ -362,6 +379,8 @@ class PublicBootstrapTest(unittest.TestCase):
             (source_census(dict(classified, first_gates=dict(gates, selected_file=0, writer_limit=2))), 2),
             (source_census(dict(source_targets, terminal_frontier=terminal["terminal_frontier"])), 2),
             (source_census(dict(original, terminal_frontier=[2, 1, 0, 0])), 2),
+            (source_census(dict(transferred, terminal_work_transfer=[0, 262_143])), 2),
+            (source_census(dict(original, terminal_work_transfer=[0, 1])), 2),
             (source_census(dict(original, terminal_frontier=[1, 2, True, 0])), 2),
             (source_census(dict(original, terminal_frontier=[1, 2, 0, (3 << 20) + 1])), 2),
             (source_line + source_line, 2),

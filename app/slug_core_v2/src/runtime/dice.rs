@@ -4933,6 +4933,11 @@ impl CqueryCommandEvaluation {
         self.targets.iter().map(|target| target.analysis.as_ref())
     }
 
+    /// Direct lookup at an exact coordinate in analyses().
+    pub(super) fn analysis_at(&self, index: usize) -> Option<&ConfiguredNodeResult> {
+        self.targets.get_index(index).map(|target| target.analysis.as_ref())
+    }
+
     /// Exact configured-node coordinate in analyses(), including configuration.
     pub(super) fn selected_node_index(&self, key: &ConfiguredNodeKey) -> Option<usize> {
         self.targets.get_index_of(key)

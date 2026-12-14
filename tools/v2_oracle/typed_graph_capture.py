@@ -315,7 +315,10 @@ def decode_omission_samples(stderr, verb):
         if verb == "cquery":
             keys.add("oversize_identity_skipped")
             if isinstance(record, dict):
-                keys |= {"proof_work", "late_rust_shape", *_CONFIGURED_PROVIDER_REFUSALS} & record.keys()
+                keys |= {
+                    "proof_work", "late_rust_shape", "build_info_original_budget_causes",
+                    *_CONFIGURED_PROVIDER_REFUSALS,
+                } & record.keys()
         if isinstance(record, dict) and "counts" in record:
             keys.add("counts")
             if verb == "aquery" and "authored_blocker_groups" in record:
@@ -358,6 +361,13 @@ def decode_omission_samples(stderr, verb):
             )
             if untracked and untracked > record["counts"]["outside_slots"]:
                 raise ValueError("configured provider refusals exceed untracked omissions")
+            if "build_info_original_budget_causes" in record:
+                causes = record["build_info_original_budget_causes"]
+                total = record.get("build_info_refusals", {}).get("build_info_original_budget", 0)
+                if (not isinstance(causes, list) or len(causes) != 6
+                        or any(type(count) is not int or not 0 <= count <= total for count in causes)
+                        or not any(causes) or sum(causes[:4]) > total or sum(causes[4:]) > total):
+                    raise ValueError("invalid BuildInfo original budget causes")
         for row in samples:
             if (not isinstance(row.get("reason"), str)
                     or not re.fullmatch(r"[a-z][a-z0-9_]{0,47}", row["reason"])):
@@ -513,7 +523,7 @@ def decode_crate_source_targets(stderr, expected_rows):
     counts = ("proved", "unprojected")
     fields = {"version", "verb", *counts}
     if (not isinstance(row, dict)
-            or set(row) - {"terminal_frontier"} not in (
+            or set(row) - {"terminal_frontier", "terminal_work_transfer"} not in (
                 fields, fields | {"first_gates"}, fields | {"first_gates", "origins"},
             )
             or type(row["version"]) is not int or row["version"] != 1
@@ -540,13 +550,21 @@ def decode_crate_source_targets(stderr, expected_rows):
     if "terminal_frontier" in row:
         frontier = row["terminal_frontier"]
         # Frozen identities, frontier capacity, unspent original visits and bytes.
-        bounds = (131_072, 131_072, 262_144, 3 << 20)
+        # Terminal original work may include the artifact registry's unused work.
+        bounds = (131_072, 131_072, 524_288, 3 << 20)
         if ("first_gates" not in row or not isinstance(frontier, list)
                 or len(frontier) != len(bounds)
                 or any(type(value) is not int or not 0 <= value <= limit
                        for value, limit in zip(frontier, bounds))
                 or not 0 < frontier[0] <= frontier[1]):
             raise ValueError("invalid CrateInfo source Target terminal frontier")
+    if "terminal_work_transfer" in row:
+        transfer = row["terminal_work_transfer"]
+        if ("terminal_frontier" not in row or not isinstance(transfer, list)
+                or len(transfer) != 2
+                or any(type(value) is not int or not 0 <= value <= 262_144 for value in transfer)
+                or row["terminal_frontier"][2] > sum(transfer)):
+            raise ValueError("invalid CrateInfo source Target terminal work transfer")
     return row
 
 

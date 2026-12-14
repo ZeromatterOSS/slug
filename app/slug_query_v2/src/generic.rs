@@ -71,6 +71,11 @@ where
         self.0.contains(value)
     }
 
+    /// Direct lookup in the same insertion order as iter().
+    pub fn get_index(&self, index: usize) -> Option<&T> {
+        self.0.get_index(index)
+    }
+
     /// Index in the same insertion order as iter(), using a borrowed identity.
     pub fn get_index_of<Q>(&self, value: &Q) -> Option<usize>
     where

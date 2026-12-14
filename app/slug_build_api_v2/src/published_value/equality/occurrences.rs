@@ -218,13 +218,14 @@ impl SealedOccurrenceResolver {
     }
 
     /// Open source-only ordinal capacity after all narrower consumers retire.
-    /// The caller transfers scratch previously excluded from this bank.
+    /// The caller transfers scratch and unused work previously excluded from this bank.
     /// Earlier entries retain their insertion positions and alias identities.
     #[doc(hidden)]
     pub fn extend_final_ordinals(
         &mut self,
         maximum: usize,
         retired_scratch: usize,
+        retired_work: usize,
     ) -> Result<(), PublishedValueError> {
         const INVALID: PublishedValueError =
             PublishedValueError::Invalid("receipt terminal original frontier");
@@ -235,7 +236,9 @@ impl SealedOccurrenceResolver {
         {
             return Err(INVALID);
         }
-        self.remaining_bytes = self.remaining_bytes.checked_add(retired_scratch).ok_or(INVALID)?;
+        let remaining_bytes = self.remaining_bytes.checked_add(retired_scratch).ok_or(INVALID)?;
+        self.remaining_work = self.remaining_work.checked_add(retired_work).ok_or(INVALID)?;
+        self.remaining_bytes = remaining_bytes;
         let maximum = maximum - self.ordinal_limit;
         // Retain proof work even if admission chooses the largest affordable
         // allocation. Rebuilding committed entries would spend the fresh
@@ -665,28 +668,33 @@ fn lazy_late_ordinal_suffix_keeps_old_headroom_and_rolls_back_exactly() {
 
 #[test]
 fn terminal_ordinals_preserve_work_and_prior_aliases_at_large_requested_capacity() {
-    let mut table = SealedOccurrenceResolver::new(1, 48, 65_536).unwrap();
-    let fresh = |value| NonZeroUsize::new(value).unwrap();
-    table.allow_late_ordinal_suffix(1).unwrap();
-    assert_eq!(table.frozen_ordinal(fresh(1)).unwrap().ordinal(), 0);
-    assert_eq!(table.frozen_ordinal(fresh(2)).unwrap().ordinal(), 1);
-    let checkpoint = table.ordinal_checkpoint();
-    let prior_work = table.remaining_work();
-    let headroom = table.remaining_bytes;
-    table.extend_final_ordinals(RETAINED_FACT_LIMIT, 0).unwrap();
-    assert!(table.remaining_work() >= prior_work.div_ceil(2));
-    let capacity = table.terminal_ordinals.as_ref().unwrap().capacity();
-    assert!(capacity > 1 && capacity < RETAINED_FACT_LIMIT);
-    assert_eq!(
-        table.remaining_bytes,
-        headroom - SmallMap::<NonZeroUsize, ()>::storage_bytes_for_capacity(capacity).unwrap(),
-    );
-    assert_eq!(table.frozen_ordinal(fresh(3)).unwrap().ordinal(), 2);
-    assert_eq!(table.frozen_ordinal(fresh(2)).unwrap().ordinal(), 1);
-    table.discard_ordinals_after(checkpoint);
-    assert_eq!(table.frozen_ordinal(fresh(4)).unwrap().ordinal(), 2);
-    assert_eq!(table.frozen_ordinal(fresh(3)).unwrap().ordinal(), 3);
-    assert_eq!(table.frozen_ordinal(fresh(1)).unwrap().ordinal(), 0);
+    for unused_work in [0, 48] {
+        let mut table = SealedOccurrenceResolver::new(1, 48, 65_536).unwrap();
+        let fresh = |value| NonZeroUsize::new(value).unwrap();
+        table.allow_late_ordinal_suffix(1).unwrap();
+        assert_eq!(table.frozen_ordinal(fresh(1)).unwrap().ordinal(), 0);
+        assert_eq!(table.frozen_ordinal(fresh(2)).unwrap().ordinal(), 1);
+        let checkpoint = table.ordinal_checkpoint();
+        if unused_work != 0 {
+            table.charge_terminal_work(table.remaining_work()).unwrap();
+        }
+        let prior_work = table.remaining_work() + unused_work;
+        let headroom = table.remaining_bytes;
+        table.extend_final_ordinals(RETAINED_FACT_LIMIT, 0, unused_work).unwrap();
+        assert!(table.remaining_work() >= prior_work.div_ceil(2));
+        let capacity = table.terminal_ordinals.as_ref().unwrap().capacity();
+        assert!(capacity > 1 && capacity < RETAINED_FACT_LIMIT);
+        assert_eq!(
+            table.remaining_bytes,
+            headroom - SmallMap::<NonZeroUsize, ()>::storage_bytes_for_capacity(capacity).unwrap(),
+        );
+        assert_eq!(table.frozen_ordinal(fresh(3)).unwrap().ordinal(), 2);
+        assert_eq!(table.frozen_ordinal(fresh(2)).unwrap().ordinal(), 1);
+        table.discard_ordinals_after(checkpoint);
+        assert_eq!(table.frozen_ordinal(fresh(4)).unwrap().ordinal(), 2);
+        assert_eq!(table.frozen_ordinal(fresh(3)).unwrap().ordinal(), 3);
+        assert_eq!(table.frozen_ordinal(fresh(1)).unwrap().ordinal(), 0);
+    }
 }
 
 #[test]
