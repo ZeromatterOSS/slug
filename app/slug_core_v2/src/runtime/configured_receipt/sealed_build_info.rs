@@ -60,6 +60,7 @@ pub(in super::super) fn is_build_info(identity: &ProviderIdentity) -> bool {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
 pub(in crate::runtime::configured_receipt) enum BuildInfoRefusal {
     MissingOriginal,
     ProviderWork,
@@ -77,6 +78,7 @@ pub(in crate::runtime::configured_receipt) enum BuildInfoRefusal {
     DepsetOrdinal,
     NativeNodeOrdinal,
     Transitive,
+    CompileDataDag,
 }
 
 impl BuildInfoRefusal {
@@ -88,25 +90,28 @@ impl BuildInfoRefusal {
         }
     }
 
+    pub(in crate::runtime::configured_receipt) const NAMES: [&str; Self::CompileDataDag as usize + 1] = [
+        "build_info_missing_original",
+        "build_info_provider_work",
+        "build_info_schema",
+        "build_info_compile_data_root",
+        "build_info_compile_data_members",
+        "build_info_compile_data_type",
+        "build_info_compile_data_work",
+        "build_info_compile_data_file",
+        "build_info_optional_file",
+        "build_info_original_unavailable",
+        "build_info_original_budget",
+        "build_info_synthetic_ordinal",
+        "build_info_ordinal_entries",
+        "build_info_depset_ordinal",
+        "build_info_native_node_ordinal",
+        "build_info_transitive_deferred",
+        "build_info_compile_data_dag",
+    ];
+
     pub(in crate::runtime::configured_receipt) fn reason(self) -> &'static str {
-        match self {
-            Self::MissingOriginal => "build_info_missing_original",
-            Self::ProviderWork => "build_info_provider_work",
-            Self::Schema => "build_info_schema",
-            Self::CompileDataRoot => "build_info_compile_data_root",
-            Self::CompileDataMembers => "build_info_compile_data_members",
-            Self::CompileDataType => "build_info_compile_data_type",
-            Self::CompileDataWork => "build_info_compile_data_work",
-            Self::CompileDataFile => "build_info_compile_data_file",
-            Self::OptionalFile => "build_info_optional_file",
-            Self::OriginalUnavailable => "build_info_original_unavailable",
-            Self::OriginalBudget => "build_info_original_budget",
-            Self::SyntheticOrdinal => "build_info_synthetic_ordinal",
-            Self::OrdinalEntries => "build_info_ordinal_entries",
-            Self::DepsetOrdinal => "build_info_depset_ordinal",
-            Self::NativeNodeOrdinal => "build_info_native_node_ordinal",
-            Self::Transitive => "build_info_transitive_deferred",
-        }
+        Self::NAMES[self as usize]
     }
 }
 
@@ -295,14 +300,16 @@ impl AdmittedBuildInfoBody {
     pub(super) fn capture(
         originals: &mut Originals,
         build: &PublishedValueRef,
+        refusal: &mut BuildInfoRefusal,
     ) -> Result<Option<Self>, GraphReceiptError> {
+        *refusal = BuildInfoRefusal::ProviderWork;
         if !originals.build_info.admit_provider_frame() {
             return Ok(None);
         }
         originals.try_capture(|originals| {
             let mut dag = None;
             Ok(BuildInfoBody::capture_prepaid(
-                originals, build, Some(&mut dag), &mut BuildInfoRefusal::Schema,
+                originals, build, Some(&mut dag), refusal,
             )?
                 .map(|body| Self { body, dag }))
         })
@@ -381,7 +388,7 @@ impl BuildInfoBody {
                             return Ok(None);
                         };
                         drop(std::mem::take(&mut members));
-                        *dag = Some(admit!(FileDag::capture(originals, &root)?));
+                        *dag = Some(admit!(FileDag::capture(originals, &root, refusal)?));
                         identities[2] = FILE_DAG;
                         break;
                     }
@@ -418,7 +425,7 @@ impl BuildInfoBody {
                             return Ok(None);
                         };
                         drop(std::mem::take(&mut members));
-                        *dag = Some(admit!(FileDag::capture(originals, &root)?));
+                        *dag = Some(admit!(FileDag::capture(originals, &root, refusal)?));
                         identities[2] = FILE_DAG;
                         break;
                     };

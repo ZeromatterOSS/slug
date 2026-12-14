@@ -1368,7 +1368,7 @@ rust_receipt = rule(implementation = _impl, attrs = {
     assert_eq!(
         status,
         [missing_mixed, Ok(()), missing_mixed, Ok(()),
-         Err("selected_build_info_late_unproved"), Ok(())]
+         Err("build_info_optional_file"), Ok(())]
     );
     assert_eq!(after_late_refusal, selected_receipt);
 

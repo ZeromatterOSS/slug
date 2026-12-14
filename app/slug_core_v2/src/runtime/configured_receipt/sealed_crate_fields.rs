@@ -29,7 +29,7 @@ use super::write_crate_label;
 
 #[path = "sealed_build_info.rs"]
 mod build_info;
-use build_info::BuildInfoRefusal;
+pub(super) use build_info::BuildInfoRefusal;
 #[path = "sealed_cc_info.rs"]
 mod cc_info;
 pub(super) use cc_info::DEFINITION_LIMIT;
@@ -385,9 +385,10 @@ impl SealedCrateFields {
         let checkpoint = originals.ordinal_checkpoint();
         let before = writer.finished_usage()?;
         let slot = u32::try_from(slot).map_err(|_| GraphReceiptError::Limit(GraphReceiptLimit::Rows))?;
+        let mut refusal = BuildInfoRefusal::Schema;
         let result = writer.try_record_within(11, *budget, |row| {
             super::native_payloads::write_slot_fields(row, node, slot, |value| {
-                let body = build_info::AdmittedBuildInfoBody::capture(originals, origin)?
+                let body = build_info::AdmittedBuildInfoBody::capture(originals, origin, &mut refusal)?
                     .ok_or(UNPROVED)?;
                 body.write(value, configs)
             })
@@ -408,7 +409,7 @@ impl SealedCrateFields {
                 GraphReceiptLimit::Bytes => "selected_build_info_late_byte_limit",
                 GraphReceiptLimit::Depth => "selected_build_info_late_depth_limit",
             })),
-            Err(UNPROVED) => Ok(Err("selected_build_info_late_unproved")),
+            Err(UNPROVED) => Ok(Err(refusal.reason())),
             Err(GraphReceiptError::Unsupported(
                 reason @ (super::CC_INFO_CONFIGURATION_UNAVAILABLE | super::CC_INFO_CONFIGURATION_WORK_LIMIT),
             )) => Ok(Err(reason)),

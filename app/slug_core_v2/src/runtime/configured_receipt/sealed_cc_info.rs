@@ -45,6 +45,7 @@ use super::Originals;
 use super::ReceiptConfigurations;
 use super::Written;
 use super::build_info::AdmittedBuildInfoBody;
+use super::build_info::BuildInfoRefusal;
 use super::build_info::MAX_SYNTHETIC;
 use super::build_info::SYNTHETIC_ORIGINAL_BIT;
 use super::build_info::original_ordinal;
@@ -1497,8 +1498,12 @@ impl CcInfos {
                     Form::BuildInfo => {
                         // Capture one body inside the tentative residual
                         // frame. Only sealed configuration IDs are usable.
-                        let body = AdmittedBuildInfoBody::capture(originals, original)?
-                            .ok_or(GraphReceiptError::Unsupported(UNPROVED_BUILD_INFO))?;
+                        let body = AdmittedBuildInfoBody::capture(
+                            originals,
+                            original,
+                            &mut BuildInfoRefusal::Schema,
+                        )?
+                        .ok_or(GraphReceiptError::Unsupported(UNPROVED_BUILD_INFO))?;
                         value.record(RUST_BUILD_INFO, |row| {
                             row.field(1, |value| body.write(value, configs))
                         })

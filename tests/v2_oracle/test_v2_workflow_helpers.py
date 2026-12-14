@@ -96,6 +96,19 @@ class PublicBootstrapTest(unittest.TestCase):
                         counts=allocator_counts, allocator_archive_refusals=late_archive)
         self.assertEqual(typed.decode_omission_samples(wire, "cquery")["allocator_archive_refusals"],
                          late_archive)
+        build_info = dict(dep_info_counts["rows"][0], name="BuildInfo", count=3)
+        build_counts = dict(dep_info_counts, rows=[build_info])
+        build_refusals = {"build_info_compile_data_dag": 1, "build_info_compile_data_work": 2}
+        wire = envelope("cquery", [provider], oversize_identity_skipped=True,
+                        counts=build_counts, build_info_refusals=build_refusals)
+        self.assertEqual(typed.decode_omission_samples(wire, "cquery")["build_info_refusals"],
+                         build_refusals)
+        for bad in ({"build_info_compile_data_work": 2}, {"foreign": 3},
+                    dict(build_refusals, other=0), dict(build_refusals, other=True)):
+            wire = envelope("cquery", [provider], oversize_identity_skipped=True,
+                            counts=build_counts, build_info_refusals=bad)
+            with self.assertRaises(ValueError):
+                typed.decode_omission_samples(wire, "cquery")
         filler = [dict(identity, source="@@//:a.bzl", name=f"Filler{i}", count=1) for i in range(32)]
         for outside_slots in (25, 26):
             wire = envelope("cquery", [provider], oversize_identity_skipped=False,

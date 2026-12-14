@@ -639,6 +639,20 @@ def _validate_late_rust_shape(shape, proof):
 
 
 _CONFIGURED_PROVIDER_REFUSALS = {
+    "build_info_refusals": ("BuildInfo", {
+        "build_info_missing_original", "build_info_provider_work", "build_info_schema",
+        "build_info_compile_data_root", "build_info_compile_data_members",
+        "build_info_compile_data_type", "build_info_compile_data_work",
+        "build_info_compile_data_file", "build_info_optional_file",
+        "build_info_original_unavailable", "build_info_original_budget",
+        "build_info_synthetic_ordinal", "build_info_ordinal_entries",
+        "build_info_depset_ordinal", "build_info_native_node_ordinal",
+        "build_info_transitive_deferred", "build_info_compile_data_dag",
+        "selected_build_info_prior_optional_limit", "selected_build_info_late_row_limit",
+        "selected_build_info_late_visit_limit", "selected_build_info_late_byte_limit",
+        "selected_build_info_late_depth_limit", "cc_info_configuration_unavailable",
+        "cc_info_configuration_work_limit", "other",
+    }),
     "dep_info_refusals": ("DepInfo", {
         "dep_info_configured_target_payload", "dep_info_unadmitted_schema",
         "dep_info_unadmitted_child_role", "cc_info_definition_limit",
@@ -661,8 +675,10 @@ def _validate_configured_provider_refusals(key, refusals, counts):
         }
         if late & refusals.keys():
             reasons = reasons | late
-    if (counts is None or not isinstance(refusals, dict) or set(refusals) != reasons
-            or any(type(count) is not int or not 0 <= count <= 32_768
+    sparse = key == "build_info_refusals"
+    if (counts is None or not isinstance(refusals, dict)
+            or (not set(refusals) <= reasons if sparse else set(refusals) != reasons)
+            or any(type(count) is not int or not int(sparse) <= count <= 32_768
                    for count in refusals.values())
             or not 0 < sum(refusals.values()) <= 32_768):
         raise ValueError(f"invalid {provider} refusal counts")

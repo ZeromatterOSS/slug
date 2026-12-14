@@ -55,6 +55,7 @@ mod native_payloads;
 mod sealed_crate_fields;
 use artifact_depsets::ArtifactDepsets;
 use sealed_crate_fields::AllocatorArchiveRefusal;
+use sealed_crate_fields::BuildInfoRefusal;
 use sealed_crate_fields::BuildInfoRetry;
 use sealed_crate_fields::DEFINITION_LIMIT;
 use sealed_crate_fields::MAX_PENDING_BUILD_INFOS;
@@ -85,20 +86,26 @@ const BUILD_INFO_LATE_TAG: u16 = BuildInfoRetry::OrdinalEntries as u16;
 const _: () = assert!(TOPOLOGY_NODES <= BUILD_INFO_LATE_TAG as usize);
 const _: () = assert!(std::mem::size_of::<PendingBuildInfos>() <= LATE_BUILD_INFO_PROOF_STORAGE);
 
-const BUILD_INFO_LATE_REFUSALS: [&str; 8] = [
+const BUILD_INFO_LATE_REFUSALS: [&str; 7] = [
     "selected_build_info_prior_optional_limit",
     "selected_build_info_late_row_limit",
     "selected_build_info_late_visit_limit",
     "selected_build_info_late_byte_limit",
     "selected_build_info_late_depth_limit",
-    "selected_build_info_late_unproved",
     CC_INFO_CONFIGURATION_UNAVAILABLE,
     CC_INFO_CONFIGURATION_WORK_LIMIT,
 ];
 
+const BUILD_INFO_REFUSAL_COUNT: usize =
+    BUILD_INFO_LATE_REFUSALS.len() + BuildInfoRefusal::NAMES.len() + 1;
+
+fn build_info_late_refusal_names() -> impl Iterator<Item = &'static str> {
+    BUILD_INFO_LATE_REFUSALS.into_iter().chain(BuildInfoRefusal::NAMES)
+}
+
 struct PendingBuildInfos {
     rows: [u16; MAX_PENDING_BUILD_INFOS],
-    // Zero means no terminal refusal. Other values index BUILD_INFO_LATE_REFUSALS.
+    // Zero means no terminal refusal. Other values index the ordered reason names.
     refusals: [u8; MAX_PENDING_BUILD_INFOS],
     len: usize,
 }
@@ -280,6 +287,7 @@ struct ProviderOmissions {
     late_rust_shape: Option<([usize; 2], sealed_crate_fields::LateIndexWork)>,
     dep_info_refusals: [u32; sealed_crate_fields::DEP_INFO_REFUSALS.len()],
     allocator_archive_refusals: [u32; AllocatorArchiveRefusal::NAMES.len()],
+    build_info_refusals: [u32; BUILD_INFO_REFUSAL_COUNT],
 }
 
 impl ProviderOmissions {
@@ -290,6 +298,12 @@ impl ProviderOmissions {
             let reasons = sealed_crate_fields::DEP_INFO_REFUSALS;
             let bucket = reasons.iter().position(|&name| name == reason).unwrap_or(reasons.len() - 1);
             self.dep_info_refusals[bucket] += 1;
+        }
+        if is_build_info(identity) {
+            let bucket = build_info_late_refusal_names()
+                .position(|name| name == reason)
+                .unwrap_or(BUILD_INFO_REFUSAL_COUNT - 1);
+            self.build_info_refusals[bucket] += 1;
         }
         let identity_bytes = match identity {
             ProviderIdentity::Builtin(name) => name.len(),
@@ -418,6 +432,18 @@ impl ProviderOmissions {
             for (name, count) in reasons.iter().zip(counts) {
                 write!(stderr, r#"{separator}"{name}":{count}"#).unwrap();
                 separator = ",";
+            }
+            stderr.push('}');
+        }
+        if self.build_info_refusals.iter().any(|&count| count != 0) {
+            stderr.push_str(r#","build_info_refusals":{"#);
+            let mut separator = "";
+            let names = build_info_late_refusal_names().chain(["other"]);
+            for (name, count) in names.zip(self.build_info_refusals) {
+                if count != 0 {
+                    write!(stderr, r#"{separator}"{name}":{count}"#).unwrap();
+                    separator = ",";
+                }
             }
             stderr.push('}');
         }
@@ -2026,7 +2052,7 @@ fn write_pending_build_infos(
                         | "selected_build_info_late_byte_limit"
                         | CC_INFO_CONFIGURATION_WORK_LIMIT
                 );
-                let code = BUILD_INFO_LATE_REFUSALS.iter().position(|&known| known == reason)
+                let code = build_info_late_refusal_names().position(|known| known == reason)
                     .ok_or_else(invalid)?;
                 *refusal = (code + 1) as u8;
             }
@@ -2049,7 +2075,8 @@ fn finish_pending_build_info_references(
     let mut next = 0;
     for (&row, &refusal) in pending.rows[..pending.len].iter().zip(&pending.refusals[..pending.len]) {
         let Some(code) = refusal.checked_sub(1) else { continue };
-        let &reason = BUILD_INFO_LATE_REFUSALS.get(usize::from(code)).ok_or_else(invalid)?;
+        let code = usize::from(code);
+        let reason = build_info_late_refusal_names().nth(code).ok_or_else(invalid)?;
         let node = usize::from(row & !BUILD_INFO_LATE_TAG);
         let analysis = analyses.nth(node.checked_sub(next).ok_or_else(invalid)?).ok_or_else(invalid)?;
         next = node + 1;
@@ -2904,6 +2931,12 @@ fn provider_omission_samples_keep_first_typed_identity_and_refusal() {
     samples.record_allocator_archive(903, 0, &allocator, AllocatorArchiveRefusal::OrdinalBudget);
     samples.record_allocator_archive(904, 0, &allocator, AllocatorArchiveRefusal::OrdinalBudget);
     samples.record_allocator_archive(905, 0, &allocator, AllocatorArchiveRefusal::MissingOriginal);
+    let build_info = ProviderIdentity::user(
+        ProviderId::new("@@rules_rust+//rust/private:providers.bzl", "BuildInfo").unwrap(),
+    );
+    samples.record(906, 0, &build_info, BuildInfoRefusal::CompileDataWork.reason());
+    samples.record(907, 0, &build_info, "selected_build_info_late_row_limit");
+    samples.record(908, 0, &build_info, "other_unmodeled");
     for index in samples.counts.len()..MAX_OMISSION_COUNT_KINDS {
         samples.record(1_000 + index, 0, &ProviderIdentity::builtin(format!("filler{index}")), "late");
     }
@@ -2966,6 +2999,14 @@ fn provider_omission_samples_keep_first_typed_identity_and_refusal() {
             "allocator_archive_late_configuration": 0,
             "allocator_archive_late_receipt_limit": 0,
         })
+    );
+    assert_eq!(
+        diagnostic["build_info_refusals"],
+        serde_json::json!({
+            "build_info_compile_data_work": 1,
+            "selected_build_info_late_row_limit": 1,
+            "other": 1,
+        }),
     );
     let counts = &diagnostic["counts"];
     assert_eq!(counts["outside_slots"], 1);

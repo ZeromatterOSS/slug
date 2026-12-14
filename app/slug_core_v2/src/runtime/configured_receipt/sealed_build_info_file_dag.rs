@@ -19,6 +19,7 @@ use slug_query_v2::receipt::GraphReceiptValue;
 use starlark_map::small_map::SmallMap;
 
 use super::ArtifactRole;
+use super::BuildInfoRefusal;
 use super::File;
 use super::MAX_MEMBERS;
 use super::NATIVE_LEAF;
@@ -91,13 +92,24 @@ impl FileDag {
         id as u32
     }
 
-    fn admit_successors(&self, originals: &mut Originals, count: usize) -> bool {
-        count <= MAX_MEMBERS - self.slots.len() && originals.build_info.probe(count + 1)
+    fn admit_successors(
+        &self,
+        originals: &mut Originals,
+        count: usize,
+        refusal: &mut BuildInfoRefusal,
+    ) -> bool {
+        *refusal = BuildInfoRefusal::CompileDataMembers;
+        if count > MAX_MEMBERS - self.slots.len() {
+            return false;
+        }
+        *refusal = BuildInfoRefusal::CompileDataWork;
+        originals.build_info.probe(count + 1)
     }
 
     pub(super) fn capture(
         originals: &mut Originals,
         root: &PublishedValueRef,
+        refusal: &mut BuildInfoRefusal,
     ) -> Result<Option<Self>, GraphReceiptError> {
         let mut slots = Vec::new();
         slots
@@ -113,6 +125,7 @@ impl FileDag {
         dag.register(Node::Sealed(root.clone()));
         let mut index = 0;
         while let Some((_, Definition::Pending(node))) = dag.definitions.get_index(index) {
+            *refusal = BuildInfoRefusal::CompileDataDag;
             let node = node.clone();
             let start = dag.slots.len();
             let coordinates = match &node {
@@ -132,7 +145,7 @@ impl FileDag {
                             ));
                             let arena = value.arena();
                             let inputs = arena.depset_inputs(set).map_err(descriptor_error)?;
-                            if !dag.admit_successors(originals, inputs.len()) {
+                            if !dag.admit_successors(originals, inputs.len(), refusal) {
                                 return Ok(None);
                             }
                             for input in inputs.iter() {
@@ -141,6 +154,7 @@ impl FileDag {
                                 let slot = if input.is_transitive() {
                                     Slot::Child(dag.register(Node::Sealed(child)))
                                 } else {
+                                    *refusal = BuildInfoRefusal::CompileDataDag;
                                     Slot::File(admit!(read_file(
                                         originals,
                                         &child,
@@ -156,12 +170,14 @@ impl FileDag {
                             let AnalysisValueKind::Depset(set) = atom.value().kind() else {
                                 return Ok(None);
                             };
-                            admit!(dag.capture_native(originals, set, original)?)
+                            admit!(dag.capture_native(originals, set, original, refusal)?)
                         }
                         _ => return Ok(None),
                     }
                 }
-                Node::Native(set) => admit!(dag.capture_native(originals, set, NATIVE_LEAF)?),
+                Node::Native(set) => {
+                    admit!(dag.capture_native(originals, set, NATIVE_LEAF, refusal)?)
+                }
             };
             let definition = dag
                 .definitions
@@ -181,6 +197,7 @@ impl FileDag {
         originals: &mut Originals,
         set: &AnalysisDepset,
         original: u32,
+        refusal: &mut BuildInfoRefusal,
     ) -> Result<Option<[u32; 7]>, GraphReceiptError> {
         let representation = if original == NATIVE_LEAF { 3 } else { 2 };
         let coordinates = admit!(coordinates(
@@ -194,9 +211,10 @@ impl FileDag {
             set.element_type(),
         ));
         let successors = set.successors();
-        if !self.admit_successors(originals, successors.len()) {
+        if !self.admit_successors(originals, successors.len(), refusal) {
             return Ok(None);
         }
+        *refusal = BuildInfoRefusal::CompileDataDag;
         for successor in successors {
             let slot = match successor {
                 AnalysisDepsetSuccessor::Direct(value) => Slot::File(File {
