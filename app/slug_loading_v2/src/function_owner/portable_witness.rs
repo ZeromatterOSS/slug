@@ -5,6 +5,7 @@ use std::sync::Weak;
 use sha2::Digest;
 use sha2::Sha256;
 use slug_build_api_v2::CallableSourceAuthority;
+use slug_build_api_v2::analysis_value::owner_witness::{WitnessBudget, WitnessError, WitnessWriter};
 use slug_identity_v2::ApparentRepoName;
 use slug_identity_v2::CanonicalRepoName;
 
@@ -217,6 +218,67 @@ impl<'a> BzlWitnessWriter<'a> {
     fn finish(self) -> [u8; 32] {
         self.hash.finalize().into()
     }
+}
+
+fn metered_bzl_witness(
+    budget: &mut WitnessBudget,
+    prove: impl FnOnce(&mut BzlWitnessBudget) -> Result<[u8; 32]>,
+) -> std::result::Result<[u8; 32], WitnessError> {
+    let (work, bytes) = budget.remaining();
+    let mut bzl = BzlWitnessBudget::without_mapping_memo(work, bytes);
+    let before = (bzl.fields, bzl.bytes);
+    let result = prove(&mut bzl);
+    budget.charge(before.0 - bzl.fields, before.1 - bzl.bytes)?;
+    result.map_err(|error| match error {
+        BzlWitnessError::Limit => WitnessError::Limit,
+        BzlWitnessError::UnsupportedOrigin => WitnessError::Unsupported,
+        BzlWitnessError::InvalidOwner => WitnessError::Invalid,
+    })
+}
+
+fn write_bzl_subdigest(
+    writer: &mut WitnessWriter<'_>,
+    prove: impl FnOnce(&mut BzlWitnessBudget) -> Result<[u8; 32]>,
+) -> std::result::Result<(), WitnessError> {
+    writer.child(|budget| metered_bzl_witness(budget, prove))
+}
+
+/// The existing portable callable source proof under the shared owner meter.
+#[doc(hidden)]
+pub fn configured_callable_source_witness(
+    authority: &CallableSourceAuthority,
+    budget: &mut WitnessBudget,
+) -> std::result::Result<[u8; 32], WitnessError> {
+    metered_bzl_witness(budget, |budget| portable_bzl_source_witness(authority, budget))
+}
+
+/// Feed the existing exact BzlLoad owner receipt into a configured-owner meter.
+#[doc(hidden)]
+pub fn write_configured_bzl_owner(
+    writer: &mut WitnessWriter<'_>,
+    owner: &FunctionEvaluationOwner,
+) -> std::result::Result<(), WitnessError> {
+    write_bzl_subdigest(writer, |budget| portable_bzl_owner_witness(owner, budget))
+}
+
+pub(crate) fn write_configured_sources(
+    writer: &mut WitnessWriter<'_>,
+    definition: &BzlModuleIdentity,
+    rows: &crate::SourceTableRows,
+) -> std::result::Result<(), WitnessError> {
+    write_bzl_subdigest(writer, |budget| {
+        let mut source = BzlWitnessWriter::new(budget, b"slug-configured-implementation-sources-v1")?;
+        source.identity(definition)?;
+        source.count(rows.len())?;
+        // Projected and explicit source tables compare by the same effective
+        // rows for portable origins. identity rejects ambient Workspace rows.
+        for (name, row) in rows.iter() {
+            source.text(name)?;
+            source.identity(&row.identity)?;
+            source.bytes(&row.source_digest)?;
+        }
+        Ok(source.finish())
+    })
 }
 
 /// Read only the two private, producer-authenticated Loading owner parts.

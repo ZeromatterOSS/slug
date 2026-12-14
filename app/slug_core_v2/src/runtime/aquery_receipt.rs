@@ -33,6 +33,10 @@ use slug_build_api_v2::WorkspaceStatusArtifactKind;
 use slug_build_api_v2::actions::ForcedMultilineParamCommitment;
 use slug_build_api_v2::actions::ObservedSpawnArguments;
 use slug_build_api_v2::actions::runfiles_support::RunfilesSupportInputRole;
+use slug_build_api_v2::analysis_value::owner_witness::WitnessBudget;
+use slug_build_api_v2::analysis_value::owner_witness::WitnessError;
+use slug_build_api_v2::analysis_value::owner_witness::WitnessWriter;
+use slug_build_api_v2::analysis_value::owner_witness::write_closed_sequence_mapper;
 use slug_identity_v2::CanonicalLabel;
 use slug_query_v2::receipt::GRAPH_RECEIPT_VERSION;
 use slug_query_v2::receipt::GraphReceiptDigest;
@@ -241,6 +245,84 @@ impl<'a> AqueryDeclarationReceipt<'a> {
         Ok((written, out_dir.filter(|_| written)))
     }
 
+    fn try_configured_sequence_mapper(
+        &self,
+        authored: &mut GraphReceiptWriter,
+        remaining: &mut (usize, usize),
+        ordinal: u32,
+        action: &ConfiguredAction,
+    ) -> Result<Result<(), GraphReceiptError>, GraphReceiptError> {
+        const SCOPE: GraphReceiptError =
+            GraphReceiptError::Unsupported("configured mapped Args operand");
+        let evidence = (|| {
+            let owner = action.context().owner().artifact_owner();
+            let output = action.outputs().first().ok_or(SCOPE)?;
+            if !self.producers.get(&(owner, output)).is_some_and(|producer| {
+                producer.ordinal == ordinal && std::ptr::eq(producer.declaration, action)
+            }) {
+                return Err(SCOPE);
+            }
+            let spawn = action.spawn_spec().ok_or(SCOPE)?;
+            let mut budget = WitnessBudget::new(remaining.0, remaining.1);
+            let result = (|| {
+                let mut candidate = None;
+                for (segment, part) in spawn.command_line().segments().iter().enumerate() {
+                    budget.charge(1, 0)?;
+                    let RetainedCommandLineSegment::ArgsSnapshot(args) = part else {
+                        continue;
+                    };
+                    for (call, arg) in args.recipe().calls().iter().enumerate() {
+                        budget.charge(1, 0)?;
+                        let vector = match arg {
+                            RetainedArgCall::AddAll(vector) | RetainedArgCall::AddJoined(vector) => vector,
+                            RetainedArgCall::Scalar(_) => continue,
+                        };
+                        let RetainedVectorSource::Mapped { inputs, mapper, registration_location } =
+                            vector.source()
+                        else {
+                            continue;
+                        };
+                        let position = [segment as u32, call as u32];
+                        if candidate.replace((position, inputs, mapper, registration_location.as_deref())).is_some() {
+                            return Err(WitnessError::Unsupported);
+                        }
+                    }
+                }
+                let (position, inputs, mapper, registration) = candidate.ok_or(WitnessError::Unsupported)?;
+                let mut writer = WitnessWriter::new(&mut budget, b"slug-configured-args-mapper-v1")?;
+                write_closed_sequence_mapper(
+                    &mut writer,
+                    inputs,
+                    mapper,
+                    slug_analysis_v2::starlark_rule::configured_rule_owner_witness,
+                    slug_loading_v2::function_owner::configured_callable_source_witness,
+                )?;
+                Ok((position, registration, writer.finish()))
+            })();
+            *remaining = budget.remaining();
+            result.map_err(|error| match error {
+                WitnessError::Limit => GraphReceiptError::Unsupported("configured_mapper_proof_limit"),
+                WitnessError::Invalid => GraphReceiptError::Unsupported("configured_mapper_invalid_proof"),
+                WitnessError::Unsupported => SCOPE,
+            })
+        })();
+        let ([segment, call], registration, digest) = match evidence {
+            Ok(evidence) => evidence,
+            Err(error) => return Ok(Err(error)),
+        };
+        const CONFIGURED_MAPPER_SUPPLEMENT: u16 = 4;
+        authored.try_supplement_within(CONFIGURED_MAPPER_SUPPLEMENT, remaining, |row| {
+            row.field(1, |value| value.u32(ordinal))?;
+            row.field(2, |value| value.u32(segment))?;
+            row.field(3, |value| value.u32(call))?;
+            row.field(4, |value| match registration {
+                Some(location) => value.present(|value| value.text(location)),
+                None => value.absent(),
+            })?;
+            row.field(5, |value| value.bytes(&digest))
+        })
+    }
+
     pub(super) fn terminal_json(
         self,
         fields: ActionFields<'_>,
@@ -277,9 +359,11 @@ impl<'a> AqueryDeclarationReceipt<'a> {
             let mut completed = 0;
             let mut first_partial = None;
             let mut file_owners = PendingActions::default();
+            let first_pending = coverage.pending_authored.first();
             let mut selected_mapper_owner = None;
             let mut duplicate_mapper_owner = false;
             let file_blocker = authored_args::BlockedRecipe::FileDepset as usize;
+            let mapped_sequence = authored_args::BlockedRecipe::MappedSequence as usize;
             let mut blocked = [0; authored_args::BLOCKED_RECIPE_KEYS.len()];
             let mut blocker_groups = [0; authored_args::BLOCKER_GROUPS];
             let coordinate =
@@ -297,7 +381,11 @@ impl<'a> AqueryDeclarationReceipt<'a> {
                         duplicate_mapper_owner |= selected_mapper_owner.replace((ordinal, action)).is_some();
                     }
                     if coverage.pending_authored.contains(ordinal) {
-                        if let Some((reason, group)) = omission.blocked() {
+                        let blocker = omission.blocked();
+                        if !blocker.is_some_and(|(_, group)| group == mapped_sequence) {
+                            coverage.pending_authored.remove(ordinal);
+                        }
+                        if let Some((reason, group)) = blocker {
                             blocked[reason as usize] += 1;
                             blocker_groups[group] += 1;
                             if group == authored_args::BlockedRecipe::MappedDepset as usize {
@@ -314,7 +402,7 @@ impl<'a> AqueryDeclarationReceipt<'a> {
                             }
                             if group == file_blocker {
                                 file_owners.insert(ordinal);
-                            } else {
+                            } else if group != mapped_sequence {
                                 first_partial.get_or_insert((ordinal, reason.reason()));
                             }
                         } else {
@@ -335,7 +423,7 @@ impl<'a> AqueryDeclarationReceipt<'a> {
                 }
                 Err((ordinal, error)) => {
                     samples.note(Omission::AuthoredRefusal, ordinal, refusal_reason(error));
-                    if let Some(first) = coverage.pending_authored.first() {
+                    if let Some(first) = first_pending {
                         samples.note(
                             Omission::SpawnRecipe,
                             Some(first),
@@ -346,18 +434,14 @@ impl<'a> AqueryDeclarationReceipt<'a> {
                 }
             };
             let authored_usage = authored.as_ref().map(GraphReceiptWriter::finished_usage).transpose()?;
-            let remaining = authored_usage.map(|(authored_visits, authored_bytes)| (
+            let mut remaining = authored_usage.map(|(authored_visits, authored_bytes)| (
                 visits.saturating_sub(authored_visits),
                 bytes.saturating_sub(authored_bytes),
             ));
-            let fields = self.finish_fields(fields, remaining, evaluation, &mut coverage, &mut samples)?;
+            let fields = self.finish_fields(fields, remaining.as_mut(), evaluation, &mut coverage, &mut samples)?;
             output.push_str(&fields.terminal_json(GraphReceiptVerb::Aquery, FIELD_SECTION)?);
             if let Some(mut authored) = authored {
-                let (authored_visits, authored_bytes) = authored_usage.expect("checked authored writer");
-                let mut remaining = (
-                    MAX_VISITS.saturating_sub(self.configurations.visits + self.declarations.visits + fields.visits + authored_visits),
-                    (64usize << 20).saturating_sub(self.configurations.encoded_bytes + self.declarations.encoded_bytes + fields.encoded_bytes + authored_bytes),
-                );
+                let mut remaining = remaining.expect("checked authored writer");
                 if file_owners.first().is_some() {
                     let mut ordinal = 0u32;
                     let mut first_refusal = None;
@@ -417,6 +501,53 @@ impl<'a> AqueryDeclarationReceipt<'a> {
                     // callbacks and owner slots still require independent proof.
                     self.try_rust_file_mapper_owner(&mut authored, &mut remaining, ordinal, action)?;
                 }
+                // The authored pass left exactly the remaining mapped-sequence
+                // candidates in its original bitmap. Skip non-candidate actions
+                // by owner ranges, paying the bitmap, owner, and binding reads.
+                if coverage.pending_authored.first().is_some() {
+                    let pending = &mut coverage.pending_authored;
+                    let mut first_refusal = None;
+                    let mut candidate = pending.next_charged(0, &mut remaining.0);
+                    let mut start = 0;
+                    'owners: for owner in evaluation.analyses() {
+                        if candidate.is_none() || remaining.0 == 0 || remaining.1 == 0 {
+                            break;
+                        }
+                        remaining.0 -= 1;
+                        let actions = owner.actions();
+                        let end = start + u32::try_from(actions.len()).expect("bounded declarations");
+                        while let Some(ordinal) = candidate.filter(|&ordinal| ordinal < end) {
+                            if remaining.0 == 0 || remaining.1 == 0 {
+                                break 'owners;
+                            }
+                            remaining.0 -= 1;
+                            let action = &actions[(ordinal - start) as usize];
+                            match self.try_configured_sequence_mapper(&mut authored, &mut remaining, ordinal, action)? {
+                                Ok(()) => {
+                                    coverage.spawn_recipe -= 1;
+                                    samples.authored_counts[mapped_sequence] -= 1;
+                                    samples.authored_blocker_groups[mapped_sequence] -= 1;
+                                }
+                                Err(error) => {
+                                    let reason = match error {
+                                        GraphReceiptError::Unsupported("configured_mapper_proof_limit") => "configured_mapper_proof_limit",
+                                        GraphReceiptError::Unsupported("configured_mapper_invalid_proof") => "configured_mapper_invalid_proof",
+                                        _ => refusal_reason(error),
+                                    };
+                                    first_refusal.get_or_insert((ordinal, reason));
+                                }
+                            }
+                            pending.remove(ordinal);
+                            candidate = pending.next_charged(ordinal + 1, &mut remaining.0);
+                        }
+                        start = end;
+                    }
+                    if let Some((ordinal, reason)) = first_refusal.or_else(|| {
+                        pending.first().map(|ordinal| (ordinal, "configured_mapper_residual"))
+                    }) {
+                        samples.note(Omission::SpawnRecipe, Some(ordinal), reason);
+                    }
+                }
                 output.push_str(&authored.finish()?.terminal_json(GraphReceiptVerb::Aquery, authored_args::SECTION)?);
             }
         }
@@ -443,7 +574,7 @@ impl<'a> AqueryDeclarationReceipt<'a> {
     fn finish_fields(
         &self,
         mut writer: GraphReceiptWriter,
-        remaining: Option<(usize, usize)>,
+        remaining: Option<&mut (usize, usize)>,
         evaluation: &BuildCommandEvaluation,
         coverage: &mut FieldCoverage,
         samples: &mut OmissionSamples,
@@ -452,7 +583,7 @@ impl<'a> AqueryDeclarationReceipt<'a> {
         let Some(first) = pending.first() else {
             return writer.finish();
         };
-        let Some(mut remaining) = remaining else {
+        let Some(remaining) = remaining else {
             samples.note(Omission::Other, Some(first), "cpp_compile_owner_authored_receipt_unavailable");
             return writer.finish();
         };
@@ -473,7 +604,7 @@ impl<'a> AqueryDeclarationReceipt<'a> {
                 })
             });
             let result = if bound {
-                writer.try_supplement_within(cpp_values::OWNER_SUPPLEMENT, &mut remaining, |row| {
+                writer.try_supplement_within(cpp_values::OWNER_SUPPLEMENT, remaining, |row| {
                     values.write_additional_owner(row, ordinal, action.context())
                 })?
             } else {
@@ -1046,6 +1177,22 @@ impl PendingActions {
         self.0.iter().enumerate().find_map(|(index, word)| {
             (*word != 0).then(|| index as u32 * 64 + word.trailing_zeros())
         })
+    }
+
+    fn next_charged(&self, start: u32, work: &mut usize) -> Option<u32> {
+        let first_word = start as usize / 64;
+        for (index, &word) in self.0.iter().enumerate().skip(first_word) {
+            *work = work.checked_sub(1)?;
+            let word = if index == first_word {
+                word & (u64::MAX << (start % 64))
+            } else {
+                word
+            };
+            if word != 0 {
+                return Some(index as u32 * 64 + word.trailing_zeros());
+            }
+        }
+        None
     }
 }
 

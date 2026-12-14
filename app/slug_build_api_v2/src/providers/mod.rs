@@ -1325,6 +1325,28 @@ impl OwnerProviderWitness {
 }
 
 impl OwnerDependencyProviderWitnesses {
+    /// Whether the retained equality representation contains original provider rows.
+    #[doc(hidden)]
+    pub fn requires_original_witness(&self) -> bool {
+        matches!(&self.0, OwnerProviderWitnesses::Mixed(_))
+    }
+
+    pub(crate) fn native_for_witness(&self) -> Option<&ProviderCollection> {
+        match &self.0 {
+            OwnerProviderWitnesses::Native(providers) => Some(providers),
+            OwnerProviderWitnesses::Mixed(_) => None,
+        }
+    }
+
+    pub(crate) fn mixed_for_witness(
+        &self,
+    ) -> Option<&SmallMap<ProviderIdentity, OwnerProviderWitness>> {
+        match &self.0 {
+            OwnerProviderWitnesses::Native(_) => None,
+            OwnerProviderWitnesses::Mixed(providers) => Some(providers),
+        }
+    }
+
     pub(crate) fn native(providers: ProviderCollection) -> Self {
         Self(OwnerProviderWitnesses::Native(providers))
     }

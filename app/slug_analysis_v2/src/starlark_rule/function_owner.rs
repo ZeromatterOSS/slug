@@ -10,7 +10,6 @@ use slug_build_api_v2::OwnerDependencyProviderWitnesses;
 use slug_build_api_v2::WorkspaceStatusArtifacts;
 use slug_build_api_v2::publication_eq_owner_dependency_inputs;
 use slug_build_api_v2::published_value::FunctionEvaluationOwner;
-#[cfg(test)]
 use slug_build_api_v2::published_value::FunctionOwnerDomain;
 use slug_build_api_v2::published_value::PublicationShape;
 use slug_build_api_v2::published_value::PublishedFunctionSymbol;
@@ -29,6 +28,8 @@ use super::*;
 
 mod audit;
 mod audit_inputs;
+mod witness_receipt;
+pub use witness_receipt::configured_rule_owner_witness;
 use audit::Audit;
 
 #[derive(Debug, Allocative)]

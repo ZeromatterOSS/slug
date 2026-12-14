@@ -356,6 +356,19 @@ impl SealedOccurrenceResolver {
         self.remaining_work
     }
 
+    /// Work and retained bytes for the two equal-sized indexes in `new`.
+    #[doc(hidden)]
+    pub fn initial_index_quote(entries: usize) -> Option<(usize, usize)> {
+        let (arena_work, arena_bytes) =
+            SmallMap::<PublishedArenaIdentity, OccurrenceSlots>::fresh_reservation_quote(entries)?;
+        let (ordinal_work, ordinal_bytes) =
+            SmallMap::<NonZeroUsize, ()>::fresh_reservation_quote(entries)?;
+        Some((
+            arena_work.checked_add(ordinal_work)?,
+            arena_bytes.checked_add(ordinal_bytes)?,
+        ))
+    }
+
     /// Mark the append-only ordinal table before an optional receipt frame.
     #[doc(hidden)]
     pub fn ordinal_checkpoint(&self) -> usize {
@@ -935,6 +948,163 @@ mod tests {
         seal(draft, if split { &[4, 5, 3] } else { &[4, 3] })
             .value(root)
             .unwrap()
+    }
+
+    #[test]
+    fn closed_original_witness_checks_imported_aliases_and_alternate_bodies() {
+        use crate::analysis_value::owner_witness::{WitnessBudget, WitnessError};
+
+        fn list(draft: &mut PublishedValueArenaBuilder, edges: &[PublishedEdge]) -> PublishedNodeId {
+            let edges = draft.append_edges(edges).unwrap();
+            append(draft, PublishedNode::List(edges))
+        }
+
+        fn fixture(imported: Option<(&str, [usize; 2])>) -> PublishedValueRef {
+            let mut draft = PublishedValueArenaBuilder::new();
+            let text = draft.string_leaf("same").unwrap();
+            let leaf = append(&mut draft, text);
+            let local = PublishedEdge::Local(list(&mut draft, &[PublishedEdge::Local(leaf)]));
+            let other = match imported {
+                Some((text, keys)) => {
+                    let mut donor = PublishedValueArenaBuilder::new();
+                    let text = donor.string_leaf(text).unwrap();
+                    let leaf = append(&mut donor, text);
+                    let node = list(&mut donor, &[PublishedEdge::Local(leaf)]);
+                    let arena = draft.import(seal(donor, &keys)).unwrap();
+                    PublishedEdge::Imported { arena, node }
+                }
+                None => local,
+            };
+            let list = list(&mut draft, &[local, other]);
+            let values = draft.append_edges(&[PublishedEdge::Local(list)]).unwrap();
+            let identity = crate::ProviderIdentity::user(crate::ProviderId::new("@@//p:defs.bzl", "Info").unwrap());
+            let root = append(
+                &mut draft,
+                PublishedNode::Provider(PublishedProvider {
+                    identity: identity.into(),
+                    names: ["data".into()].into(),
+                    has_schema: true,
+                    values,
+                    files_to_run: None,
+                }),
+            );
+            seal(draft, &[1, 2, 3, 4]).value(root).unwrap()
+        }
+
+        let witness = |root: &PublishedValueRef| {
+            closed_original_graph_witness(
+                &[root], &mut WitnessBudget::new(4096, 16 << 10), 16, 4 << 10,
+            )
+        };
+        let local = fixture(None);
+        let imported = fixture(Some(("same", [1, 2])));
+        let split = fixture(Some(("same", [5, 6])));
+        let changed = fixture(Some(("changed", [1, 2])));
+        assert!(local.publication_eq(&imported));
+        assert_eq!(witness(&local).unwrap(), witness(&imported).unwrap());
+        assert_ne!(witness(&local).unwrap(), witness(&split).unwrap());
+        assert_eq!(witness(&changed), Err(WitnessError::Unsupported));
+    }
+
+    #[test]
+    fn mixed_source_witness_keeps_original_and_native_aliases_across_rows() {
+        use slug_identity_v2::CanonicalLabel;
+
+        use crate::AnalysisValue;
+        use crate::DefaultInfo;
+        use crate::FilesToRunProvider;
+        use crate::OutputGroupInfo;
+        use crate::OwnerDependencyProviderWitnesses;
+        use crate::ProviderId;
+        use crate::ProviderIdentity;
+        use crate::ProviderValue;
+        use crate::analysis_value::owner_witness::WitnessBudget;
+        use crate::analysis_value::owner_witness::WitnessWriter;
+        use crate::analysis_value::owner_witness::write_mixed_source_dependency_values;
+        use crate::analysis_value::publication_eq_owner_dependency_inputs;
+        use crate::providers::OwnerProviderWitness;
+
+        let identity = ProviderIdentity::user(ProviderId::new("@@//p:defs.bzl", "Model").unwrap());
+        let mut draft = PublishedValueArenaBuilder::new();
+        let [first, independent] = [(); 2].map(|()| {
+            let values = draft.append_edges(&[]).unwrap();
+            append(
+                &mut draft,
+                PublishedNode::Provider(PublishedProvider {
+                    identity: identity.clone().into(),
+                    names: [].into(),
+                    has_schema: true,
+                    values,
+                    files_to_run: None,
+                }),
+            )
+        });
+        let arena = seal(draft, &[1, 2]);
+        let label = CanonicalLabel::parse("@@//p:source").unwrap();
+        let info = DefaultInfo::from_source_file_target(label.clone(), None);
+        let native = AnalysisValue::tuple(vec![AnalysisValue::depset(info.files().clone())]);
+        let mixed = |node, reverse, group_files| {
+            let native = (
+                ProviderIdentity::builtin("DefaultInfo"),
+                OwnerProviderWitness::Native(ProviderValue::DefaultInfo(info.clone())),
+            );
+            let projected = (
+                identity.clone(),
+                OwnerProviderWitness::Projected(arena.value(node).unwrap()),
+            );
+            let groups = (
+                ProviderIdentity::builtin("OutputGroupInfo"),
+                OwnerProviderWitness::Native(ProviderValue::OutputGroupInfo(
+                    OutputGroupInfo::new([("tools", group_files)]).unwrap(),
+                )),
+            );
+            let slots = if reverse {
+                [projected, groups, native]
+            } else {
+                [native, groups, projected]
+            };
+            OwnerDependencyProviderWitnesses::mixed(slots.into_iter().collect())
+        };
+        let baseline = mixed(first, false, info.files().clone());
+        let reordered = mixed(first, true, info.files().clone());
+        let split = mixed(independent, true, info.files().clone());
+        let rows = [(&baseline, Some(info.files_to_run())), (&baseline, None)];
+        let same = [rows[0], (&reordered, None)];
+        let copied = [rows[0], (&split, None)];
+        let foreign = DefaultInfo::from_source_file_target(label, None);
+        let wrong_executable = [(&baseline, Some(foreign.files_to_run())), rows[1]];
+        let independent_group = mixed(first, false, foreign.files().clone());
+        let wrong_group = [rows[0], (&independent_group, None)];
+        type Row<'a> = (
+            &'a OwnerDependencyProviderWitnesses,
+            Option<&'a FilesToRunProvider>,
+        );
+        let witness = |rows: &[Row<'_>]| {
+            let mut budget = WitnessBudget::new(16 << 10, 64 << 10);
+            let mut writer = WitnessWriter::new(&mut budget, b"mixed-source-test-v1").unwrap();
+            write_mixed_source_dependency_values(
+                &mut writer,
+                rows.iter().copied(),
+                &native,
+                2,
+                16,
+                4 << 10,
+            )
+            .unwrap();
+            writer.finish()
+        };
+        let equal = |others: &[Row<'_>]| {
+            publication_eq_owner_dependency_inputs(
+                rows.iter().copied().zip(others.iter().copied()),
+                (&native, &native),
+            )
+        };
+        assert!(equal(&same));
+        assert_eq!(witness(&rows), witness(&same));
+        for changed in [copied, wrong_executable, wrong_group] {
+            assert!(!equal(&changed));
+            assert_ne!(witness(&rows), witness(&changed));
+        }
     }
 
     #[test]

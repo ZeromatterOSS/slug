@@ -233,7 +233,8 @@ mod environment_publication;
 mod key_publication;
 pub(crate) mod portable_witness;
 pub use portable_witness::{
-    BzlWitnessBudget, BzlWitnessError, portable_bzl_owner_witness, portable_bzl_source_witness,
+    BzlWitnessBudget, BzlWitnessError, configured_callable_source_witness,
+    portable_bzl_owner_witness, portable_bzl_source_witness, write_configured_bzl_owner,
 };
 pub(crate) mod reference_coverage;
 mod stable_owner;

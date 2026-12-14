@@ -44,6 +44,9 @@ use crate::providers::FilesToRunProvider;
 use crate::providers::ProviderCollection;
 use crate::providers::ProviderId;
 
+#[doc(hidden)]
+pub mod owner_witness;
+
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Hash, Allocative)]
 pub enum AnalysisValueType {
     TemplateVariableInfo,

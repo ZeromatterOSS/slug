@@ -1063,6 +1063,9 @@ impl PartialEq for RetainedAttachedAspect {
 impl Eq for RetainedAttachedAspect {}
 
 mod owner_metadata;
+mod owner_witness;
+#[doc(hidden)]
+pub use owner_witness::write_configured_rule_implementation;
 
 /// A loaded rule's structural declaration and borrowed executable handles.
 #[derive(Clone, Allocative)]

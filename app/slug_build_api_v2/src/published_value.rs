@@ -12,6 +12,7 @@ use crate::CallableSourceAuthority;
 use crate::analysis_value::PublicationEqState;
 mod builder;
 mod capture_regions;
+mod closed_original;
 mod depset_backing;
 mod edge_backing;
 mod edge_pages;
@@ -68,6 +69,8 @@ use edge_backing::ArenaEdges;
 #[doc(hidden)]
 pub use edge_backing::PackedEdgeStorage;
 pub use edge_backing::PublishedEdges;
+#[doc(hidden)]
+pub use closed_original::closed_original_graph_witness;
 pub(crate) use equality::OriginalComparison;
 #[doc(hidden)]
 pub use equality::SealedOccurrenceOrdinal;

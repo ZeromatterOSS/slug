@@ -9,6 +9,7 @@ fn aquery_verified_archive_resource_witness_changes_only_action_fields() {
     use base64::Engine;
     use sha2::Digest;
     use slug_build_api_v2::AnalysisValueKind;
+    use slug_build_api_v2::ProviderId;
     use slug_build_api_v2::RetainedArgCall;
     use slug_build_api_v2::RetainedArgsInputs;
     use slug_build_api_v2::RetainedCommandLineSegment;
@@ -62,7 +63,11 @@ fn aquery_verified_archive_resource_witness_changes_only_action_fields() {
         )
         .replace(
             "'input': attr.label",
-            "'unused': attr.string(), 'input': attr.label",
+            concat!(
+                "'unused': attr.string(), ",
+                "'source_model': attr.label(mandatory = True, providers = [OriginInfo]), ",
+                "'input': attr.label",
+            ),
         )
         .replace(
             "arguments = [args]",
@@ -70,8 +75,12 @@ fn aquery_verified_archive_resource_witness_changes_only_action_fields() {
         );
     let write_archive = |cpu: u8| {
         let callback = format!(
-            "def resources(os, count):\n    return {{'cpu': {cpu}, 'memory': 8}}\n\n{stage}"
-        );
+            "def resources(os, count):\n    return {{'cpu': {cpu}, 'memory': 8}}\n\n",
+        ) + concat!(
+            "OriginInfo = provider(fields = ['items'])\n",
+            "def _origin(ctx):\n    return [OriginInfo(items = [ctx.attr.value, True])]\n",
+            "origin = rule(implementation = _origin, attrs = {'value': attr.string()}, provides = [OriginInfo])\n\n",
+        ) + &stage;
         let encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
         let mut tar = tar::Builder::new(encoder);
         for (path, bytes) in [
@@ -109,16 +118,18 @@ fn aquery_verified_archive_resource_witness_changes_only_action_fields() {
         action_fields: String,
         authored_args: String,
     }
-    let capture = |unused: &str| {
+    let capture = |unused: &str, payload: &str| {
         fs::write(
             root.join("BUILD.bazel"),
             format!(
                 concat!(
-                    "load('@resource_probe//:callback.bzl', 'stage')\n",
+                    "load('@resource_probe//:callback.bzl', 'origin', 'stage')\n",
                     "platform(name='platform')\n",
                     "exports_files(['tool','input'])\n",
-                    "stage(name='one', input='input', tool='tool', unused='{}')\n"
+                    "origin(name='model', value='{}')\n",
+                    "stage(name='one', input='input', tool='tool', source_model=':model', unused='{}')\n"
                 ),
+                payload,
                 unused
             ),
         )
@@ -150,6 +161,30 @@ fn aquery_verified_archive_resource_witness_changes_only_action_fields() {
                 ..
             })
         ));
+        let origin_id = ProviderId::new("@@resource_probe+//:callback.bzl", "OriginInfo").unwrap();
+        let mut models = evaluation.analyses().filter_map(|node| {
+            let providers = node.providers();
+            providers.user(&origin_id).map(|model| (providers, model))
+        });
+        let (providers, model) = models.next().expect("ordinary configured OriginInfo");
+        assert!(models.next().is_none());
+        assert!(providers.default_info().unwrap().files().is_empty());
+        assert!(
+            providers
+                .output_group_info()
+                .unwrap()
+                .groups()
+                .get("_hidden_top_level_INTERNAL_")
+                .unwrap()
+                .is_empty()
+        );
+        assert!(model.original_origin().unwrap().original_slot().is_some());
+        let AnalysisValueKind::List([text, flag]) = model.field("items").unwrap().kind() else {
+            panic!("expected sealed source model operands");
+        };
+        assert!(matches!(text.kind(), AnalysisValueKind::String(value) if value == payload));
+        assert!(matches!(flag.kind(), AnalysisValueKind::Boolean(true)));
+
         let mut actions = evaluation.analyses().flat_map(|node| node.actions());
         let action = actions.next().unwrap();
         assert!(actions.next().is_none());
@@ -228,13 +263,9 @@ fn aquery_verified_archive_resource_witness_changes_only_action_fields() {
         assert_eq!(coverage["spawn_resources_unprojected"].as_u64(), Some(0));
         assert_eq!(
             coverage["spawn_recipe_details_unprojected"].as_u64(),
-            Some(1)
+            Some(0),
+            "{terminal}"
         );
-        let omissions = rows
-            .iter()
-            .find_map(|row| row.get("slug_graph_omissions"))
-            .unwrap();
-        assert_eq!(omissions["counts"]["map_each_sequence"].as_u64(), Some(1));
         let section = |name| {
             rows.iter()
                 .filter_map(|row| row.get("slug_graph_receipt"))
@@ -256,34 +287,40 @@ fn aquery_verified_archive_resource_witness_changes_only_action_fields() {
     };
 
     write_archive(2);
-    let (resource, _) = capture("first");
+    let (resource, _) = capture("first", "source A");
     write_archive(1);
-    // These three commands change only the unused configured attribute.
-    let (a, first) = capture("first");
-    let (b, changed) = capture("other");
-    let (restored, repeated) = capture("first");
-    assert_eq!(a, b);
+    let (a, first) = capture("first", "source A");
+    let attribute = capture("other", "source A");
+    let provider = capture("first", "source B");
+    let (restored, repeated) = capture("first", "source A");
+    for (changed_action, changed) in [attribute, provider] {
+        assert_eq!(a.stdout, changed_action.stdout);
+        assert_eq!(a.configurations, changed_action.configurations);
+        assert_eq!(a.declarations, changed_action.declarations);
+        assert_eq!(a.action_fields, changed_action.action_fields);
+        assert_ne!(a.authored_args, changed_action.authored_args);
+        assert_eq!(first.name(), changed.name());
+        assert!(
+            first
+                .owner()
+                .stable_key()
+                .eq_part(changed.owner().stable_key())
+        );
+        assert!(
+            !first
+                .owner()
+                .input_validity()
+                .eq_part(changed.owner().input_validity())
+        );
+        assert_ne!(first.owner(), changed.owner());
+    }
     assert_eq!(a, restored);
-    assert_eq!(first.name(), changed.name());
-    assert!(
-        first
-            .owner()
-            .stable_key()
-            .eq_part(changed.owner().stable_key())
-    );
-    assert!(
-        !first
-            .owner()
-            .input_validity()
-            .eq_part(changed.owner().input_validity())
-    );
-    assert!(first.owner() != changed.owner());
-    assert!(first == repeated);
+    assert_eq!(first, repeated);
 
     assert_eq!(a.stdout, resource.stdout);
     assert_eq!(a.configurations, resource.configurations);
     assert_eq!(a.declarations, resource.declarations);
-    assert_eq!(a.authored_args, resource.authored_args);
+    assert_ne!(a.authored_args, resource.authored_args);
     assert_ne!(a.action_fields, resource.action_fields);
 }
 

@@ -29,6 +29,9 @@ use crate::bzl_module::BzlModuleIdentity;
 use crate::bzl_module::BzlModuleSourceProvenance;
 
 pub(crate) mod owner_metadata;
+pub(crate) mod owner_witness;
+#[doc(hidden)]
+pub use owner_witness::{write_attribute_kind, write_coerced_attribute};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Allocative)]
 pub enum AttributeKind {
