@@ -84,7 +84,17 @@ mod cargo_manifest_inputs;
     target_arch = "x86_64",
     target_pointer_width = "64"
 ))]
-pub(in crate::runtime) use cargo_manifest_inputs::installed::check_provider_file_join as check_cargo_provider_file_join;
+pub(in crate::runtime) fn check_cargo_provider_file_join(
+    evaluation: &BuildCommandEvaluation,
+    action: &ConfiguredAction,
+    ordinal: u32,
+) -> Result<[usize; 4], &'static str> {
+    let (producers, _, _) =
+        declaration_producers(evaluation).map_err(|_| "cargo_producer_table")?;
+    let coordinate =
+        |artifact: &AnalysisArtifact| declared_artifact_coordinate(&producers, artifact);
+    cargo_manifest_inputs::installed::check_provider_file_join(action, ordinal, &coordinate)
+}
 #[path = "aquery_cpp_features.rs"]
 mod cpp_features;
 #[path = "aquery_cpp_values.rs"]
@@ -539,6 +549,7 @@ impl<'a> AqueryDeclarationReceipt<'a> {
             let mut completed = 0;
             let mut first_partial = None;
             let mut file_owners = PendingActions::default();
+            let mut cargo_operands = PendingActions::default();
             let first_pending = coverage.pending_authored.first();
             let mut selected_mapper_owner = None;
             let mut duplicate_mapper_owner = false;
@@ -570,14 +581,16 @@ impl<'a> AqueryDeclarationReceipt<'a> {
                             blocker_groups[group] += 1;
                             if group == authored_args::BlockedRecipe::MappedDepset as usize {
                                 let family = text_mnemonic(action);
-                                if samples.note_single_mapped_depset(family)
-                                    && family == cargo_manifest_inputs::FAMILY
-                                {
-                                    samples.cargo_manifest_inputs.observe(
-                                        action.spawn_spec().expect("authored Spawn"),
-                                        ordinal,
-                                        &coordinate,
-                                    );
+                                let in_census = samples.note_single_mapped_depset(family);
+                                if family == cargo_manifest_inputs::FAMILY {
+                                    cargo_operands.insert(ordinal);
+                                    if in_census {
+                                        samples.cargo_manifest_inputs.observe(
+                                            action.spawn_spec().expect("authored Spawn"),
+                                            ordinal,
+                                            &coordinate,
+                                        );
+                                    }
                                 }
                             }
                             if group == file_blocker {
@@ -728,7 +741,6 @@ impl<'a> AqueryDeclarationReceipt<'a> {
                         samples.note(Omission::SpawnRecipe, Some(ordinal), reason);
                     }
                 }
-                output.push_str(&authored.finish()?.terminal_json(GraphReceiptVerb::Aquery, authored_args::SECTION)?);
                 let mut seeds = prerequisite_capture
                     .as_ref()
                     .is_some_and(Result::is_ok)
@@ -761,6 +773,15 @@ impl<'a> AqueryDeclarationReceipt<'a> {
                         &mut remaining,
                     )
                 });
+                // This partial operand evidence spends only the allowance left
+                // by existing receipts and the two requested topology proofs.
+                if roots.is_ok() && !matches!(&prerequisites, Some(Err(_))) {
+                    write_cargo_operands(
+                        evaluation, &cargo_operands, &coordinate, &mut authored,
+                        &mut remaining, &mut samples.cargo_manifest_inputs,
+                    )?;
+                }
+                output.push_str(&authored.finish()?.terminal_json(GraphReceiptVerb::Aquery, authored_args::SECTION)?);
             }
         }
         requested_roots::append_terminal(&mut output, &self.declarations.sha256, roots);
@@ -1187,7 +1208,7 @@ impl OmissionSamples {
                 }
                 write!(output, r#"}},"other":{}"#, self.mapped_depset_other).unwrap();
                 let before_cargo = output.len();
-                self.cargo_manifest_inputs.append(output);
+                self.cargo_manifest_inputs.append(output, start + 2_048 - "}}}\n".len());
                 if output.len() - start + "}}}\n".len() > 2_048 {
                     output.truncate(before_cargo);
                 }
@@ -1538,6 +1559,47 @@ impl PendingActions {
         }
         None
     }
+}
+
+fn write_cargo_operands(
+    evaluation: &BuildCommandEvaluation,
+    candidates: &PendingActions,
+    coordinate: &impl Fn(&AnalysisArtifact) -> Option<(u32, u32)>,
+    authored: &mut GraphReceiptWriter,
+    remaining: &mut (usize, usize),
+    census: &mut cargo_manifest_inputs::Census,
+) -> Result<(), GraphReceiptError> {
+    if candidates.first().is_none() {
+        return Ok(());
+    }
+    let mut ordinal = candidates.next_charged(0, &mut remaining.0);
+    let mut start = 0;
+    for owner in evaluation.analyses() {
+        if ordinal.is_none() || remaining.0 == 0 || remaining.1 == 0 {
+            break;
+        }
+        remaining.0 -= 1;
+        let actions = owner.actions();
+        let end = start + u32::try_from(actions.len()).expect("bounded declarations");
+        while let Some(action) = ordinal.filter(|&action| action < end) {
+            if remaining.0 == 0 || remaining.1 == 0 {
+                return Ok(());
+            }
+            remaining.0 -= 1;
+            let committed = cargo_manifest_inputs::try_write_operand(
+                authored,
+                remaining,
+                &actions[(action - start) as usize],
+                action,
+                coordinate,
+            )?
+            .is_ok();
+            census.note_operand_proof(committed);
+            ordinal = candidates.next_charged(action + 1, &mut remaining.0);
+        }
+        start = end;
+    }
+    Ok(())
 }
 
 impl ActionFields<'_> {
@@ -1927,10 +1989,9 @@ pub(super) fn declarations_with_prerequisites(
     declarations_inner(evaluation, Some(MAX_DECLARATION_ROWS))
 }
 
-fn declarations_inner(
+fn declaration_producers(
     evaluation: &BuildCommandEvaluation,
-    prerequisite_edge_limit: Option<usize>,
-) -> anyhow::Result<AqueryDeclarationReceipt<'_>> {
+) -> Result<(Producers<'_>, usize, usize), GraphReceiptError> {
     let actions = || evaluation.analyses().flat_map(|node| node.actions());
     let mut producers = Producers::new();
     let mut action_count = 0;
@@ -1938,7 +1999,7 @@ fn declarations_inner(
     let mut output_count = 0;
     for (ordinal, action) in actions().enumerate() {
         if ordinal == MAX_ACTIONS || action.outputs().len() > MAX_OUTPUTS - output_count {
-            return Err(GraphReceiptError::Limit(GraphReceiptLimit::Rows).into());
+            return Err(GraphReceiptError::Limit(GraphReceiptLimit::Rows));
         }
         output_count += action.outputs().len();
         let owner = action.context().owner().artifact_owner();
@@ -1958,8 +2019,16 @@ fn declarations_inner(
         cpp_count += usize::from(action.cpp_compile_spec().is_some());
     }
     if action_count == 0 {
-        return Err(GraphReceiptError::Unsupported("no configured action declarations").into());
+        return Err(GraphReceiptError::Unsupported("no configured action declarations"));
     }
+    Ok((producers, action_count, cpp_count))
+}
+
+fn declarations_inner(
+    evaluation: &BuildCommandEvaluation,
+    prerequisite_edge_limit: Option<usize>,
+) -> anyhow::Result<AqueryDeclarationReceipt<'_>> {
+    let (producers, action_count, cpp_count) = declaration_producers(evaluation)?;
     CppFragments::storage_bytes_for_capacity(cpp_count)
         .filter(|&bytes| bytes <= 1 << 20)
         .ok_or(GraphReceiptError::Limit(GraphReceiptLimit::Bytes))?;

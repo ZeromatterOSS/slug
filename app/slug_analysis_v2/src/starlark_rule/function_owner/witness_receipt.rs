@@ -50,15 +50,15 @@ pub fn configured_rule_owner_witness(
     Ok(writer.finish())
 }
 
-/// Borrow two ordered DefaultInfo.default_runfiles.files roots from the
-/// native providers supplied to the evaluator for direct rule dependencies.
+/// Borrow two ordered DefaultInfo.default_runfiles.files roots and their exact
+/// configured dependency keys from the providers supplied to the evaluator.
 #[doc(hidden)]
 pub fn configured_rule_default_runfiles_pair<'a>(
     owner: &'a FunctionEvaluationOwner,
     expected_owner: &ConfiguredTargetKey,
     attributes: [&str; 2],
     budget: &mut WitnessBudget,
-) -> Result<[&'a AnalysisDepset; 2], WitnessError> {
+) -> Result<[(&'a ConfiguredTargetKey, &'a AnalysisDepset); 2], WitnessError> {
     budget.charge(1, 0)?;
     let (key, inputs) = configured_rule_parts(owner)?;
     if &key.key != expected_owner || attributes[0] == attributes[1] {
@@ -76,15 +76,15 @@ pub fn configured_rule_default_runfiles_pair<'a>(
         if dependency.filtered
             || dependency.repr_kind != AnalysisTargetReprKind::Rule
             || dependency.alias.is_some()
-            || dependency.key.configured_target().is_none()
         {
             return Err(WitnessError::Unsupported);
         }
+        let target = dependency.key.configured_target().ok_or(WitnessError::Unsupported)?;
         let files = dependency
             .providers
             .default_runfiles_files_for_witness()
             .ok_or(WitnessError::Unsupported)?;
-        if selected[slot].replace(files).is_some() {
+        if selected[slot].replace((target, files)).is_some() {
             return Err(WitnessError::Unsupported);
         }
     }

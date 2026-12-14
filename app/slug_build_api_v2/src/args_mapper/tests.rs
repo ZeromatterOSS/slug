@@ -172,6 +172,137 @@ fn mapped_depset_unproved_native_origin_keeps_expansion() {
 }
 
 #[test]
+fn mapped_file_projection_pays_for_canonical_rewrap_before_comparing_leaves() {
+    use slug_identity_v2::CanonicalLabel;
+
+    use crate::AnalysisArtifact;
+    use crate::AnalysisDepsetOccurrence;
+    use crate::AnalysisValueType;
+    use crate::DepsetOrder;
+    use crate::PublishedRootSlot;
+    use crate::PublishedValueArenaBuilder;
+    use crate::published_value::PublishedDepsetInput;
+    use crate::published_value::PublishedEdge;
+    use crate::published_value::PublishedNode;
+    use crate::published_value::PublishedValueError;
+
+    let file = |label| {
+        AnalysisValue::artifact(AnalysisArtifact::Source(
+            CanonicalLabel::parse(label).unwrap(),
+        ))
+    };
+    let leaves = [file("@@//:first"), file("@@//:second")];
+    let native = |leaves| AnalysisDepset::new(DepsetOrder::Default, leaves, Vec::new()).unwrap();
+    let child = native(leaves.to_vec());
+    let occurrence = AnalysisDepsetOccurrence::new();
+    let rewrap = |occurrence, child| {
+        AnalysisDepset::new_with_occurrence(
+            occurrence,
+            DepsetOrder::Preorder,
+            Vec::new(),
+            vec![child],
+        )
+        .unwrap()
+    };
+    let mapped = rewrap(occurrence.clone(), child.clone());
+    assert_eq!(mapped.depth(), child.depth());
+    assert_ne!(mapped.node_identity(), child.node_identity());
+
+    let mut draft = PublishedValueArenaBuilder::new();
+    let members = leaves.each_ref().map(|leaf| {
+        let node = draft.reserve().unwrap();
+        let atom = draft.native_atom_borrowed(leaf).unwrap();
+        draft.set_node(node, PublishedNode::Native(atom)).unwrap();
+        node
+    });
+    let child_row = draft.reserve().unwrap();
+    draft
+        .set_depset(
+            child_row,
+            child.order(),
+            AnalysisValueType::Artifact,
+            child.depth(),
+            child.occurrence(),
+            &members.map(|node| PublishedDepsetInput::direct(PublishedEdge::Local(node))),
+        )
+        .unwrap();
+    let root = draft.reserve().unwrap();
+    draft
+        .set_depset(
+            root,
+            mapped.order(),
+            AnalysisValueType::Artifact,
+            mapped.depth(),
+            occurrence.clone(),
+            &[PublishedDepsetInput::transitive(PublishedEdge::Local(
+                child_row,
+            ))],
+        )
+        .unwrap();
+    for node in [members[0], members[1], child_row, root] {
+        draft
+            .set_original_slot(node, PublishedRootSlot::new(node.index()).unwrap())
+            .unwrap();
+    }
+    let original = draft
+        .seal(Arc::new(TestOriginals(4)))
+        .unwrap()
+        .value(root)
+        .unwrap();
+    let mut visits = 0;
+    let mut peak = 0;
+    original
+        .validate_depset_projection_metered(&mapped, |work, bytes| {
+            visits += work;
+            peak = peak.max(bytes);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(visits, 7);
+    assert!(peak > 0);
+
+    let budget = |mut work: usize, scratch: usize| {
+        move |visits, bytes| {
+            if bytes > scratch {
+                return Err(PublishedValueError::Limit("receipt projection bytes"));
+            }
+            work = work
+                .checked_sub(visits)
+                .ok_or(PublishedValueError::Limit("receipt projection visits"))?;
+            Ok(())
+        }
+    };
+    assert!(
+        original
+            .validate_depset_projection_metered(&mapped, budget(visits, peak))
+            .is_ok()
+    );
+    for (remaining, scratch, reason) in [
+        (visits - 1, peak, "receipt projection visits"),
+        (visits, peak - 1, "receipt projection bytes"),
+    ] {
+        assert!(matches!(
+            original.validate_depset_projection_metered(&mapped, budget(remaining, scratch)),
+            Err(PublishedValueError::Limit(actual)) if actual == reason
+        ));
+    }
+
+    let foreign_body = rewrap(
+        occurrence,
+        native(vec![leaves[0].clone(), file("@@//:other")]),
+    );
+    assert!(matches!(
+        original.validate_depset_projection_metered(&foreign_body, budget(visits, peak)),
+        Err(PublishedValueError::Invalid("projection child origin"))
+    ));
+    let foreign_alias = rewrap(AnalysisDepsetOccurrence::new(), child);
+    assert!(matches!(
+        original.validate_depset_projection_metered(&foreign_alias, budget(visits, peak)),
+        Err(PublishedValueError::Invalid("depset metadata"))
+    ));
+}
+
+#[test]
 fn mapped_depset_preserves_its_original_alias_across_inputs() {
     use crate::AnalysisValueType;
     use crate::DepsetOrder;

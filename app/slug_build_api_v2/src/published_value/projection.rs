@@ -564,6 +564,7 @@ pub(super) fn schema_eq(a: &PublishedProviderSchema, b: &PublishedProviderSchema
 mod projection_children;
 use projection_children::validate_depset;
 pub(crate) use projection_children::validate_depset_budgeted;
+pub(crate) use projection_children::validate_depset_metered;
 use projection_children::validate_variables;
 
 #[path = "projection_depth.rs"]

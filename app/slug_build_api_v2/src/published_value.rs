@@ -618,6 +618,17 @@ impl PublishedValueRef {
         projection::validate_depset_budgeted(projected, self, 0, reserve)
     }
 
+    /// Check the same projection while charging visits and the live scratch
+    /// forecast before each operation, including canonical depset rewraps.
+    #[doc(hidden)]
+    pub fn validate_depset_projection_metered(
+        &self,
+        projected: &crate::AnalysisDepset,
+        charge: impl FnMut(usize, usize) -> Result<(), PublishedValueError>,
+    ) -> Result<(), PublishedValueError> {
+        projection::validate_depset_metered(projected, self, 0, charge)
+    }
+
     pub fn same_original(&self, other: &Self) -> bool {
         self.key() == other.key()
     }

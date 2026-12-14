@@ -305,6 +305,12 @@ class PublicBootstrapTest(unittest.TestCase):
         cargo = {"dispositions": [0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0], "native_only": 1}
         for report, good in (
             (dict(census, cargo=cargo), True),
+            (dict(census, cargo=dict(cargo, native_only=0, operand_proofs=[1, 1])), True),
+            (dict(census, cargo=dict(cargo, operand_proofs=[1, 1])), False),
+            (dict(census, cargo=dict(cargo, operand_proofs=[1, 0])), True),
+            (dict(census, cargo=dict(cargo, operand_proofs=[1, 2])), False),
+            (dict(census, cargo=dict(cargo, operand_proofs=[2, 1])), False),
+            (dict(census, cargo=dict(cargo, operand_proofs=[True, 1])), False),
             (dict(census, cargo=dict(cargo, native_only=2)), False),
             (dict(census, cargo=dict(cargo, dispositions=[1] * 11)), False),
             (dict(census, cargo=dict(cargo, dispositions=[False] + cargo["dispositions"][1:])), False),

@@ -548,7 +548,8 @@ def decode_omission_samples(stderr, verb):
                         raise ValueError("invalid mapped depset family counts")
                     if "cargo" in census:
                         cargo = census["cargo"]
-                        if not isinstance(cargo, dict) or set(cargo) != {"dispositions", "native_only"}:
+                        base = {"dispositions", "native_only"}
+                        if not isinstance(cargo, dict) or set(cargo) not in (base, base | {"operand_proofs"}):
                             raise ValueError("invalid Cargo manifest input census")
                         dispositions, native_only = cargo["dispositions"], cargo["native_only"]
                         if (not isinstance(dispositions, list)
@@ -558,6 +559,14 @@ def decode_omission_samples(stderr, verb):
                                 or type(native_only) is not int
                                 or not 0 <= native_only <= sum(dispositions[3:])):
                             raise ValueError("invalid Cargo manifest input counts")
+                        if "operand_proofs" in cargo:
+                            proofs = cargo["operand_proofs"]
+                            if (not isinstance(proofs, list) or len(proofs) != 2
+                                    or any(type(n) is not int for n in proofs)
+                                    or not 0 <= proofs[1] <= proofs[0] <= sum(dispositions)
+                                    or proofs[0] == 0
+                                    or proofs[1] > min(sum(dispositions[7:]), sum(dispositions) - native_only)):
+                                raise ValueError("invalid Cargo operand proof counts")
     return record
 
 

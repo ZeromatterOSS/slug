@@ -607,8 +607,16 @@ fn installed_production_generated_edges() {
                 .unwrap_or_else(|reason| serde_json::json!({"matched": false, "refusal": reason}));
     }
     if inspect_cargo_provider_join {
-        report["pinned_cargo_provider_join"] = pinned_cargo_provider_join(evaluation)
-            .unwrap_or_else(|reason| serde_json::json!({"matched": false, "refusal": reason}));
+        match pinned_cargo_provider_join(evaluation) {
+            Ok((join, frame)) => {
+                report["pinned_cargo_provider_join"] = join;
+                report["pinned_cargo_operand_supplement"] = frame;
+            }
+            Err(reason) => {
+                report["pinned_cargo_provider_join"] =
+                    serde_json::json!({"matched": false, "refusal": reason});
+            }
+        }
     }
     println!("\nSLUG_GENERATED_EDGE_REPORT {report}");
     if let Some(error) = error {
@@ -638,7 +646,7 @@ fn installed_production_generated_edges() {
 #[cfg(feature = "installed-cquery-diagnostic")]
 fn pinned_cargo_provider_join(
     evaluation: &BuildCommandEvaluation,
-) -> Result<serde_json::Value, &'static str> {
+) -> Result<(serde_json::Value, serde_json::Value), &'static str> {
     let owner = CanonicalLabel::parse(cargo_build_script_fields::OWNER).unwrap();
     let mut candidates = evaluation
         .analyses()
@@ -657,13 +665,26 @@ fn pinned_cargo_provider_join(
         return Err("ambiguous_cargo_action");
     }
     let ordinal = u32::try_from(ordinal).map_err(|_| "cargo_action_ordinal")?;
-    let route = crate::runtime::aquery_receipt::check_cargo_provider_file_join(action, ordinal)?;
-    Ok(serde_json::json!({
-        "matched": true,
-        "action": ordinal,
-        "input_route": route,
-        "swapped_pair_refused": true,
-    }))
+    let [visits, bytes, wire_visits, wire_bytes] =
+        crate::runtime::aquery_receipt::check_cargo_provider_file_join(
+            evaluation, action, ordinal,
+        )?;
+    Ok((
+        serde_json::json!({
+            "matched": true,
+            "action": ordinal,
+            "input_route": "child_occurrence",
+            "swapped_pair_refused": true,
+        }),
+        serde_json::json!({
+            "action": ordinal,
+            "visits": visits,
+            "bytes": bytes,
+            "wire_visits": wire_visits,
+            "wire_bytes": wire_bytes,
+            "one_short_rolled_back": true,
+        }),
+    ))
 }
 
 #[cfg(feature = "installed-cquery-diagnostic")]

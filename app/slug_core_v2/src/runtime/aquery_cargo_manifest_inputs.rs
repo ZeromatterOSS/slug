@@ -1,14 +1,18 @@
-//! Bounded observational census for the pinned Cargo runfiles Args operand.
+//! Pinned Cargo runfiles Args input and ordered provider File proofs.
 
 use std::fmt::Write as _;
 use std::path::Path;
 
+use slug_analysis_v2::ConfiguredAction;
+use slug_analysis_v2::ConfiguredTargetKey;
+use slug_analysis_v2::starlark_rule::configured_rule_default_runfiles_pair;
 use slug_build_api_v2::ActionOutputKind;
 use slug_build_api_v2::AnalysisArtifact;
 use slug_build_api_v2::AnalysisDepset;
 use slug_build_api_v2::AnalysisDepsetSuccessor;
 use slug_build_api_v2::AnalysisValueType;
 use slug_build_api_v2::ArtifactInputSource;
+use slug_build_api_v2::DepsetOrder;
 use slug_build_api_v2::RetainedArgCall;
 use slug_build_api_v2::RetainedArgsInputs;
 use slug_build_api_v2::RetainedCommandLineSegment;
@@ -17,12 +21,29 @@ use slug_build_api_v2::RetainedScalarValue;
 use slug_build_api_v2::RetainedVectorOptions;
 use slug_build_api_v2::RetainedVectorSource;
 use slug_build_api_v2::SpawnSpec;
+use slug_build_api_v2::analysis_value::owner_witness::WitnessBudget;
+use slug_build_api_v2::analysis_value::owner_witness::WitnessError;
+use slug_build_api_v2::args_mapper::RetainedPublishedArgsDepset;
 use slug_build_api_v2::published_value::FunctionOwnerDomain;
 use slug_build_api_v2::published_value::PublishedNode;
+use slug_build_api_v2::published_value::PublishedValueError;
 use slug_build_api_v2::published_value::PublishedValueRef;
+use slug_query_v2::receipt::GraphReceiptError;
+use slug_query_v2::receipt::GraphReceiptLimit;
+use slug_query_v2::receipt::GraphReceiptWriter;
+
+use super::super::aquery_file_action_fields::write_field_artifact_reference;
+use super::super::configured_receipt::write_label;
+use super::plain_file_owner;
 
 pub(super) const FAMILY: &str = "CargoBuildScriptRun";
+const OPERAND_SUPPLEMENT: u16 = 5;
 const MAX_SLOTS: usize = 64;
+const MAX_SCRIPT_CALLS: usize = 128;
+const MAX_PROJECTION_SCRATCH: usize = 64 << 10;
+const PROVIDER_ATTRIBUTES: [&str; 2] = ["script", "data_runfiles"];
+const VISITS: GraphReceiptError = GraphReceiptError::Limit(GraphReceiptLimit::Visits);
+const BYTES: GraphReceiptError = GraphReceiptError::Limit(GraphReceiptLimit::Bytes);
 const SOURCE_MEMBER: &str = "cargo/private/cargo_build_script.bzl";
 // rules_rust 0.73.0, tracked archive member.
 const SOURCE_SHA256: [u8; 32] = [
@@ -50,9 +71,15 @@ enum Disposition {
 pub(super) struct Census {
     dispositions: [u32; Disposition::ChildOccurrence as usize + 1],
     native_only: u32,
+    operand_proofs: [u32; 2],
 }
 
 impl Census {
+    pub(super) fn note_operand_proof(&mut self, committed: bool) {
+        self.operand_proofs[0] += 1;
+        self.operand_proofs[1] += u32::from(committed);
+    }
+
     pub(super) fn observe(
         &mut self,
         spawn: &SpawnSpec,
@@ -63,7 +90,7 @@ impl Census {
         self.dispositions[disposition as usize] += 1;
     }
 
-    pub(super) fn append(&self, output: &mut String) {
+    pub(super) fn append(&self, output: &mut String, end_limit: usize) {
         if self.dispositions.iter().all(|&count| count == 0) {
             return;
         }
@@ -74,7 +101,16 @@ impl Census {
             }
             write!(output, "{count}").unwrap();
         }
-        write!(output, r#"],"native_only":{}}}"#, self.native_only).unwrap();
+        write!(output, r#"],"native_only":{}"#, self.native_only).unwrap();
+        let [attempted, committed] = self.operand_proofs;
+        if attempted != 0 {
+            let base = output.len();
+            write!(output, r#","operand_proofs":[{attempted},{committed}]"#).unwrap();
+            if output.len() + 1 > end_limit {
+                output.truncate(base);
+            }
+        }
+        output.push('}');
     }
 
     fn classify(
@@ -239,6 +275,278 @@ fn input_binding_slot(
     found.unwrap_or((Disposition::Missing, None))
 }
 
+// The ordinary authored record binds the other calls and options. This
+// supplement closes only the operand at Args segment 1, call 2, and the raw
+// input and provider paths that denote the same authored File occurrence.
+type ProviderFiles<'a> = (&'a ConfiguredTargetKey, &'a AnalysisDepset);
+
+struct BoundOperand<'a> {
+    mapped: &'a RetainedPublishedArgsDepset,
+    input: (Disposition, Option<usize>),
+    providers: [ProviderFiles<'a>; 2],
+}
+
+fn charge(budget: &mut WitnessBudget, visits: usize) -> Result<(), GraphReceiptError> {
+    budget.charge(visits, 0).map_err(|_| VISITS)
+}
+
+fn bind_operand<'a>(
+    action: &'a ConfiguredAction,
+    ordinal: u32,
+    coordinate: &impl Fn(&AnalysisArtifact) -> Option<(u32, u32)>,
+    budget: &mut WitnessBudget,
+) -> Result<BoundOperand<'a>, GraphReceiptError> {
+    charge(budget, 6)?;
+    let spawn = action
+        .spawn_spec()
+        .filter(|spawn| spawn.mnemonic() == FAMILY)
+        .ok_or(GraphReceiptError::Unsupported("cargo_spawn"))?;
+    let (inputs, mapper) = manifest_call(spawn, ordinal, coordinate)
+        .ok_or(GraphReceiptError::Unsupported("cargo_recipe_shape"))?;
+    if !pinned_mapper_header(mapper) {
+        return Err(GraphReceiptError::Unsupported("cargo_mapper_shape"));
+    }
+    let PublishedNode::Function(function) = mapper.node() else {
+        return Err(GraphReceiptError::Unsupported("cargo_mapper_shape"));
+    };
+    let [RetainedCommandLineSegment::ArgsSnapshot(script), _] = spawn.command_line().segments()
+    else {
+        return Err(GraphReceiptError::Unsupported("cargo_recipe_shape"));
+    };
+    let calls = script.recipe().calls();
+    if calls.len() > MAX_SCRIPT_CALLS {
+        return Err(VISITS);
+    }
+    charge(budget, calls.len())?;
+    if calls.iter().any(|call| {
+        matches!(call,
+            RetainedArgCall::AddAll(vector) | RetainedArgCall::AddJoined(vector)
+                if matches!(vector.source(), RetainedVectorSource::Mapped { .. })
+        )
+    }) {
+        return Err(GraphReceiptError::Unsupported("cargo_recipe_shape"));
+    }
+    let RetainedArgsInputs::PublishedDepset(mapped) = inputs else {
+        return Err(GraphReceiptError::Unsupported("cargo_mapped_original"));
+    };
+    let [ArtifactInputSource::Depset(declared)] = spawn.inputs().sources() else {
+        return Err(GraphReceiptError::Unsupported("cargo_action_input_shape"));
+    };
+    let declared = declared.retained_depset();
+    let slots = if declared.has_implicit_direct_successors() {
+        0
+    } else {
+        declared.successors().len()
+    };
+    charge(budget, 1 + slots.min(MAX_SLOTS))?;
+    let input = input_binding_slot(declared, mapped.depset());
+    match input {
+        (Disposition::RootNode, None) | (Disposition::ChildNode, Some(_)) => {}
+        (Disposition::RootOccurrence, None) => {
+            validate_projection(mapped.original(), declared, budget)?;
+        }
+        (Disposition::ChildOccurrence, Some(index)) => {
+            charge(budget, 1 + index)?;
+            let Some(AnalysisDepsetSuccessor::Transitive(child)) = declared.successors().nth(index)
+            else {
+                return Err(GraphReceiptError::Unsupported("cargo_action_input_binding"));
+            };
+            validate_projection(mapped.original(), &child, budget)?;
+        }
+        (Disposition::SlotLimit, _) => return Err(VISITS),
+        _ => return Err(GraphReceiptError::Unsupported("cargo_action_input_binding")),
+    }
+    let providers = configured_rule_default_runfiles_pair(
+        function.symbol.owner(),
+        action.context().owner(),
+        PROVIDER_ATTRIBUTES,
+        budget,
+    )
+    .map_err(|error| match error {
+        WitnessError::Limit => VISITS,
+        _ => GraphReceiptError::Unsupported("cargo_provider_authority"),
+    })?;
+    join_provider_slots(
+        mapped.original(),
+        mapped.depset(),
+        providers.map(|(_, files)| files),
+        budget,
+    )?;
+    Ok(BoundOperand {
+        mapped,
+        input,
+        providers,
+    })
+}
+
+fn join_provider_slots(
+    root: &PublishedValueRef,
+    mapped: &AnalysisDepset,
+    providers: [&AnalysisDepset; 2],
+    budget: &mut WitnessBudget,
+) -> Result<(), GraphReceiptError> {
+    const SHAPE: GraphReceiptError = GraphReceiptError::Unsupported("cargo_provider_shape");
+    const EDGES: GraphReceiptError = GraphReceiptError::Unsupported("cargo_mapped_edges");
+    charge(budget, 1)?;
+    let PublishedNode::Depset(row) = root.node() else {
+        return Err(SHAPE);
+    };
+    if root.original_slot().is_none()
+        || row.element_type != AnalysisValueType::Artifact
+        || row.order != DepsetOrder::Default
+        || providers[0].shares_occurrence_with(providers[1])
+    {
+        return Err(SHAPE);
+    }
+    let edges = root.arena().depset_inputs(row).map_err(|_| EDGES)?;
+    let mut children = mapped.successors();
+    if edges.len() != 2 || children.len() != 2 {
+        return Err(SHAPE);
+    }
+    for (provider, edge) in providers.into_iter().zip(edges.iter()) {
+        charge(budget, 1)?;
+        if !edge.is_transitive()
+            || provider.element_type() != AnalysisValueType::Artifact
+            || provider.order() != DepsetOrder::Default
+            || provider.singleton_value().is_some()
+        {
+            return Err(SHAPE);
+        }
+        let Some(AnalysisDepsetSuccessor::Transitive(child)) = children.next() else {
+            return Err(SHAPE);
+        };
+        if !child.shares_occurrence_with(provider) {
+            return Err(GraphReceiptError::Unsupported("cargo_provider_slot"));
+        }
+        // PublishedArgs authenticated the mapped native DAG against the sealed
+        // original. A separately lowered native view needs that same check.
+        if child.node_identity() != provider.node_identity() {
+            let original = root.arena().resolve(edge.edge()).map_err(|_| EDGES)?;
+            validate_projection(&original, provider, budget)?;
+        }
+    }
+    Ok(())
+}
+
+fn validate_projection(
+    original: &PublishedValueRef,
+    native: &AnalysisDepset,
+    budget: &mut WitnessBudget,
+) -> Result<(), GraphReceiptError> {
+    let mut admitted = 0;
+    original
+        .validate_depset_projection_metered(native, |work, peak| {
+            let (visits, bytes) = budget.remaining();
+            let increase = peak.saturating_sub(admitted);
+            if work > visits {
+                return Err(PublishedValueError::Limit("Cargo File projection visits"));
+            }
+            if increase > bytes || peak > MAX_PROJECTION_SCRATCH {
+                return Err(PublishedValueError::Limit("Cargo File projection scratch"));
+            }
+            budget
+                .charge(work, increase)
+                .map_err(|_| PublishedValueError::Limit("Cargo File projection scratch"))?;
+            admitted = admitted.max(peak);
+            Ok(())
+        })
+        .map_err(|error| match error {
+            PublishedValueError::Limit(
+                "Cargo File projection visits" | "depset validation visits",
+            ) => VISITS,
+            PublishedValueError::Limit(_) => BYTES,
+            _ => GraphReceiptError::Unsupported("cargo_file_projection"),
+        })
+}
+
+pub(super) fn try_write_operand(
+    writer: &mut GraphReceiptWriter,
+    remaining: &mut (usize, usize),
+    action: &ConfiguredAction,
+    ordinal: u32,
+    coordinate: &impl Fn(&AnalysisArtifact) -> Option<(u32, u32)>,
+) -> Result<Result<(), GraphReceiptError>, GraphReceiptError> {
+    let mut budget = WitnessBudget::new(remaining.0, remaining.1);
+    let result = bind_operand(action, ordinal, coordinate, &mut budget);
+    *remaining = budget.remaining();
+    let operand = match result {
+        Ok(operand) => operand,
+        Err(error) => return Ok(Err(error)),
+    };
+    let (work, bytes) = match plain_file_owner::definition_scratch() {
+        Ok(scratch) => scratch,
+        Err(error) => return Ok(Err(error)),
+    };
+    if work > remaining.0 {
+        return Ok(Err(VISITS));
+    }
+    if bytes > remaining.1 {
+        return Ok(Err(BYTES));
+    }
+    remaining.0 -= work;
+    remaining.1 -= bytes;
+    writer.try_supplement_within(OPERAND_SUPPLEMENT, remaining, |row| {
+        row.field(1, |value| value.u32(ordinal))?;
+        row.field(2, |value| {
+            value.bytes_parts([&1u32.to_be_bytes(), &2u32.to_be_bytes()])
+        })?;
+        row.field(3, |value| {
+            let (route, index) = operand.input;
+            let kind = match route {
+                Disposition::RootNode => 0,
+                Disposition::RootOccurrence => 1,
+                Disposition::ChildNode => 2,
+                Disposition::ChildOccurrence => 3,
+                _ => return Err(GraphReceiptError::Unsupported("cargo_action_input_binding")),
+            };
+            value.bytes_parts([&[kind], &(index.unwrap_or(0) as u32).to_be_bytes()])
+        })?;
+        row.field(4, |value| {
+            value.sequence(2, |items| {
+                for (target, _) in operand.providers {
+                    let configuration = target.configuration().slug_configuration().ok_or(
+                        GraphReceiptError::Unsupported("cargo_provider_configuration"),
+                    )?;
+                    items.item(|value| {
+                        value.record(1, |entry| {
+                            entry.field(1, |value| write_label(value, target.label()))?;
+                            entry.field(2, |value| value.bytes(configuration.canonical_bytes()))?;
+                            entry.field(3, |value| {
+                                value.boolean(target.should_apply_rule_transition())
+                            })?;
+                            entry.field(4, |value| match target.toolchain_execution_platform() {
+                                Some(platform) => {
+                                    value.present(|value| write_label(value, platform))
+                                }
+                                None => value.absent(),
+                            })
+                        })
+                    })?;
+                }
+                Ok(())
+            })
+        })?;
+        row.field(5, |value| {
+            plain_file_owner::write_definitions(
+                value,
+                operand.mapped.depset().node_identity(),
+                |value, file| match file {
+                    AnalysisArtifact::Source(_) => {
+                        write_field_artifact_reference(value, file, &|_| None)
+                    }
+                    AnalysisArtifact::Derived { .. } => {
+                        let (producer, slot) = coordinate(file).ok_or(
+                            GraphReceiptError::Unsupported("cargo_operand_file_producer"),
+                        )?;
+                        value.bytes_parts([&producer.to_be_bytes(), &slot.to_be_bytes()])
+                    }
+                    _ => Err(GraphReceiptError::Unsupported("cargo_operand_file_kind")),
+                },
+            )
+        })
+    })
+}
+
 #[cfg(all(
     test,
     feature = "installed-cquery-diagnostic",
@@ -247,141 +555,83 @@ fn input_binding_slot(
     target_pointer_width = "64"
 ))]
 pub(super) mod installed {
+    use slug_query_v2::receipt::GraphReceiptLimits;
+    use slug_query_v2::receipt::GraphReceiptVerb;
+
     use super::*;
 
     pub(in crate::runtime) fn check_provider_file_join(
-        action: &slug_analysis_v2::ConfiguredAction,
+        action: &ConfiguredAction,
         ordinal: u32,
-    ) -> Result<&'static str, &'static str> {
-        use slug_analysis_v2::starlark_rule::configured_rule_default_runfiles_pair;
-        use slug_build_api_v2::analysis_value::owner_witness::WitnessBudget;
-
-        let spawn = action.spawn_spec().ok_or("cargo_spawn")?;
-        let owner = action.context().owner();
-        let artifact_owner = owner.artifact_owner();
-        let coordinate = |artifact: &AnalysisArtifact| match artifact {
-            AnalysisArtifact::Derived { owner, output }
-                if owner == &artifact_owner && action.outputs().get(6) == Some(output) =>
-            {
-                Some((ordinal, 6))
-            }
-            _ => None,
-        };
-        let (inputs, mapper) =
-            manifest_call(spawn, ordinal, &coordinate).ok_or("cargo_recipe_shape")?;
-        if !pinned_mapper_header(mapper) {
-            return Err("cargo_mapper_shape");
-        }
-        let PublishedNode::Function(function) = mapper.node() else {
-            return Err("cargo_mapper_shape");
-        };
-        let [script, data] = configured_rule_default_runfiles_pair(
-            function.symbol.owner(),
-            owner,
-            ["script", "data_runfiles"],
-            &mut WitnessBudget::new(4096, 64 << 10),
-        )
-        .map_err(|_| "cargo_provider_authority")?;
-        let RetainedArgsInputs::PublishedDepset(mapped) = inputs else {
-            return Err("cargo_mapped_original");
-        };
-        let [ArtifactInputSource::Depset(declared)] = spawn.inputs().sources() else {
-            return Err("cargo_action_input_shape");
-        };
-        let declared = declared.retained_depset();
-        let route = match input_binding_slot(declared, mapped.depset()) {
-            (Disposition::RootNode, None) => "root_node",
-            (Disposition::ChildNode, Some(_)) => "child_node",
-            (Disposition::RootOccurrence, None) => {
-                validate_cargo_projection(mapped.original(), declared)?;
-                "root_occurrence"
-            }
-            (Disposition::ChildOccurrence, Some(index)) => {
-                let Some(AnalysisDepsetSuccessor::Transitive(child)) =
-                    declared.successors().nth(index)
-                else {
-                    return Err("cargo_action_input_binding");
-                };
-                validate_cargo_projection(mapped.original(), &child)?;
-                "child_occurrence"
-            }
-            _ => return Err("cargo_action_input_binding"),
-        };
-        join_provider_slots(mapped.original(), mapped.depset(), [script, data])?;
-        if join_provider_slots(mapped.original(), mapped.depset(), [data, script])
-            != Err("cargo_provider_slot")
+        coordinate: &impl Fn(&AnalysisArtifact) -> Option<(u32, u32)>,
+    ) -> Result<[usize; 4], &'static str> {
+        let initial = (262_144, 3 * MAX_PROJECTION_SCRATCH);
+        let mut budget = WitnessBudget::new(initial.0, initial.1);
+        let proof =
+            bind_operand(action, ordinal, coordinate, &mut budget).map_err(
+                |error| match error {
+                    GraphReceiptError::Unsupported(reason) => reason,
+                    GraphReceiptError::Limit(GraphReceiptLimit::Visits) => "cargo_operand_visits",
+                    GraphReceiptError::Limit(GraphReceiptLimit::Bytes) => "cargo_operand_bytes",
+                    _ => "cargo_operand_proof",
+                },
+            )?;
+        let (_, script) = proof.providers[0];
+        let (_, data) = proof.providers[1];
+        if join_provider_slots(
+            proof.mapped.original(),
+            proof.mapped.depset(),
+            [data, script],
+            &mut budget,
+        ) != Err(GraphReceiptError::Unsupported("cargo_provider_slot"))
         {
             return Err("cargo_swapped_providers_admitted");
         }
-        Ok(route)
-    }
+        if !matches!(proof.input, (Disposition::ChildOccurrence, Some(_))) {
+            return Err("cargo_expected_child_occurrence");
+        }
 
-    fn join_provider_slots(
-        root: &PublishedValueRef,
-        mapped: &AnalysisDepset,
-        providers: [&AnalysisDepset; 2],
-    ) -> Result<(), &'static str> {
-        use slug_build_api_v2::DepsetOrder;
-
-        let PublishedNode::Depset(row) = root.node() else {
-            return Err("cargo_mapped_original");
+        // Exercise the production graph frame with the fixture's actual
+        // producers. Keep the ordinary row identical in every trial.
+        let baseline = || {
+            let mut writer = GraphReceiptWriter::new(
+                GraphReceiptVerb::Aquery,
+                super::super::authored_args::SECTION,
+                GraphReceiptLimits::new(1, 262_144, 1 << 20, 16),
+            )?;
+            writer.record(1, |row| row.field(1, |value| value.u32(ordinal)))?;
+            Ok::<_, GraphReceiptError>(writer)
         };
-        if root.original_slot().is_none()
-            || row.element_type != AnalysisValueType::Artifact
-            || row.order != DepsetOrder::Default
-            || providers[0].shares_occurrence_with(providers[1])
+        let run = |mut remaining| {
+            let mut writer = baseline()?;
+            let result =
+                try_write_operand(&mut writer, &mut remaining, action, ordinal, coordinate)?;
+            Ok::<_, GraphReceiptError>((writer.finish()?, result, remaining))
+        };
+        let baseline = baseline()
+            .and_then(GraphReceiptWriter::finish)
+            .map_err(|_| "cargo_operand_wire")?;
+        let ample = (262_144, 1 << 20);
+        let (committed, result, remaining) = run(ample).map_err(|_| "cargo_operand_wire")?;
+        if result.is_err() || committed.rows != baseline.rows || committed.sha256 == baseline.sha256
         {
-            return Err("cargo_provider_shape");
+            return Err("cargo_operand_not_committed");
         }
-        let edges = root
-            .arena()
-            .depset_inputs(row)
-            .map_err(|_| "cargo_mapped_edges")?;
-        let mut children = mapped.successors();
-        if edges.len() != 2 || children.len() != 2 {
-            return Err("cargo_mapped_arity");
+        let used = (ample.0 - remaining.0, ample.1 - remaining.1);
+        let (exact, result, leftover) = run(used).map_err(|_| "cargo_operand_wire")?;
+        if result.is_err() || exact != committed || leftover != (0, 0) {
+            return Err("cargo_exact_work_refused");
         }
-        for (provider, edge) in providers.into_iter().zip(edges.iter()) {
-            if !edge.is_transitive()
-                || provider.element_type() != AnalysisValueType::Artifact
-                || provider.order() != DepsetOrder::Default
-                || provider.singleton_value().is_some()
-            {
-                return Err("cargo_provider_shape");
-            }
-            let Some(AnalysisDepsetSuccessor::Transitive(child)) = children.next() else {
-                return Err("cargo_provider_shape");
-            };
-            if !child.shares_occurrence_with(provider) {
-                return Err("cargo_provider_slot");
-            }
-            let original = root
-                .arena()
-                .resolve(edge.edge())
-                .map_err(|_| "cargo_mapped_edges")?;
-            // PublishedArgs authenticated the mapped native DAG against the sealed
-            // original. A separately lowered native view needs that same check.
-            if child.node_identity() != provider.node_identity() {
-                validate_cargo_projection(&original, provider)?;
-            }
+        let (short, result, _) = run((used.0 - 1, used.1)).map_err(|_| "cargo_operand_wire")?;
+        if result != Err(VISITS) || short != baseline {
+            return Err("cargo_one_short_rollback");
         }
-        Ok(())
-    }
-
-    fn validate_cargo_projection(
-        original: &PublishedValueRef,
-        native: &AnalysisDepset,
-    ) -> Result<(), &'static str> {
-        use slug_build_api_v2::published_value::PublishedValueError;
-
-        original
-            .validate_depset_projection(native, |bytes| {
-                if bytes > 64 << 10 {
-                    return Err(PublishedValueError::Limit("Cargo File join scratch"));
-                }
-                Ok(())
-            })
-            .map_err(|_| "cargo_file_projection")
+        Ok([
+            used.0,
+            used.1,
+            committed.visits - baseline.visits,
+            committed.encoded_bytes - baseline.encoded_bytes,
+        ])
     }
 }
 

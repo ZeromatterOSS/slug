@@ -19,6 +19,22 @@ pub(crate) fn validate_depset_budgeted(
     depth: usize,
     mut reserve: impl FnMut(usize) -> Result<(), PublishedValueError>,
 ) -> Result<(), PublishedValueError> {
+    let mut admitted = 0;
+    validate_depset_metered(d, o, depth, |_, peak| {
+        if peak > admitted {
+            reserve(peak)?;
+            admitted = peak;
+        }
+        Ok(())
+    })
+}
+
+pub(crate) fn validate_depset_metered(
+    d: &AnalysisDepset,
+    o: &PublishedValueRef,
+    depth: usize,
+    mut charge: impl FnMut(usize, usize) -> Result<(), PublishedValueError>,
+) -> Result<(), PublishedValueError> {
     if depth > DEPTH_LIMIT {
         return Err(PublishedValueError::Limit("projection depth"));
     }
@@ -31,11 +47,11 @@ pub(crate) fn validate_depset_budgeted(
         &mut visits,
         &mut scratch,
         std::mem::size_of::<(AnalysisDepset, PublishedValueRef)>() * 2,
-        &mut reserve,
+        &mut charge,
     )?;
     pending.push((d.clone(), o.clone()));
     while let Some((actual, original)) = pending.pop() {
-        charge_depset_validation(&mut visits, &mut scratch, 0, &mut reserve)?;
+        charge_depset_validation(&mut visits, &mut scratch, 0, &mut charge)?;
         let PublishedNode::Depset(row) = original.node() else {
             return Err(PublishedValueError::Invalid("depset row"));
         };
@@ -47,7 +63,9 @@ pub(crate) fn validate_depset_budgeted(
         {
             return Err(PublishedValueError::Invalid("depset metadata"));
         }
-        let canonical = canonical_depset_origin(&original, &mut visits)?;
+        let canonical = canonical_depset_origin(&original, || {
+            charge_depset_validation(&mut visits, &mut scratch, 0, &mut charge)
+        })?;
         let key = (actual.pointer(), original.identity());
         if seen.contains_key(&key) {
             continue;
@@ -58,16 +76,18 @@ pub(crate) fn validate_depset_budgeted(
             std::mem::size_of_val(&key)
                 .saturating_add(std::mem::size_of::<(AnalysisDepset, PublishedValueRef)>())
                 .saturating_mul(3),
-            &mut reserve,
+            &mut charge,
         )?;
         seen.insert(key, (actual.clone(), original));
         let PublishedNode::Depset(row) = canonical.node() else {
             return Err(PublishedValueError::Invalid("depset row"));
         };
         let inputs = canonical.arena().depset_inputs(row)?;
+        let mut successors = actual.successors();
         let mut expected = inputs.iter();
-        for successor in actual.successors() {
-            charge_depset_validation(&mut visits, &mut scratch, 0, &mut reserve)?;
+        for _ in 0..successors.len() {
+            charge_depset_validation(&mut visits, &mut scratch, 0, &mut charge)?;
+            let successor = successors.next().expect("exact native depset successor count");
             let input = expected
                 .next()
                 .ok_or(PublishedValueError::Invalid("depset successors"))?;
@@ -80,14 +100,14 @@ pub(crate) fn validate_depset_budgeted(
                         &mut visits,
                         &mut scratch,
                         std::mem::size_of::<(AnalysisDepset, PublishedValueRef)>() * 2,
-                        &mut reserve,
+                        &mut charge,
                     )?;
                     pending.push((value, canonical.arena().resolve(input.edge())?));
                 }
                 _ => return Err(PublishedValueError::Invalid("depset successors")),
             }
         }
-        if expected.next().is_some() {
+        if expected.len() != 0 {
             return Err(PublishedValueError::Invalid("depset successors"));
         }
     }
@@ -98,7 +118,7 @@ fn charge_depset_validation(
     visits: &mut usize,
     bytes: &mut usize,
     additional_bytes: usize,
-    reserve: &mut impl FnMut(usize) -> Result<(), PublishedValueError>,
+    charge: &mut impl FnMut(usize, usize) -> Result<(), PublishedValueError>,
 ) -> Result<(), PublishedValueError> {
     *visits = visits
         .checked_add(1)
@@ -108,31 +128,25 @@ fn charge_depset_validation(
         .checked_add(additional_bytes)
         .filter(|n| *n <= BYTE_LIMIT)
         .ok_or(PublishedValueError::Limit("depset validation scratch"))?;
-    if additional_bytes != 0 {
-        reserve(*bytes)?;
-    }
-    Ok(())
+    charge(1, *bytes)
 }
 
 /// Peel exact canonical-row rewraps while keeping every child arena context.
 fn canonical_depset_origin(
     origin: &PublishedValueRef,
-    visits: &mut usize,
+    mut visit: impl FnMut() -> Result<(), PublishedValueError>,
 ) -> Result<PublishedValueRef, PublishedValueError> {
     let mut current = origin.clone();
     loop {
-        *visits = visits
-            .checked_add(1)
-            .filter(|n| *n <= NODE_LIMIT)
-            .ok_or(PublishedValueError::Limit("depset validation visits"))?;
+        visit()?;
         let PublishedNode::Depset(row) = current.node() else {
             return Err(PublishedValueError::Invalid("depset row"));
         };
         let inputs = current.arena().depset_inputs(row)?;
-        let Some(input) = inputs
-            .get(0)
-            .filter(|input| inputs.len() == 1 && input.is_transitive())
-        else {
+        if inputs.len() != 1 {
+            return Ok(current);
+        }
+        let Some(input) = inputs.get(0).filter(|input| input.is_transitive()) else {
             return Ok(current);
         };
         let child = current.arena().resolve(input.edge())?;

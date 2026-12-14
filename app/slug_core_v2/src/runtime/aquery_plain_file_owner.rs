@@ -174,23 +174,32 @@ impl FileOwnerFrame {
             value.bytes_parts([&self.segment.to_be_bytes(), &self.call.to_be_bytes()])
         })?;
         row.field(3, |value| {
-            write_definitions(value, self.binding, coordinate)
+            write_definitions(value, self.binding, |value, file| {
+                write_field_artifact_reference(value, file, coordinate)
+            })
         })
     }
 }
 
-fn write_definitions(
+pub(super) fn definition_scratch() -> Result<(usize, usize), GraphReceiptError> {
+    Nodes::fresh_reservation_quote(MAX_NODES)
+        .zip(FileOccurrenceOrdinals::fresh_reservation_quote(MAX_NODES))
+        .and_then(|((node_work, node_bytes), (alias_work, alias_bytes))| {
+            Some((
+                node_work.checked_add(alias_work)?,
+                node_bytes.checked_add(alias_bytes)?,
+            ))
+        })
+        .filter(|&(_, peak)| peak <= MAX_SCRATCH)
+        .ok_or(GraphReceiptError::Limit(GraphReceiptLimit::Bytes))
+}
+
+pub(super) fn write_definitions(
     value: GraphReceiptValue<'_>,
     binding: AnalysisDepsetNodeIdentity,
-    coordinate: &impl Fn(&AnalysisArtifact) -> Option<(u32, u32)>,
+    write_file: impl Fn(GraphReceiptValue<'_>, &AnalysisArtifact) -> Written,
 ) -> Written {
-    Nodes::storage_bytes_for_capacity(MAX_NODES)
-        .zip(FileOccurrenceOrdinals::storage_bytes_for_capacity(
-            MAX_NODES,
-        ))
-        .and_then(|(nodes, occurrences)| nodes.checked_add(occurrences))
-        .filter(|&peak| peak <= MAX_SCRATCH)
-        .ok_or(GraphReceiptError::Limit(GraphReceiptLimit::Bytes))?;
+    definition_scratch()?;
     let mut nodes = Nodes::with_capacity(MAX_NODES);
     nodes.insert(binding, ());
     let mut occurrences = FileOccurrenceOrdinals::with_capacity(MAX_NODES);
@@ -219,9 +228,7 @@ fn write_definitions(
                             for slot in slots {
                                 items.item(|value| {
                                     match native_file_slot(slot, "authored File depset leaf")? {
-                                        NativeFileSlot::Direct(file) => {
-                                            write_field_artifact_reference(value, file, coordinate)
-                                        }
+                                        NativeFileSlot::Direct(file) => write_file(value, file),
                                         NativeFileSlot::Transitive(child) => {
                                             let key = child.node_identity();
                                             let index =
