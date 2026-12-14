@@ -28,6 +28,11 @@ The installed O3 mount-group fixture passes at that same occupancy with
 row-sized plan allocation. The supervised run restores the output root.
 Whole typed and isolated REAPI gates remain open.
 
+The O3 archive action fixture proves a configured string mapper across
+attribute and dependency A/B/A changes. C++ controls prove native package
+specifications and preserve frozen and native variable aliases across rows.
+Replay the pinned graph to measure whole-closure coverage.
+
 The protected O3 self-query returned the exact Slug CLI label. Scoped configured
 Rust comparisons passed on both CLI routes. Protected cold Build produced and
 published the requested Slug executable through REAPI. Cleared-output replay
