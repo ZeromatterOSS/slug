@@ -154,6 +154,15 @@ def profile_flags(path):
     return repositories, hashlib.sha256(data).hexdigest(), worker
 
 
+def _unique_build_fields(pairs):
+    fields = {}
+    for key, value in pairs:
+        if key in fields:
+            raise ValueError("duplicate public Build receipt field")
+        fields[key] = value
+    return fields
+
+
 def _require_completed_warm_build(result):
     if result.returncode == 0:
         return
@@ -165,7 +174,7 @@ def _require_completed_warm_build(result):
             if not line.startswith(b'{"error":'):
                 continue
             try:
-                row = json.loads(line)
+                row = json.loads(line, object_pairs_hook=_unique_build_fields)
             except ValueError:
                 continue
             if (set(row) == {"error", "command", "message", "runtime_mode", "invalidated_files"}
@@ -193,27 +202,29 @@ def build_receipt(result, warm, *, report=None, stage=None, seconds=None,
              if line.startswith(b'{"success":true,"command":"build",')]
     if len(lines) != 1:
         raise RuntimeError("expected one public Build success receipt")
-    row = json.loads(lines[0])
+    row = json.loads(lines[0], object_pairs_hook=_unique_build_fields)
+    count_names = ("reapi_actions", "direct_local_actions", "ac_hits", "ac_misses")
+    execution_counts = tuple(row.get(key) for key in count_names)
     if report is not None:
-        counts = {}
-        for key in ("reapi_actions", "direct_local_actions", "ac_hits", "ac_misses"):
-            count = row.get(key)
-            if type(count) is int and 0 <= count <= 1 << 32:
-                counts[key] = count
+        counts = {
+            key: count for key, count in zip(count_names, execution_counts)
+            if type(count) is int and 0 <= count <= 1 << 32
+        }
         materialized = row.get("materialized_outputs")
         if isinstance(materialized, list):
             counts["materialized_count"] = len(materialized)
         report("public_bootstrap_build_execution", stage=stage, warm=warm, seconds=seconds, **counts)
     receipt = row["bootstrap_receipt"]
-    if reason := receipt.get("incomplete"):
-        raise RuntimeError(f"public Build returned an incomplete bootstrap receipt: {str(reason)[:512]}")
+    if "incomplete" in receipt:
+        raise RuntimeError(f"public Build returned an incomplete bootstrap receipt: {str(receipt['incomplete'])[:512]}")
     count = receipt.get("planned_actions")
     actions = row["action_digests"]
     hits = receipt.get("cache_hits_by_action")
-    if (receipt.get("version") != 1 or type(count) is not int or not 0 < count <= MAX_ACTIONS
+    if (type(receipt.get("version")) is not int or receipt["version"] != 1
+            or type(count) is not int or not 0 < count <= MAX_ACTIONS
             or row["runtime_mode"] != "daemon" or row["completed_boundary"] != "reapi_native_execution"
-            or (row["reapi_actions"], row["direct_local_actions"], row["ac_hits"], row["ac_misses"])
-            != (count, 0, count if warm else 0, 0 if warm else count)
+            or any(type(value) is not int for value in execution_counts)
+            or execution_counts != (count, 0, count if warm else 0, 0 if warm else count)
             or not isinstance(actions, list) or len(actions) != count
             or not all(isinstance(action, str) and DIGEST.fullmatch(action) for action in actions)
             or not isinstance(hits, list) or len(hits) != count or any(hit is not warm for hit in hits)):
@@ -678,12 +689,14 @@ def run_stages(
     if warm_republish_only and (typed or directory_witness):
         raise ValueError("warm republish-only mode cannot request graph or Directory comparison")
     single_stage = retained_probe or warm_republish_only
+    action_harness = getattr(options, "action_witness_harness", None)
+    if qualify and (single_stage or not typed or action_harness is None):
+        raise ValueError("strict qualification requires two stages, typed graphs, and an Action witness")
     repositories, profile_digest, worker = profile_flags(options.profile)
     repo_env = repository_environment(options.repo_env)
     configured = [*repositories, *RELEASE_FLAGS, "--compilation_mode=opt",
                   "--@rules_rust//rust/toolchain/channel=nightly", *repo_env]
     report = getattr(options, "report", _report_checkpoint)
-    action_harness = getattr(options, "action_witness_harness", None)
     if directory_witness and action_harness is None:
         raise ValueError("Directory witness requires the compiled Action witness harness")
     archives = {}
@@ -1078,8 +1091,13 @@ def run_stages(
             "action_directory_sample_collected": directory_sample_collected,
         } if directory_witness else {}),
         "receipt_checks_passed": (
-            all(cold_matches.values()) and all(graph_matches.values())
-            and rows["stage2"]["warm"]["passed"]
+            qualify
+            and all(cold_matches.get(key) is True for key in (
+                "action_order", "producer_order", "producer_outputs",
+                "output_manifest", "publication_inventory",
+            ))
+            and all(graph_matches.get(verb) is True for verb in GRAPH_VERBS)
+            and rows["stage2"]["warm"]["passed"] is True
             and typed_graph_witness_passed and action_cas_witness_passed
             and (not directory_witness or directory_sample_collected)
         ),

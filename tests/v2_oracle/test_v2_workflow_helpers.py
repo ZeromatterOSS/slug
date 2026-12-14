@@ -778,6 +778,28 @@ class PublicBootstrapTest(unittest.TestCase):
                     self.assertEqual(stopped.exception.code, 2)
                     custody.assert_not_called()
 
+    def test_strict_matching_pair_passes_after_the_cleared_warm_replay(self) -> None:
+        self._check_bootstrap_warm_retry("hit", qualify=True, directory_witness="bounded")
+
+    def test_strict_runner_rejects_probe_or_missing_witnesses_before_preparation(self) -> None:
+        from tools.v2_oracle import public_bootstrap
+
+        for typed, harness, retained, warm in (
+            (True, None, False, False),
+            (False, Path("witness"), False, False),
+            (True, Path("witness"), True, False),
+            (False, Path("witness"), False, True),
+        ):
+            with self.subTest(typed=typed, harness=harness, retained=retained, warm=warm):
+                options = SimpleNamespace(typed_graphs=typed, action_witness_harness=harness)
+                with mock.patch.object(public_bootstrap, "profile_flags") as profile:
+                    with self.assertRaisesRegex(ValueError, "strict qualification requires"):
+                        public_bootstrap.run_stages(
+                            None, options, qualify=True, retained_probe=retained,
+                            warm_republish_only=warm,
+                        )
+                    profile.assert_not_called()
+
     def test_warm_bootstrap_receipt_and_graph_failures_remain_independent(self) -> None:
         for mode in ("miss", "refusal"):
             with self.subTest(mode=mode):
@@ -1167,9 +1189,12 @@ class PublicBootstrapTest(unittest.TestCase):
                 self.assertEqual(report["cold_matches"]["producer_outputs"], output_mismatch != "cold")
                 self.assertTrue(report["cold_matches"]["output_manifest"])
                 self.assertEqual(report["receipt_checks_passed"],
-                                 directory_witness in ("absent", "bounded") and output_mismatch is None)
-                self.assertEqual(report["typed_graph_witness_passed"], directory_witness is not None)
-                self.assertEqual(report["action_cas_witness_passed"], directory_witness is not None)
+                                 qualify and mode == "hit" and cold_identical
+                                 and parameter_placement_identical and output_mismatch is None
+                                 and directory_witness in (None, "absent", "bounded"))
+                self.assertEqual(report["typed_graph_witness_passed"], options.typed_graphs and mode == "hit")
+                self.assertEqual(report["action_cas_witness_passed"],
+                                 options.typed_graphs and parameter_placement_identical)
                 self.assertFalse(report["exhaustive_post_build_cas_audit_verified"])
                 if directory_witness in (None, "absent"):
                     self.assertNotIn("action_directory_sample_collected", report)
@@ -1636,6 +1661,31 @@ class PublicBootstrapTest(unittest.TestCase):
         ordinary["directory_paths_sha256"] = "5e62c966f60aad0660bda2fb47cab00836e25652d70df560ca53b933fd7b49c1"
         public_bootstrap.build_receipt(receipt(), warm=True, require_producer_outputs=True)
         row["bootstrap_receipt"]["published_outputs"].pop()
+
+        for key, malformed in (("reapi_actions", True), ("direct_local_actions", False),
+                               ("ac_hits", 1.0), ("ac_misses", 0.0)):
+            with self.subTest(key=key, value=malformed):
+                previous = row[key]
+                row[key] = malformed
+                with self.assertRaisesRegex(RuntimeError, "cache disposition"):
+                    public_bootstrap.build_receipt(receipt(), warm=True, require_producer_outputs=True)
+                row[key] = previous
+        row["bootstrap_receipt"]["version"] = True
+        with self.assertRaisesRegex(RuntimeError, "cache disposition"):
+            public_bootstrap.build_receipt(receipt(), warm=True, require_producer_outputs=True)
+        row["bootstrap_receipt"]["version"] = 1
+        row["bootstrap_receipt"]["incomplete"] = False
+        with self.assertRaisesRegex(RuntimeError, "incomplete bootstrap receipt"):
+            public_bootstrap.build_receipt(receipt(), warm=True, require_producer_outputs=True)
+        del row["bootstrap_receipt"]["incomplete"]
+        result = receipt()
+        duplicate = result.stderr.replace(b'"direct_local_actions":0',
+                                          b'"direct_local_actions":1,"direct_local_actions":0')
+        with self.assertRaisesRegex(ValueError, "duplicate public Build receipt field"):
+            public_bootstrap.build_receipt(
+                subprocess.CompletedProcess([], 0, b"", duplicate),
+                warm=True, require_producer_outputs=True,
+            )
 
         # Use the same public Stage 1 acceptance path for each corrupt lane.
         # A nonempty Action Cache appears only after the mocked Build returns.
