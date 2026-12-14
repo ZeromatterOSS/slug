@@ -1747,6 +1747,16 @@ fn write_crate_info_fields<'a>(
     })
 }
 
+#[derive(Debug, Default)]
+struct SourceTargetFields {
+    pending: usize,
+    proved: usize,
+    original: usize,
+    shape: usize,
+    selected_file: usize,
+    writer_limit: usize,
+}
+
 /// Retained edges cover each selected configured node's ordered edge records,
 /// including implicit edges and endpoints outside the selected result set.
 /// CrateInfo has partial field coverage. Effective native OutputGroupInfo
@@ -1765,7 +1775,7 @@ pub(super) struct CqueryGraphReceipt {
     native_default: native_default::NativeDefaultReceipt,
     pub(super) provider_payloads_unprojected: usize,
     provider_omissions: ProviderOmissions,
-    source_target_fields: (usize, usize),
+    source_target_fields: SourceTargetFields,
 }
 
 impl CqueryCommandEvaluation {
@@ -1885,12 +1895,33 @@ impl CqueryGraphReceipt {
         .unwrap();
         self.provider_omissions.write_stderr(&mut stderr);
         self.native_default.write_auxiliary_omissions(&mut stderr);
-        let (pending, proved) = self.source_target_fields;
+        let SourceTargetFields {
+            pending,
+            proved,
+            original,
+            shape,
+            selected_file,
+            writer_limit,
+        } = self.source_target_fields;
         if pending != 0 {
-            writeln!(stderr,
-                r#"{{"slug_graph_crate_source_targets":{{"version":{},"verb":"cquery","proved":{},"unprojected":{}}}}}"#,
-                GRAPH_RECEIPT_VERSION, proved, pending - proved,
-            ).unwrap();
+            let not_attempted = pending - proved - original - shape - selected_file - writer_limit;
+            writeln!(
+                stderr,
+                concat!(
+                    r#"{{"slug_graph_crate_source_targets":{{"version":{},"verb":"cquery","#,
+                    r#""proved":{},"unprojected":{},"first_gates":{{"not_attempted":{},"#,
+                    r#""writer_limit":{},"original":{},"shape":{},"selected_file":{}}}}}}}"#,
+                ),
+                GRAPH_RECEIPT_VERSION,
+                proved,
+                pending - proved,
+                not_attempted,
+                writer_limit,
+                original,
+                shape,
+                selected_file,
+            )
+            .unwrap();
         }
         Ok(stderr)
     }
@@ -2444,7 +2475,7 @@ fn cquery_receipt(
     ];
     let mut terminal_counts = [0u16; 2];
     let mut allocator_archive_pending = [0; TOPOLOGY_NODES.div_ceil(64)];
-    let mut source_target_fields = (0, 0);
+    let mut source_target_fields = SourceTargetFields::default();
     let mut has_sealed_rust_payload = false;
     let mut provider_omissions = ProviderOmissions::default();
     let mut native_payloads = native_payloads::NativePayloads::default();
@@ -2656,7 +2687,7 @@ fn cquery_receipt(
             if pending_source_targets {
                 let node = index as usize;
                 source_pending[node / 64] |= 1 << (node % 64);
-                source_target_fields.0 += 1;
+                source_target_fields.pending += 1;
             }
             crate_info_shapes.record(provider);
         }
@@ -2715,7 +2746,7 @@ fn cquery_receipt(
         &mut provider_omissions,
     )?;
     let (artifact_depsets, source_artifacts) = artifact_depsets.seal(&mut configurations)?;
-    let source_artifacts = (source_target_fields.0 != 0).then_some(source_artifacts);
+    let source_artifacts = (source_target_fields.pending != 0).then_some(source_artifacts);
     let configuration_digest = configurations.finish(GraphReceiptVerb::Cquery)
         .map_err(|cause| CqueryReceiptFailure::section(CONFIGURATION_SECTION, cause))?;
     // Give the sealed link providers the actual joint slack after the required slices.
@@ -2812,9 +2843,12 @@ fn cquery_receipt(
                     &artifact_depsets.sha256,
                 )
             })? {
-                SourceFieldAdmission::Written => source_target_fields.1 += 1,
-                SourceFieldAdmission::Unproved => {}
+                SourceFieldAdmission::Written => source_target_fields.proved += 1,
+                SourceFieldAdmission::OriginalUnproved => source_target_fields.original += 1,
+                SourceFieldAdmission::ShapeUnproved => source_target_fields.shape += 1,
+                SourceFieldAdmission::SelectedFileUnproved => source_target_fields.selected_file += 1,
                 SourceFieldAdmission::Limit => {
+                    source_target_fields.writer_limit += 1;
                     source_writer_exhausted = true;
                     break;
                 }

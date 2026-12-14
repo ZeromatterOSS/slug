@@ -314,7 +314,17 @@ class PublicBootstrapTest(unittest.TestCase):
         self.assertIsNone(typed.decode_crate_source_targets(evidence, 2))
         self.assertEqual(typed.decode_sections(evidence + source_line, "cquery"),
                          typed.decode_sections(evidence, "cquery"))
+        gates = dict(not_attempted=0, writer_limit=0, original=0, shape=0, selected_file=1)
+        classified = dict(source_targets, first_gates=gates)
+        classified_line = source_census(classified)
+        self.assertEqual(typed.decode_crate_source_targets(classified_line, 2), classified)
+        self.assertEqual(typed.decode_sections(evidence + classified_line, "cquery"),
+                         typed.decode_sections(evidence, "cquery"))
         for invalid, rows in (
+            (source_census(dict(classified, first_gates=None)), 2),
+            (source_census(dict(classified, first_gates=dict(gates, original=True))), 2),
+            (source_census(dict(classified, first_gates=dict(gates, selected_file=0))), 2),
+            (source_census(dict(classified, first_gates=dict(gates, selected_file=0, writer_limit=2))), 2),
             (source_line + source_line, 2),
             (source_line.rstrip() + b" " * 256 + b"\n", 2),
             (source_line.replace(b'"proved":1', b'"proved":1,"proved":1'), 2),

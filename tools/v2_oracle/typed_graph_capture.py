@@ -496,13 +496,21 @@ def decode_crate_source_targets(stderr, expected_rows):
         raise ValueError("invalid CrateInfo source Target census envelope")
     row = envelope[key]
     counts = ("proved", "unprojected")
-    if (not isinstance(row, dict) or set(row) != {"version", "verb", *counts}
+    fields = {"version", "verb", *counts}
+    if (not isinstance(row, dict) or set(row) not in (fields, fields | {"first_gates"})
             or type(row["version"]) is not int or row["version"] != 1
             or row["verb"] != "cquery" or type(expected_rows) is not int
             or not 1 <= expected_rows <= _CRATE_SHAPE_MAX_ROWS
             or any(type(row[count]) is not int or row[count] < 0 for count in counts)
             or not 0 < sum(row[count] for count in counts) <= expected_rows):
         raise ValueError("invalid CrateInfo source Target census bounds")
+    if "first_gates" in row:
+        gates = row["first_gates"]
+        kinds = {"not_attempted", "writer_limit", "original", "shape", "selected_file"}
+        if (not isinstance(gates, dict) or set(gates) != kinds
+                or any(type(count) is not int or count < 0 for count in gates.values())
+                or gates["writer_limit"] > 1 or sum(gates.values()) != row["unprojected"]):
+            raise ValueError("invalid CrateInfo source Target first gates")
     return row
 
 

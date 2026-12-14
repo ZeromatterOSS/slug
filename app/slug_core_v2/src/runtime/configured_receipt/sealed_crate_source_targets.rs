@@ -16,14 +16,20 @@ use super::order_tag;
 use super::source_target_parts;
 
 const FRAME_TAG: u16 = 16;
-const UNPROVED: GraphReceiptError =
-    GraphReceiptError::Unsupported("unproved selected CrateInfo source Target field");
+const UNPROVED_ORIGINAL: GraphReceiptError =
+    GraphReceiptError::Unsupported("unproved CrateInfo source Target original");
+const UNPROVED_SHAPE: GraphReceiptError =
+    GraphReceiptError::Unsupported("unproved CrateInfo source Target shape");
+const UNPROVED_SELECTED_FILE: GraphReceiptError =
+    GraphReceiptError::Unsupported("unproved CrateInfo source Target selected File");
 const WORDS: usize = 5;
 const CHUNK: usize = 64;
 
 pub(in super::super) enum SourceFieldAdmission {
     Written,
-    Unproved,
+    OriginalUnproved,
+    ShapeUnproved,
+    SelectedFileUnproved,
     Limit,
 }
 
@@ -44,10 +50,10 @@ impl SealedCrateFields {
         artifacts_digest: &[u8; 32],
     ) -> Result<SourceFieldAdmission, GraphReceiptError> {
         let Some(origin) = provider.original_origin() else {
-            return Ok(SourceFieldAdmission::Unproved);
+            return Ok(SourceFieldAdmission::OriginalUnproved);
         };
         let Some(slot) = provider.fields().get_index_of("compile_data_targets") else {
-            return Ok(SourceFieldAdmission::Unproved);
+            return Ok(SourceFieldAdmission::ShapeUnproved);
         };
         // The required CrateInfo pass already checked this exact retained schema.
         let invalid = || {
@@ -66,11 +72,11 @@ impl SealedCrateFields {
             .ok_or_else(invalid)?;
         let root = origin.arena().resolve(edge).map_err(descriptor_error)?;
         let PublishedNode::Depset(set) = root.node() else {
-            return Ok(SourceFieldAdmission::Unproved);
+            return Ok(SourceFieldAdmission::ShapeUnproved);
         };
         let inputs = root.arena().depset_inputs(set).map_err(descriptor_error)?;
         if inputs.is_empty() || set.element_type != AnalysisValueType::ConfiguredTarget {
-            return Ok(SourceFieldAdmission::Unproved);
+            return Ok(SourceFieldAdmission::ShapeUnproved);
         }
         let originals = self
             .0
@@ -82,8 +88,10 @@ impl SealedCrateFields {
             write_slot_fields(row, node, provider_slot, |value| {
                 let coordinates = [
                     slot as u32,
-                    originals.ordinal(&root)?.ok_or(UNPROVED)?,
-                    originals.depset_ordinal(&set.occurrence).ok_or(UNPROVED)?,
+                    originals.ordinal(&root)?.ok_or(UNPROVED_ORIGINAL)?,
+                    originals
+                        .depset_ordinal(&set.occurrence)
+                        .ok_or(UNPROVED_ORIGINAL)?,
                     order_tag(set.order),
                     set.depth as u32,
                     inputs.len() as u32,
@@ -103,16 +111,18 @@ impl SealedCrateFields {
                                     chunk[..count].iter_mut().zip(inputs.by_ref().take(count))
                                 {
                                     if input.is_transitive() {
-                                        return Err(UNPROVED);
+                                        return Err(UNPROVED_SHAPE);
                                     }
                                     let target = root
                                         .arena()
                                         .resolve(input.edge())
                                         .map_err(descriptor_error)?;
-                                    let alias = originals.ordinal(&target)?.ok_or(UNPROVED)?;
+                                    let alias =
+                                        originals.ordinal(&target)?.ok_or(UNPROVED_ORIGINAL)?;
                                     let (_, files) =
-                                        source_target_parts(&target).ok_or(UNPROVED)?;
-                                    let id = sources.selected_id(files).ok_or(UNPROVED)?;
+                                        source_target_parts(&target).ok_or(UNPROVED_SHAPE)?;
+                                    let id =
+                                        sources.selected_id(files).ok_or(UNPROVED_SELECTED_FILE)?;
                                     // Preserve aliases in the existing occurrence domains
                                     // used by required fields and optional providers.
                                     let occurrence =
@@ -149,7 +159,9 @@ impl SealedCrateFields {
                 Ok(SourceFieldAdmission::Written)
             }
             Ok(Err(_)) => Ok(SourceFieldAdmission::Limit),
-            Err(UNPROVED) => Ok(SourceFieldAdmission::Unproved),
+            Err(UNPROVED_ORIGINAL) => Ok(SourceFieldAdmission::OriginalUnproved),
+            Err(UNPROVED_SHAPE) => Ok(SourceFieldAdmission::ShapeUnproved),
+            Err(UNPROVED_SELECTED_FILE) => Ok(SourceFieldAdmission::SelectedFileUnproved),
             Err(cause) => Err(cause),
         }
     }

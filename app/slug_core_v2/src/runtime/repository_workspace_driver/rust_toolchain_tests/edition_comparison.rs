@@ -232,8 +232,22 @@ fn native_original_rust_library_glob_reuses_selected_source_target_definitions()
     let value: Value = serde_json::from_str(row).unwrap();
     assert_eq!(value["slug_graph_crate_source_targets"]["proved"], 1);
     assert_eq!(value["slug_graph_crate_source_targets"]["unprojected"], 0);
+    assert_eq!(
+        value["slug_graph_crate_source_targets"]["first_gates"],
+        serde_json::json!({
+            "not_attempted": 0,
+            "writer_limit": 0,
+            "original": 0,
+            "shape": 0,
+            "selected_file": 0,
+        }),
+    );
     drop(driven);
+    let retired = runtime.dice.observe_processor_retirement();
     drop(runtime);
+    retired
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("retire the DICE repository projections");
     let cleanup = resources.snapshot();
     assert_eq!(cleanup.native_fds, 0);
     assert_eq!(cleanup.backing_bytes, 0);
