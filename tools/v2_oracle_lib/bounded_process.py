@@ -60,12 +60,15 @@ def capture(
     env: Mapping[str, str] | None = None,
     disk_growth: DiskGrowthGuard | tuple[Path, int] | None = None,
     executable_fd: int | None = None,
+    stdin_fd: int | None = None,
 ) -> subprocess.CompletedProcess[bytes]:
     """Bound output per stream and optionally watch free space on a filesystem."""
     if timeout <= 0 or max_bytes < 0:
         raise ValueError("invalid fixture command bounds")
     if executable_fd is not None and executable_fd < 3:
         raise ValueError("invalid fixture executable descriptor")
+    if stdin_fd is not None and stdin_fd < 3:
+        raise ValueError("invalid fixture stdin descriptor")
     deadline = time.monotonic() + timeout
     if isinstance(disk_growth, tuple):
         disk_growth = DiskGrowthGuard(*disk_growth)
@@ -88,7 +91,7 @@ def capture(
         argv,
         cwd=cwd,
         env=env,
-        stdin=subprocess.DEVNULL,
+        stdin=subprocess.DEVNULL if stdin_fd is None else stdin_fd,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         start_new_session=True,

@@ -36,6 +36,10 @@ use slug_server_v2::ManagedWorkspace;
 
 use super::InstalledAssets;
 
+#[path = "installed_daemon_stage_custody.rs"]
+mod stage_custody;
+use stage_custody::StageCustody;
+
 pub(super) const CHILD_ROLE: &str = "--installed-daemon-startup-v1";
 const CONTROL: &str = ".slugd-installed";
 const STAGE: &str = "stage";
@@ -49,6 +53,7 @@ const COMMIT: u8 = 2;
 const READY: u8 = 3;
 const BUSY: u8 = 4;
 const FAILED: u8 = 5;
+const COMMIT_CUSTODY: u8 = 6;
 
 pub(super) fn socket_path(base: &Path) -> PathBuf {
     base.join(CONTROL).join(LIVE).join(SOCKET)
@@ -72,7 +77,9 @@ pub(super) fn connect(
         open_workspace_root,
         profile,
     )?;
-    let socket = ensure(base, &workspace)?;
+    let custody =
+        StageCustody::qualification_stdin(matches!(assets, InstalledAssets::Repository { .. }))?;
+    let socket = ensure(base, &workspace, custody.as_ref())?;
     ManagedDaemonConnection::connect(&socket, workspace)
 }
 
@@ -83,25 +90,38 @@ fn open_workspace_root(workspace: &Path) -> io::Result<File> {
         .open(workspace)
 }
 
-fn ensure(base: &Path, workspace: &ManagedWorkspace) -> anyhow::Result<PathBuf> {
+fn ensure(
+    base: &Path,
+    workspace: &ManagedWorkspace,
+    custody: Option<&StageCustody>,
+) -> anyhow::Result<PathBuf> {
     let base = protected_base(base)?;
     let socket = socket_path(&base);
     let deadline = Instant::now() + DEADLINE;
     loop {
         let left = remaining(deadline)?;
         if probe(&base, &socket)? {
+            anyhow::ensure!(
+                custody.is_none(),
+                "installed custody requires a fresh daemon"
+            );
             return Ok(socket);
         }
         // The current child may still be publishing or may have failed before
         // bind. A vacant lock permits another exact-child startup attempt.
-        if lock_vacant(&base)? && start(&base, workspace, deadline)? {
+        if lock_vacant(&base)? && start(&base, workspace, deadline, custody)? {
             return Ok(socket);
         }
         std::thread::sleep(left.min(Duration::from_millis(20)));
     }
 }
 
-fn start(base: &Path, workspace: &ManagedWorkspace, deadline: Instant) -> anyhow::Result<bool> {
+fn start(
+    base: &Path,
+    workspace: &ManagedWorkspace,
+    deadline: Instant,
+    custody: Option<&StageCustody>,
+) -> anyhow::Result<bool> {
     let (parent, child) = UnixStream::pair()?;
     let mut child = Command::new("/proc/self/exe")
         .arg(CHILD_ROLE)
@@ -118,7 +138,7 @@ fn start(base: &Path, workspace: &ManagedWorkspace, deadline: Instant) -> anyhow
     };
     let mut committed = false;
     let result = (|| {
-        if !commit_child_binding(workspace, &mut channel)? {
+        if !commit_child_binding_with_custody(workspace, &mut channel, custody)? {
             return Ok(false);
         }
         committed = true;
@@ -157,9 +177,18 @@ fn start(base: &Path, workspace: &ManagedWorkspace, deadline: Instant) -> anyhow
     }
 }
 
+#[cfg(test)]
 fn commit_child_binding(
     workspace: &ManagedWorkspace,
     channel: &mut Channel,
+) -> anyhow::Result<bool> {
+    commit_child_binding_with_custody(workspace, channel, None)
+}
+
+fn commit_child_binding_with_custody(
+    workspace: &ManagedWorkspace,
+    channel: &mut Channel,
+    custody: Option<&StageCustody>,
 ) -> anyhow::Result<bool> {
     match channel.receive()? {
         BUSY => return Ok(false),
@@ -167,7 +196,15 @@ fn commit_child_binding(
         _ => anyhow::bail!("unexpected installed daemon pre-commit status"),
     }
     workspace.require_peer_binding(channel)?;
-    channel.send(COMMIT, "")?;
+    if let Some(custody) = custody {
+        channel.send(COMMIT_CUSTODY, "")?;
+        channel
+            .stream
+            .set_write_timeout(Some(remaining(channel.deadline)?))?;
+        custody.transfer(&channel.stream)?;
+    } else {
+        channel.send(COMMIT, "")?;
+    }
     Ok(true)
 }
 
@@ -193,7 +230,7 @@ pub(super) fn child(
             "invalid installed daemon startup arguments"
         )),
     };
-    let (listener, socket, runtime, workspace, _generation) = match prepared {
+    let (listener, socket, runtime, workspace, _generation, custody) = match prepared {
         Ok(Some(prepared)) => prepared,
         Ok(None) => return Ok(()),
         Err(error) => {
@@ -208,7 +245,11 @@ pub(super) fn child(
     };
     let _ = channel.send(READY, "");
     drop(channel);
-    slug_server_v2::serve_managed_listener(listener, &socket, runtime, workspace)
+    slug_server_v2::serve_managed_listener(listener, &socket, runtime, workspace)?;
+    if let Some(custody) = custody {
+        custody.retire()?;
+    }
+    Ok(())
 }
 
 type Prepared = (
@@ -217,6 +258,7 @@ type Prepared = (
     WorkspaceRuntime,
     ManagedWorkspace,
     Generation,
+    Option<StageCustody>,
 );
 
 fn prepare(
@@ -288,13 +330,20 @@ fn prepare(
     let listener =
         UnixListener::bind(generation.path.join(SOCKET)).context("binding installed daemon")?;
     write_pid(&generation.path)?;
-    generation.commit(live, channel, &workspace, runtime.workspace())?;
+    let custody = generation.commit_with_custody(
+        live,
+        channel,
+        &workspace,
+        runtime.workspace(),
+        matches!(assets, InstalledAssets::Repository { .. }),
+    )?;
     Ok(Some((
         listener,
         socket_path(&base),
         runtime,
         workspace,
         generation,
+        custody,
     )))
 }
 
@@ -348,7 +397,7 @@ impl Channel {
         let len = usize::from(u16::from_be_bytes([high, low]));
         anyhow::ensure!(
             version == 1
-                && (BOUND..=FAILED).contains(&kind)
+                && (BOUND..=COMMIT_CUSTODY).contains(&kind)
                 && len <= MAX_FAILURE_BYTES
                 && (len == 0 || kind == FAILED),
             "invalid installed daemon startup frame"
@@ -619,6 +668,7 @@ struct Generation {
 }
 
 impl Generation {
+    #[cfg(test)]
     fn commit(
         &mut self,
         live: PathBuf,
@@ -626,16 +676,38 @@ impl Generation {
         workspace: &ManagedWorkspace,
         runtime_workspace: &Path,
     ) -> anyhow::Result<()> {
+        let custody =
+            self.commit_with_custody(live, channel, workspace, runtime_workspace, false)?;
+        debug_assert!(custody.is_none());
+        Ok(())
+    }
+
+    fn commit_with_custody(
+        &mut self,
+        live: PathBuf,
+        channel: &mut Channel,
+        workspace: &ManagedWorkspace,
+        runtime_workspace: &Path,
+        qualification: bool,
+    ) -> anyhow::Result<Option<StageCustody>> {
         channel.send(BOUND, "")?;
         workspace.write_binding(channel)?;
-        anyhow::ensure!(
-            channel.receive()? == COMMIT,
-            "invalid installed daemon commit"
-        );
+        let custody = match channel.receive()? {
+            COMMIT => None,
+            COMMIT_CUSTODY if qualification => {
+                channel
+                    .stream
+                    .set_read_timeout(Some(remaining(channel.deadline)?))?;
+                let custody = StageCustody::receive(&channel.stream)?;
+                custody.enroll(channel.deadline)?;
+                Some(custody)
+            }
+            _ => anyhow::bail!("invalid installed daemon commit"),
+        };
         workspace.require_runtime_workspace(runtime_workspace)?;
         publish(&self.path, &live)?;
         self.path = live;
-        Ok(())
+        Ok(custody)
     }
 }
 

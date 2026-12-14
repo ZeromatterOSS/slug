@@ -2243,6 +2243,7 @@ def test_installed_daemon_is_traced_through_public_query_and_shutdown() -> None:
     from tools.v2_oracle_lib import worker_exec_custody
     from tools.v2_oracle_lib.bounded_process import DiskGrowthGuard, capture
 
+    installed_stage = os.environ.get("SLUG_V2_INSTALLED_DAEMON_CUSTODY_CHANNEL") == "1"
     image_path, image_digest, registry_path, scratch_parent = (
         os.environ.get(f"SLUG_V2_INSTALLED_DAEMON_CUSTODY_{field}")
         for field in ("ELF", "DIGEST", "REGISTRY", "SCRATCH")
@@ -2280,6 +2281,7 @@ def test_installed_daemon_is_traced_through_public_query_and_shutdown() -> None:
 import json
 import os
 from pathlib import Path
+import socket
 import sys
 
 repo, slug_name, slug_digest = sys.argv[1:]
@@ -2296,15 +2298,36 @@ scratch = Path(os.environ["TEST_TMPDIR"])
 registry = Path(os.environ["SLUG_V2_INSTALLED_DAEMON_CUSTODY_REGISTRY"])
 observer = os.getppid()
 base = scratch / "d"
+custody_fd = os.environ.pop("SLUG_QUALIFICATION_CUSTODY_FD", None)
+use_custody = custody_fd is not None
+custody_fd = int(custody_fd) if use_custody else None
+if custody_fd is not None:
+    os.set_inheritable(custody_fd, False)
+custody_env = dict(os.environ, SLUG_QUALIFICATION_DAEMON_CUSTODY="1")
+
 with InstalledDaemon(base, slug) as daemon:
     assert daemon.binary == identity
     query = [
         str(slug), f"--output_base={base}", "query", "//pkg:probe",
         "--lockfile_mode=off", f"--registry={registry.as_uri()}",
     ]
+    if use_custody:
+        # A same-UID controller cannot stand in for the separate tracer.
+        parent, impostor = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        with parent, impostor:
+            refused = capture(query, cwd=workspace, timeout=15, max_bytes=4096,
+                              env=custody_env, stdin_fd=impostor.fileno())
+        assert refused.returncode != 0
+        assert b"installed custody peer is not the executable tracer" in refused.stderr
+        assert not daemon.control.exists()
     generation = None
     for _ in range(2):
-        result = capture(query, cwd=workspace, timeout=15, max_bytes=4096)
+        result = capture(query, cwd=workspace, timeout=15, max_bytes=4096,
+                         env=custody_env if custody_fd is not None else None,
+                         stdin_fd=custody_fd)
+        if custody_fd is not None:
+            os.close(custody_fd)
+            custody_fd = None
         if result.returncode != 0:
             terminal = json.loads(result.stderr.splitlines()[-1])
             raise AssertionError(str(terminal.get("message"))[:900])
@@ -2323,12 +2346,14 @@ with InstalledDaemon(base, slug) as daemon:
     assert daemon.sample_traced(observer) == generation
 assert verified_elf(slug, slug_digest) == (identity, mode)
 print("INSTALLED_DAEMON_CUSTODY_CLOSED")
+if use_custody:
+    print(f"INSTALLED_DAEMON_CUSTODY_PEER={generation}")
 """
         result = capture(
             [str(python), "-I", "-B", "-c",
              "import sys; sys.path.insert(0, sys.argv.pop(1));"
              "from tools.v2_oracle_lib.worker_exec_custody import _main;"
-             "raise SystemExit(_main(foreground=True))",
+             f"raise SystemExit(_main(foreground=True, installed_stage={installed_stage!r}))",
              str(ROOT), python_digest, *WORKER_EXECUTABLE_PINS, "--",
              str(python), "-I", "-B", "-c", controller, str(ROOT), str(slug), image_digest],
             cwd=workspace, env=dict(scratch_env(root),
@@ -2340,7 +2365,13 @@ print("INSTALLED_DAEMON_CUSTODY_CLOSED")
             result.returncode, worker_exec_custody.refusal_reason(result.returncode),
             result.stdout[-1200:], result.stderr[-1200:],
         )
-        assert result.stdout == b"INSTALLED_DAEMON_CUSTODY_CLOSED\n"
+        if installed_stage:
+            closed, daemon_peer, observer_peer = result.stdout.splitlines()
+            assert closed == b"INSTALLED_DAEMON_CUSTODY_CLOSED"
+            assert daemon_peer.startswith(b"INSTALLED_DAEMON_CUSTODY_PEER=")
+            assert observer_peer == daemon_peer.replace(b"_DAEMON_", b"_STAGE_")
+        else:
+            assert result.stdout == b"INSTALLED_DAEMON_CUSTODY_CLOSED\n"
 
 
 def test_prepared_build_executable_custody_observes_undeclared_cargo() -> None:
