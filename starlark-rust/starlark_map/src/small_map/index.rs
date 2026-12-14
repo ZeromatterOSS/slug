@@ -160,6 +160,30 @@ impl Index {
         self.table.clear();
     }
 
+    pub(super) fn recover_empty_for_append<E>(
+        &mut self,
+        charge: impl FnOnce(usize) -> Result<(), E>,
+    ) -> Result<(), BoundedMapError<E>> {
+        debug_assert!(self.table.is_empty() && !self.has_spare_capacity());
+        if self.full_capacity_high_water < 2 {
+            return Err(BoundedMapError::SizeOverflow);
+        }
+
+        // Hashbrown 0.14.5 clear skips empty tables, even with tombstones.
+        // At zero live rows, reserve(1) rehashes in place: 1 fits in half
+        // the allocation's full capacity. Pay both control passes first.
+        let (controls, _) = Self::fresh_allocation(self.full_capacity_high_water)
+            .ok_or(BoundedMapError::SizeOverflow)?;
+        let work = controls
+            .checked_mul(2)
+            .ok_or(BoundedMapError::SizeOverflow)?;
+        charge(work).map_err(BoundedMapError::Operation)?;
+        self.table
+            .reserve(1, |_| unreachable!("empty index has no rows"));
+        debug_assert!(self.has_spare_capacity());
+        Ok(())
+    }
+
     pub(super) fn rebuild_work_for_append(&self) -> Option<usize> {
         if self.table.len() >= self.full_capacity_high_water {
             return None;

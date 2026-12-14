@@ -205,10 +205,8 @@ fn storage_certificate_uses_vec2_layout_and_checked_index_arithmetic() {
     assert_eq!(index.retained_storage_bytes_upper_bound(), None);
 }
 
-#[test]
-fn reserved_append_recovers_a_deleted_slot_without_growing_either_backing() {
-    // 112 entries fill the pinned index's 128-bucket growth allowance.
-    let mut map = SmallMap::<u32, ()>::with_capacity(112);
+// 112 entries fill the pinned index's 128-bucket growth allowance.
+fn hashes_for_contiguous_index() -> [StarlarkHashValue; 112] {
     let mut hashes = [None; 112];
     for raw in 0..65_536 {
         let hash = StarlarkHashValue::new_unchecked(raw);
@@ -220,7 +218,13 @@ fn reserved_append_recovers_a_deleted_slot_without_growing_either_backing() {
             break;
         }
     }
-    let hashes = hashes.map(|hash| hash.expect("select one hash per bucket"));
+    hashes.map(|hash| hash.expect("select one hash per bucket"))
+}
+
+#[test]
+fn reserved_append_recovers_a_deleted_slot_without_growing_either_backing() {
+    let mut map = SmallMap::<u32, ()>::with_capacity(112);
+    let hashes = hashes_for_contiguous_index();
     for bucket in (0..112).filter(|&bucket| bucket != 56).chain([56]) {
         map.insert_hashed_unique_unchecked(
             Hashed::new_unchecked(hashes[bucket], bucket as u32),
@@ -249,5 +253,62 @@ fn reserved_append_recovers_a_deleted_slot_without_growing_either_backing() {
     map.insert_hashed_unique_unchecked(Hashed::new_unchecked(hashes[56], 56), ());
     assert_eq!(map.retained_storage_bytes_upper_bound(), bytes);
     assert_eq!(map.last(), Some((&56, &())));
+    map.assert_invariants();
+}
+
+#[test]
+fn reserved_append_recovers_empty_tombstone_index_at_exact_work() {
+    let hashes = hashes_for_contiguous_index();
+    let mut map = SmallMap::<u32, ()>::with_capacity(hashes.len());
+    for (ordinal, hash) in hashes.into_iter().enumerate() {
+        map.insert_hashed_unique_unchecked(Hashed::new_unchecked(hash, ordinal as u32), ());
+    }
+    let bytes = map.retained_storage_bytes_upper_bound();
+    let first_slot = map
+        .index
+        .as_ref()
+        .unwrap()
+        .find(hashes[0].promote(), |&ordinal| ordinal == 0)
+        .unwrap() as *const usize;
+
+    for ordinal in (0..hashes.len()).rev() {
+        assert_eq!(map.pop(), Some((ordinal as u32, ())));
+    }
+    assert!(map.is_empty());
+    // The contiguous run remains nonempty in the control table after
+    // removing every row. No growth credit is available for an empty slot.
+    assert_eq!(map.index.as_ref().unwrap().table.capacity(), 0);
+
+    const WORK: usize = 2 * (128 + 16);
+    let debit = |remaining: &mut usize, work| {
+        assert_eq!(work, WORK);
+        *remaining = remaining.checked_sub(work).ok_or("work")?;
+        Ok::<_, &'static str>(())
+    };
+    let mut remaining = WORK - 1;
+    assert_eq!(
+        map.prepare_reserved_append(|work| debit(&mut remaining, work)),
+        Err(BoundedMapError::Operation("work")),
+    );
+    assert_eq!(remaining, WORK - 1);
+    assert_eq!(map.index.as_ref().unwrap().table.capacity(), 0);
+    assert_eq!(map.retained_storage_bytes_upper_bound(), bytes);
+    assert!(map.is_empty());
+
+    remaining += 1;
+    map.prepare_reserved_append(|work| debit(&mut remaining, work))
+        .unwrap();
+    assert_eq!(remaining, 0);
+    assert_eq!(map.index.as_ref().unwrap().table.capacity(), hashes.len());
+    map.insert_hashed_unique_unchecked(Hashed::new_unchecked(hashes[0], 0), ());
+    assert_eq!(map.get_index(0), Some((&0, &())));
+    let restored_slot = map
+        .index
+        .as_ref()
+        .unwrap()
+        .find(hashes[0].promote(), |&ordinal| ordinal == 0)
+        .unwrap() as *const usize;
+    assert_eq!(restored_slot, first_slot);
+    assert_eq!(map.retained_storage_bytes_upper_bound(), bytes);
     map.assert_invariants();
 }

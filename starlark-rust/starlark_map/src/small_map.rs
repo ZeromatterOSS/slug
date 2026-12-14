@@ -684,8 +684,9 @@ impl<K, V> SmallMap<K, V> {
         if self.len() == self.entries.capacity() {
             return Err(BoundedMapError::SizeOverflow);
         }
-        let Some(index) = &self.index else {
-            return if self.len() < NO_INDEX_THRESHOLD {
+        let len = self.len();
+        let Some(index) = &mut self.index else {
+            return if len < NO_INDEX_THRESHOLD {
                 Ok(())
             } else {
                 Err(BoundedMapError::SizeOverflow)
@@ -693,6 +694,9 @@ impl<K, V> SmallMap<K, V> {
         };
         if index.has_spare_capacity() {
             return Ok(());
+        }
+        if index.len() == 0 {
+            return index.recover_empty_for_append(charge_rebuild);
         }
         let work = index
             .rebuild_work_for_append()
