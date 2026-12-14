@@ -265,9 +265,16 @@ impl SealedOccurrenceResolver {
             }
         }
 
-        // Existing index headroom is exhausted. Append an empty terminal
-        // generation instead of rehashing any committed ordinal.
-        let Some(maximum) = maximum.checked_sub(self.suffix_limit).filter(|&count| count != 0) else {
+        // Keep the populated SmallMap as a read-only prefix for terminal
+        // frames. Even spare ordered rows can require rebuilding its index
+        // after earlier frame rollbacks. Keep the lazy suffix unchanged when
+        // no keys have been admitted there.
+        let prior_limit = self
+            .ordinal_suffix
+            .as_ref()
+            .filter(|suffix| !suffix.is_empty())
+            .map_or(self.suffix_limit, SmallMap::len);
+        let Some(maximum) = maximum.checked_sub(prior_limit).filter(|&count| count != 0) else {
             return Ok(());
         };
         let (prior_work, prior_bytes) = if self.ordinal_suffix.is_none() {
@@ -304,7 +311,9 @@ impl SealedOccurrenceResolver {
                 PublishedValueError::Limit("receipt original occurrence bytes"),
             )?);
             self.remaining_bytes -= retained;
-            // Once a terminal ordinal can be assigned the base cannot move.
+            // The physical allocation stays charged. Only the unassigned
+            // ordinal range changes, after the reversible table is ready.
+            self.suffix_limit = prior_limit;
             self.suffix_growth = Some(Self::SPENT_SUFFIX_GROWTH);
         }
         Ok(())
@@ -774,6 +783,72 @@ fn terminal_ordinals_preserve_work_and_prior_aliases_at_large_requested_capacity
         assert_eq!(table.frozen_ordinal(fresh(3)).unwrap().ordinal(), 3);
         assert_eq!(table.frozen_ordinal(fresh(1)).unwrap().ordinal(), 0);
     }
+}
+
+#[test]
+fn terminal_ordinals_skip_unassigned_rows_of_an_existing_suffix() {
+    let key = |value| NonZeroUsize::new(value).unwrap();
+    let mut resolver = SealedOccurrenceResolver::new(1, 256, 16_384).unwrap();
+    resolver.allow_late_ordinal_suffix(4).unwrap();
+    assert_eq!(resolver.frozen_ordinal(key(1)).unwrap().ordinal(), 0);
+    assert_eq!(resolver.frozen_ordinal(key(2)).unwrap().ordinal(), 1);
+    let checkpoint = resolver.ordinal_checkpoint();
+    let before = resolver.remaining_work;
+
+    // No reversible table can be admitted. Preserve the original frontier.
+    resolver.remaining_work = 1;
+    resolver.extend_final_ordinals(16, 0, 0).unwrap();
+    assert!(resolver.terminal_ordinals.is_none());
+    assert_eq!(resolver.suffix_limit, 4);
+
+    resolver.remaining_work = before;
+    resolver.extend_final_ordinals(16, 0, 0).unwrap();
+    let tail = resolver.terminal_ordinals.as_ref().unwrap();
+    assert_eq!(tail.capacity(), 14);
+    assert_eq!(resolver.ordinal_suffix.as_ref().unwrap().capacity(), 4);
+    assert_eq!(resolver.terminal_frontier()[..2], [2, 16]);
+
+    let mut probes = 0;
+    resolver.remaining_work = 3;
+    assert_eq!(
+        resolver.frozen_ordinal_counted(key(3), Some(&mut probes)),
+        Err(PublishedValueError::Limit(
+            "receipt original occurrence work"
+        )),
+    );
+    assert_eq!((probes, resolver.ordinal_checkpoint()), (1, checkpoint));
+    resolver.remaining_work = 4;
+    assert_eq!(
+        resolver
+            .frozen_ordinal_counted(key(3), Some(&mut probes))
+            .unwrap()
+            .ordinal(),
+        2,
+    );
+    assert_eq!((probes, resolver.remaining_work), (1, 0));
+
+    resolver.remaining_work = before;
+    assert_eq!(resolver.frozen_ordinal(key(2)).unwrap().ordinal(), 1);
+    // Rolling back an older checkpoint first clears all dependent tail rows.
+    resolver.discard_ordinals_after(checkpoint - 1);
+    assert!(resolver.terminal_ordinals.as_ref().unwrap().is_empty());
+    assert_eq!(resolver.frozen_ordinal(key(4)).unwrap().ordinal(), 1);
+    assert_eq!(resolver.frozen_ordinal(key(3)).unwrap().ordinal(), 2);
+    assert_eq!(resolver.frozen_ordinal(key(1)).unwrap().ordinal(), 0);
+
+    let mut lazy = SealedOccurrenceResolver::new(1, 256, 16_384).unwrap();
+    lazy.allow_late_ordinal_suffix(4).unwrap();
+    lazy.extend_final_ordinals(16, 0, 0).unwrap();
+    assert!(lazy.ordinal_suffix.is_none());
+    assert_eq!(lazy.suffix_limit, 4);
+    assert_eq!(lazy.frozen_ordinal(key(1)).unwrap().ordinal(), 0);
+    assert_eq!(
+        lazy.frozen_ordinal_counted(key(2), Some(&mut probes))
+            .unwrap()
+            .ordinal(),
+        1,
+    );
+    assert!(!lazy.ordinal_suffix.as_ref().unwrap().is_empty());
 }
 
 #[test]
