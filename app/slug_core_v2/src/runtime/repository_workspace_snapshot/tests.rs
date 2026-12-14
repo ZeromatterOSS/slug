@@ -110,6 +110,93 @@ fn prepare(root: &Path) {
     fs::set_permissions(root, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+#[test]
+fn capture_phase_retires_pairwise_decoder_credit_before_snapshot_row_growth() {
+    use std::mem::MaybeUninit;
+
+    use super::super::view_comparison::ViewComparison;
+
+    const LIMIT: usize = 512 * 1024 * 1024;
+    const OBSERVED_USED: usize = 536_869_104;
+    let row_request = 32 * std::mem::size_of::<Row>() + 64;
+    assert_eq!(row_request, 4_160);
+    let shortage = OBSERVED_USED + row_request - LIMIT;
+    assert_eq!(shortage, 2_352);
+
+    let scope = scope();
+    let bank =
+        RepositoryRootResources::new(RepositoryRootResourceLimits::new(LIMIT, 3, 1).unwrap())
+            .unwrap();
+    let baseline = bank.snapshot().retained_bytes;
+    let mut workspace = CommandComparisonWorkspace::new(&bank).unwrap();
+    let decoder = RepositoryWorkspaceBody::decode_scratch_bytes();
+    let pairwise = 2 * decoder;
+    let fixed = IO_SCRATCH + decoder;
+    let seed_rows = || {
+        let mut rows = Vec::new();
+        let mut credit = bank.reserve(0, 0, 0).unwrap();
+        while rows.len() != 16 {
+            grow(&mut credit, &mut rows, 32).unwrap();
+            rows.push(MaybeUninit::<Row>::uninit());
+        }
+        (rows, credit)
+    };
+    let expected = |result, expected_used| {
+        assert!(matches!(
+            result,
+            Err(PhysicalRootError::ResourceLimit {
+                bank: NativeResourceBank::RetainedBytes,
+                used,
+                requested,
+                limit,
+            }) if (used, requested, limit) == (expected_used as u64, row_request as u64, LIMIT as u64)
+        ));
+    };
+
+    {
+        let (mut rows, mut credit) = seed_rows();
+        let fixed_guard = admit_capture_working(&bank, &scope).unwrap();
+        assert_eq!(bank.snapshot().native_fds, 3);
+        let base = bank.snapshot().retained_bytes; // Includes the bare capture's full quote.
+        let observed_pressure = OBSERVED_USED - base;
+        let mut pressure = bank.reserve(observed_pressure, 0, 0).unwrap();
+        expected(grow(&mut credit, &mut rows, 32), OBSERVED_USED);
+
+        pressure
+            .shrink_retained_to(observed_pressure - shortage + 1)
+            .unwrap();
+        expected(grow(&mut credit, &mut rows, 32), LIMIT - row_request + 1);
+        pressure
+            .shrink_retained_to(observed_pressure - shortage)
+            .unwrap();
+        grow(&mut credit, &mut rows, 32).unwrap();
+        assert_eq!(bank.snapshot().peak_retained_bytes, LIMIT);
+        drop((rows, credit, fixed_guard, pressure));
+    }
+    assert_eq!(bank.snapshot().retained_bytes, baseline + pairwise);
+
+    let (mut rows, mut credit) = seed_rows();
+    let observed_pressure = OBSERVED_USED - bank.snapshot().retained_bytes - fixed;
+    let pressure = bank.reserve(observed_pressure, 0, 0).unwrap();
+    let phase = workspace.physical_phase(&bank).unwrap();
+    let fixed_guard = admit_capture_working(&bank, &scope).unwrap();
+    assert_eq!(bank.snapshot().retained_bytes, OBSERVED_USED - pairwise);
+    grow(&mut credit, &mut rows, 32).unwrap();
+    let retained = bank
+        .reserve(std::mem::size_of::<RepositoryWorkspaceEntry>() + 64, 0, 0)
+        .unwrap();
+    // Keep independently covered snapshot storage live through rearm.
+    drop((rows, credit, fixed_guard));
+    let before_rearm = bank.snapshot().retained_bytes;
+    assert_eq!(bank.snapshot().native_fds, 0);
+    phase.finish().unwrap();
+    assert_eq!(bank.snapshot().retained_bytes, before_rearm + pairwise);
+    drop(ViewComparison::with_command_workspace(&bank, &scope, &|| true, &mut workspace).unwrap());
+    drop((retained, pressure, workspace));
+    assert_eq!(bank.snapshot().retained_bytes, baseline);
+}
+
 #[test]
 fn table_growth_admits_both_allocations_and_retires_only_the_previous_table() {
     let other = 41;

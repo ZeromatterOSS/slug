@@ -344,7 +344,7 @@ impl RepositoryWorkspaceProgress {
         active: &dyn Fn() -> bool,
         writes: Option<CompletedWrites>,
         mut accepted: Option<&mut AcceptedBodyComparison<'_>>,
-        workspace: Option<&mut CommandComparisonWorkspace>,
+        mut workspace: Option<&mut CommandComparisonWorkspace>,
     ) -> Result<Self, PhysicalRootError> {
         #[cfg(all(test, feature = "native-probe-observer"))]
         let archive_observer = matches!(&result, RepositoryWorkspaceResult::Archive(_))
@@ -384,6 +384,13 @@ impl RepositoryWorkspaceProgress {
             None => None,
         };
         let transcript = &self.transcript.transcript;
+        // Capture owns and pays for its one decoder, including a synchronous
+        // accepted-body comparison. It cannot use the comparison workspace
+        // until rooted reads and frame working storage retire.
+        let capture_phase = workspace
+            .as_deref_mut()
+            .map(|workspace| workspace.physical_phase(&self.builder.resources))
+            .transpose()?;
         let snapshot = snapshot::capture_with_candidates(
             &self.builder,
             transcript.current(),
@@ -397,10 +404,19 @@ impl RepositoryWorkspaceProgress {
         .map_err(|error| {
             error.at_workspace_allocation(scope, WorkspaceAllocationPhase::SnapshotCapture)
         })?;
-        // The archive bitmap and its credit retire before record admission.
+        // Capture's write witness stays live through the final backing check.
+        // Its bitmap and credit retire before restoring command comparisons.
         drop(writes);
         #[cfg(all(test, feature = "native-probe-observer"))]
         drop(capture);
+        if let Some(phase) = capture_phase {
+            phase.finish().map_err(|error| {
+                error.at_workspace_allocation(
+                    scope,
+                    WorkspaceAllocationPhase::SnapshotCaptureDecoderRestore,
+                )
+            })?;
+        }
         #[cfg(all(test, feature = "native-probe-observer"))]
         let record = span(Phase::Record, 0);
         let next = snapshot

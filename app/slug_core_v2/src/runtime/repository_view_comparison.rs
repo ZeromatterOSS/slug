@@ -107,18 +107,16 @@ struct NativeComparisonCoverage {
 /// writer lends it only while no other operation can use its allowance.
 pub(super) struct CommandComparisonWorkspace(ResourceCredit);
 
-#[cfg(any(test, all(target_arch = "x86_64", target_pointer_width = "64")))]
 #[must_use = "complete the physical phase before using command comparisons"]
 pub(super) struct WorkspacePhysicalPhase<'a> {
     workspace: &'a mut CommandComparisonWorkspace,
     resources: &'a Arc<RepositoryRootResources>,
 }
 
-#[cfg(any(test, all(target_arch = "x86_64", target_pointer_width = "64")))]
 impl WorkspacePhysicalPhase<'_> {
     pub(super) fn finish(self) -> Result<(), PhysicalRootError> {
-        // The consuming command resumes only after successful, reaped
-        // physical work. Its logical checks keep their original allowance.
+        // The consuming command resumes only after synchronous physical
+        // work or a reaped helper retires. Logical checks keep their allowance.
         self.workspace.resume(self.resources)
     }
 }
@@ -140,7 +138,6 @@ impl CommandComparisonWorkspace {
         Ok(self)
     }
 
-    #[cfg(any(test, all(target_arch = "x86_64", target_pointer_width = "64")))]
     pub(super) fn physical_phase<'a>(
         &'a mut self,
         resources: &'a Arc<RepositoryRootResources>,
@@ -149,7 +146,6 @@ impl CommandComparisonWorkspace {
         Ok(WorkspacePhysicalPhase { workspace: self, resources })
     }
 
-    #[cfg(any(test, all(target_arch = "x86_64", target_pointer_width = "64")))]
     fn suspend(
         &mut self,
         resources: &RepositoryRootResources,
@@ -157,7 +153,6 @@ impl CommandComparisonWorkspace {
         self.loan(resources)?.0.shrink_retained_to(0)
     }
 
-    #[cfg(any(test, all(target_arch = "x86_64", target_pointer_width = "64")))]
     fn resume(
         &mut self,
         resources: &Arc<RepositoryRootResources>,

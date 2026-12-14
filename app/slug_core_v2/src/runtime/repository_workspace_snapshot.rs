@@ -442,6 +442,21 @@ pub(super) fn capture_with_candidates<'prior>(
         accepted,
     )
 }
+fn admit_capture_working(
+    resources: &Arc<RepositoryRootResources>,
+    scope: &SourceServiceScope,
+) -> Result<ResourceCredit, PhysicalRootError> {
+    resources
+        .reserve(
+            add(IO_SCRATCH, RepositoryWorkspaceBody::decode_scratch_bytes())?,
+            3,
+            0,
+        )
+        .map_err(|error| {
+            error.at_workspace_allocation(scope, WorkspaceAllocationPhase::SnapshotCaptureWorking)
+        })
+}
+
 fn capture_builder<'prior>(
     builder: &RepositoryPhysicalRootBuilder,
     prior: &'prior RepositoryWorkspaceState,
@@ -464,11 +479,7 @@ fn capture_builder<'prior>(
     {
         return Err(PhysicalRootError::Mode);
     }
-    let _scratch = builder.resources.reserve(
-        add(IO_SCRATCH, RepositoryWorkspaceBody::decode_scratch_bytes())?,
-        3,
-        0,
-    )?;
+    let _scratch = admit_capture_working(&builder.resources, scope)?;
     builder.check_writable_backing()?;
     let drain = if write_proof.is_some() || accepted.is_some() {
         builder
@@ -551,6 +562,12 @@ fn capture_at_with_sources<'prior>(
     if prior.reservation().as_ref() != reservation {
         return Err(PhysicalRootError::Reservation);
     }
+    let row_error = |error: PhysicalRootError| {
+        error.at_workspace_allocation(scope, WorkspaceAllocationPhase::SnapshotCaptureRows)
+    };
+    let metadata_error = |error: PhysicalRootError| {
+        error.at_workspace_allocation(scope, WorkspaceAllocationPhase::SnapshotCaptureMetadata)
+    };
     let mut capture = CapturedWorkspaceSnapshot {
         entries: Vec::new(),
         mode,
@@ -558,18 +575,16 @@ fn capture_at_with_sources<'prior>(
         resources: resources.clone(),
         scope: scope.clone(),
         body_candidates: None,
-        credit: resources.reserve(
-            std::mem::size_of::<CapturedWorkspaceSnapshot>() + 1024,
-            0,
-            0,
-        )?,
+        credit: resources
+            .reserve(std::mem::size_of::<CapturedWorkspaceSnapshot>() + 1024, 0, 0)
+            .map_err(metadata_error)?,
     };
     // The frame table is temporary. Names and body payloads can move to
     // entries, so their credit stays with the snapshot on every path.
-    let mut row_credit = resources.reserve(0, 0, 0)?;
+    let mut row_credit = resources.reserve(0, 0, 0).map_err(row_error)?;
     let mut rows = Vec::new();
     let root = io.root_stat()?;
-    grow(&mut row_credit, &mut rows, limits.entries)?;
+    grow(&mut row_credit, &mut rows, limits.entries).map_err(row_error)?;
     rows.push(Row {
         path: "".into(),
         frame: RootedFrame::from(&root),
@@ -624,7 +639,7 @@ fn capture_at_with_sources<'prior>(
                             return Err(PhysicalRootError::Snapshot);
                         }
                         let node = node(stat)?;
-                        grow(&mut row_credit, &mut rows, limits.entries)?;
+                        grow(&mut row_credit, &mut rows, limits.entries).map_err(row_error)?;
                         // CompactString's inline capacity is conservative here;
                         // heap allocation is exact/bounded and checked afterward.
                         capture.credit.grow_bytes(add(
@@ -632,7 +647,7 @@ fn capture_at_with_sources<'prior>(
                                 .checked_mul(2)
                                 .ok_or(PhysicalRootError::Resource)?,
                             64,
-                        )?)?;
+                        )?).map_err(metadata_error)?;
                         let path = CompactString::from(child);
                         if path.capacity() > child_len.saturating_mul(2).saturating_add(64) {
                             return Err(PhysicalRootError::Resource);
@@ -679,7 +694,10 @@ fn capture_at_with_sources<'prior>(
                     accepted.as_deref_mut(),
                     scope,
                     active,
-                )?;
+                )
+                .map_err(|error| {
+                    error.at_workspace_allocation(scope, WorkspaceAllocationPhase::SnapshotCaptureBody)
+                })?;
                 rows[index].node = Node::File(Some(body));
             }
             Node::Link(_) => {
@@ -705,7 +723,7 @@ fn capture_at_with_sources<'prior>(
                         .checked_mul(2)
                         .ok_or(PhysicalRootError::Resource)?,
                     64,
-                )?)?;
+                )?).map_err(metadata_error)?;
                 let retained = CompactString::from(target);
                 if retained.capacity() > target.len().saturating_mul(2).saturating_add(64) {
                     return Err(PhysicalRootError::Resource);
@@ -756,7 +774,9 @@ fn capture_at_with_sources<'prior>(
         .checked_mul(std::mem::size_of::<RepositoryWorkspaceEntry>())
         .and_then(|n| n.checked_add(64))
         .ok_or(PhysicalRootError::Resource)?;
-    capture.credit.grow_bytes(bytes)?;
+    capture.credit.grow_bytes(bytes).map_err(|error| {
+        error.at_workspace_allocation(scope, WorkspaceAllocationPhase::SnapshotCaptureEntries)
+    })?;
     capture
         .entries
         .try_reserve_exact(rows.len())
