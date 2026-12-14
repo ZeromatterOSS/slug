@@ -116,10 +116,32 @@ impl CommandComparisonWorkspace {
         &mut self,
         resources: &RepositoryRootResources,
     ) -> Result<&mut Self, PhysicalRootError> {
-        if !self.0.uses_retained_bank(resources) {
+        if !self.0.uses_retained_bank(resources)
+            || self.0.bytes.charged_bytes() != comparison_working_bytes()
+        {
             return Err(PhysicalRootError::Reservation);
         }
         Ok(self)
+    }
+
+    #[cfg(any(test, all(target_arch = "x86_64", target_pointer_width = "64")))]
+    pub(super) fn suspend(
+        &mut self,
+        resources: &RepositoryRootResources,
+    ) -> Result<(), PhysicalRootError> {
+        self.loan(resources)?.0.shrink_retained_to(0)
+    }
+
+    #[cfg(any(test, all(target_arch = "x86_64", target_pointer_width = "64")))]
+    pub(super) fn resume(
+        &mut self,
+        resources: &Arc<RepositoryRootResources>,
+    ) -> Result<(), PhysicalRootError> {
+        if !self.0.uses_retained_bank(resources) || self.0.bytes.charged_bytes() != 0 {
+            return Err(PhysicalRootError::Reservation);
+        }
+        *self = Self::new(resources)?;
+        Ok(())
     }
 }
 
@@ -616,6 +638,71 @@ mod tests {
         assert_eq!(bank.snapshot().retained_bytes, admitted);
         drop(workspace);
         assert_eq!(bank.snapshot().retained_bytes, baseline);
+    }
+
+    #[test]
+    fn archive_seal_and_command_comparison_use_separate_phases() {
+        const LIMIT: usize = 512 * 1024 * 1024;
+        const HEADROOM: usize = 407_625;
+        const ARCHIVE_SEAL_CONTROL: usize = 440_320;
+        let bank =
+            RepositoryRootResources::new(RepositoryRootResourceLimits::new(LIMIT, 50, 1).unwrap())
+                .unwrap();
+        let foreign = super::super::tests::resources();
+        let initial = bank.snapshot().retained_bytes;
+        let mut workspace = CommandComparisonWorkspace::new(&bank).unwrap();
+        let fixed = bank
+            .reserve(LIMIT - HEADROOM - bank.snapshot().retained_bytes, 0, 0)
+            .unwrap();
+
+        assert!(matches!(
+            bank.reserve(ARCHIVE_SEAL_CONTROL, 50, 0),
+            Err(PhysicalRootError::ResourceLimit {
+                bank: NativeResourceBank::RetainedBytes,
+                used,
+                requested,
+                limit,
+            }) if used == (LIMIT - HEADROOM) as u64
+                && requested == ARCHIVE_SEAL_CONTROL as u64
+                && limit == LIMIT as u64
+        ));
+        assert!(matches!(
+            workspace.loan(&foreign),
+            Err(PhysicalRootError::Reservation)
+        ));
+
+        workspace.suspend(&bank).unwrap();
+        assert!(matches!(
+            workspace.loan(&bank),
+            Err(PhysicalRootError::Reservation)
+        ));
+        assert!(matches!(
+            workspace.resume(&foreign),
+            Err(PhysicalRootError::Reservation)
+        ));
+        let worker = bank.reserve(ARCHIVE_SEAL_CONTROL, 50, 0).unwrap();
+        assert!(matches!(
+            workspace.resume(&bank),
+            Err(PhysicalRootError::ResourceLimit {
+                bank: NativeResourceBank::RetainedBytes,
+                used,
+                requested,
+                limit,
+            }) if used + requested == limit + 32_695
+        ));
+        assert!(matches!(
+            workspace.loan(&bank),
+            Err(PhysicalRootError::Reservation)
+        ));
+        drop(worker);
+        workspace.resume(&bank).unwrap();
+        workspace.loan(&bank).unwrap();
+        assert_eq!(bank.snapshot().retained_bytes, LIMIT - HEADROOM);
+        assert_eq!(bank.snapshot().native_fds, 0);
+
+        drop(fixed);
+        drop(workspace);
+        assert_eq!(bank.snapshot().retained_bytes, initial);
     }
 
     #[test]

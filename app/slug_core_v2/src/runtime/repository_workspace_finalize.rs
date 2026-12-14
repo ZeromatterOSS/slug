@@ -88,20 +88,23 @@ impl RepositoryWorkspaceCommand {
             } else {
                 None
             };
+            let slot = admission.seal_admission.slot;
+            let command = &mut admission.seal_admission.command;
+            let builder = &mut command.roots[slot]
+                .progress
+                .as_mut()
+                .ok_or(PhysicalRootError::Reservation)?
+                .builder;
+            // This helper owns only the builder's mount transition. No command
+            // decoder can run until its reaped result is returned.
+            command.comparison_workspace.suspend(&command.resources)?;
             let (pending, upper) = seal_bound_archive(
-                &mut admission.seal_admission.command.roots[admission.seal_admission.slot]
-                    .progress
-                    .as_mut()
-                    .ok_or(PhysicalRootError::Reservation)?
-                    .builder,
-                &domain,
-                retirement,
-                rolling,
-                &launcher,
-                scope,
-                active,
+                builder, &domain, retirement, rolling, &launcher, scope, active,
             )
             .await?;
+            // The worker releases its temporary credit before delivering the
+            // result. Restore comparison credit before any logical seal work.
+            command.comparison_workspace.resume(&command.resources)?;
             if admission.builder().mode == RepositoryWorkspaceMode::Process {
                 admission.authorize_frozen_process()?;
             }
