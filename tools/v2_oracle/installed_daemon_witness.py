@@ -87,6 +87,24 @@ class InstalledDaemon:
                 raise RuntimeError("installed daemon generation changed between commands")
         return generation[0]
 
+    def sample_traced(self, tracer_pid: int) -> int:
+        """Require the same installed generation to belong to an active tracer."""
+        if tracer_pid <= 0:
+            raise ValueError("expected a positive executable custody tracer PID")
+        pid = self.sample()
+        limit = 8192
+        with Path(f"/proc/{pid}/status").open("rb") as stream:
+            status = stream.read(limit + 1)
+        seen = [
+            line.partition(b":")[2].strip()
+            for line in status.splitlines()
+            if line.startswith(b"TracerPid:")
+        ]
+        if (len(status) > limit or seen != [str(tracer_pid).encode("ascii")]
+                or _exited(self.pidfd)):
+            raise RuntimeError("installed daemon is not owned by the expected tracer")
+        return pid
+
     def _lock_vacant(self):
         try:
             fd = os.open(self.control / "lock", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)

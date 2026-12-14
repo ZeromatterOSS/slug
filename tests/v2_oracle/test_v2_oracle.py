@@ -2237,6 +2237,112 @@ def test_worker_executable_custody_observes_renamed_cargo() -> None:
         assert lane(pin)[0] != control[0]
 
 
+def test_installed_daemon_is_traced_through_public_query_and_shutdown() -> None:
+    from tools.v2_oracle.public_bootstrap import WORKER_EXECUTABLE_PINS, verified_elf
+    from tools.v2_oracle.scoped_run import scratch_env, supervised_scratch_directory
+    from tools.v2_oracle_lib import worker_exec_custody
+    from tools.v2_oracle_lib.bounded_process import DiskGrowthGuard, capture
+
+    image_path, image_digest, registry_path, scratch_parent = (
+        os.environ.get(f"SLUG_V2_INSTALLED_DAEMON_CUSTODY_{field}")
+        for field in ("ELF", "DIGEST", "REGISTRY", "SCRATCH")
+    )
+    if not image_path and not image_digest:
+        pytest.skip("requires the pinned installed Slug qualification image")
+    assert image_path and image_digest and registry_path and scratch_parent, "incomplete installed custody inputs"
+    slug = Path(image_path).resolve(strict=True)
+    verified_elf(slug, image_digest)
+    registry = Path(registry_path).resolve(strict=True)
+    assert (registry / "bazel_registry.json").is_file()
+
+    # The controller remains in the observed tree across client exit and the
+    # daemon's independent shutdown. Pin that exact interpreter at its exec.
+    python = Path(sys.executable).resolve(strict=True)
+    with python.open("rb") as stream:
+        info = os.fstat(stream.fileno())
+        assert stat.S_ISREG(info.st_mode) and 64 <= info.st_size <= worker_exec_custody.MAX_IMAGE
+        digest = hashlib.sha256()
+        pending = info.st_size
+        while pending:
+            block = stream.read(min(pending, 1 << 20))
+            assert block, "controller image shrank"
+            digest.update(block)
+            pending -= len(block)
+        assert stream.read(1) == b"", "controller image grew"
+    python_digest = f"{digest.hexdigest()}/{info.st_size}"
+    verified_elf(python, python_digest)
+
+    fixture = FIXTURES / "shell-action-reapi" / "workspace"
+    with supervised_scratch_directory(Path(scratch_parent), 64 << 20) as root:
+        workspace = root / "w"
+        shutil.copytree(fixture, workspace)
+        controller = """
+import json
+import os
+from pathlib import Path
+import sys
+
+repo, slug_name, slug_digest = sys.argv[1:]
+sys.path.insert(0, repo)
+
+from tools.v2_oracle.installed_daemon_witness import InstalledDaemon
+from tools.v2_oracle.public_bootstrap import verified_elf
+from tools.v2_oracle_lib.bounded_process import capture
+
+slug = Path(slug_name)
+identity, mode = verified_elf(slug, slug_digest)
+workspace = Path.cwd()
+scratch = Path(os.environ["TEST_TMPDIR"])
+registry = Path(os.environ["SLUG_V2_INSTALLED_DAEMON_CUSTODY_REGISTRY"])
+observer = os.getppid()
+base = scratch / "d"
+with InstalledDaemon(base, slug) as daemon:
+    assert daemon.binary == identity
+    query = [
+        str(slug), f"--output_base={base}", "query", "//pkg:probe",
+        "--lockfile_mode=off", f"--registry={registry.as_uri()}",
+    ]
+    generation = None
+    for _ in range(2):
+        result = capture(query, cwd=workspace, timeout=15, max_bytes=4096)
+        if result.returncode != 0:
+            terminal = json.loads(result.stderr.splitlines()[-1])
+            raise AssertionError(str(terminal.get("message"))[:900])
+        assert result.stdout.splitlines() == [b"//pkg:probe"]
+        # capture has already reaped this client. The daemon must remain in
+        # the outer trace ledger until the exact managed shutdown below.
+        sampled = daemon.sample_traced(observer)
+        assert generation in (None, sampled)
+        generation = sampled
+    try:
+        daemon.sample_traced(os.getpid())
+    except RuntimeError as error:
+        assert str(error) == "installed daemon is not owned by the expected tracer"
+    else:
+        raise AssertionError("wrong daemon tracer was accepted")
+    assert daemon.sample_traced(observer) == generation
+assert verified_elf(slug, slug_digest) == (identity, mode)
+print("INSTALLED_DAEMON_CUSTODY_CLOSED")
+"""
+        result = capture(
+            [str(python), "-I", "-B", "-c",
+             "import sys; sys.path.insert(0, sys.argv.pop(1));"
+             "from tools.v2_oracle_lib.worker_exec_custody import _main;"
+             "raise SystemExit(_main(foreground=True))",
+             str(ROOT), python_digest, *WORKER_EXECUTABLE_PINS, "--",
+             str(python), "-I", "-B", "-c", controller, str(ROOT), str(slug), image_digest],
+            cwd=workspace, env=dict(scratch_env(root),
+                                    SLUG_V2_INSTALLED_DAEMON_CUSTODY_REGISTRY=str(registry)),
+            timeout=60, max_bytes=4096,
+            disk_growth=DiskGrowthGuard(root, 64 << 20),
+        )
+        assert result.returncode == 0, (
+            result.returncode, worker_exec_custody.refusal_reason(result.returncode),
+            result.stdout[-1200:], result.stderr[-1200:],
+        )
+        assert result.stdout == b"INSTALLED_DAEMON_CUSTODY_CLOSED\n"
+
+
 def test_prepared_build_executable_custody_observes_undeclared_cargo() -> None:
     from tools.v2_oracle.public_bootstrap import (
         DIGEST, NATIVELINK_SHA256, WORKER_EXECUTABLE_PINS, verified_elf,

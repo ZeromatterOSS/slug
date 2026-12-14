@@ -56,7 +56,9 @@ Query and Generate fixture with 903 entries in 13.67 s. O3 worker and
 prepared Build controls detect renamed Cargo after retirement. The prepared
 Build preserves the exact staged Action, Command, input root and output in
 both lanes. Strict Stage 10 reports comparison evidence separately and
-requires installed outer Slug executor custody for qualification.
+requires installed outer Slug executor custody for qualification. The O3
+installed daemon stays traced across two public queries and managed shutdown.
+Selected helper handoff to the outer observer remains open.
 
 The O3 archive action fixture proves a configured string mapper across
 attribute and dependency A/B/A changes. C++ controls prove native package
