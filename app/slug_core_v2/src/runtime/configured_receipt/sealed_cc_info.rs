@@ -3146,7 +3146,8 @@ fn crate_group_member_proofs_reuse_only_exact_definitions_and_survive_parent_rol
     let first = provider(&mut draft, "CrateGroupInfo", &[shared]);
     let second = provider(&mut draft, "CrateGroupInfo", &[shared]);
     let third = provider(&mut draft, "CrateGroupInfo", &[independent]);
-    let original_count = third.index() + 1;
+    let selected_crate = provider(&mut draft, "CrateInfo", &[none; RUST_CRATE_FIELDS.len()]);
+    let original_count = selected_crate.index() + 1;
     for index in 0..original_count {
         draft.set_original_slot(
             PublishedNodeId::new(index).unwrap(),
@@ -3203,6 +3204,56 @@ fn crate_group_member_proofs_reuse_only_exact_definitions_and_survive_parent_rol
     assert_eq!(wire, uncached_wire);
     assert_eq!(reread - reused, 2);
     assert_eq!(independent_work, uncached_independent_work);
+
+    use super::SealedCrateFields;
+    use super::super::CqueryReceiptSection;
+    use super::super::with_terminal_provider_budget;
+
+    let selected_crate = arena.value(selected_crate).unwrap().project_provider(
+        RUST_CRATE_FIELDS.iter().map(|&name| (name, AnalysisValue::none())),
+    ).unwrap();
+    let run_crate = |wire_limit, balance| {
+        let mut joint = CcInfos::new().unwrap();
+        joint.definition_limit = 1;
+        let mut fields = SealedCrateFields(Some(Originals::new().unwrap()), Some(joint));
+        let mut writer = CqueryReceiptSection::new(
+            "terminal_direct_crate_residual",
+            GraphReceiptLimits::new(2, wire_limit, 65_536, 12),
+        ).unwrap();
+        writer.record(1, |row| row.field(1, |value| value.u32(7))).unwrap();
+        let mut configurations = ReceiptConfigurations::default();
+        let before = writer.writer.finished_usage().unwrap();
+        let direct = |writer: &mut GraphReceiptWriter,
+                      fields: &mut SealedCrateFields,
+                      budget: &mut (usize, usize),
+                      configurations: &mut ReceiptConfigurations| {
+            fields.write_direct_crate(writer, budget, (3, 1), &selected_crate, configurations)
+        };
+        let mut budget = (balance, 65_536);
+        assert_eq!(writer.write(|writer| direct(writer, &mut fields, &mut budget, &mut configurations)).unwrap(), Err(DEFINITION_LIMIT));
+        assert_eq!(writer.writer.finished_usage().unwrap(), before);
+        assert_eq!(budget, (balance, 65_536));
+        fields.1.as_ref().unwrap().work.set(0);
+        let mut result = Err(DEFINITION_LIMIT);
+        with_terminal_provider_budget(&mut writer, &mut fields, &mut budget, false, |writer, fields, wire, opened| {
+            assert!(opened);
+            result = writer.write(|writer| direct(writer, fields, wire, &mut configurations))?;
+            Ok(())
+        }).unwrap();
+        let joint = fields.1.as_ref().unwrap();
+        assert_eq!(joint.work.get(), 0);
+        assert_eq!(joint.definition_count(), if result.is_ok() { 2 } else { 0 });
+        let finished = writer.finish().unwrap();
+        (finished, result, balance - budget.0, budget.0, before.0)
+    };
+    let (wide, result, exact, _, prefix_visits) = run_crate(512, 1_024);
+    assert_eq!(result, Ok(()));
+    let visits = wide.visits;
+    let (receipt, result, work, remaining, _) = run_crate(visits, exact);
+    assert_eq!((receipt, result, work, remaining), (wide, Ok(()), exact, 0));
+    let (receipt, result, _, _, _) = run_crate(visits, exact - 1);
+    assert_eq!(result, Err(WALK_WORK));
+    assert_eq!(receipt.visits, prefix_visits);
 
     let mut joint = CcInfos::new().unwrap();
     let mut writer = new_writer();

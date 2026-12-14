@@ -345,6 +345,30 @@ fn is_pending(pending: &PendingProofs, node: usize) -> bool {
     pending[node / 64] & (1 << (node % 64)) != 0
 }
 
+fn clear_pending(pending: &mut PendingProofs, node: usize) {
+    pending[node / 64] &= !(1 << (node % 64));
+}
+
+fn retain_terminal_crate(
+    pending: &mut PendingProofs,
+    shape_refusals: &mut PendingProofs,
+    node: usize,
+    result: Result<(), &'static str>,
+) -> bool {
+    debug_assert!(is_pending(pending, node));
+    match result {
+        Err(DEFINITION_LIMIT) => true,
+        Err(SHAPE_WORK_LIMIT) => {
+            mark_pending(shape_refusals, node);
+            true
+        }
+        _ => {
+            clear_pending(pending, node);
+            false
+        }
+    }
+}
+
 const TOPOLOGY_VISITS: usize = 1_150_000;
 const TOPOLOGY_BYTES: usize = 34 << 20;
 const PROVIDER_IDENTITY_SECTION: &str = "selected_provider_identities";
@@ -2365,18 +2389,7 @@ fn finish_terminal_shapes(
         return Ok(());
     }
     let wrap = |error| CqueryReceiptFailure::section(PROVIDER_IDENTITY_SECTION, error);
-    let (_, bytes) = writer.writer.finished_usage().map_err(wrap)?;
-    // Reserve every visit the provider wire section could still emit.
-    // The transactional writer and the shape walk use disjoint residuals.
-    let (wire, mut shape) = terminal_dep_info_visit_budget(budget.0, writer.writer.visit_usage());
-    let (rows, row_limit) = writer.writer.row_usage();
-    if source_writer_exhausted || budget.1 == 0 || wire == 0 || rows == row_limit
-        || bytes == writer.writer.encoded_byte_usage().1
-    {
-        shape = 0;
-    }
-    let mut wire_budget = (wire, budget.1);
-    let (result, shape_used) = fields.with_terminal_shape_work(shape, |fields, opened| {
+    with_terminal_provider_budget(writer, fields, budget, source_writer_exhausted, |writer, fields, wire_budget, opened| {
         let mut ranks = pending.dense_count(family);
         let [baseline, primary, final_round] = pending.sparse_cohorts();
         let mut baseline = baseline.iter().rev().peekable();
@@ -2408,7 +2421,7 @@ fn finish_terminal_shapes(
             };
             let result = if opened {
                 writer.write(|writer| fields.write_selected_link_payload(
-                    writer, node as u32, slot, provider, configurations, &mut wire_budget,
+                    writer, node as u32, slot, provider, configurations, wire_budget,
                 ))?
             } else {
                 Err(prior)
@@ -2424,10 +2437,86 @@ fn finish_terminal_shapes(
             return Err(wrap(GraphReceiptError::Unsupported("unresolved terminal provider coordinate")));
         }
         Ok(())
+    })
+}
+
+fn with_terminal_provider_budget(
+    writer: &mut CqueryReceiptSection,
+    fields: &mut sealed_crate_fields::SealedCrateFields,
+    budget: &mut (usize, usize),
+    source_writer_exhausted: bool,
+    run: impl FnOnce(
+        &mut CqueryReceiptSection,
+        &mut sealed_crate_fields::SealedCrateFields,
+        &mut (usize, usize),
+        bool,
+    ) -> ReceiptResult<()>,
+) -> ReceiptResult<()> {
+    let wrap = |error| CqueryReceiptFailure::section(PROVIDER_IDENTITY_SECTION, error);
+    let (_, bytes) = writer.writer.finished_usage().map_err(wrap)?;
+    // Reserve every visit the provider wire section could still emit.
+    // The transactional writer and the shape walk use disjoint residuals.
+    let (wire, mut shape) = terminal_dep_info_visit_budget(budget.0, writer.writer.visit_usage());
+    let (rows, row_limit) = writer.writer.row_usage();
+    if source_writer_exhausted || budget.1 == 0 || wire == 0 || rows == row_limit
+        || bytes == writer.writer.encoded_byte_usage().1
+    {
+        shape = 0;
+    }
+    let mut wire_budget = (wire, budget.1);
+    let (result, shape_used) = fields.with_terminal_shape_work(shape, |fields, opened| {
+        run(writer, fields, &mut wire_budget, opened)
     }).map_err(wrap)?;
     budget.0 -= shape_used + wire - wire_budget.0;
     budget.1 = wire_budget.1;
     result
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finish_terminal_crates(
+    pending: &PendingProofs,
+    shape_refusals: &PendingProofs,
+    identity: &ProviderIdentity,
+    evaluation: &CqueryCommandEvaluation,
+    writer: &mut CqueryReceiptSection,
+    fields: &mut sealed_crate_fields::SealedCrateFields,
+    configurations: &mut ReceiptConfigurations,
+    budget: &mut (usize, usize),
+    source_writer_exhausted: bool,
+    omissions: &mut ProviderOmissions,
+    unprojected: &mut usize,
+) -> ReceiptResult<()> {
+    if pending.iter().all(|&word| word == 0) {
+        return Ok(());
+    }
+    with_terminal_provider_budget(writer, fields, budget, source_writer_exhausted, |writer, fields, wire_budget, opened| {
+        for (node, analysis) in evaluation.analyses().enumerate().rev() {
+            if !is_pending(pending, node) {
+                continue;
+            }
+            let Some((slot, (_, ProviderValue::Occurrence(provider)))) = analysis.providers()
+                .iter().enumerate().find(|(_, (candidate, _))| *candidate == identity)
+            else {
+                return Err(CqueryReceiptFailure::section(
+                    PROVIDER_IDENTITY_SECTION,
+                    GraphReceiptError::Unsupported("invalid terminal CrateInfo coordinate"),
+                ));
+            };
+            let prior = if is_pending(shape_refusals, node) {
+                SHAPE_WORK_LIMIT
+            } else {
+                DEFINITION_LIMIT
+            };
+            if opened && writer.write(|writer| fields.write_direct_crate(
+                writer, wire_budget, (node as u32, slot), provider, configurations,
+            ))?.is_ok() {
+                *unprojected -= 1;
+            } else {
+                omissions.record(node, slot, identity, prior);
+            }
+        }
+        Ok(())
+    })
 }
 
 fn cquery_receipt(
@@ -3059,7 +3148,11 @@ fn cquery_receipt(
                 analysis.providers().get(&terminal_identities[0]), Some(ProviderValue::Occurrence(_)),
             ));
             let pending_crate = is_pending(&crate_pending, node);
-            if !pending_crate && !extended.iter().any(|pending| is_pending(pending, node)) {
+            let pending_rust = extended.each_ref().map(|pending| is_pending(pending, node));
+            // The original CrateGroupInfo turn uses the copied bit. Reuse its
+            // storage for the final CrateInfo refusal after that coordinate.
+            clear_pending(&mut extended[1], node);
+            if !pending_crate && !pending_rust.into_iter().any(|pending| pending) {
                 continue;
             }
             for (slot, (identity, provider)) in analysis.providers().iter().enumerate() {
@@ -3067,8 +3160,7 @@ fn cquery_receipt(
                 let retry = if crate_info {
                     pending_crate
                 } else {
-                    selected_rust_payload_kind(identity)
-                        .is_some_and(|kind| is_pending(&extended[kind], node))
+                    selected_rust_payload_kind(identity).is_some_and(|kind| pending_rust[kind])
                 };
                 if !retry {
                     continue;
@@ -3093,6 +3185,9 @@ fn cquery_receipt(
                         }
                     })?
                 };
+                if crate_info && retain_terminal_crate(&mut crate_pending, &mut extended[1], node, result) {
+                    continue;
+                }
                 match result {
                     Ok(()) => provider_payloads_unprojected -= 1,
                     Err(reason @ (DEFINITION_LIMIT | SHAPE_WORK_LIMIT))
@@ -3167,6 +3262,19 @@ fn cquery_receipt(
         &mut provider_omissions,
         &mut provider_payloads_unprojected,
     )?;
+    finish_terminal_crates(
+        &crate_pending,
+        &extended[1],
+        &crate_info_identity,
+        evaluation,
+        &mut provider_identities,
+        &mut sealed_crate_fields,
+        &mut configurations,
+        &mut link_payload_budget,
+        source_writer_exhausted,
+        &mut provider_omissions,
+        &mut provider_payloads_unprojected,
+    )?;
     let provider_identities = provider_identities.finish()?;
     provider_omissions.proof_work = Some(proof_work);
     Ok(CqueryGraphReceipt {
@@ -3182,6 +3290,25 @@ fn cquery_receipt(
         native_default,
         source_target_fields,
     })
+}
+
+#[test]
+fn terminal_crate_occurrences_keep_only_final_capacity_refusals() {
+    let mut pending = [0; TOPOLOGY_NODES.div_ceil(64)];
+    let mut group_rows = [0; TOPOLOGY_NODES.div_ceil(64)];
+    for (node, result, eligible) in [
+        (0, Err(DEFINITION_LIMIT), true),
+        (63, Err(SHAPE_WORK_LIMIT), true),
+        (64, Ok(()), false),
+        (TOPOLOGY_NODES - 1, Err("crate_info_unadmitted_payload"), false),
+    ] {
+        mark_pending(&mut pending, node);
+        mark_pending(&mut group_rows, node);
+        clear_pending(&mut group_rows, node);
+        assert_eq!(retain_terminal_crate(&mut pending, &mut group_rows, node, result), eligible);
+        assert_eq!(is_pending(&pending, node), eligible);
+        assert_eq!(is_pending(&group_rows, node), result == Err(SHAPE_WORK_LIMIT));
+    }
 }
 
 #[test]
