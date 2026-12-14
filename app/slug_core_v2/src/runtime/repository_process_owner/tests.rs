@@ -333,7 +333,7 @@ fn closed_metadata_mirror_addition_uses_exact_shared_bank_headroom() {
     .unwrap();
     let baseline = bank.snapshot();
     let retained = POST_REAP_CONTROL_BYTES
-        + wire::actual_metadata_plan_allowance(paths, &rows).unwrap();
+        + wire::actual_closed_plan_allowance(paths, &rows, &[]).unwrap();
     let additional = retained.checked_sub(METADATA_COLLECTION_BYTES).unwrap();
     assert!(additional > 0 && retained < control_bytes(mode));
     let held = bank
@@ -374,7 +374,7 @@ fn closed_metadata_mirror_addition_uses_exact_shared_bank_headroom() {
     let mut credit = bank
         .reserve_process_temporary(METADATA_COLLECTION_BYTES, CONTROL_FDS, mode)
         .unwrap();
-    let small = wire::actual_metadata_plan_allowance(paths, &rows[..32]).unwrap();
+    let small = wire::actual_closed_plan_allowance(paths, &rows[..32], &[]).unwrap();
     fund_metadata_plan(&bank, &mut credit, small, POST_REAP_CONTROL_BYTES).unwrap();
     assert!(credit.bytes.charged_bytes() < OBSERVED_HEADROOM);
     drop((credit, held));
@@ -423,7 +423,7 @@ fn small_closed_metadata_plan_retires_collection_credit_before_spawn() {
     let workspace = format!("/{}", "w".repeat(52));
     let paths = [display.as_bytes(), workspace.as_bytes(), display.as_bytes()];
     let rows = small_metadata_mirror_rows();
-    let plan = wire::actual_metadata_plan_allowance(paths, &rows).unwrap();
+    let plan = wire::actual_closed_plan_allowance(paths, &rows, &[]).unwrap();
     assert_eq!(plan, 77_824);
     let exact = POST_REAP_CONTROL_BYTES + plan;
     let released = METADATA_COLLECTION_BYTES.checked_sub(exact).unwrap();

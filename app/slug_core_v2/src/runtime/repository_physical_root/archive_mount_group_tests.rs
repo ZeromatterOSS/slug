@@ -107,6 +107,12 @@ fn installed_detached_archive_mount_group_preserves_original_read_roots() {
         &|| true,
     )
     .unwrap();
+    // Keep both real archives and the pending group live at the retained
+    // Stage 10 handoff's observed pressure.
+    const OCCUPIED_AT_HANDOFF: usize = 535_325_920;
+    let pressure = resources
+        .reserve(OCCUPIED_AT_HANDOFF - resources.snapshot().retained_bytes, 0, 0)
+        .unwrap();
     let group = runtime
         .block_on(process_owner::run(
             pack,
@@ -114,6 +120,7 @@ fn installed_detached_archive_mount_group_preserves_original_read_roots() {
             &|| true,
         ))
         .unwrap();
+    drop(pressure);
     let limits = io_limits(RepositoryWorkspaceMode::Archive, &first);
     let read = |file: &File, expected: &[u8]| {
         let io = RootIo::new(file, limits).unwrap();

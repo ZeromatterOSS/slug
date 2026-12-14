@@ -134,7 +134,7 @@ fn metadata_plan_encoding_uses_the_smaller_bound_and_matches_full_format() {
         assert!(bytes.capacity() < METADATA_PLAN_WIRE_BYTES);
         let paths = [p.display.as_bytes(), p.workspace.as_bytes(), p.cwd.as_bytes()];
         assert_eq!(
-            actual_metadata_plan_allowance(paths, &p.mirrors),
+            actual_closed_plan_allowance(paths, &p.mirrors, &[]),
             Some((4 * bytes.len() + 8 * p.mirrors.len() * 512).next_multiple_of(4096))
         );
         assert_eq!(RunPlan::decode(&bytes).unwrap().encode().unwrap(), bytes);
@@ -217,7 +217,12 @@ fn archive_pack_closed_plan_fits_maximum_views_and_mirror_text() {
         })
         .collect();
     let bytes = p.encode().unwrap();
-    assert_eq!(bytes.capacity(), ARCHIVE_PACK_PLAN_WIRE_BYTES);
+    let paths = [p.display.as_bytes(), p.workspace.as_bytes(), p.cwd.as_bytes()];
+    assert_eq!(closed_plan_wire_len(paths, &p.mirrors, &p.views), Some(bytes.len()));
+    assert_eq!(bytes.capacity(), bytes.len());
+    assert!(bytes.len() <= ARCHIVE_PACK_PLAN_WIRE_BYTES);
+    assert!(actual_closed_plan_allowance(paths, &p.mirrors, &p.views).unwrap()
+        <= ARCHIVE_PACK_PLAN_RETAINED_BYTES);
     assert!(bytes.len() > METADATA_PLAN_WIRE_BYTES);
     let decoded = RunPlan::read_sealed(&p.sealed_file().unwrap()).unwrap();
     assert_eq!(decoded.encode().unwrap(), bytes);

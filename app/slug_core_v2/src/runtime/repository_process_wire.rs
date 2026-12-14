@@ -147,6 +147,9 @@ impl RunMode {
     pub(super) fn metadata_plan(self) -> bool {
         !self.has_payload() && !self.selected_workspace() && self != Self::PackArchiveReadGroup
     }
+    pub(super) fn closed_plan(self) -> bool {
+        self.metadata_plan() || self == Self::PackArchiveReadGroup
+    }
     pub(super) fn encoded_plan_limit(self) -> usize {
         if self == Self::PackArchiveReadGroup {
             ARCHIVE_PACK_PLAN_WIRE_BYTES
@@ -473,17 +476,32 @@ pub(super) fn metadata_wire_len(paths: [&[u8]; 3], mirrors: &[MirrorEntry]) -> O
     (bytes <= ceiling).then_some(bytes)
 }
 
-pub(super) fn actual_metadata_plan_allowance(
+pub(super) fn closed_plan_wire_len(
     paths: [&[u8]; 3],
     mirrors: &[MirrorEntry],
+    views: &[ViewEntry],
 ) -> Option<usize> {
-    if mirrors.len() > MAX_MIRRORS {
+    if views.len() > MAX_ARCHIVE_READ_GROUP_MEMBERS {
         return None;
     }
-    // The parent and decoded helper tables and the mirror part of spawn argv
-    // are all sized from these same rows. Fixed setup/argv overhead remains
-    // covered by the process control allowance. Collection pays separately.
-    metadata_wire_len(paths, mirrors).map(|bytes| metadata_retained_bytes(bytes, mirrors.len()))
+    views.iter().try_fold(metadata_wire_len(paths, mirrors)?, |bytes, view| {
+        let path = view.display.as_bytes();
+        absolute(path).then_some(())?;
+        bytes.checked_add(4 + path.len() + 4 * 8)
+    })
+}
+
+pub(super) fn actual_closed_plan_allowance(
+    paths: [&[u8]; 3],
+    mirrors: &[MirrorEntry],
+    views: &[ViewEntry],
+) -> Option<usize> {
+    // Both process plans, both codec buffers and the variable part of spawn
+    // argv are bounded by the same wire length. The fixed row allowance also
+    // covers the parent and helper archive view tables. The original pinned
+    // views on the launch owner and the fixed setup have separate credits.
+    closed_plan_wire_len(paths, mirrors, views)
+        .map(|bytes| metadata_retained_bytes(bytes, mirrors.len() + views.len()))
 }
 
 pub(super) fn exact_cstring(bytes: &[u8]) -> io::Result<CString> {
@@ -720,14 +738,15 @@ impl RunPlan {
     }
     pub fn encode(&self) -> io::Result<Vec<u8>> {
         self.validate()?;
-        let limit = if self.mode.metadata_plan() {
-            metadata_wire_len(
+        let limit = if self.mode.closed_plan() {
+            closed_plan_wire_len(
                 [
                     self.display.as_bytes(),
                     self.workspace.as_bytes(),
                     self.cwd.as_bytes(),
                 ],
                 &self.mirrors,
+                &self.views,
             )
             .ok_or_else(invalid)?
         } else {
@@ -826,7 +845,7 @@ impl RunPlan {
                 }
             }
         }
-        if self.mode.metadata_plan() && bytes.len() != limit {
+        if self.mode.closed_plan() && bytes.len() != limit {
             return Err(invalid());
         }
         Ok(bytes)
@@ -874,7 +893,7 @@ impl RunPlan {
         if bytes.len() > mode.encoded_plan_limit() {
             return Err(invalid());
         }
-        let mut c = Cursor(&bytes[PLAN_PREFIX_BYTES..], mode.metadata_plan());
+        let mut c = Cursor(&bytes[PLAN_PREFIX_BYTES..], mode.closed_plan());
         let nonce = c.take(16)?.try_into().unwrap();
         let index = u64::from_le_bytes(c.take(8)?.try_into().unwrap());
         let timeout_millis = u64::from_le_bytes(c.take(8)?.try_into().unwrap());
@@ -891,7 +910,7 @@ impl RunPlan {
         }
         let mut mirrors = Vec::new();
         mirrors.try_reserve_exact(count).map_err(|_| invalid())?;
-        if mode.metadata_plan() && mirrors.capacity() != count {
+        if mode.closed_plan() && mirrors.capacity() != count {
             return Err(invalid());
         }
         let mut next_fd = FIRST_MIRROR_FD;
@@ -923,6 +942,9 @@ impl RunPlan {
         }
         let mut views = Vec::new();
         views.try_reserve_exact(count).map_err(|_| invalid())?;
+        if mode.closed_plan() && views.capacity() != count {
+            return Err(invalid());
+        }
         for _ in 0..count {
             views.push(ViewEntry {
                 display: c.string()?,
@@ -999,7 +1021,7 @@ impl RunPlan {
         }
         let mut bytes = Vec::new();
         bytes.try_reserve_exact(size).map_err(|_| invalid())?;
-        if mode.metadata_plan() && bytes.capacity() != size {
+        if mode.closed_plan() && bytes.capacity() != size {
             return Err(invalid());
         }
         bytes.resize(size, 0);

@@ -613,7 +613,7 @@ pub(super) fn launch(
         .iter()
         .map(|v| v.as_ptr().cast_mut())
         .chain(std::iter::once(ptr::null_mut()));
-    let pointers = if plan.mode.metadata_plan() {
+    let pointers = if plan.mode.closed_plan() {
         let mut pointers = exact_table(argv.len() + 1)?;
         pointers.extend(items);
         pointers
@@ -642,7 +642,7 @@ pub(super) fn launch(
         (helper_image, bwrap_fd + 1),
         (status_write.as_fd(), bwrap_fd + 2),
     ];
-    let scratch = if plan.mode.metadata_plan() && SPARSE_METADATA_SUPPORTED {
+    let scratch = if plan.mode.closed_plan() && SPARSE_METADATA_SUPPORTED {
         let targets = channels.len() + usize::from(namespace.is_some())
             + mirror.pins.len() + images.len();
         spawn_action_bytes(targets, namespace.is_none())?
@@ -877,7 +877,7 @@ fn arguments(
     namespace: bool,
     bwrap_fd: i32,
 ) -> io::Result<Vec<CString>> {
-    let closed = plan.mode.metadata_plan();
+    let closed = plan.mode.closed_plan();
     let capacity = FIXED_ARG_SLOTS + plan.mirrors.len() * MIRROR_ARG_SLOTS;
     let mut args = Vec::new();
     args.try_reserve_exact(capacity)
@@ -1066,7 +1066,7 @@ mod metadata_budget_tests {
             closed_metadata_plan_bytes(paths(&plan), &plan.mirrors, platform.launcher_path())
                 .unwrap();
         assert!(allowance <= 32 * 1024);
-        assert!(allowance < wire::actual_metadata_plan_allowance(paths(&plan), &plan.mirrors).unwrap());
+        assert!(allowance < wire::actual_closed_plan_allowance(paths(&plan), &plan.mirrors, &[]).unwrap());
         let bwrap_fd = wire::FIRST_MIRROR_FD + plan.mirror_bind_count() as i32;
         let argv = arguments(&platform, &plan, true, bwrap_fd).unwrap();
         let argv_bytes = argv

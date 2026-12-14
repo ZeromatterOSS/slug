@@ -183,27 +183,43 @@ fn control_bytes(mode: RunMode) -> usize {
 const METADATA_COLLECTION_BYTES: usize =
     POST_REAP_CONTROL_BYTES + spawn::MIRROR_COLLECTION_BYTES;
 
-fn closed_metadata_paths(launch: &impl ProcessLaunch, mode: RunMode) -> Option<[&[u8]; 3]> {
-    if !mode.metadata_plan()
+fn closed_plan_inputs(
+    launch: &impl ProcessLaunch,
+    mode: RunMode,
+) -> Option<([&[u8]; 3], &[wire::ViewEntry])> {
+    if !mode.closed_plan()
         || launch.request().is_some()
         || launch.selected_process().is_some()
-        || !launch.views().is_empty()
         || !launch.selected_overlays().is_empty()
         || !launch.selected_interpreters().is_empty()
     {
         return None;
     }
+    let views = launch.views();
+    let valid_views = if mode == RunMode::PackArchiveReadGroup {
+        (2..=wire::MAX_ARCHIVE_READ_GROUP_MEMBERS).contains(&views.len())
+    } else {
+        views.is_empty()
+    };
+    if !valid_views {
+        return None;
+    }
     let display = launch.display_root().as_path().as_os_str().as_bytes();
     let workspace = launch.workspace().as_path().as_os_str().as_bytes();
-    mode.metadata_plan_allowance(display, workspace)?;
-    Some([display, workspace, display])
+    let paths = [display, workspace, display];
+    if views.is_empty() {
+        mode.metadata_plan_allowance(display, workspace)?;
+    } else {
+        wire::closed_plan_wire_len(paths, &[], views)?;
+    }
+    Some((paths, views))
 }
 
 fn launch_control_bytes(launch: &impl ProcessLaunch, mode: RunMode, launcher: &Path) -> usize {
-    if closed_metadata_paths(launch, mode).is_some() {
-        // Closed metadata collection grows the same credit before allocating
-        // each actual mirror row, while the fixed owner is already funded.
-        return if spawn::SPARSE_METADATA_SUPPORTED {
+    if closed_plan_inputs(launch, mode).is_some() {
+        // Closed plans fund actual rows after Host mirror collection. Archive
+        // packing retains the fixed control and proc allowance throughout.
+        return if mode.metadata_plan() && spawn::SPARSE_METADATA_SUPPORTED {
             SPARSE_METADATA_CONTROL_BYTES
         } else {
             METADATA_COLLECTION_BYTES
@@ -646,7 +662,7 @@ fn plan<L: ProcessLaunch>(
     };
     let timeout_millis = requested.min(wire::MAX_TIMEOUT_MILLIS).min(remaining);
     let cstring = |s: &[u8]| {
-        if mode.metadata_plan() {
+        if mode.closed_plan() {
             wire::exact_cstring(s).map_err(PhysicalRootError::from)
         } else {
             CString::new(s).map_err(|_| failure("invalid execution string"))
@@ -683,6 +699,9 @@ fn plan<L: ProcessLaunch>(
     views
         .try_reserve_exact(launch.views().len())
         .map_err(|_| PhysicalRootError::Resource)?;
+    if mode.closed_plan() && views.capacity() != launch.views().len() {
+        return Err(PhysicalRootError::Resource);
+    }
     for view in launch.views() {
         views.push(wire::ViewEntry {
             display: cstring(view.display.as_bytes())?,
@@ -1013,8 +1032,8 @@ fn drive<L: ProcessLaunch>(
     #[cfg(all(test, feature = "native-probe-observer"))]
     let mirror_interval =
         probe.and_then(|probe| probe.workspace_progress_interval(Stage::HostMirror));
-    let metadata_paths = closed_metadata_paths(owner, mode);
-    let sparse = metadata_paths.is_some() && spawn::SPARSE_METADATA_SUPPORTED;
+    let closed_plan = closed_plan_inputs(owner, mode);
+    let sparse = closed_plan.is_some() && mode.metadata_plan() && spawn::SPARSE_METADATA_SUPPORTED;
     let (mirror, rows) = spawn::HostMirror::collect(
         owner.resources(),
         &stop,
@@ -1035,7 +1054,7 @@ fn drive<L: ProcessLaunch>(
     }
     let mut control_bytes = POST_REAP_CONTROL_BYTES;
     let mut quote_proc = false;
-    if let Some(paths) = metadata_paths {
+    if let Some((paths, views)) = closed_plan {
         if stop.load(Ordering::Acquire) {
             return Err(PhysicalRootError::Inactive);
         }
@@ -1050,7 +1069,7 @@ fn drive<L: ProcessLaunch>(
                 None => mode.plan_retained_bytes(),
             }
         } else {
-            wire::actual_metadata_plan_allowance(paths, &rows)
+            wire::actual_closed_plan_allowance(paths, &rows, views)
                 .ok_or(PhysicalRootError::Resource)?
         };
         fund_metadata_plan(owner.resources(), &mut driver.credit, allowance, control_bytes).map_err(
