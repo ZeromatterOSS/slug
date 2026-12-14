@@ -1086,12 +1086,12 @@ impl CcInfos {
         let Some(late) = &self.late else {
             return Ok(None);
         };
-        if let Probe::Found(index) = late.probe(key.as_ref(), &self.work)? {
+        if let Some(index) = late.find(key.as_ref(), &self.work)? {
             return Ok(Some(self.nodes.len() + index));
         }
         if let Some(final_late) = &self.final_late
             && final_late.len() != 0
-            && let Probe::Found(index) = final_late.probe(key.as_ref(), &self.work)?
+            && let Some(index) = final_late.find(key.as_ref(), &self.work)?
         {
             return Ok(Some(LEGACY_LATE_DEFINITIONS + index));
         }
@@ -1286,27 +1286,26 @@ impl CcInfos {
         }
         let index = self.definition_count();
         if let Some(late) = &mut self.late {
-            let bucket = match late.probe(key.as_ref(), &self.work)? {
+            let entry = match late.entry(key, &self.work)? {
                 Probe::Found(index) => return Ok((self.nodes.len() + index) as u32),
-                Probe::Empty(bucket) => bucket,
+                Probe::Vacant(entry) => entry,
             };
-            if let Some(final_late) = &mut self.final_late
+            let entry = if let Some(final_late) = &mut self.final_late
                 && index >= LEGACY_LATE_DEFINITIONS
             {
-                let bucket = match final_late.probe(key.as_ref(), &self.work)? {
+                match final_late.entry(entry.into_key(), &self.work)? {
                     Probe::Found(index) => return Ok((LEGACY_LATE_DEFINITIONS + index) as u32),
-                    Probe::Empty(bucket) => bucket,
-                };
-                if index == self.definition_limit {
-                    return Err(DEFINITION_LIMIT);
+                    Probe::Vacant(entry) => entry,
                 }
-                final_late.append(bucket, key);
             } else {
-                if index == self.definition_limit {
-                    return Err(DEFINITION_LIMIT);
-                }
-                late.append(bucket, key);
+                entry
+            };
+            if index == self.definition_limit {
+                return Err(DEFINITION_LIMIT);
             }
+            entry
+                .insert(|| Ok::<_, &'static str>(()))?
+                .ok_or(DEFINITION_LIMIT)?;
         } else {
             if index == self.definition_limit {
                 return Err(DEFINITION_LIMIT);

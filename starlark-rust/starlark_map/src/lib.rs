@@ -35,6 +35,8 @@ mod iter;
 mod mix_u32;
 pub mod ordered_map;
 pub mod ordered_set;
+#[doc(hidden)]
+pub mod reversible_index;
 pub mod small_map;
 pub mod small_set;
 pub mod sorted_map;

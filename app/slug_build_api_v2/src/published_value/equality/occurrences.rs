@@ -4,12 +4,15 @@ use std::num::NonZeroUsize;
 use fxhash::FxHashMap;
 use fxhash::FxHashSet;
 use starlark_map::Hashed;
+use starlark_map::reversible_index::Entry as TerminalEntry;
+use starlark_map::reversible_index::ReversibleIndex;
 use starlark_map::small_map::BoundedMapError;
 use starlark_map::small_map::SmallMap;
 
 use super::*;
 
 type NodeKey = (usize, u32);
+type TerminalOrdinals = ReversibleIndex<NonZeroUsize, 2>;
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 enum OccurrenceKey {
@@ -83,7 +86,7 @@ pub struct SealedOccurrenceResolver {
     arenas: SmallMap<PublishedArenaIdentity, OccurrenceSlots>,
     ordinals: SmallMap<NonZeroUsize, ()>,
     ordinal_suffix: Option<SmallMap<NonZeroUsize, ()>>,
-    terminal_ordinals: Option<SmallMap<NonZeroUsize, ()>>,
+    terminal_ordinals: Option<TerminalOrdinals>,
     suffix_limit: usize,
     suffix_growth: Option<NonZeroUsize>,
     slots: usize,
@@ -114,7 +117,7 @@ impl SealedOccurrenceResolver {
 
     #[doc(hidden)]
     pub const TERMINAL_ORDINAL_CONTROL_BYTES: usize =
-        std::mem::size_of::<Option<SmallMap<NonZeroUsize, ()>>>();
+        std::mem::size_of::<Option<TerminalOrdinals>>();
 
     /// `entries` bounds both the guarded arenas and distinct frozen identities.
     /// `work` covers lookup, slot initialization, and original decoder visits.
@@ -276,6 +279,7 @@ impl SealedOccurrenceResolver {
         let Some(bytes) = self.remaining_bytes.checked_sub(prior_bytes) else {
             return Ok(());
         };
+        let maximum = maximum.min(TerminalOrdinals::MAX_CAPACITY);
         let probes = (usize::BITS - maximum.leading_zeros()) as usize;
         let Some(init_work) = setup_work.saturating_sub(prior_work).checked_sub(probes) else {
             return Ok(());
@@ -285,7 +289,7 @@ impl SealedOccurrenceResolver {
         while above - capacity > 1 {
             spend_receipt_work(&mut self.remaining_work, 1)?;
             let candidate = capacity + (above - capacity) / 2;
-            if SmallMap::<NonZeroUsize, ()>::fresh_reservation_quote(candidate)
+            if TerminalOrdinals::quote(candidate)
                 .is_some_and(|(init, storage)| init <= init_work && storage <= bytes)
             {
                 capacity = candidate;
@@ -294,7 +298,12 @@ impl SealedOccurrenceResolver {
             }
         }
         if capacity != 0 {
-            self.terminal_ordinals = Some(self.reserve_sibling_index(capacity)?);
+            let (init, retained) = TerminalOrdinals::quote(capacity).ok_or(INVALID)?;
+            spend_receipt_work(&mut self.remaining_work, init)?;
+            self.terminal_ordinals = Some(TerminalOrdinals::try_new(capacity).ok_or(
+                PublishedValueError::Limit("receipt original occurrence bytes"),
+            )?);
+            self.remaining_bytes -= retained;
             // Once a terminal ordinal can be assigned the base cannot move.
             self.suffix_growth = Some(Self::SPENT_SUFFIX_GROWTH);
         }
@@ -306,7 +315,7 @@ impl SealedOccurrenceResolver {
         [
             self.ordinal_checkpoint(),
             self.ordinal_limit + self.suffix_limit
-                + self.terminal_ordinals.as_ref().map_or(0, SmallMap::capacity),
+                + self.terminal_ordinals.as_ref().map_or(0, TerminalOrdinals::capacity),
             self.remaining_work,
             self.remaining_bytes,
         ]
@@ -373,7 +382,7 @@ impl SealedOccurrenceResolver {
     #[doc(hidden)]
     pub fn ordinal_checkpoint(&self) -> usize {
         self.ordinals.len() + self.ordinal_suffix.as_ref().map_or(0, SmallMap::len)
-            + self.terminal_ordinals.as_ref().map_or(0, SmallMap::len)
+            + self.terminal_ordinals.as_ref().map_or(0, TerminalOrdinals::len)
     }
 
     /// Discard uncommitted ordinals. Decoded arena proofs remain cached and
@@ -382,10 +391,7 @@ impl SealedOccurrenceResolver {
     pub fn discard_ordinals_after(&mut self, checkpoint: usize) {
         if let Some(terminal) = &mut self.terminal_ordinals {
             let before = self.ordinals.len() + self.ordinal_suffix.as_ref().map_or(0, SmallMap::len);
-            let keep = checkpoint.saturating_sub(before);
-            while terminal.len() > keep {
-                let _ = terminal.pop();
-            }
+            terminal.truncate(checkpoint.saturating_sub(before));
         }
         if let Some(suffix) = &mut self.ordinal_suffix {
             let keep = checkpoint.saturating_sub(self.ordinals.len());
@@ -424,7 +430,10 @@ impl SealedOccurrenceResolver {
         {
             return Some(SealedOccurrenceOrdinal((self.ordinal_limit + index) as u32));
         }
-        let index = self.terminal_ordinals.as_ref()?.get_index_of_hashed(key.as_ref())?;
+        let index = self
+            .terminal_ordinals.as_ref()?
+            .find(key.as_ref(), || Ok::<(), std::convert::Infallible>(()))
+            .expect("read-only terminal ordinal lookup")?;
         Some(SealedOccurrenceOrdinal((self.ordinal_limit + self.suffix_limit + index) as u32))
     }
 
@@ -601,27 +610,14 @@ impl SealedOccurrenceResolver {
                     return Err(PublishedValueError::Limit(limit));
                 };
                 let base = base + self.suffix_limit;
-                let mut charge = |work, bytes| {
-                    if bytes != 0 {
-                        return Err(PublishedValueError::Invalid("growing terminal original index"));
-                    }
-                    spend_receipt_work(&mut self.remaining_work, work)
+                let index = match terminal.entry(key, || {
+                    spend_receipt_work(&mut self.remaining_work, 1)
+                })? {
+                    TerminalEntry::Found(index) => index,
+                    TerminalEntry::Vacant(entry) => entry
+                        .insert(|| spend_receipt_work(&mut self.remaining_work, 2))?
+                        .ok_or(PublishedValueError::Limit(limit))?,
                 };
-                let map_error = |error| match error {
-                    BoundedMapError::Operation(error) => error,
-                    _ => PublishedValueError::Invalid("receipt terminal original index"),
-                };
-                if let Some(index) = terminal.find_hashed_bounded(
-                    key.hash(), |candidate| Ok(candidate == key.key()), &mut charge,
-                ).map_err(map_error)? {
-                    return Ok(SealedOccurrenceOrdinal((base + index) as u32));
-                }
-                let index = terminal.len();
-                if index == terminal.capacity() {
-                    return Err(PublishedValueError::Limit(limit));
-                }
-                terminal.prepare_reserved_append(|work| charge(work, 0)).map_err(map_error)?;
-                terminal.try_insert_unique_hashed_bounded(key, (), charge).map_err(map_error)?;
                 return Ok(SealedOccurrenceOrdinal((base + index) as u32));
             }
         }
@@ -699,9 +695,19 @@ fn terminal_ordinals_preserve_work_and_prior_aliases_at_large_requested_capacity
         assert!(capacity > 1 && capacity < RETAINED_FACT_LIMIT);
         assert_eq!(
             table.remaining_bytes,
-            headroom - SmallMap::<NonZeroUsize, ()>::storage_bytes_for_capacity(capacity).unwrap(),
+            headroom - TerminalOrdinals::quote(capacity).unwrap().1,
         );
+        let remaining = table.remaining_work;
+        table.remaining_work = 3;
+        assert!(matches!(
+            table.frozen_ordinal(fresh(3)),
+            Err(PublishedValueError::Limit("receipt original occurrence work")),
+        ));
+        assert_eq!(table.ordinal_checkpoint(), checkpoint);
+        table.remaining_work = 4;
         assert_eq!(table.frozen_ordinal(fresh(3)).unwrap().ordinal(), 2);
+        assert_eq!(table.remaining_work, 0);
+        table.remaining_work = remaining - 4;
         assert_eq!(table.frozen_ordinal(fresh(2)).unwrap().ordinal(), 1);
         table.discard_ordinals_after(checkpoint);
         assert_eq!(table.frozen_ordinal(fresh(4)).unwrap().ordinal(), 2);
