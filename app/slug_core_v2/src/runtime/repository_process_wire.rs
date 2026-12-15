@@ -559,7 +559,7 @@ impl RunPlan {
         quote_proc: bool,
         qualified_clone3: bool,
     ) -> io::Result<[u64; 8]> {
-        if (quote_proc && !self.mode.metadata_plan())
+        if (quote_proc && !self.mode.closed_plan())
             || (qualified_clone3 && !self.mode.selected_execution())
         {
             return Err(invalid());

@@ -77,9 +77,10 @@ pub(super) fn closed_metadata_plan_bytes(
     paths: [&[u8]; 3],
     rows: &Vec<wire::MirrorEntry>,
     pin_capacity: usize,
+    views: &[wire::ViewEntry],
     launcher: &Path,
 ) -> Option<ClosedMetadataPlanBytes> {
-    let wire = wire::metadata_wire_len(paths, rows)?;
+    let wire = wire::closed_plan_wire_len(paths, rows, views)?;
     let binds = rows
         .iter()
         .filter(|row| matches!(&row.source, wire::MirrorSource::Bind { .. }))
@@ -92,8 +93,9 @@ pub(super) fn closed_metadata_plan_bytes(
     // Cover both plans, their owning text, codec buffers and variable
     // spawn text. Keep the full wire-size allowance across HELLO.
     let strings = wire.checked_mul(4)?;
-    let tables = (rows.capacity() + rows.len()).checked_mul(size_of::<wire::MirrorEntry>())?;
-    let after_hello = strings.checked_add(tables)?;
+    let mirrors = (rows.capacity() + rows.len()).checked_mul(size_of::<wire::MirrorEntry>())?;
+    let views = views.len().checked_mul(2 * size_of::<wire::ViewEntry>())?;
+    let after_hello = strings.checked_add(mirrors)?.checked_add(views)?;
     let bind_storage = pin_capacity
         .checked_mul(MIRROR_PIN_BYTES)?
         .checked_add(binds.checked_mul(FD_ARGUMENT_BYTES + 1)?)?;
@@ -1097,7 +1099,7 @@ mod metadata_budget_tests {
         let decoded = RunPlan::decode(&wire).unwrap();
         assert_eq!(decoded.encode().unwrap(), wire);
         let allowance = closed_metadata_plan_bytes(
-            paths(&plan), &plan.mirrors, plan.mirror_bind_count(), platform.launcher_path(),
+            paths(&plan), &plan.mirrors, plan.mirror_bind_count(), &plan.views, platform.launcher_path(),
         ).unwrap();
         assert!(allowance.launch <= 32 * 1024);
         assert!(allowance.launch < wire::actual_closed_plan_allowance(paths(&plan), &plan.mirrors, &[]).unwrap());
@@ -1123,7 +1125,7 @@ mod metadata_budget_tests {
         assert!(closed_fd_argument(1000, &mut fd).is_err());
         let invalid_paths = [plan.display.as_bytes(), b"relative", plan.cwd.as_bytes()];
         assert!(closed_metadata_plan_bytes(
-            invalid_paths, &plan.mirrors, plan.mirror_bind_count(), platform.launcher_path(),
+            invalid_paths, &plan.mirrors, plan.mirror_bind_count(), &plan.views, platform.launcher_path(),
         ).is_none());
     }
 
@@ -1292,7 +1294,7 @@ mod metadata_budget_tests {
         plan.cwd = plan.display.clone();
         let platform = platform();
         let allowance = closed_metadata_plan_bytes(
-            paths(&plan), &plan.mirrors, mirror.pin_capacity(), platform.launcher_path(),
+            paths(&plan), &plan.mirrors, mirror.pin_capacity(), &plan.views, platform.launcher_path(),
         ).unwrap();
         fund_metadata_plan(&bank, &mut credit, allowance.launch, fixed).unwrap();
         assert_eq!(credit.bytes.charged_bytes(), fixed + allowance.launch);

@@ -221,9 +221,9 @@ fn closed_plan_inputs(
 
 fn launch_control_bytes(launch: &impl ProcessLaunch, mode: RunMode, launcher: &Path) -> usize {
     if closed_plan_inputs(launch, mode).is_some() {
-        // Closed plans fund actual rows after Host mirror collection. Archive
-        // packing retains the fixed control and proc allowance throughout.
-        return if mode.metadata_plan() && spawn::SPARSE_METADATA_SUPPORTED {
+        // Closed plans fund actual rows (including bounded archive views)
+        // after Host mirror collection.
+        return if spawn::SPARSE_METADATA_SUPPORTED {
             SPARSE_METADATA_CONTROL_BYTES
         } else {
             METADATA_COLLECTION_BYTES
@@ -1051,7 +1051,7 @@ fn drive<L: ProcessLaunch>(
     let mirror_interval =
         probe.and_then(|probe| probe.workspace_progress_interval(Stage::HostMirror));
     let closed_plan = closed_plan_inputs(owner, mode);
-    let sparse = closed_plan.is_some() && mode.metadata_plan() && spawn::SPARSE_METADATA_SUPPORTED;
+    let sparse = closed_plan.is_some() && spawn::SPARSE_METADATA_SUPPORTED;
     let (mirror, rows) = spawn::HostMirror::collect(
         owner.resources(),
         &stop,
@@ -1083,6 +1083,7 @@ fn drive<L: ProcessLaunch>(
                 paths,
                 &rows,
                 mirror.pin_capacity(),
+                views,
                 platform.launcher_path(),
             ) {
                 Some(allowance) => {

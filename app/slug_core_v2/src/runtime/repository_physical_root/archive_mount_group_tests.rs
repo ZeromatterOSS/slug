@@ -109,6 +109,9 @@ fn installed_detached_archive_mount_group_preserves_original_read_roots() {
     .unwrap();
     // Keep both real archives and the pending group live at the retained
     // Stage 10 handoff's observed pressure.
+    #[cfg(target_env = "gnu")]
+    const OCCUPIED_AT_HANDOFF: usize = 536_023_048;
+    #[cfg(not(target_env = "gnu"))]
     const OCCUPIED_AT_HANDOFF: usize = 535_325_920;
     let pressure = resources
         .reserve(OCCUPIED_AT_HANDOFF - resources.snapshot().retained_bytes, 0, 0)

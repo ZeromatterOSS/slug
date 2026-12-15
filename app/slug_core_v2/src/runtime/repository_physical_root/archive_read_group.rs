@@ -1,7 +1,6 @@
 //! Closed native packing of detached, sealed Archive read descriptors.
 
 use std::ffi::CStr;
-use std::ffi::CString;
 use std::os::fd::AsFd;
 
 use wire::Frame;
@@ -189,15 +188,14 @@ impl PackArchiveReadGroup {
         }
         check(&scope, active)?;
         check_bank(&scope, &resources)?;
-        let control = resources.reserve(
-            std::mem::size_of::<Self>()
-                + count
-                    * (4097
-                        + std::mem::size_of::<ViewEntry>()
-                        + std::mem::size_of::<Arc<ArchiveReadFile>>()),
-            0,
-            0,
+        let display_bytes = add(
+            arc_bytes::<std::path::PathBuf>()?,
+            wire::ARCHIVE_READ_GROUP_ROOT.len(),
         )?;
+        let view_storage =
+            count * (std::mem::size_of::<ViewEntry>() + std::mem::size_of::<Arc<ArchiveReadFile>>());
+        let mut control =
+            resources.reserve(add(add(std::mem::size_of::<Self>(), display_bytes)?, view_storage)?, 0, 0)?;
         let parent_credit = resources.reserve(
             add(
                 arc_bytes::<ArchiveReadGroup>()?,
@@ -233,8 +231,10 @@ impl PackArchiveReadGroup {
             if path.len() > 4096 {
                 return Err(PhysicalRootError::Reservation);
             }
+            // The launch owns only this view's actual display spelling.
+            control.grow_bytes(add(path.len(), 1)?)?;
             views.push(ViewEntry {
-                display: CString::new(path).map_err(|_| PhysicalRootError::Reservation)?,
+                display: wire::exact_cstring(path)?,
                 instance: reservation.instance().value(),
                 device,
                 inode,

@@ -25,14 +25,13 @@ The `cfgs` root follow-up reached
 the `compile_data` file-depset definition with 13,412 writer visits and no
 resolver visits remaining after Source.
 
-On installed O3 image `701fa9fb…/98669592`, the fresh Build reached the expected
-worker Action in 1,231.49 s. The retained request passed Archive runtime
-startup, then a later seal helper requested 3,328 bytes with 1,230 free in
-272.71 s. Both observers closed and the scope retired. Host mirror collection,
-plan funding and proc table admission now report separate phases. Mirrors and
-pins grow in their final columns, and authenticated HELLO retires the parent's
-spawn debit. Single-Archive provenance uses a bitmap. Eight O3 controls passed.
-Repeat the same first Action on a fresh and a retained request.
+On installed O3 image `9cefa335…/98734448`, the fresh Build reached the expected
+worker Action in 1,232.50 s. The retained request passed Archive mount packing
+at writer handoff, then sealed-tree verification requested 291,344 bytes with
+52,223 free at 277.96 s. Both observers closed and the scope retired. The Pack
+helper now uses exact path and sparse spawn charges. Both installed Archive
+mount and writer retirement controls passed against this helper. Verify the
+decoder, rooted I/O and history overlap before repeating the paired Action.
 
 For full warm verification, require one hit for every cold action, zero
 direct-local actions, identical order, producers, output and publication

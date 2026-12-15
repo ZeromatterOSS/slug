@@ -226,6 +226,11 @@ fn archive_pack_closed_plan_fits_maximum_views_and_mirror_text() {
     assert!(bytes.len() > METADATA_PLAN_WIRE_BYTES);
     let decoded = RunPlan::read_sealed(&p.sealed_file().unwrap()).unwrap();
     assert_eq!(decoded.encode().unwrap(), bytes);
+    assert_eq!(p.hello_ack_words(true, false).unwrap(), [1, 0, 0, 0, 0, 0, 0, 0]);
+    assert_eq!(
+        decoded.hello_ack_words(true, false).unwrap(),
+        p.hello_ack_words(true, false).unwrap(),
+    );
     let mut too_large = bytes;
     too_large.resize(ARCHIVE_PACK_PLAN_WIRE_BYTES + 1, 0);
     assert_eq!(
