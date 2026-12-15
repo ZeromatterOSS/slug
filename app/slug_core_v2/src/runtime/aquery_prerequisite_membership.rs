@@ -18,8 +18,7 @@ const CYCLE: GraphReceiptError = GraphReceiptError::Unsupported("generated prere
 type Budget = (usize, usize);
 type Result<T> = std::result::Result<T, GraphReceiptError>;
 const UNSUPPORTED: u16 = u16::MAX;
-const ACTIVE: u8 = 1;
-const COMPLETE: u8 = 2;
+const VISIT_WORD_BITS: usize = u64::BITS as usize;
 const EDGE_PAGE_CELLS: usize = 4096;
 
 pub(super) enum Admission {
@@ -235,11 +234,12 @@ impl PrerequisiteGraph {
             deferred: Vec::new(),
             complete: 0,
         };
-        reserve(&mut walk.state, self.action_count, budget)?;
+        let state_words = self.action_count.div_ceil(VISIT_WORD_BITS);
+        reserve(&mut walk.state, state_words, budget)?;
         reserve(&mut walk.pending, self.action_count, budget)?;
         reserve(&mut walk.deferred, self.action_count, budget)?;
-        charge(budget, self.action_count, 0)?;
-        walk.state.resize(self.action_count, 0);
+        charge(budget, state_words, 0)?;
+        walk.state.resize_with(state_words, VisitWord::default);
         let mut roots = roots.into_iter();
         loop {
             charge(budget, 1, 0)?;
@@ -255,7 +255,7 @@ impl PrerequisiteGraph {
             let root = walk.deferred.pop().expect("nonempty deferred worklist");
             walk.visit(root, budget)?;
         }
-        charge(budget, self.action_count, 0)?;
+        charge(budget, state_words, 0)?;
         Ok(Membership {
             state: walk.state,
             count: walk.complete,
@@ -309,28 +309,46 @@ impl Drop for RecordingRow<'_> {
     }
 }
 
+#[derive(Default)]
+struct VisitWord {
+    active: u64,
+    complete: u64,
+}
+
+fn visit_bit(action: u16) -> (usize, u64) {
+    let action = action as usize;
+    (action / VISIT_WORD_BITS, 1 << (action % VISIT_WORD_BITS))
+}
+
 pub(super) struct Membership {
-    state: Vec<u8>,
+    state: Vec<VisitWord>,
     count: usize,
 }
 
 impl Membership {
     pub(super) fn into_actions(self) -> impl Iterator<Item = usize> {
-        self.state
-            .into_iter()
-            .enumerate()
-            .filter_map(|(ordinal, state)| (state == COMPLETE).then_some(ordinal))
+        self.state.into_iter().enumerate().flat_map(|(index, word)| {
+            let mut bits = word.complete;
+            std::iter::from_fn(move || {
+                if bits == 0 {
+                    return None;
+                }
+                let offset = bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                Some(index * VISIT_WORD_BITS + offset)
+            })
+        })
     }
 }
 
 struct Frame {
     action: u16,
-    next_edge: u32,
+    edges: std::ops::Range<u32>,
 }
 
 struct Walk<'a> {
     graph: &'a PrerequisiteGraph,
-    state: Vec<u8>,
+    state: Vec<VisitWord>,
     pending: Vec<Frame>,
     deferred: Vec<u16>,
     complete: usize,
@@ -343,18 +361,25 @@ impl Walk<'_> {
         if action == UNSUPPORTED {
             return Err(FAMILY);
         }
-        match self.state[action as usize] {
-            ACTIVE => return Err(CYCLE),
-            COMPLETE => return Ok(()),
-            _ => {}
+        let (word, bit) = visit_bit(action);
+        let word = &mut self.state[word];
+        if word.active & bit != 0 {
+            return Err(CYCLE);
+        }
+        if word.complete & bit != 0 {
+            return Ok(());
         }
         let index = action as usize;
-        let next_edge = index
+        let row = self.graph.rows[index];
+        let start = index
             .checked_sub(1)
             .map_or(0, |previous| self.graph.rows[previous].end);
-        self.state[index] = ACTIVE;
-        self.pending.push(Frame { action, next_edge });
-        if let Some(root) = self.graph.rows[index].deferred.checked_sub(1) {
+        word.active |= bit;
+        self.pending.push(Frame {
+            action,
+            edges: start..row.end,
+        });
+        if let Some(root) = row.deferred.checked_sub(1) {
             self.deferred.push(root);
         }
         Ok(())
@@ -362,19 +387,20 @@ impl Walk<'_> {
 
     fn visit(&mut self, root: u16, budget: &mut Budget) -> Result<()> {
         self.enter(root, budget)?;
-        while !self.pending.is_empty() {
+        while let Some(frame) = self.pending.last_mut() {
             charge(budget, 1, 0)?;
-            let frame = self
-                .pending
-                .last_mut()
-                .expect("nonempty prerequisite worklist");
-            let action = frame.action as usize;
-            if frame.next_edge < self.graph.rows[action].end {
-                let producer = self.graph.edges.at(frame.next_edge as usize);
-                frame.next_edge += 1;
-                self.enter(producer, budget)?;
+            if let Some(edge) = frame.edges.next() {
+                let producer = self.graph.edges.at(edge as usize);
+                let (word, bit) = visit_bit(producer);
+                // Only exact execution representatives receive completion bits.
+                // A completed raw coordinate needs no second row/alias lookup.
+                if self.state[word].complete & bit == 0 {
+                    self.enter(producer, budget)?;
+                }
             } else {
-                self.state[action] = COMPLETE;
+                let (word, bit) = visit_bit(frame.action);
+                self.state[word].active &= !bit;
+                self.state[word].complete |= bit;
                 self.complete += 1;
                 self.pending.pop();
             }
@@ -612,6 +638,39 @@ fn prerequisite_dedup_reuses_ordinals_only_within_one_attempt() {
             .collect::<Vec<_>>(),
         [0, 2]
     );
+}
+
+#[test]
+fn prerequisite_walk_reuses_completed_producers_across_distinct_rows() {
+    const LEAVES: usize = VISIT_WORD_BITS;
+    const CONSUMERS: usize = 8;
+    const ACTIONS: usize = LEAVES + CONSUMERS;
+    const EDGES: usize = LEAVES * CONSUMERS;
+    let mut budget = (2_000, 32_768);
+    let mut graph = PrerequisiteGraph::new(ACTIONS, EDGES, &mut budget).unwrap();
+    for _ in 0..LEAVES {
+        graph.record(Admission::Execute { deferred: None }, &mut budget, |_| Ok(()))
+            .unwrap();
+    }
+    for _ in 0..CONSUMERS {
+        graph.record(Admission::Execute { deferred: None }, &mut budget, |edge| {
+            for leaf in 0..LEAVES {
+                edge(leaf)?;
+            }
+            Ok(())
+        }).unwrap();
+    }
+    assert_eq!(graph.edges.len, EDGES);
+    let state_words = ACTIONS.div_ceil(VISIT_WORD_BITS);
+    // Prepaid allocations, initialization, roots, each stored edge, only
+    // fresh leaf entry, completed action pop, and ordered state-word scan.
+    let exact_work = 3 + 2 * state_words + 2 * CONSUMERS + 1 + EDGES + LEAVES + ACTIONS;
+    let bytes = state_words * size_of::<VisitWord>()
+        + ACTIONS * (size_of::<Frame>() + size_of::<u16>());
+    let mut exact = (exact_work, bytes);
+    assert!(graph.select(LEAVES..ACTIONS, &mut exact).unwrap().into_actions().eq(0..ACTIONS));
+    assert_eq!(exact, (0, 0));
+    assert!(matches!(graph.select(LEAVES..ACTIONS, &mut (exact_work - 1, bytes)), Err(WORK)));
 }
 
 #[test]
