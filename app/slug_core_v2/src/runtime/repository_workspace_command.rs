@@ -511,9 +511,8 @@ impl RepositoryWorkspaceCommand {
                 SourceServiceError::ForeignScope,
             ));
         }
-        // Every command entry may compare foreign request/transcript/epoch
-        // bodies before a per-operation IO guard. Keep this bounded working
-        // allowance with the command throughout request/replay/finalization.
+        // Keep the initial decoder allowance ready for native comparisons.
+        // Ordinary selected replay can park it once its result is authorized.
         let control = resources.reserve(std::mem::size_of::<Self>(), 0, 0)?;
         let comparison_workspace = CommandComparisonWorkspace::new(&resources)?;
         let retirement_credit = resources.reserve(arc_bytes::<RetirementState>()?, 0, 0)?;
@@ -770,6 +769,18 @@ impl RepositoryWorkspaceCommand {
         &mut self,
     ) -> Result<super::view_comparison::WorkspacePhysicalPhase<'_>, PhysicalRootError> {
         self.comparison_workspace.physical_phase(&self.resources)
+    }
+
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    pub(in crate::runtime) fn park_selected_replay_comparison(
+        &mut self,
+        scope: &Arc<SourceServiceScope>,
+    ) -> Result<(), PhysicalRootError> {
+        crate::runtime::repository_io::source_service::check_identity(
+            Some(&self.scope),
+            Some(scope),
+        )?;
+        self.comparison_workspace.park_after_replay(&self.resources)
     }
 
     pub(in crate::runtime) fn retirement_observer(&self) -> RepositoryWorkspaceRetirementObserver {

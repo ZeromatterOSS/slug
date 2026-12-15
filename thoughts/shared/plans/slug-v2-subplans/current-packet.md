@@ -25,13 +25,13 @@ sealed `cfgs` lists. Prove that the original list matches the required body
 and carries an exact frozen alias before reusing that receipt. Keep the
 established source and provider order.
 
-On installed O3 image `bcf5aafe…/98647400`, the first Build reached the
-expected worker Action in 1,214.21 s. The same daemon's second request
-refused `PhysicalObservation` in 219.95 s after Execute 1 returned 903
-entries. It requested 19,080 retained bytes with 18,961 free. The small
-probe matched its Action digest, both observers closed and the scope
-retired. The phase-aware reservation pays the larger of selection and
-producer output storage. Repeat the installed pair before full warm verification.
+On installed O3 image `bd1a046e…/98634304`, the first Build reached the
+expected worker Action in 1,211.08 s. The retained request passed
+`PhysicalObservation` and refused `RootedObservationBatch` in 220.09 s
+after Execute 1 returned 903 entries. It requested 708 bytes with 29 free.
+The small probe matched, both observers closed and the scope retired.
+After replay authorization, the writer pays decoder credit only during
+each comparison. Repeat the installed pair before full warm verification.
 
 For full warm verification, require one hit for every cold action, zero
 direct-local actions, identical order, producers, output and publication

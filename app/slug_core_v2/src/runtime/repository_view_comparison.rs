@@ -103,9 +103,46 @@ struct NativeComparisonCoverage {
     _credit: ResourceCredit,
 }
 
-/// Pairwise decoder credit paid by the exclusive workspace writer. The
-/// writer lends it only while no other operation can use its allowance.
-pub(super) struct CommandComparisonWorkspace(ResourceCredit);
+/// Pairwise decoder credit owned by the exclusive workspace writer.
+pub(super) struct CommandComparisonWorkspace {
+    credit: ResourceCredit,
+    phase: ComparisonPhase,
+}
+
+#[derive(Clone, Copy)]
+enum ComparisonPhase {
+    Ready,
+    Parked,
+    ParkedLoan,
+    Physical { restore_ready: bool },
+}
+
+/// A synchronous borrow. An idle writer only pays while this guard lives.
+#[repr(transparent)]
+pub(super) struct CommandComparisonLoan<'a>(&'a mut CommandComparisonWorkspace);
+
+const _: () = {
+    type Guard = Option<CommandComparisonLoan<'static>>;
+    type Pointer = Option<&'static mut CommandComparisonWorkspace>;
+    assert!(std::mem::size_of::<Guard>() == std::mem::size_of::<Pointer>());
+    assert!(std::mem::align_of::<Guard>() == std::mem::align_of::<Pointer>());
+};
+
+impl Drop for CommandComparisonLoan<'_> {
+    fn drop(&mut self) {
+        let workspace = &mut *self.0;
+        if matches!(workspace.phase, ComparisonPhase::ParkedLoan) {
+            // Zero is within every reservation. Returning credit allocates
+            // nothing and cannot be refused by the bank.
+            workspace
+                .credit
+                .bytes
+                .shrink_to(0)
+                .expect("zero fits the retained comparison reservation");
+            workspace.phase = ComparisonPhase::Parked;
+        }
+    }
+}
 
 pub(super) enum WorkspaceDecoders {
     Single,
@@ -114,7 +151,7 @@ pub(super) enum WorkspaceDecoders {
 
 pub(super) enum WorkspaceDecoderCredit<'a> {
     Owned { _credit: ResourceCredit },
-    Borrowed { _loan: &'a mut CommandComparisonWorkspace },
+    Borrowed { _loan: CommandComparisonLoan<'a> },
 }
 
 impl<'a> WorkspaceDecoderCredit<'a> {
@@ -138,7 +175,7 @@ impl<'a> WorkspaceDecoderCredit<'a> {
     pub(super) fn borrowed_retained_bytes(&self) -> usize {
         match self {
             Self::Owned { .. } => 0,
-            Self::Borrowed { _loan } => _loan.0.bytes.charged_bytes(),
+            Self::Borrowed { _loan } => _loan.0.credit.bytes.charged_bytes(),
         }
     }
 }
@@ -152,51 +189,86 @@ pub(super) struct WorkspacePhysicalPhase<'a> {
 impl WorkspacePhysicalPhase<'_> {
     pub(super) fn finish(self) -> Result<(), PhysicalRootError> {
         // The consuming command resumes only after synchronous physical
-        // work or a reaped helper retires. Logical checks keep their allowance.
+        // work or a reaped helper retires. Restore its previous credit state.
         self.workspace.resume(self.resources)
     }
 }
 
 impl CommandComparisonWorkspace {
     pub(super) fn new(resources: &Arc<RepositoryRootResources>) -> Result<Self, PhysicalRootError> {
-        resources.reserve(comparison_working_bytes(), 0, 0).map(Self)
+        Ok(Self {
+            credit: resources.reserve(comparison_working_bytes(), 0, 0)?,
+            phase: ComparisonPhase::Ready,
+        })
+    }
+
+    fn ready(&self, resources: &RepositoryRootResources) -> Result<bool, PhysicalRootError> {
+        if !self.credit.uses_retained_bank(resources) {
+            return Err(PhysicalRootError::Reservation);
+        }
+        match self.phase {
+            ComparisonPhase::Ready
+                if self.credit.bytes.charged_bytes() == comparison_working_bytes() =>
+            {
+                Ok(true)
+            }
+            ComparisonPhase::Parked if self.credit.bytes.charged_bytes() == 0 => Ok(false),
+            _ => Err(PhysicalRootError::Reservation),
+        }
+    }
+
+    /// An authorized replay retains no data under this decoder allowance.
+    /// A subsequent comparison still makes its own admission before decoding.
+    #[cfg(any(test, all(target_arch = "x86_64", target_pointer_width = "64")))]
+    pub(super) fn park_after_replay(
+        &mut self,
+        resources: &RepositoryRootResources,
+    ) -> Result<(), PhysicalRootError> {
+        if self.ready(resources)? {
+            self.credit.shrink_retained_to(0)?;
+            self.phase = ComparisonPhase::Parked;
+        }
+        Ok(())
     }
 
     pub(super) fn loan(
         &mut self,
-        resources: &RepositoryRootResources,
-    ) -> Result<&mut Self, PhysicalRootError> {
-        if !self.0.uses_retained_bank(resources)
-            || self.0.bytes.charged_bytes() != comparison_working_bytes()
-        {
-            return Err(PhysicalRootError::Reservation);
+        resources: &Arc<RepositoryRootResources>,
+    ) -> Result<CommandComparisonLoan<'_>, PhysicalRootError> {
+        if !self.ready(resources)? {
+            self.credit = resources.reserve(comparison_working_bytes(), 0, 0)?;
+            self.phase = ComparisonPhase::ParkedLoan;
         }
-        Ok(self)
+        Ok(CommandComparisonLoan(self))
     }
 
     pub(super) fn physical_phase<'a>(
         &'a mut self,
         resources: &'a Arc<RepositoryRootResources>,
     ) -> Result<WorkspacePhysicalPhase<'a>, PhysicalRootError> {
-        self.suspend(resources)?;
+        let restore_ready = self.ready(resources)?;
+        if restore_ready {
+            self.credit.shrink_retained_to(0)?;
+        }
+        self.phase = ComparisonPhase::Physical { restore_ready };
         Ok(WorkspacePhysicalPhase { workspace: self, resources })
-    }
-
-    fn suspend(
-        &mut self,
-        resources: &RepositoryRootResources,
-    ) -> Result<(), PhysicalRootError> {
-        self.loan(resources)?.0.shrink_retained_to(0)
     }
 
     fn resume(
         &mut self,
         resources: &Arc<RepositoryRootResources>,
     ) -> Result<(), PhysicalRootError> {
-        if !self.0.uses_retained_bank(resources) || self.0.bytes.charged_bytes() != 0 {
+        let ComparisonPhase::Physical { restore_ready } = self.phase else {
+            return Err(PhysicalRootError::Reservation);
+        };
+        if !self.credit.uses_retained_bank(resources) || self.credit.bytes.charged_bytes() != 0 {
             return Err(PhysicalRootError::Reservation);
         }
-        *self = Self::new(resources)?;
+        if restore_ready {
+            *self = Self::new(resources)?;
+        } else {
+            self.phase = ComparisonPhase::Parked;
+        }
         Ok(())
     }
 }
@@ -218,7 +290,7 @@ pub(in crate::runtime) struct ViewComparison<'a> {
     // caller can retain this memo after a frontier-validation call returns.
     coverage: Vec<NativeComparisonCoverage>,
     credit: ResourceCredit,
-    _command_workspace: Option<&'a mut CommandComparisonWorkspace>,
+    _command_workspace: Option<CommandComparisonLoan<'a>>,
 }
 impl<'a> ViewComparison<'a> {
     pub(in crate::runtime) const fn control_bytes() -> usize {
@@ -239,7 +311,7 @@ impl<'a> ViewComparison<'a> {
         active: &'a dyn Fn() -> bool,
         workspace: &'a mut CommandComparisonWorkspace,
     ) -> Result<Self, PhysicalRootError> {
-        Self::admit(resources, scope, active, Some(workspace.loan(resources)?))
+        Self::admit(resources, scope, active, Some(workspace))
     }
 
     fn admit(
@@ -248,7 +320,13 @@ impl<'a> ViewComparison<'a> {
         active: &'a dyn Fn() -> bool,
         command_workspace: Option<&'a mut CommandComparisonWorkspace>,
     ) -> Result<Self, PhysicalRootError> {
+        if let Some(workspace) = command_workspace.as_ref() {
+            workspace.ready(resources)?;
+        }
         check(scope, active)?;
+        let command_workspace = command_workspace
+            .map(|workspace| workspace.loan(resources))
+            .transpose()?;
         // Operation/Read-result equality may decode without calling body_equal.
         // A writer's exclusive allowance covers that same synchronous work.
         let working = if command_workspace.is_some() {
@@ -694,6 +772,106 @@ mod tests {
         assert_eq!(bank.snapshot().retained_bytes, admitted);
         drop(workspace);
         assert_eq!(bank.snapshot().retained_bytes, baseline);
+    }
+
+    #[test]
+    fn parked_replay_comparison_credit_retires_with_each_decoder_loan() {
+        const LIMIT: usize = 512 << 20;
+        const FRONTIER_HEADROOM: usize = 29;
+        const FRONTIER_QUOTE: usize = 708;
+        let decoder_bytes = comparison_working_bytes();
+        assert_eq!(decoder_bytes, 582_688);
+
+        for shortage in [0, 1] {
+            let bank =
+                RepositoryRootResources::new(RepositoryRootResourceLimits::new(LIMIT, 8, 1).unwrap())
+                    .unwrap();
+            let foreign = super::super::tests::resources();
+            let baseline = bank.snapshot();
+            let mut workspace = CommandComparisonWorkspace::new(&bank).unwrap();
+            let pressure = bank
+                .reserve(LIMIT - FRONTIER_HEADROOM - bank.snapshot().retained_bytes, 0, 0)
+                .unwrap();
+            let held = bank.snapshot();
+            assert!(matches!(
+                bank.reserve(FRONTIER_QUOTE, 0, 0),
+                Err(PhysicalRootError::ResourceLimit {
+                    bank: NativeResourceBank::RetainedBytes,
+                    used,
+                    requested,
+                    limit,
+                }) if used + requested - limit == (FRONTIER_QUOTE - FRONTIER_HEADROOM) as u64
+            ));
+            assert!(matches!(
+                workspace.park_after_replay(&foreign),
+                Err(PhysicalRootError::Reservation)
+            ));
+            assert_eq!(bank.snapshot().retained_bytes, held.retained_bytes);
+
+            workspace.park_after_replay(&bank).unwrap();
+            workspace.park_after_replay(&bank).unwrap();
+            let parked = bank.snapshot();
+            assert_eq!(held.retained_bytes - parked.retained_bytes, decoder_bytes);
+            assert_eq!(parked.native_fds, held.native_fds);
+            assert_eq!(parked.backing_bytes, held.backing_bytes);
+            assert!(matches!(
+                workspace.loan(&foreign),
+                Err(PhysicalRootError::Reservation)
+            ));
+            drop(bank.reserve(FRONTIER_QUOTE, 0, 0).unwrap());
+            let phase = workspace.physical_phase(&bank).unwrap();
+            assert!(matches!(
+                phase.workspace.loan(&bank),
+                Err(PhysicalRootError::Reservation)
+            ));
+            phase.finish().unwrap();
+            assert_eq!(bank.snapshot().retained_bytes, parked.retained_bytes);
+
+            let fitting = bank.reserve(FRONTIER_HEADROOM + shortage, 0, 0).unwrap();
+            let before_loan = bank.snapshot().retained_bytes;
+            if shortage == 0 {
+                let loan = workspace.loan(&bank).unwrap();
+                assert_eq!(bank.snapshot().retained_bytes, LIMIT);
+                drop(loan);
+            } else {
+                assert!(matches!(
+                    workspace.loan(&bank),
+                    Err(PhysicalRootError::ResourceLimit {
+                        bank: NativeResourceBank::RetainedBytes,
+                        used,
+                        requested,
+                        limit,
+                    }) if used + requested == limit + 1 && requested == decoder_bytes as u64
+                ));
+            }
+            assert_eq!(bank.snapshot().retained_bytes, before_loan);
+            drop(fitting);
+            let loan = workspace.loan(&bank).unwrap();
+            assert_eq!(bank.snapshot().retained_bytes, held.retained_bytes);
+            drop(loan);
+            assert_eq!(bank.snapshot().retained_bytes, parked.retained_bytes);
+
+            // A failure after exact decoder admission must release the
+            // temporary loan as the comparison constructor unwinds.
+            let scope = super::super::tests::scope();
+            let only_decoder = bank.reserve(FRONTIER_HEADROOM, 0, 0).unwrap();
+            assert!(matches!(
+                ViewComparison::with_command_workspace(&bank, &scope, &|| true, &mut workspace),
+                Err(PhysicalRootError::ResourceLimit {
+                    bank: NativeResourceBank::RetainedBytes,
+                    used,
+                    requested,
+                    limit,
+                }) if used == limit && requested == ViewComparison::control_bytes() as u64
+            ));
+            assert_eq!(bank.snapshot().retained_bytes, LIMIT - decoder_bytes);
+            drop(only_decoder);
+            drop((workspace, pressure));
+            let retired = bank.snapshot();
+            assert_eq!(retired.retained_bytes, baseline.retained_bytes);
+            assert_eq!(retired.native_fds, baseline.native_fds);
+            assert_eq!(retired.backing_bytes, baseline.backing_bytes);
+        }
     }
 
     #[test]

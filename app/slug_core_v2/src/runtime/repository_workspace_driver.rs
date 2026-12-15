@@ -1500,6 +1500,18 @@ mod native {
                 .map_err(self.stage_error("selected_replay_authorization", None))
         }
 
+        pub(in crate::runtime::dice) fn park_selected_replay_comparison(
+            &mut self,
+            scope: &Arc<source_service::SourceServiceScope>,
+        ) -> Result<(), NativeDemandSessionError> {
+            let result = self
+                .command
+                .as_mut()
+                .ok_or_else(|| refusal("workspace command was consumed"))?
+                .park_selected_replay_comparison(scope);
+            result.map_err(self.stage_error("selected_replay_credit", None))
+        }
+
         #[cfg(test)]
         pub(in crate::runtime::dice) fn attach_native_tool_trees(
             &mut self,

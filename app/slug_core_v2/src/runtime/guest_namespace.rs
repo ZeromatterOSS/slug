@@ -453,10 +453,13 @@ impl<'a> ActiveSelectedExtension<'a> {
             .advance_ordinary(records, &runtime.scratch_resources)
             .map_err(|_| NativeDemandSessionError::SelectedExtensionProcessRefused)?;
         Self::install_process_input(&mut self.guard, input)?;
-        self.guard
-            .command
+        let command = self.guard.command.as_mut().expect("active selected command");
+        command
+            .workspace_progress
             .as_mut()
-            .expect("active selected command")
+            .ok_or_else(|| failure("selected replay requires the native workspace command"))?
+            .park_selected_replay_comparison(replay.command_scope())?;
+        command
             .refresh_ordinary_extension_inputs(replay.command_scope().work_deadline())
             .map_err(selected_scratch_source::repository_execute_refresh_context)?;
 

@@ -9,6 +9,7 @@ use slug_workspace_v2::FileContentDigest;
 use slug_workspace_v2::ImageDescriptorBudgetRefusal;
 
 use super::archive_digests::ArchiveFileEvidence;
+use super::view_comparison::CommandComparisonLoan;
 use super::view_comparison::CommandComparisonWorkspace;
 use super::*;
 use crate::runtime::repository_root_io::DIRECTORY_READ_BUFFER_BYTES;
@@ -109,7 +110,7 @@ const VERIFICATION_FULL_READ_EXTRA: usize = FILE_READ_BUFFER_BYTES - DIRECTORY_R
 struct SealVerificationWorking<'a> {
     full_read: bool,
     _io: ResourceCredit,
-    _decoder: Option<&'a mut CommandComparisonWorkspace>,
+    _decoder: Option<CommandComparisonLoan<'a>>,
 }
 
 fn admit_verification_working<'a>(
