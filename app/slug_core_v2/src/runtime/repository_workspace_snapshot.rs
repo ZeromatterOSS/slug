@@ -297,6 +297,8 @@ impl CapturedWorkspaceSnapshot<'_> {
             incremental,
             std::mem::size_of::<CreditedWorkspaceTranscript>(),
         )?;
+        #[cfg(all(test, target_arch = "x86_64", target_pointer_width = "64"))]
+        let scratch_pressure = retained_pressure_test::before_scratch(&snapshot.resources, scratch);
         let completion_scratch = snapshot.resources.reserve(scratch, 0, 0).map_err(|error| {
             error.at_workspace_allocation(&snapshot.scope, WorkspaceAllocationPhase::CompletionScratch)
         })?;
@@ -312,6 +314,8 @@ impl CapturedWorkspaceSnapshot<'_> {
         // Preparation retired its lookup tables and decoders. A command loan
         // stays exclusive while the standalone working reservation retires.
         drop(completion_scratch);
+        #[cfg(all(test, target_arch = "x86_64", target_pointer_width = "64"))]
+        drop(scratch_pressure);
         if matches!(
             input.body_working.as_ref(),
             Some(WorkspaceDecoderCredit::Owned { .. })
@@ -596,6 +600,19 @@ fn capture_at_with_sources<'prior>(
     let metadata_error = |error: PhysicalRootError| {
         error.at_workspace_allocation(scope, WorkspaceAllocationPhase::SnapshotCaptureMetadata)
     };
+    const CAPTURE_CONTROL_BYTES: usize = 1024;
+    let mut credit = resources
+        .reserve(
+            std::mem::size_of::<CapturedWorkspaceSnapshot>() + CAPTURE_CONTROL_BYTES,
+            0,
+            0,
+        )
+        .map_err(metadata_error)?;
+    // Keep sampler control prepaid until capture returns. Entries, names and
+    // body owners keep their separate charges in the returned snapshot.
+    let capture_control = credit
+        .split_retained_bytes(CAPTURE_CONTROL_BYTES)
+        .map_err(metadata_error)?;
     let mut capture = CapturedWorkspaceSnapshot {
         entries: Vec::new(),
         mode,
@@ -603,9 +620,7 @@ fn capture_at_with_sources<'prior>(
         resources: resources.clone(),
         scope: scope.clone(),
         body_candidates: None,
-        credit: resources
-            .reserve(std::mem::size_of::<CapturedWorkspaceSnapshot>() + 1024, 0, 0)
-            .map_err(metadata_error)?,
+        credit,
     };
     // The frame table is temporary. Names and body payloads can move to
     // entries, so their credit stays with the snapshot on every path.
@@ -821,6 +836,9 @@ fn capture_at_with_sources<'prior>(
         .checked_sub(name_slack)
         .ok_or(PhysicalRootError::Resource)?;
     capture.credit.shrink_retained_to(retained).map_err(metadata_error)?;
+    #[cfg(all(test, target_arch = "x86_64", target_pointer_width = "64"))]
+    retained_pressure_test::capture_retired(capture_control.charged_bytes());
+    drop(capture_control);
     Ok(capture)
 }
 

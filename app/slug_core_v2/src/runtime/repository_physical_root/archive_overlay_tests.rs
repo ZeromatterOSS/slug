@@ -12,6 +12,7 @@ use slug_bzlmod_v2::RepositoryWorkspaceTranscript;
 
 use super::*;
 use crate::runtime::repository_physical_root::native_tests::reservation;
+use crate::runtime::repository_physical_root::snapshot::retained_pressure_test;
 use crate::runtime::repository_root_io::WriteMode;
 
 #[path = "archive_mount_group_tests.rs"]
@@ -486,16 +487,24 @@ fn installed_archive_overlay_hands_off_and_seals_both_backings() {
 #[test]
 #[ignore = "requires the installed helper, a claimed repository and unprivileged overlayfs"]
 fn installed_archive_projection_publishes_complete_command_successors() {
-    run_archive_projection_command(false);
+    run_archive_projection_command(None);
 }
 
 #[test]
 #[ignore = "requires the pinned installed repository helper and unprivileged overlayfs"]
 fn installed_archive_snapshot_retained_reuses_command_comparison_credit() {
-    run_archive_projection_command(true);
+    run_archive_projection_command(Some(retained_pressure_test::Checkpoint::Retained));
 }
 
-fn run_archive_projection_command(retained_pressure: bool) {
+#[test]
+#[ignore = "requires the pinned installed repository helper and unprivileged overlayfs"]
+fn installed_archive_completion_uses_retired_capture_control() {
+    run_archive_projection_command(Some(
+        retained_pressure_test::Checkpoint::CompletionScratch { prior_room: 813 },
+    ));
+}
+
+fn run_archive_projection_command(checkpoint: Option<retained_pressure_test::Checkpoint>) {
     use slug_bzlmod_v2::RepoRuleId;
     use slug_bzlmod_v2::RepoSpec;
     use slug_bzlmod_v2::RepositoryMaterializationGeneration;
@@ -514,8 +523,6 @@ fn run_archive_projection_command(retained_pressure: bool) {
     use crate::runtime::dice::source_service::SourceServiceLimits;
     use crate::runtime::dice::source_service::SourceWorkBudget;
     use crate::runtime::repository_io::RepositoryMaterializer;
-    use crate::runtime::repository_physical_root::snapshot::retained_pressure_test;
-
     let directory = tempfile::tempdir().unwrap();
     let workspace = NormalizedAbsolutePath::new(directory.path()).unwrap();
     const FD_LIMIT: usize = 512;
@@ -525,7 +532,7 @@ fn run_archive_projection_command(retained_pressure: bool) {
             .unwrap(),
     )
     .unwrap();
-    let scope = if retained_pressure {
+    let scope = if checkpoint.is_some() {
         let limits = SourceServiceLimits {
             allow_network: false,
             ..Default::default()
@@ -585,7 +592,7 @@ fn run_archive_projection_command(retained_pressure: bool) {
         .enable_all()
         .build()
         .unwrap();
-    let launcher = if retained_pressure {
+    let launcher = if checkpoint.is_some() {
         let mut helper = Vec::new();
         File::open(std::env::var_os("SLUG_INSTALLED_BUILD_HELPER").unwrap())
             .unwrap()
@@ -658,8 +665,13 @@ fn run_archive_projection_command(retained_pressure: bool) {
     assert_eq!(resources.snapshot().backing_bytes, launcher_backing);
 
     let body = [b'L'; 8192];
-    let (fixture, fixture_digest) = tiny_archive_rows(&body, 32 * usize::from(retained_pressure));
-    let rustc = if retained_pressure {
+    let extra_rows = match checkpoint {
+        Some(retained_pressure_test::Checkpoint::Retained) => 32,
+        Some(retained_pressure_test::Checkpoint::CompletionScratch { .. }) => 7,
+        None => 0,
+    };
+    let (fixture, fixture_digest) = tiny_archive_rows(&body, extra_rows);
+    let rustc = if checkpoint.is_some() {
         None
     } else {
         std::env::var_os("SLUG_PINNED_RUSTC_LAYER").map(std::path::PathBuf::from)
@@ -705,13 +717,24 @@ fn run_archive_projection_command(retained_pressure: bool) {
     };
     let phase = scope.snapshot();
     let request = requests(first.reservation());
-    if retained_pressure {
-        let (result, sample) = retained_pressure_test::run(|| apply(command, request.clone(), None));
-        let [used, requested, limit] = sample.expect("Archive missed SnapshotRetained");
+    if let Some(checkpoint) = checkpoint {
+        let (result, sample) =
+            retained_pressure_test::run(checkpoint, || apply(command, request.clone(), None));
+        let [used, requested, limit] = sample.expect("Archive missed the pressure checkpoint");
         assert_eq!(limit, RETAINED_LIMIT);
-        assert_eq!(used + requested, limit + 926);
+        let marker = match checkpoint {
+            retained_pressure_test::Checkpoint::Retained => {
+                assert_eq!(used + requested, limit + 926);
+                "ARCHIVE_SNAPSHOT_RETAINED"
+            }
+            retained_pressure_test::Checkpoint::CompletionScratch { prior_room } => {
+                assert_eq!(requested, 1_472);
+                assert_eq!(limit - used, prior_room + 1_024);
+                "ARCHIVE_COMPLETION_SCRATCH"
+            }
+        };
         println!(
-            "ARCHIVE_SNAPSHOT_RETAINED input={} used={used} requested={requested} limit={limit}",
+            "{marker} input={} used={used} requested={requested} limit={limit}",
             hex::encode(digest)
         );
         let command = result.unwrap();
@@ -726,7 +749,7 @@ fn run_archive_projection_command(retained_pressure: bool) {
             panic!("expected one Archive operation")
         };
         assert_eq!(record.result(), &RepositoryWorkspaceResult::Archive(digest));
-        assert_eq!(transcript.current().entries().len(), 34);
+        assert_eq!(transcript.current().entries().len(), extra_rows + 2);
         let output = transcript.current().entry("data").unwrap();
         assert!(
             matches!(output.node(), RepositoryWorkspaceNode::File(data) if data.equals_slice(&body))

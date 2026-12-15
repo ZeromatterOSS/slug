@@ -430,7 +430,9 @@ fn source_free_archive_snapshot_bridges_exact_retained_headroom() {
         let full = storage.total_bytes().unwrap() + header;
         let bridge = captured.credit.bytes.charged_bytes() - control;
         let residual = full - reused - bridge;
-        assert!(bridge >= 1_024 && residual > scratch);
+        assert_eq!(captured.entries().len(), 1);
+        assert_eq!(bridge, std::mem::size_of::<RepositoryWorkspaceEntry>() + 64);
+        assert!(residual > scratch);
         let limit = 256 * 1024 * 1024;
         let fill = bank
             .reserve(
@@ -477,6 +479,65 @@ fn source_free_archive_snapshot_bridges_exact_retained_headroom() {
     }
     drop((previous, workspace));
     assert_eq!(bank.snapshot().retained_bytes, baseline);
+}
+
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+#[test]
+fn archive_completion_scratch_uses_only_retired_capture_control() {
+    let fixture = tempfile::tempdir().unwrap();
+    prepare(fixture.path());
+    for index in 0..8 {
+        fs::write(fixture.path().join(format!("file-{index}")), []).unwrap();
+    }
+    let selected = reservation(fixture.path(), 239);
+    let fd = File::open(fixture.path()).unwrap();
+    let mode = RepositoryWorkspaceMode::Archive;
+    let io = RootIo::new(&fd, io_limits(mode, &selected)).unwrap();
+    let transcript = RepositoryWorkspaceTranscript::new(selected.clone(), 0o755).unwrap();
+    let request = transcript.request(archive()).unwrap();
+    let result = RepositoryWorkspaceResult::Archive([0; 32]);
+    let scope = scope();
+    let bank = resources();
+    let baseline = bank.snapshot().retained_bytes;
+
+    for shortage in [1, 0] {
+        let (admission, sample) = retained_pressure_test::run(
+            retained_pressure_test::Checkpoint::CompletionScratch {
+                prior_room: 448 - shortage,
+            },
+            || {
+                let captured = sample(
+                    &io,
+                    &selected,
+                    mode,
+                    transcript.current(),
+                    &bank,
+                    &scope,
+                    &|| true,
+                )
+                .unwrap();
+                captured.complete(&transcript, request.clone(), result.clone())
+            },
+        );
+        let [used, requested, limit] = sample.unwrap();
+        assert_eq!(requested, 1_472);
+        assert_eq!(used + requested, limit + shortage);
+        if shortage == 0 {
+            let completed = admission.unwrap();
+            assert_eq!(completed.transcript().current().entries().len(), 9);
+            assert!(completed.transcript().replay(&request).unwrap().is_some());
+        } else {
+            assert!(matches!(
+                admission,
+                Err(PhysicalRootError::ResourceLimit {
+                    bank: NativeResourceBank::RetainedBytes,
+                    used: failed_used, requested: failed_requested, limit: failed_limit,
+                }) if (failed_used, failed_requested, failed_limit) == (used as u64, requested as u64, limit as u64)
+            ));
+            assert!(transcript.records().is_empty());
+        }
+        assert_eq!(bank.snapshot().retained_bytes, baseline);
+    }
 }
 
 #[test]

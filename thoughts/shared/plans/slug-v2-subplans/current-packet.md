@@ -6,12 +6,12 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 
 ## Current result and next checks
 
-**Next check.** Rerun the full cleared-output replay after the Archive
-snapshot credit transfer. The prior replay at `3dabe9e33` reached
-`SnapshotRetained` with 2,016 bytes free against 2,942. The installed O3
-Archive control now publishes and replays at the same 926-byte shortfall.
-Its independent gzip input leaves 6,842 bytes free against 7,768.
-The exact-fit and one-byte-short completion controls also pass.
+**Next check.** Rerun the full cleared-output replay after retiring the
+sampler's 1,024-byte control at capture return. The replay at `2523802be`
+advanced past `SnapshotRetained` and reached Archive `CompletionScratch`
+with 813 bytes free against 1,472. The installed O3 Archive control now
+publishes and replays with 1,837 bytes after retirement. The exact-fit and
+one-byte-short controls pass. Completion still pays the full index quote.
 
 Use the [bootstrap runner](../../../../tools/v2_oracle/public_bootstrap.py)
 in `--warm-republish-only` mode with a freshly built Linux O3 stage0, both
@@ -72,6 +72,11 @@ separate acceptance gates.
   at Archive 0 `SnapshotRetained` in 221.26 s with 2,016 bytes free
   against 2,942. Execute 1 already returned 903 entries. The same daemon
   sees both clients, both observers close and the scope retires.
+- At `2523802be` cold O3 Build finishes in 3,912.81 s with 2,571 REAPI
+  misses, zero direct-local actions and five verified publication roots.
+  Action CAS covers all 2,571 tuples and the selected 319-line Rustc
+  parameter. Warm stops after 221.55 s at `CompletionScratch`. Both
+  observers close and the original output root is restored.
 
 [Configured query][configured-frontier] [Protected checks][installed-sweep]
 [Previous detailed receipts][recent-qualification-history]
