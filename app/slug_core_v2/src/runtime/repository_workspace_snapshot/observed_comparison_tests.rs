@@ -31,42 +31,47 @@ fn admitted_lookahead_keeps_late_cancellation_after_mismatch_and_refunds_stack()
     .unwrap();
     let before = RootedFrame::from(&io.lstat(Path::new("file")).unwrap());
     let bank = resources();
-    let scope = scope();
     let baseline = bank.snapshot().retained_bytes;
-    let scratch = bank
-        .reserve(
-            IO_SCRATCH + RepositoryWorkspaceBody::decode_scratch_bytes(),
-            3,
-            0,
-        )
-        .unwrap();
-    let reserved = bank.snapshot().retained_bytes;
-    let read = read_work_for_test::begin();
-    let comparison = comparison_work::begin();
-    let result = body_recovery::observed_equal_with_resources(
-        &io,
-        Path::new("file"),
-        &before,
-        &packed,
-        &scope,
-        &|| {
-            assert_eq!(bank.snapshot().retained_bytes, reserved + 256 * 1024);
-            if read.snapshot().contents_payload >= 5 * BLOCK as u64 {
-                scope.cancel();
-            }
-            true
-        },
-        Some(&bank),
-    );
-    assert!(matches!(
-        result,
-        Err(PhysicalRootError::SourceService(
-            SourceServiceError::Cancelled
-        ))
-    ));
-    assert_eq!(read.snapshot().contents_payload, 5 * BLOCK as u64);
-    assert_eq!(comparison.snapshot().comparison_bytes, 5 * BLOCK as u64);
-    assert_eq!(bank.snapshot().retained_bytes, reserved);
+    let scratch = bank.reserve(IO_SCRATCH, 3, 0).unwrap();
+    let full = RepositoryWorkspaceBody::decode_scratch_bytes() + 256 * 1024;
+    let inline = RepositoryWorkspaceBody::inline_range_comparison_scratch_bytes();
+    let limit = bank.retained_descriptor_budget().limit_bytes();
+    for shortage in [0, 1] {
+        let scope = scope();
+        let pressure = bank
+            .reserve(limit - bank.snapshot().retained_bytes - full + shortage, 0, 0)
+            .unwrap();
+        let reserved = bank.snapshot().retained_bytes;
+        let working = if shortage == 0 { full } else { inline };
+        let read = read_work_for_test::begin();
+        let comparison = comparison_work::begin();
+        let result = body_recovery::observed_equal_in_capture(
+            &io,
+            Path::new("file"),
+            &before,
+            &packed,
+            &scope,
+            &|| {
+                assert_eq!(bank.snapshot().retained_bytes, reserved + working);
+                if read.snapshot().contents_payload >= 5 * BLOCK as u64 {
+                    scope.cancel();
+                }
+                true
+            },
+            &bank,
+            true,
+        );
+        assert!(matches!(
+            result,
+            Err(PhysicalRootError::SourceService(
+                SourceServiceError::Cancelled
+            ))
+        ));
+        assert_eq!(read.snapshot().contents_payload, 5 * BLOCK as u64);
+        assert_eq!(comparison.snapshot().comparison_bytes, 5 * BLOCK as u64);
+        assert_eq!(bank.snapshot().retained_bytes, reserved);
+        drop(pressure);
+    }
     drop(scratch);
     assert_eq!(bank.snapshot().retained_bytes, baseline);
 }
@@ -249,7 +254,8 @@ fn packed_snapshot_comparison_retires_before_replacement_encoding() {
     let baseline = bank.snapshot().retained_bytes;
     let ledger = NativeBodyLedger::new(&bank, &scope, &selected, &|| true).unwrap();
     let mut candidates = ledger.candidates().unwrap();
-    let decoder = RepositoryWorkspaceBody::decode_scratch_bytes();
+    let decoder = RepositoryWorkspaceBody::inline_range_comparison_scratch_bytes();
+    assert_eq!(decoder, 73_728);
     let encode = RepositoryWorkspaceBodyBuilder::encoding_scratch_bytes(LENGTH) + 64 * 1024;
     let construction = bank
         .reserve(

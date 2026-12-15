@@ -49,7 +49,7 @@ pub(super) fn observed_equal(
     scope: &Arc<SourceServiceScope>,
     active: &dyn Fn() -> bool,
 ) -> Result<bool, PhysicalRootError> {
-    observed_equal_with_resources(io, path, framed, old, scope, active, None)
+    observed_equal_with_worker(io, path, framed, old, scope, active, |_| None::<()>)
 }
 
 /// Admit decoder storage only for the actual packed comparison. Its complete
@@ -64,8 +64,9 @@ pub(in crate::runtime::repository_physical_root) fn observed_equal_in_capture(
     resources: &Arc<RepositoryRootResources>,
     lookahead: bool,
 ) -> Result<bool, PhysicalRootError> {
+    let inline = RepositoryWorkspaceBody::inline_range_comparison_scratch_bytes();
     let _decoder = if !old.is_empty() && old.raw_arc().is_none() {
-        match resources.reserve(RepositoryWorkspaceBody::decode_scratch_bytes(), 0, 0) {
+        match resources.reserve(inline, 0, 0) {
             Ok(credit) => Some(credit),
             Err(error) => {
                 check(scope, active)?;
@@ -78,30 +79,30 @@ pub(in crate::runtime::repository_physical_root) fn observed_equal_in_capture(
     } else {
         None
     };
-    observed_equal_with_resources(
-        io,
-        path,
-        framed,
-        old,
-        scope,
-        active,
-        lookahead.then_some(resources.as_ref()),
-    )
+    let admit_worker = |stack_bytes: usize| {
+        if !lookahead {
+            return None;
+        }
+        // The one stripe and its controls need the rest of the existing full
+        // decoder allowance. Pay that and the worker stack before allocation.
+        // A refusal leaves the complete inline comparison available.
+        let extra = RepositoryWorkspaceBody::decode_scratch_bytes() - inline;
+        resources.reserve_body_bytes(stack_bytes.checked_add(extra)?).ok()
+    };
+    observed_equal_with_worker(io, path, framed, old, scope, active, admit_worker)
 }
 
-/// The caller owns any packed decoder credit. Focused RootIo tests can prepay
-/// it directly. Lookahead separately admits its worker stack from this bank.
-pub(super) fn observed_equal_with_resources(
+fn observed_equal_with_worker<Credit>(
     io: &RootIo<'_>,
     path: &Path,
     framed: &RootedFrame,
     old: &RepositoryWorkspaceBody,
     scope: &Arc<SourceServiceScope>,
     active: &dyn Fn() -> bool,
-    resources: Option<&RepositoryRootResources>,
+    admit_worker: impl FnOnce(usize) -> Option<Credit>,
 ) -> Result<bool, PhysicalRootError> {
     let mut same = true;
-    compare_with_resources(old, resources, |compare| {
+    old.with_prefetched_range_comparison(admit_worker, |compare| {
         read_framed_contents(
             io,
             path,
@@ -121,17 +122,6 @@ pub(super) fn observed_equal_with_resources(
         )
     })?;
     Ok(same)
-}
-
-fn compare_with_resources<R>(
-    body: &RepositoryWorkspaceBody,
-    resources: Option<&RepositoryRootResources>,
-    compare: impl FnOnce(&mut dyn FnMut(usize, &[u8]) -> bool) -> R,
-) -> R {
-    body.with_prefetched_range_comparison(
-        |stack_bytes| resources?.reserve_body_bytes(stack_bytes).ok(),
-        compare,
-    )
 }
 
 pub(in crate::runtime::repository_physical_root) fn verify_framed_contents(

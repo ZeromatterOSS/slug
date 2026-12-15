@@ -173,6 +173,12 @@ impl RepositoryWorkspaceBody {
     pub fn decode_scratch_bytes() -> usize {
         291_344
     }
+    /// Range comparison has one inline block. The caller's read buffer and
+    /// any optional lookahead are covered independently.
+    #[doc(hidden)]
+    pub const fn inline_range_comparison_scratch_bytes() -> usize {
+        size_of::<DecodedBlock>() + DECODE_CONTROL_BYTES
+    }
     /// Synchronous logical comparisons may keep two decoded blocks live.
     /// Callers that admit lookahead still need the general decode allowance.
     #[doc(hidden)]
