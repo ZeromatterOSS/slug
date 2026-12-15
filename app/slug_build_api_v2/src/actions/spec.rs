@@ -76,6 +76,7 @@ struct ActionOutputData {
     path: CompactString,
     kind: ActionOutputKind,
     metadata: ActionOutputMetadata,
+    canonical_components: u16,
     // The Arc guards this allocation's ordinal for publication accounting.
     backing_ordinal: Option<NonZeroU32>,
 }
@@ -171,14 +172,25 @@ impl ActionOutput {
             .fetch_update(Relaxed, Relaxed, |next| next.checked_add(1))
             .ok()
             .and_then(NonZeroU32::new);
-        let path = format!("{}/{}", root.path(), relative.into()).into();
+        let path = format!("{}/{}", root.path(), relative.into());
+        let canonical_components = canonical_path_components(&path);
         Self(Arc::new(ActionOutputData {
             root,
-            path,
+            path: path.into(),
             kind,
             metadata,
+            canonical_components,
             backing_ordinal,
         }))
+    }
+
+    pub(crate) fn has_canonical_path(&self) -> bool {
+        self.0.canonical_components != 0
+    }
+
+    /// The structural path bound used by the artifact symlink owner.
+    pub fn has_canonical_symlink_path(&self) -> bool {
+        self.has_canonical_path() && self.0.canonical_components <= 256
     }
 
     pub fn metadata(&self) -> ActionOutputMetadata {
@@ -200,6 +212,23 @@ impl ActionOutput {
     pub fn kind(&self) -> ActionOutputKind {
         self.0.kind
     }
+}
+
+// A derived bin root is already canonical. A full output is canonical
+// exactly when its nonempty relative suffix also is. Keep overlong canonical
+// names distinct from invalid paths: only artifact symlinks impose 256.
+pub(crate) fn canonical_path_components(path: &str) -> u16 {
+    let mut count = 0u16;
+    for component in path.split('/') {
+        if component.is_empty()
+            || matches!(component, "." | "..")
+            || component.contains(['\\', '\0'])
+        {
+            return 0;
+        }
+        count = count.saturating_add(1);
+    }
+    count
 }
 
 #[derive(Debug, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Allocative)]

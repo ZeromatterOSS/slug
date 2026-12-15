@@ -11,7 +11,6 @@ use slug_build_api_v2::ActionOutputKind;
 use slug_build_api_v2::AnalysisArtifact;
 use slug_build_api_v2::AnalysisValueKind;
 use slug_build_api_v2::RunfilesSupport;
-use slug_build_api_v2::SymlinkTarget;
 use slug_build_api_v2::depset::DepsetTraversalError;
 use slug_query_v2::receipt::GraphReceiptError;
 use slug_query_v2::receipt::GraphReceiptLimit;
@@ -99,22 +98,7 @@ impl<'a> Selected<'a, '_> {
                 return Err(RUNFILES);
             }
             if let Some(spec) = action.symlink_spec() {
-                let target_bytes = match spec.target() {
-                    SymlinkTarget::Artifact {
-                        input: AnalysisArtifact::Derived { output, .. },
-                        ..
-                    } => output.path().len(),
-                    _ => 0,
-                };
-                // The shared selector validates both declared path spellings.
-                let path_work = spec
-                    .output()
-                    .path()
-                    .len()
-                    .checked_add(target_bytes)
-                    .and_then(|bytes| bytes.checked_mul(3))
-                    .ok_or(WORK)?;
-                charge(budget, path_work, 0)?;
+                charge(budget, symlink::path_validation_visits(spec), 0)?;
             }
             let Some((backing, _)) = symlink::publication_backing(action).map_err(|_| SCOPE)?
             else {

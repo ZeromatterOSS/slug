@@ -15,6 +15,7 @@ use std::ops::Range;
 
 use crate::actions::spec::ActionOutput;
 use crate::actions::spec::ActionSpec;
+use crate::actions::spec::canonical_path_components;
 
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub enum ActionError {
@@ -253,24 +254,46 @@ fn validate_action(action: &ActionSpec) -> Result<(), ActionError> {
 }
 
 pub fn validate_output(output: &ActionOutput) -> Result<(), ActionError> {
-    validate_output_path(output.root_relative_path())
+    if !output.has_canonical_path() {
+        return Err(ActionError::InvalidOutputPath {
+            path: output.root_relative_path().to_owned(),
+        });
+    }
+    Ok(())
 }
 
 pub(crate) fn validate_output_path(path: &str) -> Result<(), ActionError> {
-    if path.is_empty()
-        || path.starts_with('/')
-        || path.starts_with('\\')
-        || path.contains('\\')
-        || path.contains('\0')
-        || path
-            .split('/')
-            .any(|segment| segment.is_empty() || segment == "." || segment == "..")
-    {
+    if canonical_path_components(path) == 0 {
         return Err(ActionError::InvalidOutputPath {
             path: path.to_owned(),
         });
     }
     Ok(())
+}
+
+#[test]
+fn constructed_output_reuses_canonical_path_and_symlink_depth_proof() {
+    let root = crate::artifact_root::test_support::root();
+    for relative in ["", ".", "x/..", "x//y", "/x", "x/", "x\\y", "x\0y"] {
+        let output = ActionOutput::new(
+            root.clone(),
+            relative,
+            crate::actions::spec::ActionOutputKind::File,
+        );
+        assert_eq!(validate_output(&output), validate_output_path(relative));
+        assert!(validate_output(&output).is_err());
+        assert!(!output.has_canonical_symlink_path());
+    }
+    for components in [252, 253, 254] {
+        let relative = format!("{}x", "x/".repeat(components - 1));
+        let output = ActionOutput::new(
+            root.clone(),
+            relative.as_str(),
+            crate::actions::spec::ActionOutputKind::File,
+        );
+        assert_eq!(validate_output(&output), Ok(()));
+        assert_eq!(output.has_canonical_symlink_path(), components <= 253);
+    }
 }
 
 #[cfg(test)]

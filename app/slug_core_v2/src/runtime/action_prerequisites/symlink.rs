@@ -32,18 +32,8 @@ pub(in crate::runtime) fn target<'a>(
     {
         return Err("artifact symlink must declare exactly one regular File output".into());
     }
-    for path in std::iter::once(spec.output().path()).chain(match spec.target() {
-        SymlinkTarget::Artifact {
-            input: AnalysisArtifact::Derived { output, .. },
-            ..
-        } => Some(output.path()),
-        _ => None,
-    }) {
-        if path.split('/').count() > 256
-            || path.split('/').any(|part| {
-                part.is_empty() || matches!(part, "." | "..") || part.contains(['\\', '\0'])
-            })
-        {
+    for path in std::iter::once(spec.output()).chain(derived_target(spec)) {
+        if !path.has_canonical_symlink_path() {
             return Err("noncanonical artifact symlink path".into());
         }
     }
@@ -70,5 +60,19 @@ pub(in crate::runtime) fn target<'a>(
             Ok(input)
         }
         _ => Err("unsupported artifact symlink target or source-root policy".into()),
+    }
+}
+
+pub(in crate::runtime) fn path_validation_visits(spec: &SymlinkSpec) -> usize {
+    1 + usize::from(derived_target(spec).is_some())
+}
+
+fn derived_target(spec: &SymlinkSpec) -> Option<&ActionOutput> {
+    match spec.target() {
+        SymlinkTarget::Artifact {
+            input: AnalysisArtifact::Derived { output, .. },
+            ..
+        } => Some(output),
+        _ => None,
     }
 }
