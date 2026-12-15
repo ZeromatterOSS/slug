@@ -221,7 +221,47 @@ impl PrerequisiteGraph {
         Ok(())
     }
 
-    pub(super) fn select(
+    fn walk_visit_bound(&self) -> Result<usize> {
+        let words = self.action_count.div_ceil(VISIT_WORD_BITS);
+        // Each committed edge pays one read and at most one incomplete/alias
+        // dispatch. Each declaration can complete once and enqueue at most one
+        // deferred root (read plus dispatch). The distinct ordinary root set
+        // has at most one valid root per declaration (read plus dispatch).
+        // The fixed tail covers both word passes, three empty reservations and
+        // the terminal ordinary-root read.
+        self.edges
+            .len
+            .checked_mul(2)
+            .zip(self.action_count.checked_mul(5))
+            .and_then(|(edges, rows)| edges.checked_add(rows))
+            .zip(words.checked_mul(2))
+            .and_then(|(work, words)| work.checked_add(words))
+            .and_then(|work| work.checked_add(4))
+            .ok_or(WORK)
+    }
+
+    pub(super) fn select_receipt(
+        &self,
+        roots: &super::PendingActions,
+        shared: &mut Budget,
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+        walk_work: &mut Option<[usize; 2]>,
+    ) -> Result<Membership> {
+        // Only the bitset iterator uses the structural allowance. It yields
+        // each raw ordinal once in ascending order, and select rejects a root
+        // beyond the graph before dispatch. Arbitrary iterators use select.
+        let visits = self.walk_visit_bound()?;
+        let mut budget = (visits, shared.1);
+        let result = self.select(roots.ordinals(), &mut budget);
+        shared.1 = budget.1;
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+        {
+            *walk_work = Some([visits, visits - budget.0]);
+        }
+        result
+    }
+
+    fn select(
         &self,
         roots: impl IntoIterator<Item = usize>,
         budget: &mut Budget,
@@ -808,6 +848,48 @@ fn prerequisite_walk_reuses_completed_producers_across_distinct_rows() {
     assert!(graph.select(LEAVES..ACTIONS, &mut exact).unwrap().into_actions().eq(0..ACTIONS));
     assert_eq!(exact, (0, 0));
     assert!(matches!(graph.select(LEAVES..ACTIONS, &mut (exact_work - 1, bytes)), Err(WORK)));
+
+    let mut seeds = super::PendingActions::default();
+    for ordinal in LEAVES..ACTIONS {
+        seeds.insert(ordinal as u32);
+        seeds.insert(ordinal as u32);
+    }
+    let quote = 2 * EDGES + 5 * ACTIONS + 2 * state_words + 4;
+    assert_eq!(graph.walk_visit_bound(), Ok(quote));
+    #[cfg(feature = "installed-cquery-diagnostic")]
+    let mut observed = None;
+    let mut shared = (1, bytes);
+    let membership = graph
+        .select_receipt(
+            &seeds,
+            &mut shared,
+            #[cfg(feature = "installed-cquery-diagnostic")]
+            &mut observed,
+        )
+        .unwrap();
+    assert!(membership.into_actions().eq(0..ACTIONS));
+    assert_eq!(shared, (1, 0));
+    #[cfg(feature = "installed-cquery-diagnostic")]
+    assert_eq!(observed, Some([quote, exact_work]));
+    assert!(matches!(
+        graph.select_receipt(
+            &seeds,
+            &mut (1, bytes - 1),
+            #[cfg(feature = "installed-cquery-diagnostic")]
+            &mut None,
+        ),
+        Err(BYTES)
+    ));
+    seeds.insert(ACTIONS as u32);
+    assert!(matches!(
+        graph.select_receipt(
+            &seeds,
+            &mut (1, bytes),
+            #[cfg(feature = "installed-cquery-diagnostic")]
+            &mut None,
+        ),
+        Err(BINDING)
+    ));
 }
 
 #[test]

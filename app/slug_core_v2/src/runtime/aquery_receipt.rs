@@ -248,7 +248,14 @@ impl<'a> PrerequisiteCapture<'a> {
             Self::BUDGET.1 - self.allowance.1 + std::mem::size_of::<PendingActions>(),
         )
         .map_err(|error| ("settlement", error))?;
-        let membership = self.graph.select(seeds.ordinals(), budget)
+        let membership = self
+            .graph
+            .select_receipt(
+                &seeds,
+                budget,
+                #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+                &mut None,
+            )
             .map_err(|error| ("walk", error))?;
         let mut owners = self.evaluation.analyses();
         let mut owner = owners.next().ok_or(("fingerprint", SCOPE))?;
