@@ -601,6 +601,19 @@ impl ResourceCredit {
         self.uses_retained_bank(resources) && self.bytes.charged_bytes() >= bytes
     }
 
+    /// Admit reuse of allocation storage without borrowing other resource axes.
+    pub(in crate::runtime) fn covers_retained_only(
+        &self,
+        resources: &RepositoryRootResources,
+        bytes: usize,
+    ) -> bool {
+        self.uses_retained_bank(resources)
+            && self.slots.fds == 0
+            && self.slots.backing == 0
+            && !self.slots.selected_scratch
+            && self.bytes.charged_bytes() >= bytes
+    }
+
     pub(super) fn replay_slots(&self) -> ReplaySlots {
         ReplaySlots {
             fds: self.slots.fds,

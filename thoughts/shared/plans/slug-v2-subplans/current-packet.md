@@ -6,15 +6,21 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 
 ## Current result and next checks
 
-**Next check.** Qualify the pending typed receipt changes and use the
-observed first-action failure control to check retained Build preparation
-before the next full replay. At `594f23f4e`, warm clears `CompletionScratch`
-and stops at `SnapshotRetained` with 1,676 bytes free against 1,854.
-The installed O3 Archive control now crosses both checkpoints in one
-operation. It has 1,837 bytes for 1,472 of scratch and retires 1,846 bytes
-of duplicate request credit before a 1,672-byte retained quote. The fixture
-starts that second check at the same 178-byte shortfall. Exact-fit and
-one-byte-short controls pass.
+One verified public O3 image completed Cquery in 1,037.01 s and Aquery in
+1,451.83 s. Cquery leaves 2,706 provider payload omissions. Aquery verifies
+five publication roots and leaves 1,073 authored recipes and eight C++
+recipes open. Prerequisite capture exhausts walk visits after settling
+104,040 of 193,257 available visits. The Cargo callback proof follows the
+prerequisite walk. Use the reviewed shallow Git mirror in the paired
+fixtures. The separate Cargo mirror hit the 64-attempt writer limit.
+
+The observed short Build reached its first worker action in 1,211.73 s.
+The same daemon's second request refused `ObservationMerge` in 219.70 s
+after Execute 1 returned 903 entries. The merge requested 5,656 bytes
+with 1,870 free. Both observers closed and the scope retired. The O3
+mixed Archive/Host control reproduces the 3,786-byte deficit and passes
+exact-fit, one-byte-short and refund checks using the input vector's paid
+credit. Repeat the short diagnostic before the next full replay.
 
 Use the [bootstrap runner](../../../../tools/v2_oracle/public_bootstrap.py)
 in `--warm-republish-only` mode with a freshly built Linux O3 stage0, both

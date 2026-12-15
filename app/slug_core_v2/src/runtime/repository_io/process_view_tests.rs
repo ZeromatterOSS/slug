@@ -727,6 +727,15 @@ fn native_archive_stage_reads_exact_prior_generation_under_successor_scope() {
         .unwrap();
     assert_eq!(tight, metadata);
     drop((tight, metadata, pressure));
+    observe_mixed_archive_generations_at_merge_limit(
+        &actor,
+        token,
+        &bank,
+        RETAINED_LIMIT,
+        &demands,
+        [&first_path, &second_path],
+        &workspace.path().join("fixture.tar.gz"),
+    );
     let observed = actor.observe_native(token, demands.clone()).unwrap();
     for (demand, path) in demands.iter().zip([&first_path, &second_path]) {
         assert!(matches!(
@@ -797,6 +806,180 @@ fn native_archive_stage_reads_exact_prior_generation_under_successor_scope() {
     assert!(reader.read(&mut [0]).is_err());
     actor.discard(token).unwrap();
     assert!(actor.observe_native(token, demands).is_err());
+}
+
+fn observe_mixed_archive_generations_at_merge_limit(
+    actor: &RepositoryMaterializer,
+    token: RepositorySessionToken,
+    bank: &Arc<RepositoryRootResources>,
+    limit: usize,
+    archives: &[PathObservationDemand; 2],
+    content: [&str; 2],
+    host_archive: &Path,
+) {
+    use crate::runtime::path_observation::native_batch_merge_bytes;
+    use crate::runtime::repository_physical_root::NativeResourceBank;
+
+    const REPORTED_QUOTE: usize = 5_656;
+    const REPORTED_SHORTFALL: usize = 3_786;
+    const BATCHES: usize = 3;
+    let row_bytes = std::mem::size_of::<PathObservationDemand>();
+    let rows = (3..=64)
+        .filter(|rows| rows * row_bytes >= REPORTED_SHORTFALL)
+        .min_by_key(|&rows| {
+            native_batch_merge_bytes(rows, BATCHES)
+                .unwrap()
+                .abs_diff(REPORTED_QUOTE)
+        })
+        .unwrap();
+    let host = PathObservationDemand::new(
+        PathObservationNamespace::Host,
+        NormalizedAbsolutePath::new(host_archive).unwrap(),
+        PathObservationOperation::Lstat,
+    );
+    let mut demands = vec![archives[1].clone(), host.clone(), archives[0].clone()];
+    for index in (0..rows - demands.len()).rev() {
+        let archive = &archives[index % archives.len()];
+        let directory = archive.path().as_path().parent().unwrap();
+        demands.push(PathObservationDemand::new(
+            archive.namespace(),
+            NormalizedAbsolutePath::new(directory.join(format!("absent-{index:02}"))).unwrap(),
+            PathObservationOperation::Lstat,
+        ));
+    }
+    let quote = native_batch_merge_bytes(rows, BATCHES).unwrap();
+    let baseline = bank.snapshot();
+    let assert_refunded = || {
+        let current = bank.snapshot();
+        assert_eq!(current.retained_bytes, baseline.retained_bytes);
+        assert_eq!(current.native_fds, baseline.native_fds);
+        assert_eq!(current.backing_bytes, baseline.backing_bytes);
+    };
+    let limit_error = |requested: usize, free: usize| RepositorySessionError::NativeStorageLimit {
+        stage: RepositoryStorageStage::ObservationMerge,
+        bank: NativeResourceBank::RetainedBytes,
+        used: (limit - free) as u64,
+        requested: requested as u64,
+        limit: limit as u64,
+    };
+    let (prequote_bytes, backing_credit) = {
+        let (collected, input_credit) = actor
+            .collect_native_demands(token, demands.iter().cloned())
+            .unwrap();
+        let backing_credit = collected.capacity() * row_bytes;
+        assert_eq!(
+            input_credit.as_ref().unwrap().retained_bytes_for_test(),
+            backing_credit + 64,
+        );
+        let mut sources = actor.split_source_demands(token, collected).unwrap();
+        let physical = actor
+            .split_physical_demands(token, std::mem::take(&mut sources.legacy))
+            .unwrap();
+        assert_eq!(sources.batch_count(), 0);
+        assert_eq!(physical.batch_count(), 2);
+        assert_eq!(physical.legacy.as_slice(), std::slice::from_ref(&host));
+        let quoted = bank.snapshot().retained_bytes;
+
+        // Standalone preflight pays the entire merge quote.
+        let free = quote - REPORTED_SHORTFALL;
+        let _filler =
+            bank.reserve(limit - quoted - free, 0, 0).unwrap();
+
+        assert_eq!(
+            actor.reserve_native_batch_merge(token, rows, BATCHES).err(),
+            Some(limit_error(quote, free)),
+        );
+        (quoted - baseline.retained_bytes, backing_credit)
+    };
+    assert_refunded();
+
+    let additional = quote.checked_sub(backing_credit).unwrap();
+    assert!(additional > 0);
+    let reserve_filler = |free| {
+        let bytes = limit - baseline.retained_bytes - prequote_bytes - free;
+        bank.reserve(bytes, 0, 0).unwrap()
+    };
+    let observe = |after: &mut dyn FnMut()| {
+        actor.observe_native_reduce(
+            token,
+            demands.iter().cloned(),
+            None,
+            false,
+            &mut |_| {},
+            &mut crate::runtime::path_observation::report_unassociated_charge,
+            after,
+            |legacy, physical, sources| {
+                // Producer scratch and the input vector are gone. Before the
+                // merge allocates, the full quote must still be paid.
+                let split_credit = prequote_bytes - backing_credit - 64;
+                assert_eq!(
+                    bank.snapshot().retained_bytes,
+                    baseline.retained_bytes + split_credit + quote,
+                );
+                let merged = merge_native_observation_epochs(
+                    std::iter::once(&legacy).chain(physical).chain(sources),
+                )?;
+                Ok((merged, true))
+            },
+        )
+    };
+
+    let short = reserve_filler(additional - 1);
+    assert_eq!(
+        observe(&mut || panic!("a refused merge reached producer I/O")).err(),
+        Some(limit_error(additional, additional - 1)),
+    );
+    drop(short);
+    assert_refunded();
+
+    let mut sorted = demands.clone();
+    sorted.sort_unstable();
+    let host_epoch = actor.observe_native(token, [host.clone()]).unwrap();
+    let host_result = host_epoch.get(&host).unwrap().clone();
+    drop(host_epoch);
+    assert!(matches!(
+        host_result.as_ref(),
+        PathObservationResult::Lstat(PathOperationResult::Present(stat))
+            if stat.kind() == PathNodeKind::RegularFile
+    ));
+    assert_refunded();
+    for free in [additional, quote - REPORTED_SHORTFALL] {
+        let mut filler = Some(reserve_filler(free));
+        let observed = observe(&mut || {
+            assert_eq!(bank.snapshot().retained_bytes, limit - free + additional);
+            // Release only the artificial filler before producer I/O.
+            drop(filler.take().unwrap());
+        })
+        .unwrap();
+        assert!(filler.is_none());
+        assert!(observed.observations().keys().eq(sorted.iter()));
+        assert_eq!(observed.get(&host), Some(&host_result));
+        for (archive, content) in archives.iter().zip(content) {
+            assert!(matches!(
+                observed.get(archive).map(AsRef::as_ref),
+                Some(PathObservationResult::FileBytes(PathOperationResult::Present(body)))
+                    if body.as_ref() == content.as_bytes()
+            ));
+        }
+        for absent in &demands[3..] {
+            assert!(matches!(
+                observed.get(absent).map(AsRef::as_ref),
+                Some(PathObservationResult::Lstat(PathOperationResult::Missing))
+            ));
+        }
+        drop(observed);
+        assert_refunded();
+    }
+
+    // A legacy producer refusal after admission releases both merge debits.
+    let duplicated = demands.into_iter().chain(std::iter::once(host.clone()));
+    assert!(matches!(
+        actor.observe_native(token, duplicated),
+        Err(RepositorySessionError::NativeObservation(
+            crate::runtime::path_observation::PathObservationKernelError::DuplicateDemand(key)
+        )) if key == host
+    ));
+    assert_refunded();
 }
 
 #[test]

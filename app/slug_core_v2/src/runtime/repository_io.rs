@@ -80,6 +80,9 @@ mod image_source;
 mod source_generations;
 pub(super) use source_generations::NativeSourceGenerations;
 
+#[cfg(target_os = "linux")]
+use super::repository_physical_root::ResourceCredit;
+
 struct LocalRepositoryIo {
     immutable_roots: Mutex<RetainedImmutableRoots>,
 }
@@ -1633,6 +1636,8 @@ impl RepositoryMaterializer {
                 on_first_refusal,
                 #[cfg(test)]
                 on_charge,
+                #[cfg(test)]
+                &mut || {},
                 |legacy, physical, sources| {
                     let epochs = std::iter::once(&legacy).chain(physical).chain(sources);
                     let epoch = reobserve_native_observation_epochs(
@@ -1640,13 +1645,15 @@ impl RepositoryMaterializer {
                         certificate,
                         |rows, batches| {
                             // The prepaid heap covers both sequential traversals.
-                            _merge_output_credit = self.reserve_native_batch_storage(
+                            let (credit, _) = self.reserve_native_batch_storage(
                                 token,
                                 rows,
                                 batches,
                                 RepositoryStorageStage::ObservationMergeOutput,
                                 super::path_observation::native_batch_output_bytes(rows, batches),
+                                None,
                             )?;
+                            _merge_output_credit = credit;
                             Ok(())
                         },
                     )?;
@@ -1676,6 +1683,8 @@ impl RepositoryMaterializer {
             on_first_refusal,
             #[cfg(all(test, target_os = "linux"))]
             on_charge,
+            #[cfg(all(test, target_os = "linux"))]
+            &mut || {},
             |legacy, physical, sources| {
                 #[cfg(target_os = "linux")]
                 let compared = super::path_observation::compare_native_batches(
@@ -1736,7 +1745,8 @@ impl RepositoryMaterializer {
         batches: usize,
     ) -> Result<Option<super::repository_physical_root::ResourceCredit>, RepositorySessionError>
     {
-        self.reserve_native_batch_reduction(token, rows, batches, false)
+        self.reserve_native_batch_reduction(token, rows, batches, false, None)
+            .map(|(credit, _)| credit)
     }
 
     #[cfg(target_os = "linux")]
@@ -1746,8 +1756,8 @@ impl RepositoryMaterializer {
         rows: usize,
         batches: usize,
         compare_only: bool,
-    ) -> Result<Option<super::repository_physical_root::ResourceCredit>, RepositorySessionError>
-    {
+        retired_input: Option<(&ResourceCredit, usize)>,
+    ) -> Result<(Option<ResourceCredit>, usize), RepositorySessionError> {
         let (stage, bytes) = if compare_only {
             (
                 RepositoryStorageStage::ObservationComparison,
@@ -1759,7 +1769,7 @@ impl RepositoryMaterializer {
                 super::path_observation::native_batch_merge_bytes(rows, batches),
             )
         };
-        self.reserve_native_batch_storage(token, rows, batches, stage, bytes)
+        self.reserve_native_batch_storage(token, rows, batches, stage, bytes, retired_input)
     }
 
     #[cfg(target_os = "linux")]
@@ -1770,13 +1780,13 @@ impl RepositoryMaterializer {
         batches: usize,
         stage: RepositoryStorageStage,
         bytes: Option<usize>,
-    ) -> Result<Option<super::repository_physical_root::ResourceCredit>, RepositorySessionError>
-    {
+        retired_input: Option<(&ResourceCredit, usize)>,
+    ) -> Result<(Option<ResourceCredit>, usize), RepositorySessionError> {
         let bytes = bytes.ok_or_else(|| {
             RepositorySessionError::NativeWorkspace(format!("{stage:?} storage overflow").into())
         })?;
         if bytes == 0 {
-            return Ok(None);
+            return Ok((None, 0));
         }
         let resources = {
             let state = self
@@ -1791,12 +1801,26 @@ impl RepositoryMaterializer {
             })?;
             domain.resources().clone()
         };
-        let credit = reserve_native_storage(&resources, bytes, stage, |error| {
+        // Reserve the balance before any read. The input allocation remains
+        // fully charged until the legacy observer consumes it.
+        let reused = retired_input.map_or(0, |(credit, backing)| {
+            let reused = backing.min(bytes);
+            if credit.covers_retained_only(&resources, reused) {
+                reused
+            } else {
+                0
+            }
+        });
+        let extra = bytes - reused;
+        if extra == 0 {
+            return Ok((None, reused));
+        }
+        let credit = reserve_native_storage(&resources, extra, stage, |error| {
             RepositorySessionError::NativeWorkspace(
                 format!("{stage:?} refused ({rows} rows, {batches} batches): {error:?}").into(),
             )
         })?;
-        Ok(Some(credit))
+        Ok((Some(credit), reused))
     }
 
     fn observe_native_impl(
@@ -1820,6 +1844,8 @@ impl RepositoryMaterializer {
             on_first_refusal,
             #[cfg(all(test, target_os = "linux"))]
             on_charge,
+            #[cfg(all(test, target_os = "linux"))]
+            &mut || {},
             |legacy, physical, sources| {
                 #[cfg(target_os = "linux")]
                 let epoch = merge_native_observation_epochs(
@@ -1848,6 +1874,8 @@ impl RepositoryMaterializer {
         ),
         #[cfg(all(test, target_os = "linux"))]
         on_charge: &mut super::path_observation::SourceChargeCallback<'_>,
+        #[cfg(all(test, target_os = "linux"))]
+        after_merge_admission: &mut dyn FnMut(),
         reduce: impl FnOnce(
             PathObservationEpoch,
             &[PathObservationEpoch],
@@ -1888,16 +1916,26 @@ impl RepositoryMaterializer {
         let mut physical =
             self.split_physical_demands(token, std::mem::take(&mut sources.legacy))?;
         #[cfg(target_os = "linux")]
-        let _reduction = self.reserve_native_batch_reduction(
+        let input_backing = physical
+            .legacy
+            .capacity()
+            .checked_mul(std::mem::size_of::<PathObservationDemand>())
+            .zip(native_input_credit.as_ref())
+            .map(|(bytes, credit)| (credit, bytes));
+        #[cfg(target_os = "linux")]
+        let (_reduction, reused) = self.reserve_native_batch_reduction(
             token,
             merge_rows,
             usize::from(!physical.legacy.is_empty())
                 + physical.batch_count()
                 + sources.batch_count(),
             compare_only,
+            input_backing,
         )?;
         #[cfg(target_os = "linux")]
         let demands = std::mem::take(&mut physical.legacy);
+        #[cfg(all(test, target_os = "linux"))]
+        after_merge_admission();
         #[cfg(all(test, target_os = "linux"))]
         let observed = super::path_observation::observe_native_scoped_with_charge_census(
             &root_owners,
@@ -1917,7 +1955,16 @@ impl RepositoryMaterializer {
         )
         .map_err(native_observation_error);
         #[cfg(target_os = "linux")]
-        drop(native_input_credit);
+        let _reduction_input = native_input_credit.and_then(|mut input| {
+            // The legacy observer has consumed the vector. Its returned
+            // epoch owns a separately allocated sorted map. Retain only the
+            // admitted part of this debit for merge and association checks.
+            (reused != 0 && observed.is_ok()).then(|| {
+                input
+                    .split_retained_bytes(reused)
+                    .expect("preflighted input backing")
+            })
+        });
         #[cfg(target_os = "linux")]
         let observed = observed.and_then(|legacy| {
             let (physical_epochs, pending) = physical.observe(self, token, certificate)?;
