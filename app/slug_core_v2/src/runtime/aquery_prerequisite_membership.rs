@@ -416,6 +416,7 @@ pub(super) struct Commitment {
 }
 
 const DOMAIN: &[u8] = b"slug.bootstrap-prerequisite-membership\0\x01";
+const _: () = assert!(super::super::MAX_BOOTSTRAP_ACTIONS <= u16::MAX as usize);
 
 impl Commitment {
     pub(super) fn fingerprint_membership(
@@ -441,25 +442,18 @@ impl Commitment {
         if !(1..=super::super::MAX_BOOTSTRAP_ACTIONS).contains(&count) {
             return Err(ROWS);
         }
-        // Sort fixed fingerprints in place. A failed comparison stops before
-        // further sort work. There is no secondary table or comparator debt.
-        for parent in (0..count / 2).rev() {
-            sift(values, parent, count, budget)?;
-        }
-        for last in (1..count).rev() {
-            charge(budget, 1, 0)?;
-            values.swap(0, last);
-            sift(values, 0, last, budget)?;
-        }
-        charge(budget, 2 * count, DOMAIN.len() + 8 + count * 32)?;
-        if values.windows(2).any(|pair| pair[0] == pair[1]) {
-            return Err(BINDING);
-        }
+        sort_fingerprints(values, budget)?;
+        charge(budget, count, DOMAIN.len() + 8 + count * 32)?;
         let mut hash = Sha256::new();
         hash.update(DOMAIN);
         hash.update((count as u64).to_be_bytes());
+        let mut previous = None;
         for digest in values.iter() {
+            if previous == Some(digest) {
+                return Err(BINDING);
+            }
             hash.update(digest);
+            previous = Some(digest);
         }
         Ok(Self {
             count,
@@ -476,6 +470,76 @@ impl Commitment {
             hex::encode(self.digest),
         ).unwrap();
     }
+}
+
+fn sort_fingerprints(values: &mut [[u8; 32]], budget: &mut Budget) -> Result<()> {
+    let bits = match values.len() {
+        0..=255 => return heap_sort(values, budget),
+        256..=1_023 => 8,
+        _ => 10,
+    };
+    let buckets = 1 << bits;
+    let bucket = |digest: &[u8; 32]| {
+        usize::from(u16::from_be_bytes([digest[0], digest[1]]) >> (u16::BITS - bits))
+    };
+
+    // Pays one exact table, its initialization and one histogram read per
+    // digest. Each row holds its exclusive end and next unfilled position.
+    let mut ranges = Vec::new();
+    reserve(&mut ranges, buckets, budget)?;
+    charge(budget, buckets + values.len(), 0)?;
+    ranges.resize(buckets, [0u16; 2]);
+    for digest in values.iter() {
+        ranges[bucket(digest)][0] += 1;
+    }
+    charge(budget, buckets, 0)?;
+    let mut end = 0;
+    let mut largest = 0;
+    for [count, next] in &mut ranges {
+        largest = largest.max(*count);
+        *next = end;
+        end += *count;
+        *count = end;
+    }
+    if usize::from(largest) == values.len() {
+        return heap_sort(values, budget);
+    }
+
+    charge(budget, buckets, 0)?;
+    let mut start = 0;
+    for index in 0..buckets {
+        let end = ranges[index][0];
+        while ranges[index][1] < end {
+            charge(budget, 1, 0)?;
+            let source = usize::from(ranges[index][1]);
+            let dest = bucket(&values[source]);
+            if dest != index {
+                charge(budget, 1, 0)?;
+                let next = ranges[dest][1];
+                debug_assert!(next < ranges[dest][0]);
+                values.swap(source, usize::from(next));
+            }
+            ranges[dest][1] += 1;
+        }
+        // Once filled, no later partition places a digest in this range.
+        // The old exact comparator still orders every full digest within it.
+        heap_sort(&mut values[usize::from(start)..usize::from(end)], budget)?;
+        start = end;
+    }
+    Ok(())
+}
+
+fn heap_sort(values: &mut [[u8; 32]], budget: &mut Budget) -> Result<()> {
+    let count = values.len();
+    for parent in (0..count / 2).rev() {
+        sift(values, parent, count, budget)?;
+    }
+    for last in (1..count).rev() {
+        charge(budget, 1, 0)?;
+        values.swap(0, last);
+        sift(values, 0, last, budget)?;
+    }
+    Ok(())
 }
 
 fn sift(values: &mut [[u8; 32]], mut parent: usize, end: usize, budget: &mut Budget) -> Result<()> {
@@ -496,6 +560,79 @@ fn sift(values: &mut [[u8; 32]], mut parent: usize, end: usize, budget: &mut Bud
         parent = child;
     }
     Ok(())
+}
+
+#[test]
+fn prerequisite_fingerprint_radix_preserves_sha_and_exact_admission() {
+    for (count, buckets, clustered, duplicate) in [
+        (512, 256, false, false),
+        (2_571, 1_024, false, false),
+        (2_571, 1_024, true, false),
+        (512, 256, false, true),
+    ] {
+        let mut digests = (0..count)
+            .map(|index| {
+                let ordinal = (index * 73 % count) as u16;
+                let mut digest = [0; 32];
+                let prefix = if clustered {
+                    0
+                } else {
+                    ordinal.wrapping_mul(41_119)
+                };
+                digest[..2].copy_from_slice(&prefix.to_be_bytes());
+                digest[30..].copy_from_slice(&ordinal.to_be_bytes());
+                digest
+            })
+            .collect::<Vec<_>>();
+        if duplicate {
+            digests[411] = digests[3];
+        }
+        let mut expected = digests.clone();
+        expected.sort_unstable();
+        let mut hash = Sha256::new();
+        hash.update(DOMAIN);
+        hash.update((count as u64).to_be_bytes());
+        for digest in &expected {
+            hash.update(digest);
+        }
+        let expected_commitment = if duplicate {
+            Err(BINDING)
+        } else {
+            Ok(Commitment {
+                count,
+                digest: hash.finalize().into(),
+            })
+        };
+        let bytes = buckets * size_of::<[u16; 2]>() + DOMAIN.len() + 8 + count * 32;
+        let initial_work = 200_000;
+        let mut budget = (initial_work, bytes);
+        let mut replay = digests.clone();
+        assert_eq!(
+            Commitment::from_fingerprints(&mut replay, &mut budget),
+            expected_commitment,
+        );
+        assert_eq!(replay, expected);
+        assert_eq!(budget.1, 0);
+
+        let visits = initial_work - budget.0;
+        if !clustered && count == 2_571 {
+            assert!(visits < 25_000);
+        }
+        let mut exact = (visits, bytes);
+        assert_eq!(
+            Commitment::from_fingerprints(&mut digests.clone(), &mut exact),
+            expected_commitment,
+        );
+        assert_eq!(exact, (0, 0));
+        assert_eq!(
+            Commitment::from_fingerprints(&mut digests.clone(), &mut (visits - 1, bytes)),
+            Err(WORK),
+        );
+        assert_eq!(
+            Commitment::from_fingerprints(&mut digests, &mut (visits, bytes - 1)),
+            Err(BYTES),
+        );
+    }
 }
 
 #[test]
