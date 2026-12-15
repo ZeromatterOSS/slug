@@ -277,6 +277,26 @@ impl NativeBodyLedger {
             .get(&key(body))
             .cloned())
     }
+    /// With the caller's complete inclusion proof, equal distinct counts
+    /// prove the committed map is exactly the canonical history's body set.
+    pub(super) fn history_body_controls(
+        &self,
+        count: usize,
+        active: &dyn Fn() -> bool,
+    ) -> Result<Option<usize>, PhysicalRootError> {
+        self.origin.check(active)?;
+        let storage = self.storage.lock().map_err(|_| PhysicalRootError::Resource)?;
+        if storage.bodies.len() != count {
+            return Ok(None);
+        }
+        let total = storage.bodies.values().try_fold(0, |bytes, lease| {
+            add(bytes, lease.body().control_storage_bytes())
+        })?;
+        drop(storage);
+        self.origin.check(active)?;
+        Ok(Some(total))
+    }
+
     /// Borrow candidates so refusal cannot retire coverage before caller-held
     /// raw request/result/transcript owners. The visitor must enumerate ONLY
     /// bodies of the successfully completed, accepted canonical transcript.
@@ -490,18 +510,29 @@ impl NativeBodyCandidates {
             body: RepositoryWorkspaceBody,
             pending: PendingNativeBody,
         }
-        let incoming = Incoming { body, pending };
+        let mut incoming = Incoming { body, pending };
         self.ledger.origin.check(active)?;
+        let retained = incoming.body.native_storage_bytes();
         if !Arc::ptr_eq(&incoming.pending.origin, &self.ledger.origin)
             || incoming.body.len() != incoming.pending.length
-            || incoming.pending.credit.charged_bytes() < incoming.body.native_storage_bytes()
+            || incoming.pending.credit.charged_bytes() < retained
         {
             return Err(PhysicalRootError::Reservation);
         }
-        let Incoming { body, pending } = incoming;
+        // The completed body owns only its actual payload and tables. Keep
+        // construction credit with the pending carrier through publication,
+        // while the exact body portion follows the immutable lease.
+        let credit = incoming
+            .pending
+            .credit
+            .try_split_off(retained)
+            .map_err(|_| PhysicalRootError::Resource)?;
+        let Incoming {
+            body,
+            pending: _construction,
+        } = incoming;
         let lease = NativeBodyLease(
-            pending
-                .credit
+            credit
                 .freeze(body)
                 .map_err(|_| PhysicalRootError::Resource)?,
         );

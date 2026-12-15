@@ -2412,6 +2412,22 @@ impl MaterializationSealAdmission {
             return Err(PhysicalRootError::Reservation);
         }
         command.check_transcript_body_coverage(progress.transcript(), scope, active)?;
+        // The existing inclusion proof applies to this exact registered
+        // ledger. Prove the other direction by cardinality before admitting
+        // the separately charged synthetic boundary body.
+        let ledger = self.bodies.ledger();
+        let covered_body_controls = if self.shared_transcript.is_some()
+            && Arc::ptr_eq(ledger, &command.roots[slot].body_ledger)
+        {
+            ledger
+                .history_body_controls(
+                    progress.transcript().retention().body_allocation_count(),
+                    active,
+                )?
+                .unwrap_or(0)
+        } else {
+            0
+        };
         let history_control = add(
             arc_bytes::<NativeWorkspaceHistoryGuard>()?,
             std::mem::size_of::<super::super::SealedWorkspaceMaterialization>(),
@@ -2557,6 +2573,17 @@ impl MaterializationSealAdmission {
         } else {
             (None, None)
         };
+        if covered_body_controls != 0 {
+            // This credit now owns the transferred canonical history, and the
+            // ledger still independently pays each proved allocation in full.
+            let live = retained
+                .credit
+                .bytes
+                .charged_bytes()
+                .checked_sub(covered_body_controls)
+                .ok_or(PhysicalRootError::Reservation)?;
+            retained.credit.shrink_retained_to(live)?;
+        }
         let progress = retained
             .progress
             .take()
@@ -2566,6 +2593,7 @@ impl MaterializationSealAdmission {
             dependencies,
             ledger,
             final_state_storage.clone(),
+            covered_body_controls,
             retained.credit,
         );
         let retained = GuardedRequest {

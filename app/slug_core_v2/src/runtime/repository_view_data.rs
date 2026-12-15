@@ -513,6 +513,8 @@ pub(in crate::runtime) struct NativeWorkspaceHistoryGuard {
     _final_state_storage: Option<seal::FinalizedStateStorage>,
     dependencies: Arc<NativeReadViewDependencies>,
     _bodies: Option<Arc<NativeBodyLedger>>,
+    #[cfg_attr(not(all(target_arch = "x86_64", target_pointer_width = "64")), allow(dead_code))]
+    covered_body_controls: usize,
     _credit: ResourceCredit,
 }
 impl NativeWorkspaceHistoryGuard {
@@ -539,6 +541,7 @@ impl NativeWorkspaceHistoryGuard {
                         .as_ref()
                         .map_or(0, seal::FinalizedStateStorage::shared_bytes),
                 )
+                .and_then(|charged| charged.checked_add(self.covered_body_controls))
                 .is_some_and(|charged| charged >= bytes)
     }
 
@@ -550,6 +553,7 @@ impl NativeWorkspaceHistoryGuard {
             _final_state_storage: None,
             dependencies,
             _bodies: None,
+            covered_body_controls: 0,
             _credit: credit,
         })
     }
@@ -557,12 +561,14 @@ impl NativeWorkspaceHistoryGuard {
         dependencies: Arc<NativeReadViewDependencies>,
         bodies: Arc<NativeBodyLedger>,
         final_state_storage: Option<seal::FinalizedStateStorage>,
+        covered_body_controls: usize,
         credit: ResourceCredit,
     ) -> Arc<Self> {
         Arc::new(Self {
             _final_state_storage: final_state_storage,
             dependencies,
             _bodies: Some(bodies),
+            covered_body_controls,
             _credit: credit,
         })
     }

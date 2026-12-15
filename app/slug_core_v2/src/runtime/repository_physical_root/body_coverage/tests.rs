@@ -128,6 +128,40 @@ fn sealed_set_preserves_shared_body_admission_when_occurrences_outgrow_credit() 
 }
 
 #[test]
+fn history_body_controls_require_the_exact_distinct_cohort() {
+    let bank = resources();
+    let baseline = bank.snapshot().retained_bytes;
+    let ledger = make_ledger(&bank);
+    let mut candidates = ledger.candidates().unwrap();
+    let raw = RepositoryWorkspaceBody::from_arc(Arc::from(&b"distinct raw"[..]));
+    let scratch = bank
+        .reserve_body_bytes(RepositoryWorkspaceBodyBuilder::encoding_scratch_bytes(257))
+        .unwrap();
+    let mut builder = RepositoryWorkspaceBodyBuilder::new(257).unwrap();
+    builder.append(&[0x6d; 257], &mut |_| Ok::<(), PhysicalRootError>(())).unwrap();
+    let packed = builder.finish().unwrap();
+    drop(scratch);
+    for body in [&raw, &packed] {
+        drop(candidates.retain(body, &|| true).unwrap());
+    }
+    commit(&ledger, &mut candidates, &[raw.clone(), raw.clone(), packed.clone()]);
+    let total = raw.control_storage_bytes() + packed.control_storage_bytes();
+    let used = bank.snapshot().retained_bytes;
+    assert_eq!(ledger.history_body_controls(2, &|| true).unwrap(), Some(total));
+    assert_eq!(ledger.history_body_controls(3, &|| true).unwrap(), None);
+    assert_eq!(bank.snapshot().retained_bytes, used);
+
+    // A separately appended marker is real, but outside the transcript's
+    // canonical body set. A live extra allocation must prevent this proof.
+    let marker = RepositoryWorkspaceBody::from_arc(Arc::from(&b""[..]));
+    drop(candidates.retain(&marker, &|| true).unwrap());
+    commit(&ledger, &mut candidates, &[marker]);
+    assert_eq!(ledger.history_body_controls(2, &|| true).unwrap(), None);
+    drop((raw, packed, candidates, ledger));
+    assert_eq!(bank.snapshot().retained_bytes, baseline);
+}
+
+#[test]
 fn commit_failure_preserves_candidates_and_only_canonical_survivors_enter_ledger() {
     let bank = resources();
     let ledger = make_ledger(&bank);
@@ -398,6 +432,86 @@ fn packed_body_controls_and_block_allocations_remain_covered_until_last_data_own
     drop(lease);
     assert!(weak.upgrade().is_none());
     assert_eq!(bank.snapshot().retained_bytes, baseline);
+}
+
+#[test]
+fn finished_body_lease_releases_only_construction_credit() {
+    const CONTENT: &[u8] = &[0x6d; 257];
+    let bank = resources();
+    let baseline = bank.snapshot().retained_bytes;
+    let limit = bank.retained_descriptor_budget().limit_bytes();
+    let block_header = {
+        let body = RepositoryWorkspaceBody::from_arc(Arc::from(CONTENT));
+        let bytes = body.native_storage_bytes();
+        let block = bank
+            .reserve_body_bytes(bytes)
+            .unwrap()
+            .freeze(body)
+            .unwrap();
+        block.charged_bytes() - bytes
+    };
+    for packed in [false, true] {
+        let ledger = make_ledger(&bank);
+        let mut candidates = ledger.candidates().unwrap();
+        for short in [1, 0] {
+            let (pending, body) = if packed {
+                let mut pending = candidates.reserve_packed(CONTENT.len(), &|| true).unwrap();
+                let scratch = bank
+                    .reserve_body_bytes(RepositoryWorkspaceBodyBuilder::encoding_scratch_bytes(
+                        CONTENT.len(),
+                    ))
+                    .unwrap();
+                let mut builder = RepositoryWorkspaceBodyBuilder::new(CONTENT.len()).unwrap();
+                builder
+                    .append(CONTENT, &mut |bytes| {
+                        pending.admit_packed_payload(bytes, &|| true)
+                    })
+                    .unwrap();
+                let body = builder.finish().unwrap();
+                drop(scratch);
+                assert!(body.native_storage_bytes() < body.retained_storage_bytes());
+                (pending, body)
+            } else {
+                let pending = candidates.reserve_new(CONTENT.len(), &|| true).unwrap();
+                let body = RepositoryWorkspaceBody::from_arc(Arc::from(CONTENT));
+                (pending, body)
+            };
+            let native = body.native_storage_bytes();
+            let construction = pending.credit.charged_bytes() - native;
+            assert!(construction > 0);
+            let weak = body.downgrade();
+            let before = bank.snapshot().retained_bytes;
+            let pressure = bank
+                .reserve_body_bytes(limit - before - block_header + short)
+                .unwrap();
+            let finished = candidates.finish(pending, body, &|| true);
+            if short != 0 {
+                assert!(matches!(finished, Err(PhysicalRootError::Resource)));
+                assert!(candidates.storage.bodies.is_empty());
+                assert!(weak.upgrade().is_none());
+                drop(pressure);
+                assert_eq!(
+                    bank.snapshot().retained_bytes,
+                    before - native - construction
+                );
+                continue;
+            }
+            let lease = finished.unwrap();
+            assert_eq!(lease.0.charged_bytes(), native + block_header);
+            assert_eq!(bank.snapshot().retained_bytes, limit - construction);
+            assert_eq!(bank.snapshot().peak_retained_bytes, limit);
+            drop((pressure, candidates, ledger));
+            assert!(weak.upgrade().is_some());
+            assert_eq!(
+                bank.snapshot().retained_bytes,
+                baseline + native + block_header
+            );
+            drop(lease);
+            assert!(weak.upgrade().is_none());
+            assert_eq!(bank.snapshot().retained_bytes, baseline);
+            break;
+        }
+    }
 }
 
 #[test]

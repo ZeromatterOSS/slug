@@ -89,6 +89,11 @@ impl RepositoryWorkspaceRetention {
     pub fn body_bytes(self) -> u64 {
         self.body_bytes
     }
+    /// Number of unique canonical body allocations paid by this history.
+    #[doc(hidden)]
+    pub fn body_allocation_count(self) -> usize {
+        self.body_allocations
+    }
     fn check(
         self,
         limits: RepositoryWorkspaceRetentionLimits,
