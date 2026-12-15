@@ -18,9 +18,67 @@ use crate::runtime::repository_root_io::RootedFrame;
 
 #[derive(Debug)]
 pub(super) struct ArchiveEmissionOrigins {
-    members: Vec<Option<NonZeroUsize>>,
+    members: ArchiveEmissionMembers,
     inputs: Vec<PinnedArchiveInput>,
     _credit: ResourceCredit,
+}
+
+#[derive(Debug)]
+enum ArchiveEmissionMembers {
+    Single { bits: Vec<u64>, len: usize },
+    Multiple(Vec<Option<NonZeroUsize>>),
+}
+
+impl ArchiveEmissionMembers {
+    const WORD_BITS: usize = u64::BITS as usize;
+
+    fn storage_bytes(entries: usize, inputs: usize) -> Option<usize> {
+        if inputs == 1 {
+            entries.div_ceil(Self::WORD_BITS).checked_mul(size_of::<u64>())
+        } else {
+            entries.checked_mul(size_of::<Option<NonZeroUsize>>())
+        }
+    }
+
+    fn new(entries: usize, inputs: usize) -> Option<Self> {
+        if inputs == 1 {
+            let words = entries.div_ceil(Self::WORD_BITS);
+            let mut bits = fixed_vector(words)?;
+            bits.resize(words, 0);
+            Some(Self::Single { bits, len: entries })
+        } else {
+            let mut members = fixed_vector(entries)?;
+            members.resize(entries, None);
+            Some(Self::Multiple(members))
+        }
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            Self::Single { len, .. } => *len,
+            Self::Multiple(members) => members.len(),
+        }
+    }
+
+    fn get(&self, index: usize) -> Option<NonZeroUsize> {
+        match self {
+            Self::Single { bits, .. } => {
+                let word = bits.get(index / Self::WORD_BITS)?;
+                (word & (1 << (index % Self::WORD_BITS)) != 0).then_some(NonZeroUsize::MIN)
+            }
+            Self::Multiple(members) => members.get(index).copied().flatten(),
+        }
+    }
+
+    fn insert(&mut self, index: usize, input: NonZeroUsize) {
+        match self {
+            Self::Single { bits, len } => {
+                debug_assert!(index < *len && input == NonZeroUsize::MIN);
+                bits[index / Self::WORD_BITS] |= 1 << (index % Self::WORD_BITS);
+            }
+            Self::Multiple(members) => members[index] = Some(input),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -74,7 +132,7 @@ fn pinned_archive<'a>(
 
 impl ArchiveEmissionOrigins {
     pub(super) fn is_member(&self, input: NonZeroUsize, index: usize) -> bool {
-        self.members.get(index) == Some(&Some(input))
+        self.members.get(index) == Some(input)
     }
 
     pub(super) fn input(
@@ -112,15 +170,12 @@ impl ArchiveEmissionOrigins {
         if count == 0 {
             return None;
         }
-        let bytes = entries
-            .len()
-            .checked_mul(size_of::<Option<NonZeroUsize>>())?
+        let bytes = ArchiveEmissionMembers::storage_bytes(entries.len(), count)?
             .checked_add(count.checked_mul(size_of::<PinnedArchiveInput>())?)?
             .checked_add(prefix_bytes)?
-            .checked_add(128)?;
+            .checked_add(size_of::<Self>().max(128))?;
         let credit = resources.reserve_optional(bytes, 0, 0).ok()?;
-        let mut members = fixed_vector(entries.len())?;
-        members.resize(entries.len(), None);
+        let mut members = ArchiveEmissionMembers::new(entries.len(), count)?;
         let mut inputs = fixed_vector(count)?;
 
         for record in records.iter().rev() {
@@ -148,7 +203,7 @@ impl ArchiveEmissionOrigins {
                     continue;
                 };
                 let final_entry = &entries[index];
-                if members[index].is_some()
+                if members.get(index).is_some()
                     || final_entry.mode() != entry.mode()
                     || !matches!(final_entry.node(), RepositoryWorkspaceNode::File(final_body) if final_body.ptr_eq(body))
                 {
@@ -163,7 +218,7 @@ impl ArchiveEmissionOrigins {
                         next
                     }
                 };
-                members[index] = NonZeroUsize::new(input + 1);
+                members.insert(index, NonZeroUsize::new(input + 1)?);
             }
         }
         (!inputs.is_empty()).then_some(Self {

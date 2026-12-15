@@ -79,7 +79,10 @@ fn sealed_origins_follow_the_pinned_producer_and_exact_final_body() {
     let baseline = resources.snapshot().retained_bytes;
 
     let origins = ArchiveEmissionOrigins::from_sealed(&realization, &resources).unwrap();
-    assert_eq!(origins.members, [None, NonZeroUsize::new(1), None, None]);
+    assert!(matches!(
+        &origins.members,
+        ArchiveEmissionMembers::Single { bits, len: 4 } if bits == &[2]
+    ));
     assert_eq!(origins.inputs.len(), 1);
     let state = realization.final_state();
     let input = origins.input(&first_archive, [4; 32]).unwrap();
@@ -102,4 +105,20 @@ fn sealed_origins_follow_the_pinned_producer_and_exact_final_body() {
     assert!(resources.snapshot().retained_bytes > baseline);
     drop(origins);
     assert_eq!(resources.snapshot().retained_bytes, baseline);
+}
+
+#[test]
+fn archive_emission_members_keep_exact_ordinals_in_both_layouts() {
+    const ENTRIES: usize = 65;
+    let first = NonZeroUsize::MIN;
+    let second = NonZeroUsize::new(2).unwrap();
+    let mut single = ArchiveEmissionMembers::new(ENTRIES, 1).unwrap();
+    let mut multiple = ArchiveEmissionMembers::new(ENTRIES, 2).unwrap();
+    single.insert(64, first);
+    multiple.insert(64, second);
+    assert_eq!((single.len(), multiple.len()), (ENTRIES, ENTRIES));
+    assert_eq!((single.get(63), multiple.get(63)), (None, None));
+    assert_eq!((single.get(64), multiple.get(64)), (Some(first), Some(second)));
+    assert_eq!((single.get(65), multiple.get(65)), (None, None));
+    assert_eq!(ArchiveEmissionMembers::storage_bytes(ENTRIES, 1), Some(16));
 }
