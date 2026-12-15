@@ -9,7 +9,10 @@ for the V2 oracle boundary: no Buck executor settings, no ``buck-out`` paths.
 
 from __future__ import annotations
 
+import json
 import os
+import re
+import select
 import socket
 import subprocess
 import sys
@@ -30,6 +33,74 @@ LOG_DRAIN_TIMEOUT_SECONDS = 1
 DEFAULT_CAS_RETENTION_BYTES = 1_000_000_000
 DEFAULT_WORKER_CACHE_BYTES = 1_000_000_000
 
+_PROBE_START = b"Worker received action"
+_ANSI_SGR = re.compile(rb"\x1b\[[0-9;]{0,20}m")
+_DIGEST = rb"[0-9a-f]{64}-(?:0|[1-9][0-9]{0,18})"
+_PROBE_ACTION_PREFIX = re.compile(
+    rb"(?:(?:  )?[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}"
+    rb"(?:\.[0-9]{1,9})?Z {1,2})?"
+    rb"DEBUG nativelink_worker::running_actions_manager: Worker received action, "
+    rb'action_info: ActionInfo \{ command_digest: DigestInfo\("(?P<command>' + _DIGEST
+    + rb')"\), input_root_digest: DigestInfo\("(?P<input>' + _DIGEST + rb')"\)',
+)
+_PROBE_ACTION_SUFFIX = re.compile(
+    rb', unique_qualifier: Cacheable\(ActionUniqueKey \{ instance_name: "", '
+    rb'digest_function: Sha256, digest: DigestInfo\("(?P<action>' + _DIGEST + rb')"\) \}\) \}\Z',
+)
+_PROBE_DEBUG_FIELDS = (
+    b", timeout: ", b", platform_properties: ", b", priority: ",
+    b", load_timestamp: ", b", insert_timestamp: ",
+)
+_DEBUG_CLOSER = {ord("{"): ord("}"), ord("["): ord("]"), ord("("): ord(")")}
+
+
+def _probe_action_fields(body: bytes) -> bool:
+    if not body.startswith(_PROBE_DEBUG_FIELDS[0]):
+        return False
+    ends = bytearray()
+    quoted = escaped = False
+    field = value_start = 0
+    for at, char in enumerate(body):
+        if char < 32:
+            return False
+        if quoted:
+            if escaped:
+                escaped = False
+            elif char == ord("\\"):
+                escaped = True
+            elif char == ord('"'):
+                quoted = False
+        elif char == ord('"'):
+            quoted = True
+        elif char in _DEBUG_CLOSER:
+            if len(ends) == 8:
+                return False
+            ends.append(_DEBUG_CLOSER[char])
+        elif char in b"}])":
+            if not ends or ends.pop() != char:
+                return False
+        elif char == ord(",") and not ends:
+            if (field == len(_PROBE_DEBUG_FIELDS) or at < value_start
+                    or (field and at == value_start) or not body.startswith(_PROBE_DEBUG_FIELDS[field], at)):
+                return False
+            value_start = at + len(_PROBE_DEBUG_FIELDS[field])
+            field += 1
+    return field == len(_PROBE_DEBUG_FIELDS) and value_start < len(body) and not (ends or quoted)
+
+
+def _probe_action_digest(line: bytes) -> str | None:
+    prefix = _PROBE_ACTION_PREFIX.match(line)
+    if prefix is None:
+        return None
+    suffix = _PROBE_ACTION_SUFFIX.search(line, prefix.end())
+    if suffix is None or not _probe_action_fields(line[prefix.end():suffix.start()]):
+        return None
+    for value in (prefix["command"], prefix["input"], suffix["action"]):
+        if int(value[65:]) >= 1 << 63:
+            return None
+    action = suffix["action"]
+    return action.replace(b"-", b"/").decode("ascii") if action[65:] != b"0" else None
+
 
 class NativeLinkExecutableCustodyError(RuntimeError):
     def __init__(self, status: int) -> None:
@@ -42,30 +113,94 @@ class NativeLinkExecutableCustodyError(RuntimeError):
 
 
 class _NativeLinkLog:
-    def __init__(self) -> None:
+    def __init__(self, *, probe: bool = False) -> None:
         self.worker_ready = threading.Event()
-        self._lock = threading.Lock()
+        self._changed = threading.Condition(threading.Lock())
         self._tail = bytearray()
+        self._probe = probe
+        self._partial = 0
+        self._pending_action: str | None = None
+        self._actions: list[str] = []
+        self._probe_refused = False
+        self._closed = False
 
     def collect(self, stream: BinaryIO) -> None:
         overlap = b""
-        with stream:
-            while chunk := stream.read(LOG_READ_BYTES):
-                with self._lock:
-                    excess = len(self._tail) + len(chunk) - LOG_TAIL_BYTES
-                    if excess > 0:
-                        del self._tail[:excess]
-                    self._tail.extend(chunk)
-                if not self.worker_ready.is_set():
-                    window = overlap + chunk
-                    if READY_SIGNAL in window:
-                        self.worker_ready.set()
-                    else:
-                        overlap = window[-(len(READY_SIGNAL) - 1):]
+        eof = False
+        try:
+            with stream:
+                while chunk := stream.read(LOG_READ_BYTES):
+                    with self._changed:
+                        excess = max(0, len(self._tail) + len(chunk) - LOG_TAIL_BYTES)
+                        start = len(self._tail) - self._partial - excess
+                        if excess:
+                            del self._tail[:excess]
+                        self._tail.extend(chunk)
+                        if self._probe and not self._probe_refused:
+                            self._record_probe_lines(start)
+                    if not self.worker_ready.is_set():
+                        window = overlap + chunk
+                        if READY_SIGNAL in window:
+                            self.worker_ready.set()
+                        else:
+                            overlap = window[-(len(READY_SIGNAL) - 1):]
+                eof = True
+        finally:
+            if self._probe:
+                with self._changed:
+                    self._closed = True
+                    self._probe_refused |= not eof or self._partial != 0
+                    self._changed.notify_all()
+
+    def _record_probe_lines(self, start: int) -> None:
+        # A dropped line prefix could conceal another Start or exit fence.
+        if start < 0:
+            self._probe_refused = True
+        while not self._probe_refused and (end := self._tail.find(b"\n", start)) >= 0:
+            line = _ANSI_SGR.sub(b"", self._tail[start:end])
+            if _PROBE_START in line:
+                if self._pending_action is not None or len(self._actions) == 2:
+                    self._probe_refused = True
+                else:
+                    self._pending_action = _probe_action_digest(line)
+                    self._probe_refused = self._pending_action is None
+            elif worker_exec_custody.PROBE_EXIT_LOG in line:
+                fence = worker_exec_custody.PROBE_EXIT_LOG + bytes([ord("1") + len(self._actions)])
+                if line != fence or self._pending_action is None:
+                    self._probe_refused = True
+                else:
+                    self._actions.append(self._pending_action)
+                    self._pending_action = None
+            start = end + 1
+        self._partial = len(self._tail) - max(start, 0)
+        self._changed.notify_all()
 
     def tail(self) -> bytes:
-        with self._lock:
+        with self._changed:
             return bytes(self._tail)
+
+    def probe_checkpoint(self, count: int, *, closed: bool = False) -> None:
+        with self._changed:
+            if (not self._probe or self._probe_refused or len(self._actions) != count
+                    or self._pending_action is not None or self._closed != closed):
+                raise NativeLinkExecutableCustodyError(worker_exec_custody.Refusal.STREAM)
+
+    def probe_action(self, ordinal: int) -> str:
+        with self._changed:
+            self._changed.wait_for(
+                lambda: len(self._actions) >= ordinal or self._closed or self._probe_refused,
+                timeout=2,
+            )
+            if self._probe_refused or len(self._actions) != ordinal or self._pending_action is not None:
+                raise NativeLinkExecutableCustodyError(worker_exec_custody.Refusal.STREAM)
+            return self._actions[ordinal - 1]
+
+
+@dataclass(frozen=True)
+class _ProbeEntrypoint:
+    image: Path
+    digest: str
+    launch: tuple[int, int, int]
 
 
 @dataclass(frozen=True)
@@ -77,10 +212,22 @@ class NativeLinkService:
     _log: _NativeLinkLog
     _collector: threading.Thread
     _worker_executable_custody: bool = False
+    _probe_receipt: BinaryIO | None = None
 
     def log_tail(self) -> bytes:
         """Snapshot the last LOG_TAIL_BYTES of merged process output."""
         return self._log.tail()
+
+    def require_probe_checkpoint(self, completed: int) -> None:
+        self._log.probe_checkpoint(completed)
+
+    def require_probe_exit(self, ordinal: int) -> str:
+        receipt = self._probe_receipt
+        if receipt is None or ordinal not in (1, 2):
+            raise ValueError("expected a bounded NativeLink probe exit")
+        if not select.select([receipt], [], [], 2)[0] or receipt.read(1) != bytes([ordinal]):
+            raise NativeLinkExecutableCustodyError(worker_exec_custody.Refusal.STREAM)
+        return self._log.probe_action(ordinal)
 
 
 def _is_executable(path: Path) -> bool:
@@ -128,6 +275,7 @@ def write_config(
     cas_retention_bytes: int = DEFAULT_CAS_RETENTION_BYTES,
     worker_cache_bytes: int = DEFAULT_WORKER_CACHE_BYTES,
     active_input_leases: bool = False,
+    _probe_entrypoint: Path | None = None,
 ) -> None:
     if type(cas_retention_bytes) is not int or not 0 < cas_retention_bytes < 1 << 64:
         raise ValueError("NativeLink CAS retention requires a positive u64 byte capacity")
@@ -135,6 +283,11 @@ def write_config(
         raise ValueError("NativeLink worker cache requires a positive u64 byte capacity")
     if type(active_input_leases) is not bool:
         raise ValueError("NativeLink active input leases require a boolean")
+    if _probe_entrypoint is not None and (
+        not re.fullmatch(r"/[A-Za-z0-9_./-]+", str(_probe_entrypoint))
+        or _probe_entrypoint.resolve(strict=True) != _probe_entrypoint
+    ):
+        raise ValueError("probe entrypoint requires a canonical, literal executable path")
     path.parent.mkdir(parents=True, exist_ok=True)
     # Build platform property entries. cpu_count is always present (minimum
     # match strategy); additional fixture-declared properties are added so the
@@ -156,6 +309,11 @@ def write_config(
     # Active input trees can temporarily exceed the eviction ceilings.
     # Opted-in fixtures must separately bound their filesystem growth.
     lease_policy = "        experimental_active_input_leases: true,\n" if active_input_leases else ""
+
+    ac_policy = "" if _probe_entrypoint is None else ', upload_ac_results_strategy: "success_only"'
+    entrypoint = "" if _probe_entrypoint is None else (
+        f"        entrypoint: {json.dumps(str(_probe_entrypoint))},\n"
+    )
 
     # Client-facing CAS writes must validate bytes before persistent publication.
     # The local worker requires the raw FastSlowStore; both names share storage.
@@ -216,8 +374,8 @@ def write_config(
         name: "worker-1",
         worker_api_endpoint: {{ uri: "grpc://127.0.0.1:{worker_port}" }},
         cas_fast_slow_store: "CAS_RAW",
-        upload_action_result: {{ ac_store: "AC" }},
-{lease_policy}        work_directory: "{root}/worker/work",
+        upload_action_result: {{ ac_store: "AC"{ac_policy} }},
+{entrypoint}{lease_policy}        work_directory: "{root}/worker/work",
         platform_properties: {{
 {worker_props}
         }},
@@ -263,8 +421,14 @@ def start_nativelink(
     active_input_leases: bool = False,
     worker_executable_pins: tuple[str, ...] = (),
     worker_image_digest: str | None = None,
+    _probe_entrypoint: _ProbeEntrypoint | None = None,
 ) -> NativeLinkService:
     worker_exec_custody.parse_pins(worker_executable_pins, worker_image_digest)
+    if _probe_entrypoint is not None:
+        if not worker_executable_pins:
+            raise ValueError("probe entrypoint requires NativeLink executable custody")
+        worker_exec_custody.parse_digest(_probe_entrypoint.digest)
+        worker_exec_custody.check_installed_launch(_probe_entrypoint.launch)
     root.mkdir(parents=True, exist_ok=True)
     frontend_port = _free_port()
     worker_port = _free_port()
@@ -274,20 +438,39 @@ def start_nativelink(
         cas_retention_bytes=cas_retention_bytes,
         worker_cache_bytes=worker_cache_bytes,
         active_input_leases=active_input_leases,
+        _probe_entrypoint=None if _probe_entrypoint is None else _probe_entrypoint.image,
     )
-    argv = [str(binary), str(config_path)]
-    if worker_executable_pins:
-        argv = [sys.executable, "-I", worker_exec_custody.__file__,
-                worker_image_digest, *worker_executable_pins, "--", *argv]
-    process = subprocess.Popen(
-        argv,
-        cwd=config_path.parent,
-        bufsize=0,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-    )
+    receipt = None
+    write_fd = None
+    try:
+        argv = [str(binary), str(config_path)]
+        launch = {}
+        probe_args = []
+        if _probe_entrypoint is not None:
+            read_fd, write_fd = os.pipe2(os.O_CLOEXEC | os.O_NONBLOCK)
+            receipt = os.fdopen(read_fd, "rb", buffering=0)
+            dev, ino, mode = _probe_entrypoint.launch
+            probe_args = [
+                f"--probe-exit={write_fd}:{dev}:{ino}:{mode}:{_probe_entrypoint.digest}",
+            ]
+            launch["pass_fds"] = (write_fd,)
+            launch["env"] = dict(os.environ, RUST_LOG="info,nativelink_worker::running_actions_manager=debug")
+        if worker_executable_pins:
+            argv = [sys.executable, "-I", worker_exec_custody.__file__,
+                    worker_image_digest, *worker_executable_pins, *probe_args, "--", *argv]
+        process = subprocess.Popen(
+            argv, cwd=config_path.parent, bufsize=0,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **launch,
+        )
+    except BaseException:
+        if receipt is not None:
+            receipt.close()
+        raise
+    finally:
+        if write_fd is not None:
+            os.close(write_fd)
     assert process.stdout is not None
-    log = _NativeLinkLog()
+    log = _NativeLinkLog(probe=_probe_entrypoint is not None)
     collector = threading.Thread(target=log.collect, args=(process.stdout,), daemon=True)
     service = NativeLinkService(
         endpoint=f"grpc://127.0.0.1:{frontend_port}",
@@ -297,6 +480,7 @@ def start_nativelink(
         _log=log,
         _collector=collector,
         _worker_executable_custody=bool(worker_executable_pins),
+        _probe_receipt=receipt,
     )
     collector.start()
 
@@ -314,24 +498,43 @@ def start_nativelink(
         stop_nativelink(service)
         raise
 
-    stop_nativelink(service)
+    try:
+        stop_nativelink(service)
+    except NativeLinkExecutableCustodyError as error:
+        if _probe_entrypoint is not None:
+            detail = service.log_tail()[-1536:].decode("utf-8", errors="replace")
+            error.add_note(f"{failure}: {detail!r}")
+        raise
     raise RuntimeError(f"{failure}:\n" + service.log_tail().decode("utf-8", errors="replace"))
 
 
-def stop_nativelink(service: NativeLinkService) -> None:
+def stop_nativelink(service: NativeLinkService) -> int | None:
     process = service.process
+    receipt = service._probe_receipt
     try:
-        if process.poll() is None:
-            process.terminate()
-            try:
-                process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait(timeout=5)
+        try:
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=5)
+        finally:
+            service._collector.join(LOG_DRAIN_TIMEOUT_SECONDS)
+        if service._worker_executable_custody:
+            if service._collector.is_alive():
+                raise NativeLinkExecutableCustodyError(worker_exec_custody.Refusal.STREAM)
+            if process.returncode != 0:
+                raise NativeLinkExecutableCustodyError(process.returncode)
+        if receipt is not None:
+            count = receipt.read(2)
+            if not count or len(count) != 1 or count[0] not in (0x80, 0x81, 0x82) or receipt.read(1) != b"":
+                raise NativeLinkExecutableCustodyError(worker_exec_custody.Refusal.STREAM)
+            completed = count[0] - 0x80
+            service._log.probe_checkpoint(completed, closed=True)
+            return completed
+        return None
     finally:
-        service._collector.join(LOG_DRAIN_TIMEOUT_SECONDS)
-    if service._worker_executable_custody:
-        if service._collector.is_alive():
-            raise NativeLinkExecutableCustodyError(worker_exec_custody.Refusal.STREAM)
-        if process.returncode != 0:
-            raise NativeLinkExecutableCustodyError(process.returncode)
+        if receipt is not None:
+            receipt.close()

@@ -807,11 +807,16 @@ def graph_capture(run, repositories, configured, *, stage, report, typed=False, 
 
 
 @contextmanager
-def _stage_nativelink(binary, backend_root, cas_retention_bytes, observation):
+def _stage_nativelink(binary, backend_root, cas_retention_bytes, observation, *,
+                      _probe_entrypoint=None):
+    if _probe_entrypoint is not None and observation is None:
+        raise ValueError("a probe entrypoint requires a worker custody observation")
     launch = {} if observation is None else {
         "worker_executable_pins": WORKER_EXECUTABLE_PINS,
         "worker_image_digest": observation["nativelink_image_digest"],
     }
+    if _probe_entrypoint is not None:
+        launch["_probe_entrypoint"] = _probe_entrypoint
     try:
         backend = start_nativelink(
             binary, backend_root, (WORKER_ABI,),
@@ -820,8 +825,10 @@ def _stage_nativelink(binary, backend_root, cas_retention_bytes, observation):
         try:
             yield backend
         finally:
-            stop_nativelink(backend)
+            probe_exits = stop_nativelink(backend)
             if observation is not None:
+                if _probe_entrypoint is not None:
+                    observation["verified_probe_exit_1"] = probe_exits
                 observation["status"] = "closed"
     except NativeLinkExecutableCustodyError as error:
         if observation is not None:

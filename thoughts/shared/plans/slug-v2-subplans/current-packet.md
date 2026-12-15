@@ -6,101 +6,45 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 
 ## Current result and next checks
 
-One verified public O3 image completed Cquery in 1,037.01 s and Aquery in
-1,451.83 s. Cquery leaves 2,706 provider payload omissions. Aquery verifies
-five publication roots and leaves 1,073 authored recipes and eight C++
-recipes open. Prerequisite capture exhausts walk visits after settling
-104,040 of 193,257 available visits. The Cargo callback proof follows the
-prerequisite walk. Use the reviewed shallow Git mirror in the paired
-fixtures. The separate Cargo mirror hit the 64-attempt writer limit.
+Pinned Bazel 9.2 and Slug agree on installed Query topology. Paired configured
+and action topology, RepoMappingManifest, literal writes and the Rustc crate
+root have matching historical receipts. Current complete typed coverage and
+the independently repeated REAPI fixed point remain open.
 
-The observed short Build reached its first worker action in 1,211.73 s.
-The same daemon's second request refused `ObservationMerge` in 219.70 s
-after Execute 1 returned 903 entries. The merge requested 5,656 bytes
-with 1,870 free. Both observers closed and the scope retired. The O3
-mixed Archive/Host control reproduces the 3,786-byte deficit and passes
-exact-fit, one-byte-short and refund checks using the input vector's paid
-credit. Repeat the short diagnostic before the next full replay.
+The aligned O3 Aquery fixture passed five controls. The prerequisite walk
+used 79,529 visits. Fingerprinting then refused execution-family work with
+577 visits left before sort. Action 519 proved the exact Cargo child operand
+in 1,536 visits and 145,405 bytes. Its mapper helper owner refused. Eight
+C++ recipes remain open, with the first callback owned by the configured
+toolchain rule. Compare the exact prerequisite SHA with the Build plan and
+inspect the helper and C++ owner before retiring any coverage omissions.
 
-Use the [bootstrap runner](../../../../tools/v2_oracle/public_bootstrap.py)
-in `--warm-republish-only` mode with a freshly built Linux O3 stage0, both
-executable observers, the Action witness and the same limits. Require one
-hit per cold action, zero direct-local actions and unchanged action order,
-producers, producer outputs, publication and Action Cache records. Verify
-both observers close and the original output root is restored.
+The aligned Cquery fixture reached analysis using the reviewed shallow Git
+mirror. Its inherited CrateInfo trial spent 80,168 frame visits, recorded 76
+exact definition misses and recovered no rows. Both sides have 965 CrateInfo
+omissions and 124 proved SourceTarget fields. Keep the established production
+order and measure the missing field shapes before reopening the inherited
+turn.
 
-Retained Aquery advanced past the predecessor request refusal. The staged
-Archive observation control passes at the measured 16,903-byte boundary.
-Rerun the retained command before claiming that turn. Use the measured
-provider and action-field diagnostics before changing proof order. Warm Build,
-whole typed graph coverage and the independent Stage 2 build remain
-separate acceptance gates.
+On installed O3 image `1aa59b81…/98617488`, the first Build reached the
+expected worker Action in 1,218.20 s. The same daemon's second request
+advanced past `ObservationMerge` and refused General rooted observation
+preflight in 220.41 s. It requested 1,956 retained bytes with 681 free,
+after Execute 1 returned 903 entries. The pinned small probe matched its
+Action digest, both observers closed and the scope retired. Resolve the
+rooted preflight debit before running the full warm verification.
 
-### Measured results
-
-- Installed O3 Query at `75b8afd10` has complete typed coverage and matches
-  pinned Bazel 9.2 on 20,773 nodes and 50,299 edges. At `14481fc58` the
-  paired graph matches 18,024 configured nodes, 68,931 edges, 4,027 actions,
-  80,160 generated and status memberships, and 305,807 source memberships.
-  At `13560139a` the RepoMappingManifest, 130 literal FileWrite bodies and
-  selected Rustc crate root matched. Bazel reproduced Stage 0 from the
-  319-line Rustc parameter. Each comparison still needs its current 10.3 verdict.
-- Installed O3 Cquery at `9aa0da848` finishes in 1,044.03 s with 124 of
-  861 SourceTarget fields. It leaves 965 CrateInfo, 815 CcInfo, 811 DepInfo
-  and 115 BuildInfo omissions. The terminal DepInfo pass commits 76 of 885
-  candidates, spends all 743,385 traversal visits and ends at 6,737 of
-  14,425 definitions. Of 141 other DepInfo refusals, 139 occur at depset
-  ordinal admission. CcInfo gets no terminal work. At `74a0371d3` a
-  work split gained nine CcInfo rows and lost 104 other provider rows and
-  68 SourceTarget fields. Preserve the established order when testing
-  recovery.
-- Retained O3 Aquery at `9aa0da848` clears the prior Delete 2 request
-  refusal and stops at General rooted observation preflight in 421.80 s.
-  Execute 1 returns 903 entries. The shared descriptor check requests
-  22,436 bytes with 16,903 free.
-- Fresh O3 Aquery at the same commit completes in 1,452.15 s with five
-  verified publication roots, 1,073 authored recipe omissions and eight
-  C++ recipe omissions across eight committed owner frames. Prerequisite
-  settlement refuses before the production Cargo pass. The release-edge
-  fixture matches Bazel member pairings and proves the pinned action 519
-  operand through its child occurrence. It refuses reversed provider order
-  and rolls back one visit short of the 1,536-visit, 145,405-byte proof.
-  The scope retired and restored the original output root.
-- The observed full cold O3 self-build at `f774a54c3` takes 3,925.61 s,
-  publishes the executable and records 2,571 REAPI misses with zero
-  direct-local actions. The cleared-output replay stops at initial Archive
-  verification in 221.45 s with 9,135 bytes free against 22,436. Both
-  executable observers close. At `79252e599` the installed Archive fixture
-  publishes and replays at 9,135 bytes after progress admission. At
-  `9fa2e6c79` the [earlier two-stage fixture][cold-history] matched the
-  executable and manifest while four input roots differed.
-- At `3dabe9e33` the observed cold O3 self-build finishes in 3,911.57 s
-  with 2,571 REAPI misses, zero direct-local actions and five publication
-  roots. Action CAS verifies all 2,571 Action/Command/input-root tuples
-  and the selected 319-line Rustc parameter. Cleared-output replay stops
-  at Archive 0 `SnapshotRetained` in 221.26 s with 2,016 bytes free
-  against 2,942. Execute 1 already returned 903 entries. The same daemon
-  sees both clients, both observers close and the scope retires.
-- At `2523802be` warm stops after 221.55 s at `CompletionScratch` with
-  813 bytes free against 1,472. At `594f23f4e` warm reaches the later
-  `SnapshotRetained` refusal in 221.78 s. Both cold builds complete in
-  about 3,910 s with 2,571 misses, zero direct-local actions and five
-  publication roots. Action CAS verifies all 2,571 tuples and the selected
-  319-line Rustc parameter. Both observers close and each scope retires.
+For full warm verification, require one hit for every cold action, zero
+direct-local actions, identical order, producers, output and publication
+records, and matching Action Cache contents. Check the Action CAS and
+selected Rustc parameter independently, require both observers to close,
+and restore the original output root. Use one supervised scratch slot with
+the 8 GiB growth cap. Finish correctness before O3 performance comparisons.
+The acceptance threshold is 10× Bazel in each matched cold and retained lane.
 
 [Configured query][configured-frontier] [Protected checks][installed-sweep]
-[Previous detailed receipts][recent-qualification-history]
-
-### Retained Build and profiling
-
-Keep one supervised scratch slot, the 8 GiB growth cap and output custody.
-Preserve rooted frame/EOF checks, scope-bound carried roots, the 32-path
-Source staging bound and the ordinary installed command's 27 s work
-deadline. Keep both executable observers and the independent Action CAS
-and selected Rustc parameter verification for the protected fixed point.
-
-Finish correctness before measuring performance. The user accepts up to
-10× Bazel time in each matched O3 cold or retained-daemon lane.
+[Earlier measurements][recent-qualification-history]
+[Latest prior packet][post-observation-history]
 [Retained Build profiles][retained-build-history] [Query profiles][critical-profile]
 
 ## Outcome and compatibility
@@ -225,3 +169,4 @@ and ordering. [Recent history][previous-packet] [Prior physical refusal][physica
 [previous-packet]: https://github.com/ZeromatterOSS/slug/blob/558cfcadfd75b0bcd85e55077ff2f974862f926d/thoughts/shared/plans/slug-v2-subplans/current-packet.md
 [physical-refusal]: https://github.com/ZeromatterOSS/slug/blob/3d8818046dd389c997ceceba4caefbcf6bb685da/thoughts/shared/plans/slug-v2-subplans/current-packet.md#L14-L19
 [recent-qualification-history]: https://github.com/ZeromatterOSS/slug/blob/5885de09377f468dce3059f57555f02f4a9f1924/thoughts/shared/plans/slug-v2-subplans/current-packet.md#L32-L159
+[post-observation-history]: https://github.com/ZeromatterOSS/slug/blob/6c182f9989c96a2efe11feabf8628afe129fba01/thoughts/shared/plans/slug-v2-subplans/current-packet.md#L7-L125

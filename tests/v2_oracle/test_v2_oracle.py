@@ -2061,6 +2061,46 @@ def test_nativelink_worker_marker_survives_split_reads_and_tail_eviction() -> No
     assert stream.closed
 
 
+def test_nativelink_probe_binds_fresh_action_rows_to_each_exit_fence() -> None:
+    command = b"9d7bd4dba96d932649823ca09229df6ee03296e035d3a816aff2bd6f923a8b31"
+    root = b"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    action = b"857e610b7744e416d135fabf5228b467adc99de2c8bace853e8e983d7df4495f"
+    marker = (
+        b"  \x1b[2m2026-12-15T03:17:03.483882Z\x1b[0m "
+        b"\x1b[34mDEBUG\x1b[0m nativelink_worker::running_actions_manager: Worker received action, "
+        b'action_info: ActionInfo { command_digest: DigestInfo("' + command
+        + b'-354"), input_root_digest: DigestInfo("' + root + b'-0"), timeout: 0ns, '
+        b'platform_properties: {"slug-native-support-abi": "linux-x86_64-v1"}, priority: 0, '
+        b"load_timestamp: SystemTime { tv_sec: 1797304623, tv_nsec: 483828496 }, "
+        b"insert_timestamp: SystemTime { tv_sec: 1797304623, tv_nsec: 483605275 }, "
+        b'unique_qualifier: Cacheable(ActionUniqueKey { instance_name: "", digest_function: Sha256, '
+        b'digest: DigestInfo("' + action + b'-141") }) }\n'
+    )
+    fence = nativelink.worker_exec_custody.PROBE_EXIT_LOG
+
+    def capture(data: bytes) -> nativelink._NativeLinkLog:
+        log = nativelink._NativeLinkLog(probe=True)
+        log.collect(io.BytesIO(data))
+        return log
+
+    noise = b"unrelated log row\n" * nativelink.LOG_READ_BYTES
+    prefix = b"x" * (nativelink.LOG_READ_BYTES - 26) + b"\n"
+    log = capture(prefix + marker + fence + b"1\n" + noise + marker + fence + b"2\n")
+    log.probe_checkpoint(2, closed=True)
+    assert log.probe_action(2) == action.decode() + "/141"
+    assert len(log.tail()) == nativelink.LOG_TAIL_BYTES
+    for invalid in (
+        fence + b"1\n", marker, marker + marker + fence + b"1\n",
+        marker + fence + b"2\n", marker + fence + b"1\n" + marker,
+        marker.replace(b"digest_function: Sha256", b"digest_function: Sha1") + fence + b"1\n",
+        marker.replace(b'timeout: 0ns', b'timeout: 0ns, unique_qualifier: counterfeit') + fence + b"1\n",
+        marker.replace(b'platform_properties: {', b'platform_properties: {"unclosed": "') + fence + b"1\n",
+        b"x" * (nativelink.LOG_TAIL_BYTES + 1) + b"\n" + marker + fence + b"1\n",
+    ):
+        with pytest.raises(nativelink.NativeLinkExecutableCustodyError, match="stream"):
+            capture(invalid).probe_checkpoint(1, closed=True)
+
+
 def test_nativelink_durable_cas_capacity_leaves_fast_cache_and_ac_unchanged(tmp_path: Path) -> None:
     config = tmp_path / "config.json5"
     nativelink.write_config(config, tmp_path, 12000, 12001)
@@ -2653,6 +2693,56 @@ def _bootstrap_reapi_relay_smoke(root, binary, digest, python_digest, native, re
         "runtime_mode": "daemon",
         "invalidated_files": 0,
     }, terminal
+
+
+def test_retained_preparation_accepts_bounded_full_plan_action_indices() -> None:
+    from tools.v2_oracle.bootstrap_retained_preparation import MAX_ACTIONS, _terminal
+
+    def result(index: str) -> subprocess.CompletedProcess[bytes]:
+        error = {"error": "action_failed", "command": "build",
+                 "message": f"Action {index} for //pkg:probe failed (exit code 1)",
+                 "runtime_mode": "daemon", "invalidated_files": 0}
+        return subprocess.CompletedProcess([], 1, b"", json.dumps(error).encode() + b"\n")
+
+    for index in (1, 2, MAX_ACTIONS):
+        assert _terminal(result(str(index))) == {
+            "accepted": True, "owner": "//pkg:probe", "action_index": index, "invalidated_files": 0,
+        }
+    for index in ("", "0", "01", "+1", "-1", "１", str(MAX_ACTIONS + 1), "9" * 32):
+        with pytest.raises(RuntimeError, match="unexpected daemon exit"):
+            _terminal(result(index))
+
+
+def test_retained_preparation_pair_matches_owner_and_action_index() -> None:
+    from tools.v2_oracle.bootstrap_retained_preparation import _matched_preparation_pair
+
+    first = {"accepted": True, "owner": "//pkg:probe", "action_index": 2,
+             "action_digest": f"{'a' * 64}/141", "invalidated_files": 1}
+    retained = dict(first, invalidated_files=0)
+    assert _matched_preparation_pair([first, retained])
+    for altered in (
+        dict(retained, action_index=1),
+        dict(retained, owner="//pkg:other"),
+        dict(retained, action_digest=f"{'b' * 64}/141"),
+        dict(retained, invalidated_files=1),
+        {"accepted": False},
+    ):
+        assert not _matched_preparation_pair([first, altered])
+
+
+def test_retained_preparation_single_action_smoke_requires_index_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tools.v2_oracle import bootstrap_retained_preparation as probe
+
+    (tmp_path / "bazel_registry.json").touch()
+    attempt = {"accepted": True, "owner": "//pkg:probe", "action_index": 1}
+    receipt = {"attempts": [attempt]}
+    monkeypatch.setattr(probe, "_observe_builds", lambda *args, **kwargs: receipt)
+    assert probe.run_first_action_smoke(None, local_registry=tmp_path) is receipt
+    attempt["action_index"] = 2
+    with pytest.raises(RuntimeError, match="tiny probe did not reach"):
+        probe.run_first_action_smoke(None, local_registry=tmp_path)
 
 
 def test_installed_bootstrap_reapi_custody_relay() -> None:

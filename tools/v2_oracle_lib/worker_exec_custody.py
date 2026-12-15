@@ -38,6 +38,7 @@ SELECTED_PTRACE_TRACE, SELECTED_CLONE3_TRACE = 0x5350, 0x534C
 SELECTED_PTRACE = {2, 24, 0x4200, 0x4201, 0x4202, 0x420E, 0x420F}
 # MAX_PAYLOAD_TASKS in the inner selected supervisor.
 MAX_SELECTED_TASKS = 64
+PROBE_EXIT_LOG = b"SLUG_NATIVELINK_PROBE_EXIT="
 MAX_PROC_RECORD = 16 << 10
 CUSTODY_MAGIC = b"SLUGCUST"
 ARM, ARM_ACK, CLOSE, CLOSE_ACK = 4, 5, 6, 7
@@ -473,7 +474,8 @@ class _InstalledStageChannel:
         self.sender.close()
 
 
-def _trace(argv, worker, pins, *, foreground=False, installed_stage=None, installed_launch=None):
+def _trace(argv, worker, pins, *, foreground=False, installed_stage=None,
+           installed_launch=None, probe=None):
     if sys.platform != "linux" or platform.machine() != "x86_64":
         raise _Refused(Refusal.CONFIGURATION)
     libc = ctypes.CDLL(None, use_errno=True)
@@ -507,6 +509,8 @@ def _trace(argv, worker, pins, *, foreground=False, installed_stage=None, instal
             _check(libc.prctl(1, signal.SIGKILL, 0, 0, 0))  # PR_SET_PDEATHSIG
             if os.getppid() != monitor_pid:
                 os._exit(127)
+            if probe is not None:
+                os.close(probe[0])
             _check(libc.prctl(4, 1, 0, 0, 0))
             trace(TRACE_ME)
             _install_lineage_policy(libc, installed_stage=stage is not None)
@@ -563,6 +567,10 @@ def _trace(argv, worker, pins, *, foreground=False, installed_stage=None, instal
         matches, remaining, events = 0, MAX_HASH_BYTES, 0
         forbidden_sizes = {size for _, size in pins.values()}
         observed_sizes = forbidden_sizes | ({stage.image[1]} if stage is not None else set())
+        probe_children = set()
+        probe_exits = 0
+        if probe is not None:
+            observed_sizes.add(probe[1][1])
         started = False
         retiring = False
         root_retired = False
@@ -580,6 +588,9 @@ def _trace(argv, worker, pins, *, foreground=False, installed_stage=None, instal
                     raise _Refused(Refusal.RETIREMENT)
                 if stage is not None:
                     stage.close_proof(live)
+                if probe is not None and not matches:
+                    if probe_children or os.write(probe[0], bytes([0x80 | probe_exits])) != 1:
+                        raise _Refused(Refusal.STREAM)
                 return matches
 
             if tid:
@@ -656,6 +667,14 @@ def _trace(argv, worker, pins, *, foreground=False, installed_stage=None, instal
                             started = True
                         else:
                             actual, remaining, identity = _image_digest(tid, observed_sizes, remaining)
+                            if probe is not None:
+                                _, expected, launch = probe
+                                if (actual != expected
+                                        or (*identity[:2], stat.S_IMODE(identity[3])) != launch
+                                        or tid in probe_children
+                                        or probe_exits + len(probe_children) == 2):
+                                    raise _Refused(Refusal.IMAGE)
+                                probe_children.add(tid)
                             if stage is not None:
                                 stage.record_exec(tid, root, actual, identity)
                             for role, expected in pins.items():
@@ -683,6 +702,18 @@ def _trace(argv, worker, pins, *, foreground=False, installed_stage=None, instal
                         if not root_retired:
                             raise _Refused(Refusal.RETIREMENT)
                     live.remove(tid)
+                    if tid in probe_children:
+                        if not os.WIFEXITED(status) or os.WEXITSTATUS(status) != 1:
+                            raise _Refused(Refusal.RETIREMENT)
+                        probe_children.remove(tid)
+                        probe_exits += 1
+                        # Order the worker's Start row and the traced exit on
+                        # their shared log pipe. Only the private FD authenticates
+                        # the ordinal received by the parent.
+                        fence = PROBE_EXIT_LOG + bytes([ord("0") + probe_exits]) + b"\n"
+                        if (os.write(1, fence) != len(fence)
+                                or os.write(probe[0], bytes([probe_exits])) != 1):
+                            raise _Refused(Refusal.STREAM)
                     if stage is not None:
                         if tid == stage.daemon:
                             if tid not in stage.installed:
@@ -723,7 +754,21 @@ def _trace(argv, worker, pins, *, foreground=False, installed_stage=None, instal
 def _main(*, foreground=False, installed_stage=False, installed_launch=None):
     try:
         delimiter = sys.argv.index("--")
-        worker, pins = parse_pins(sys.argv[2:delimiter], sys.argv[1])
+        pin_args = sys.argv[2:delimiter]
+        probe = None
+        if pin_args and pin_args[-1].startswith("--probe-exit="):
+            if foreground or installed_stage:
+                raise ValueError("probe exit custody is restricted to the NativeLink worker")
+            fields = pin_args.pop().removeprefix("--probe-exit=").split(":")
+            if len(fields) != 5:
+                raise ValueError("invalid probe exit custody")
+            fd, dev, ino, mode = map(int, fields[:4])
+            launch = (dev, ino, mode)
+            check_installed_launch(launch)
+            if fd < 3 or not stat.S_ISFIFO(os.fstat(fd).st_mode):
+                raise ValueError("invalid probe receipt pipe")
+            probe = (fd, parse_digest(fields[4]), launch)
+        worker, pins = parse_pins(pin_args, sys.argv[1])
         argv = sys.argv[delimiter + 1:]
         valid_argv = 2 <= len(argv) <= 8 if foreground else len(argv) == 2
         if not pins or not valid_argv or not os.path.isabs(argv[0]):
@@ -736,7 +781,7 @@ def _main(*, foreground=False, installed_stage=False, installed_launch=None):
                 raise ValueError("installed launch identity requires installed custody")
             check_installed_launch(installed_launch)
         match = _trace(argv, worker, pins, foreground=foreground, installed_stage=stage_image,
-                       installed_launch=installed_launch)
+                       installed_launch=installed_launch, probe=probe)
         return MATCH_EXIT + match if match else 0
     except _Refused as error:
         if error.detail is not None:
