@@ -11,6 +11,7 @@ use slug_workspace_v2::ImageDescriptorBudgetRefusal;
 use super::archive_digests::ArchiveFileEvidence;
 use super::view_comparison::CommandComparisonLoan;
 use super::view_comparison::CommandComparisonWorkspace;
+use super::view_comparison::WorkspaceDecoders;
 use super::*;
 use crate::runtime::repository_root_io::DIRECTORY_READ_BUFFER_BYTES;
 use crate::runtime::repository_root_io::FILE_READ_BUFFER_BYTES;
@@ -118,11 +119,19 @@ fn admit_verification_working<'a>(
     scope: &SourceServiceScope,
     workspace: Option<&'a mut CommandComparisonWorkspace>,
 ) -> Result<SealVerificationWorking<'a>, PhysicalRootError> {
-    // This synchronous scan compares one immutable body to its rooted read.
-    // A writer can lend its paid decoder after the history comparison ends.
+    let at_verification = |error: PhysicalRootError| {
+        error.at_workspace_allocation(
+            scope,
+            WorkspaceAllocationPhase::FinalizationVerificationWorking,
+        )
+    };
+    // The scan uses the same single-body allowance as standalone verification,
+    // including its optional lookahead stripe. Rooted IO and the helper stack
+    // have separate admission. Ready writers keep their original paid credit.
     let decoder = workspace
-        .map(|workspace| workspace.loan(resources))
-        .transpose()?;
+        .map(|workspace| workspace.loan_for(resources, WorkspaceDecoders::Single))
+        .transpose()
+        .map_err(at_verification)?;
     let bytes = add(
         IO_DIRECTORY_SCRATCH,
         std::mem::size_of::<WorkspaceSourceDigestVerification<'_>>(),
@@ -131,12 +140,6 @@ fn admit_verification_working<'a>(
         bytes
     } else {
         add(bytes, RepositoryWorkspaceBody::decode_scratch_bytes())?
-    };
-    let at_verification = |error: PhysicalRootError| {
-        error.at_workspace_allocation(
-            scope,
-            WorkspaceAllocationPhase::FinalizationVerificationWorking,
-        )
     };
     let mut io = resources.reserve(bytes, 3, 0).map_err(at_verification)?;
     let full_read = match io.bytes.try_grow_reported(VERIFICATION_FULL_READ_EXTRA) {
@@ -590,6 +593,59 @@ fn seal_verification_uses_paid_command_decoder_without_a_second_debit() {
     assert_eq!(bank.snapshot().native_fds, 0);
     workspace.loan(&bank).unwrap();
     drop((pressure, workspace));
+    assert_eq!(bank.snapshot().retained_bytes, baseline);
+}
+
+#[cfg(all(test, target_arch = "x86_64", target_pointer_width = "64"))]
+#[test]
+fn parked_seal_verification_admits_single_lookahead_and_separate_rooted_io() {
+    use crate::runtime::dice::source_service::InstalledCommandClock;
+
+    const LIMIT: usize = 512 * 1024 * 1024;
+    let bank =
+        RepositoryRootResources::new(RepositoryRootResourceLimits::new(LIMIT, 3, 1).unwrap())
+            .unwrap();
+    let baseline = bank.snapshot().retained_bytes;
+    let reservation = super::native_tests::reservation(Path::new("/seal-working"), 981);
+    let scope = SourceServiceScope::new_installed_command(
+        reservation.workspace().clone(),
+        Default::default(),
+        crate::runtime::dice::source_service::SourceServiceLimits::default().into(),
+        bank.clone(),
+        InstalledCommandClock::BootstrapBuild,
+    )
+    .unwrap();
+    let mut workspace = CommandComparisonWorkspace::new_parked(&bank).unwrap();
+    let decoder = RepositoryWorkspaceBody::decode_scratch_bytes();
+    let rooted = IO_DIRECTORY_SCRATCH + std::mem::size_of::<WorkspaceSourceDigestVerification<'_>>();
+    let floor = decoder + rooted;
+
+    for (room, refusal) in [(decoder - 1, Some(decoder)), (floor - 1, Some(rooted)), (floor, None)] {
+        let pressure = bank
+            .reserve(LIMIT - bank.snapshot().retained_bytes - room, 0, 0)
+            .unwrap();
+        let working = admit_verification_working(&bank, &scope, Some(&mut workspace));
+        match (working, refusal) {
+            (working, Some(refusal)) => assert!(matches!(
+                working,
+                Err(PhysicalRootError::ResourceLimitAt {
+                    phase: WorkspaceAllocationPhase::FinalizationVerificationWorking,
+                    bank: NativeResourceBank::RetainedBytes, used, requested, limit, ..
+                }) if requested == refusal as u64 && used + requested == limit + 1
+            )),
+            (working, None) => {
+                let working = working.unwrap();
+                assert!(!working.full_read);
+                assert_eq!(bank.snapshot().retained_bytes, LIMIT);
+                assert_eq!(bank.snapshot().native_fds, 3);
+            }
+        }
+        assert_eq!(bank.snapshot().retained_bytes, LIMIT - room);
+        assert_eq!(bank.snapshot().native_fds, 0);
+        assert!(!workspace.ready(&bank).unwrap());
+        drop(pressure);
+    }
+    drop((workspace, scope));
     assert_eq!(bank.snapshot().retained_bytes, baseline);
 }
 

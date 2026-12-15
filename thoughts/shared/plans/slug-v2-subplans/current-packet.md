@@ -24,12 +24,12 @@ CrateInfo omissions in both variants. A `cfgs` root follow-up needed another
 committed definition before it could emit a row. After Source, 3,155 alias
 slots and 13,445 writer visits remained, with zero resolver visits.
 
-On installed O3 image `9a7e1268…/98669888`, the first Build reached the
-expected worker Action in 1,214.19 s. The retained request passed File index 1
-after Execute 1 returned 903 entries and refused `CompletionWorking` for Delete
-index 2 in 221.35 s. The parked writer requested 582,688 bytes with 580,574
-free. Both observers closed and the scope retired. Quote synchronous completion
-decoding separately from Archive lookahead.
+On installed O3 image `c32deb6a…/98679416`, the first Build reached the
+expected worker Action in 1,210.98 s. The retained request completed Delete
+index 2 after Execute 1 returned 903 entries and refused `FinalizationHistory`
+in 220.56 s. It requested 582,688 bytes with 571,888 free. Both observers
+closed and the scope retired. Resolve the remaining history and Seal decoder
+quotes at finalization before the next installed replay.
 
 For full warm verification, require one hit for every cold action, zero
 direct-local actions, identical order, producers, output and publication

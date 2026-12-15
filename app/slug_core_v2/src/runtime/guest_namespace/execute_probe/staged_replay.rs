@@ -362,20 +362,21 @@ ext = module_extension(implementation=impl, tag_classes={{'inputs': input_tag}})
     ));
 
     // These tiny archived inputs do not create a reclaimable packed encoder.
+    let inline = slug_bzlmod_v2::RepositoryWorkspaceBody::inline_comparison_scratch_bytes();
     let shortage = bank
-        .reserve_optional(limit - baseline - decoder_bytes + 1, 0, 0)
+        .reserve_optional(limit - baseline - inline + 1, 0, 0)
         .unwrap();
     let before = budget.used_bytes();
     assert!(matches!(
         progress.admit_replay_comparison_for_test(&next_scope, next_lease, &active),
         Err(PhysicalRootError::ResourceLimit {
             bank: NativeResourceBank::RetainedBytes, used, requested, limit,
-        }) if used + requested == limit + 1 && requested == decoder_bytes as u64
+        }) if used + requested == limit + 1 && requested == inline as u64
     ));
     assert_eq!(budget.used_bytes(), before);
     drop(shortage);
 
-    let exact = decoder_bytes + ViewComparison::control_bytes();
+    let exact = inline + ViewComparison::control_bytes();
     let held = bank
         .reserve_optional(limit - baseline - exact, 0, 0)
         .unwrap();

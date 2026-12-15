@@ -25,6 +25,7 @@ use super::super::mount_lease::selected_runtime_volume::archive_overlay::SealedA
 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
 use super::super::mount_lease::selected_runtime_volume::archive_overlay::grow_bound_archive;
 use super::view_comparison::CommandComparisonWorkspace;
+use super::view_comparison::WorkspaceDecoders;
 use super::*;
 use crate::runtime::repository_io::reservations::SourceRootClaim;
 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
@@ -1141,7 +1142,7 @@ impl RepositoryWorkspaceCommand {
         )?;
         check(scope, active)
     }
-    /// Lend the writer's decoder allowance for one synchronous comparison.
+    /// Lend the writer's decoder allowance for one synchronous inline comparison.
     /// Local memo allocations retain their own credit and retire before return.
     pub(in crate::runtime) fn with_view_comparison<T>(
         &mut self,
@@ -1508,7 +1509,9 @@ impl RepositoryWorkspaceCommand {
         let live = || active() && scope.check().is_ok();
         let result = {
             // Forecast and construction compare one history at a time.
-            let _working = self.comparison_workspace.loan(&self.resources)?;
+            let _working = self
+                .comparison_workspace
+                .loan_for(&self.resources, WorkspaceDecoders::InlinePair)?;
             let forecast = self.epoch.epoch.publish_body_covered_epoch_transition(
                 progress.transcript(),
                 progress.completion_scratch_bytes(),
@@ -2415,7 +2418,9 @@ impl MaterializationSealAdmission {
             // Complete structural equality still controls rehoming, including
             // the pure fallback that reads distinct packed allocations.
             let canonical = {
-                let _working = command.comparison_workspace.loan(&resources)?;
+                let _working = command
+                    .comparison_workspace
+                    .loan_for(&resources, WorkspaceDecoders::InlinePair)?;
                 expected
                     .canonicalized_for(progress.transcript())
                     .map_err(PhysicalRootError::Protocol)?

@@ -293,6 +293,7 @@ impl CommandComparisonWorkspace {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(super) fn loan(
         &mut self,
         resources: &Arc<RepositoryRootResources>,
@@ -300,7 +301,7 @@ impl CommandComparisonWorkspace {
         self.loan_for(resources, WorkspaceDecoders::Pair)
     }
 
-    fn loan_for(
+    pub(super) fn loan_for(
         &mut self,
         resources: &Arc<RepositoryRootResources>,
         decoders: WorkspaceDecoders,
@@ -398,10 +399,10 @@ impl<'a> ViewComparison<'a> {
         }
         check(scope, active)?;
         let command_workspace = command_workspace
-            .map(|workspace| workspace.loan(resources))
+            .map(|workspace| workspace.loan_for(resources, WorkspaceDecoders::InlinePair))
             .transpose()?;
         // Operation/Read-result equality may decode without calling body_equal.
-        // A writer's exclusive allowance covers that same synchronous work.
+        // The state's synchronous hashing and comparisons use inline blocks.
         let working = if command_workspace.is_some() {
             0
         } else {
@@ -945,7 +946,10 @@ mod tests {
             // A failure after exact decoder admission must release the
             // temporary loan as the comparison constructor unwinds.
             let scope = super::super::tests::scope();
-            let only_decoder = bank.reserve(FRONTIER_HEADROOM, 0, 0).unwrap();
+            let inline = RepositoryWorkspaceBody::inline_comparison_scratch_bytes();
+            let only_decoder = bank
+                .reserve(LIMIT - bank.snapshot().retained_bytes - inline, 0, 0)
+                .unwrap();
             assert!(matches!(
                 ViewComparison::with_command_workspace(&bank, &scope, &|| true, &mut workspace),
                 Err(PhysicalRootError::ResourceLimit {
@@ -955,7 +959,7 @@ mod tests {
                     limit,
                 }) if used == limit && requested == ViewComparison::control_bytes() as u64
             ));
-            assert_eq!(bank.snapshot().retained_bytes, LIMIT - decoder_bytes);
+            assert_eq!(bank.snapshot().retained_bytes, LIMIT - inline);
             drop(only_decoder);
             drop((workspace, pressure));
             let retired = bank.snapshot();
