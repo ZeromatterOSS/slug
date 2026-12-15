@@ -1222,6 +1222,7 @@ mod native {
     use slug_bzlmod_v2::RepositoryWorkspaceReservation;
     use slug_bzlmod_v2::RepositoryWorkspaceRetentionLimits;
     use slug_bzlmod_v2::source_preparation::RepositoryWorkspaceStableKey;
+    use starlark_map::small_map::BoundedMapError;
 
     use super::*;
     use crate::runtime::repository_io::process_views::OperationSelection;
@@ -1357,6 +1358,7 @@ mod native {
         pub(super) command: Option<RepositoryWorkspaceCommand>,
         retirement: crate::runtime::repository_physical_root::RepositoryWorkspaceRetirementObserver,
         tickets: SmallMap<Arc<RepositoryWorkspaceStableKey>, ReservedRepositoryWorkspace>,
+        ticket_storage: Option<ResourceCredit>,
         scope: Arc<source_service::SourceServiceScope>,
         resources: Arc<RepositoryRootResources>,
         max_roots: usize,
@@ -1595,15 +1597,7 @@ mod native {
                 .check_acquisition()
                 .map_err(NativeDemandSessionError::SourceService)?;
             let max_roots = config.limits.max_roots();
-            let bytes = max_roots
-                .checked_mul(
-                    4 * (std::mem::size_of::<(
-                        Arc<RepositoryWorkspaceStableKey>,
-                        ReservedRepositoryWorkspace,
-                    )>() + 64),
-                )
-                .and_then(|n| n.checked_add(std::mem::size_of::<Self>() + 32768))
-                .ok_or_else(|| refusal("workspace ticket storage overflow"))?;
+            let bytes = std::mem::size_of::<Self>() + 32768;
             let admission_error = |error| physical_at(&scope, "native_admission", None, error);
             let credit = config
                 .resources
@@ -1650,6 +1644,7 @@ mod native {
                 command: Some(command),
                 retirement,
                 tickets: SmallMap::new(),
+                ticket_storage: None,
                 scope,
                 resources: config.resources.clone(),
                 max_roots,
@@ -1692,8 +1687,37 @@ mod native {
             }
             // Drop provisional claims before the materializer retires its rows.
             drop(std::mem::take(&mut self.tickets));
+            drop(self.ticket_storage.take());
             Ok(())
         }
+
+        fn reserve_ticket_slot(&mut self) -> Result<(), PhysicalRootError> {
+            let capacity = self.tickets.capacity();
+            if self.tickets.len() < capacity {
+                return Ok(());
+            }
+            let next = capacity.saturating_mul(2).max(4).min(self.max_roots);
+            if next <= capacity {
+                return Err(PhysicalRootError::Resource);
+            }
+            // Pay for the replacement while the old map still owns its claims.
+            let mut credit = None;
+            let mut grown = SmallMap::try_with_capacity_bounded(next, &mut |_, bytes| {
+                credit = Some(self.resources.reserve(bytes, 0, 0)?);
+                Ok(())
+            })
+            .map_err(|error| match error {
+                BoundedMapError::Operation(error) => error,
+                _ => PhysicalRootError::Resource,
+            })?;
+            for (key, ticket) in std::mem::take(&mut self.tickets).into_iter_hashed() {
+                grown.insert_hashed_unique_unchecked(key, ticket);
+            }
+            self.tickets = grown;
+            self.ticket_storage = credit;
+            Ok(())
+        }
+
         pub(super) fn request_equal(
             &self,
             left: &RepositoryMaterializationRequest,
@@ -2310,6 +2334,8 @@ mod native {
                 if self.tickets.contains_key(demand.key()) {
                     continue;
                 }
+                self.reserve_ticket_slot()
+                    .map_err(self.stage_error("reservation", None))?;
                 #[cfg(all(test, feature = "native-probe-observer"))]
                 let reservation = span(Stage::ReserveAndInitialize);
                 #[cfg(test)]

@@ -66,6 +66,10 @@ impl PackedTar {
         })
     }
 
+    pub(super) fn fund_control(&mut self, bytes: usize) -> Result<(), PhysicalRootError> {
+        self.credit.grow_bytes(bytes)
+    }
+
     pub(super) fn replay_slots(&self) -> super::ReplaySlots {
         self.credit.replay_slots()
     }

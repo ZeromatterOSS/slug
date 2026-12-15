@@ -2230,47 +2230,93 @@ impl RepositoryMaterializer {
                     } => Some(*observation_instance),
                 })
                 .collect::<Vec<_>>();
+            let keep_root = |root: &RetainedRepositoryRoot| {
+                selected_instances.contains(&root.observation_instance)
+                    && accepted
+                        .iter()
+                        .any(|selected| Arc::ptr_eq(&selected.request, &root.request))
+            };
+            let retained_count = state
+                .accepted_roots
+                .iter()
+                .chain(&active.provisional_roots)
+                .filter(|root| keep_root(root))
+                .count();
+            if retained_count > selected_instances.len() {
+                return Err(RepositorySessionError::NativeWorkspace(
+                    "selected immutable result has ambiguous native owner".into(),
+                ));
+            }
+            let storage_overflow = || {
+                RepositorySessionError::NativeWorkspace("accepted root storage overflow".into())
+            };
             #[cfg(target_os = "linux")]
-            let next_credit = state
+            let mut peak_credit = state
                 .claim_domain
                 .as_ref()
                 .map(|domain| {
                     let dynamic = cloned_epoch_dynamic_storage(&snapshot.entries)?;
-                    domain.reserve_acceptance_storage(
-                        accepted
-                            .len()
-                            .checked_mul(
-                                std::mem::size_of::<RetainedRepositoryRoot>() * 4
-                                    + std::mem::size_of::<AcceptedRepository>() * 4
-                                    + 128,
-                            )
-                            .and_then(|n| n.checked_add(256))
-                            .and_then(|n| n.checked_add(dynamic))
-                            .ok_or_else(|| {
-                                RepositorySessionError::NativeWorkspace(
-                                    "accepted root storage overflow".into(),
-                                )
-                            })?,
+                    let controls = accepted
+                        .len()
+                        .checked_mul(128)
+                        .and_then(|n| n.checked_add(256))
+                        .and_then(|n| n.checked_add(dynamic))
+                        .ok_or_else(storage_overflow)?;
+                    // Preserve the complete prior peak while the old tables
+                    // and acceptance snapshots still coexist.
+                    let peak = accepted
+                        .len()
+                        .checked_mul(
+                            4 * (std::mem::size_of::<RetainedRepositoryRoot>()
+                                + std::mem::size_of::<AcceptedRepository>()),
+                        )
+                        .and_then(|n| n.checked_add(controls))
+                        .ok_or_else(storage_overflow)?;
+                    let credit = domain.reserve_acceptance_storage(
+                        peak,
                         RepositoryStorageStage::AcceptedRoots,
-                    )
+                    )?;
+                    Ok::<_, RepositorySessionError>((credit, peak, controls))
                 })
-                .transpose()?
-                .map(Arc::new);
+                .transpose()?;
+            let mut retained = Vec::new();
+            retained
+                .try_reserve_exact(retained_count)
+                .map_err(|_| storage_overflow())?;
+            #[cfg(target_os = "linux")]
+            let scratch_credit = peak_credit
+                .as_mut()
+                .map(|(credit, peak, controls)| {
+                    let durable = accepted
+                        .capacity()
+                        .checked_mul(std::mem::size_of::<AcceptedRepository>())
+                        .and_then(|n| {
+                            n.checked_add(
+                                retained
+                                    .capacity()
+                                    .checked_mul(std::mem::size_of::<RetainedRepositoryRoot>())?,
+                            )
+                        })
+                        .and_then(|n| n.checked_add(*controls))
+                        .ok_or_else(storage_overflow)?;
+                    let scratch = peak.checked_sub(durable).ok_or_else(storage_overflow)?;
+                    credit
+                        .split_retained_bytes(scratch)
+                        .map_err(|_| storage_overflow())
+                })
+                .transpose()?;
+            #[cfg(target_os = "linux")]
+            let next_credit = peak_credit.map(|(credit, _, _)| Arc::new(credit));
             #[cfg(target_os = "linux")]
             let old_credit = std::mem::replace(&mut state.accepted_roots_credit, next_credit);
             let mut active = state.active.take().expect("matching active session exists");
-            let mut retained = Vec::new();
             let mut released = Vec::new();
             for root in state
                 .accepted_roots
                 .drain(..)
                 .chain(active.provisional_roots.drain(..))
             {
-                if selected_instances.contains(&root.observation_instance)
-                    && accepted
-                        .iter()
-                        .any(|selected| Arc::ptr_eq(&selected.request, &root.request))
-                {
+                if keep_root(&root) {
                     retained.push(root);
                 } else {
                     released.push(root);
@@ -2283,10 +2329,10 @@ impl RepositoryMaterializer {
                 claim_domain = state.claim_domain.clone();
             }
             #[cfg(not(target_os = "linux"))]
-            let old_credit = ();
-            // Semantic owners retire before guarded rows; scratch and vector
-            // allowances follow both. The tuple is dropped outside the lock.
-            (previous, active, released, old_credit, snapshot)
+            let (old_credit, scratch_credit) = ((), ());
+            // Semantic owners retire before guarded rows; the peak quote
+            // stays live until these old tables and the snapshot are gone.
+            (previous, active, released, old_credit, snapshot, scratch_credit)
         };
         drop(released);
         #[cfg(target_os = "linux")]

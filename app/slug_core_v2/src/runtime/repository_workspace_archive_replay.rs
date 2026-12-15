@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::sync::Mutex;
 
 use slug_workspace_v2::ImageDescriptorReservation;
+use starlark_map::small_map::BoundedMapError;
 use starlark_map::small_map::SmallMap;
 
 use super::super::NativeResourceBank;
@@ -214,26 +215,23 @@ struct PackedEntry {
 }
 
 impl ArchiveReplay {
-    pub(in crate::runtime::repository_physical_root) fn entry_storage_bytes(
-        max_entries: usize,
-    ) -> Result<usize, PhysicalRootError> {
-        // Budget the entry vector and index, each retained Arc allocation,
-        // and one extra owner for the synchronous recording or replay borrow.
-        let entry = 128 + arc_bytes::<StoredDecodedTar>()?.max(arc_bytes::<PackedTar>()?);
-        max_entries
-            .checked_add(1)
-            .and_then(|count| count.checked_mul(entry))
-            .ok_or(PhysicalRootError::Resource)
-    }
-
     pub(in crate::runtime::repository_physical_root) fn new(
         max_entries: usize,
         resources: Arc<RepositoryRootResources>,
-        storage: ImageDescriptorReservation,
-    ) -> Self {
-        Self {
+        mut storage: ImageDescriptorReservation,
+    ) -> Result<Self, PhysicalRootError> {
+        let entries = SmallMap::try_with_capacity_bounded(max_entries, &mut |_, bytes| {
+            storage
+                .try_grow_reported(bytes)
+                .map_err(PhysicalRootError::retained_budget_error)
+        })
+        .map_err(|error| match error {
+            BoundedMapError::Operation(error) => error,
+            _ => PhysicalRootError::Resource,
+        })?;
+        Ok(Self {
             state: Mutex::new(Parked {
-                entries: SmallMap::with_capacity(max_entries),
+                entries,
                 logical_backing: 0,
                 recording: None,
                 next_recording: 0,
@@ -245,7 +243,7 @@ impl ArchiveReplay {
             max_entries,
             resources,
             _storage: storage,
-        }
+        })
     }
 
     /// Reclaim a bounded amount of refundable optional storage for required
@@ -526,7 +524,7 @@ impl ArchiveReplay {
             .map(|(_, observed, tar)| (observed, tar))
     }
 
-    fn publish(&self, digest: [u8; 32], tar: StoredDecodedTar, observed: Option<[u8; 32]>) {
+    fn publish(&self, digest: [u8; 32], mut tar: StoredDecodedTar, observed: Option<[u8; 32]>) {
         let Ok(mut state) = self.state.lock() else {
             return;
         };
@@ -546,6 +544,15 @@ impl ArchiveReplay {
             }
             return;
         };
+        // The table remains preallocated across evictions, including index
+        // recovery after tombstones. Each published Arc pays its own lifetime.
+        let control = arc_bytes::<StoredDecodedTar>().and_then(|bytes| tar.fund_control(bytes));
+        if control.is_err() || state.entries.prepare_reserved_append(|_| Ok::<_, ()>(())).is_err() {
+            if let Some(history) = state.history_mut(observed) {
+                count(&mut history.other_abandoned);
+            }
+            return;
+        }
         if state.packed.as_ref().is_some_and(|entry| {
             state.entries.len() + 1 == self.max_entries
                 || logical_backing + entry.tar.logical_backing() > AGGREGATE_DECODED_LIMIT
@@ -596,13 +603,14 @@ impl PackedAttempt<'_> {
         packed::record(&self.owner.resources, decoder, active, use_reader)
     }
 
-    pub(in crate::runtime::repository_physical_root) fn publish(self, tar: PackedTar) {
+    pub(in crate::runtime::repository_physical_root) fn publish(self, mut tar: PackedTar) {
         let Ok(mut state) = self.owner.state.lock() else {
             return;
         };
         if state.packed_recording == Some(self.index)
             && state.entries.len() < self.owner.max_entries
             && state.logical_backing + tar.logical_backing() <= AGGREGATE_DECODED_LIMIT
+            && arc_bytes::<PackedTar>().and_then(|bytes| tar.fund_control(bytes)).is_ok()
         {
             state.packed = Some(PackedEntry {
                 digest: self.digest,
@@ -646,6 +654,13 @@ pub(super) enum StoredDecodedTar {
 }
 
 impl StoredDecodedTar {
+    fn fund_control(&mut self, bytes: usize) -> Result<(), PhysicalRootError> {
+        match self {
+            Self::Raw(tar) => tar.credit.grow_bytes(bytes),
+            Self::Packed(tar) => tar.fund_control(bytes),
+        }
+    }
+
     fn decoded_bytes(&self) -> u64 {
         match self {
             Self::Raw(tar) => tar.len,
@@ -1042,6 +1057,35 @@ mod tests {
     }
 
     #[test]
+    fn replay_storage_pays_exact_table_and_published_controls() {
+        const LIMIT: usize = 1 << 20;
+        const CAPACITY: usize = 128;
+        let resources = bank();
+        let baseline = resources.snapshot().retained_bytes;
+        let owner = resources.enable_archive_replay(CAPACITY).unwrap();
+        let table = SmallMap::<[u8; 32], Arc<StoredDecodedTar>>::storage_bytes_for_capacity(CAPACITY)
+            .unwrap();
+        let empty = baseline + arc_bytes::<ArchiveReplay>().unwrap() + table;
+        assert_eq!(resources.snapshot().retained_bytes, empty);
+        let arc_bytes = arc_bytes::<StoredDecodedTar>().unwrap();
+        for (available, admits) in [(arc_bytes - 1, false), (arc_bytes, true)] {
+            let digest = [u8::from(admits); 32];
+            let mut writer = owner.record(0, None).unwrap();
+            writer.record(b"immutable decoded archive");
+            let pressure = resources
+                .reserve_optional(LIMIT - empty - available, 0, 0)
+                .unwrap();
+            writer.publish(digest);
+            assert_eq!(owner.get(&digest).is_some(), admits);
+            assert_eq!(
+                resources.snapshot().retained_bytes,
+                if admits { LIMIT } else { LIMIT - available }
+            );
+            drop(pressure);
+        }
+    }
+
+    #[test]
     fn retiring_replay_releases_registration_while_a_reader_keeps_its_credit() {
         let resources = bank();
         let baseline = resources.snapshot();
@@ -1055,6 +1099,10 @@ mod tests {
         let (stored, _) = owner.get(&digest).unwrap();
         drop(owner);
         assert!(resources.archive_replay().is_none());
+        assert_eq!(
+            resources.snapshot().retained_bytes,
+            baseline.retained_bytes + arc_bytes::<StoredDecodedTar>().unwrap()
+        );
         assert_eq!(resources.snapshot().backing_bytes, BACKING_STEP);
         assert_eq!(resources.snapshot().native_fds, 1);
 
@@ -1720,10 +1768,16 @@ mod tests {
                 .record_source([5; 32], 2 * MIN_PACKED_SOURCE_BYTES)
                 .is_none()
         );
+        let before = resources.snapshot().retained_bytes;
         attempt.publish(tar);
         assert!(owner.packed_source(&[4; 32]).is_some());
+        assert_eq!(
+            resources.snapshot().retained_bytes,
+            before + arc_bytes::<PackedTar>().unwrap()
+        );
         let required = resources.reserve(0, 0, BACKING_STEP).unwrap();
         assert!(owner.packed_source(&[4; 32]).is_none());
+        assert_eq!(resources.snapshot().retained_bytes, before);
         assert_eq!(resources.snapshot().backing_bytes, BACKING_STEP);
         assert_eq!(resources.snapshot().native_fds, 0);
         drop(required);

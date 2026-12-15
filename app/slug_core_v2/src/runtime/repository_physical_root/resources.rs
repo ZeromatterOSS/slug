@@ -214,11 +214,8 @@ impl RepositoryRootResources {
         if current.is_some() {
             return Err(PhysicalRootError::Resource);
         }
-        let storage = self.reserve_body_bytes(add(
-            arc_bytes::<ArchiveReplay>()?,
-            ArchiveReplay::entry_storage_bytes(max_entries)?,
-        )?)?;
-        let owner = Arc::new(ArchiveReplay::new(max_entries, self.clone(), storage));
+        let storage = self.reserve_body_bytes(arc_bytes::<ArchiveReplay>()?)?;
+        let owner = Arc::new(ArchiveReplay::new(max_entries, self.clone(), storage)?);
         *current = Some(Arc::downgrade(&owner));
         Ok(owner)
     }

@@ -1561,6 +1561,17 @@ fn native_selected_execute_records_replays_and_retains_data_after_controller_dro
         validation_bank.snapshot().retained_bytes,
         validation_baseline + 512
     );
+    let accepted_dynamic = {
+        let state = actor.state.lock().unwrap();
+        let active = state.active.as_ref().unwrap();
+        cloned_epoch_dynamic_storage(
+            active
+                .entries
+                .iter()
+                .filter(|entry| selected.iter().any(|request| request.id == entry.request.id)),
+        )
+        .unwrap()
+    };
     actor
         .accept(
             fixture.token,
@@ -1579,6 +1590,27 @@ fn native_selected_execute_records_replays_and_retains_data_after_controller_dro
     );
     {
         let state = actor.state.lock().unwrap();
+        assert_eq!(state.accepted.len(), 2);
+        assert_eq!(state.accepted_roots.len(), 1);
+        let controls = state.accepted.len() * 128 + 256 + accepted_dynamic;
+        let charged = state
+            .accepted_roots_credit
+            .as_ref()
+            .unwrap()
+            .retained_bytes_for_test();
+        assert_eq!(
+            charged,
+            state.accepted.capacity() * std::mem::size_of::<AcceptedRepository>()
+                + state.accepted_roots.capacity() * std::mem::size_of::<RetainedRepositoryRoot>()
+                + controls,
+        );
+        assert!(
+            charged
+                < 4 * state.accepted.len()
+                    * (std::mem::size_of::<AcceptedRepository>()
+                        + std::mem::size_of::<RetainedRepositoryRoot>())
+                    + controls
+        );
         assert!(state.accepted_roots.iter().any(|row| {
             row.observation_instance == instance
                 && row
