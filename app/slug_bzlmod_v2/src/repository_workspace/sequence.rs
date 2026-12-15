@@ -1530,24 +1530,34 @@ impl RepositoryWorkspaceRealization {
     pub fn transcript(&self) -> &RepositoryWorkspaceTranscript {
         &self.transcript
     }
-    /// The state allocation, its entry slice, and its own paid heap names.
-    /// Independent body, Source and reservation storage is excluded.
+    /// The state allocation, its entry slice, paid heap names, and exact
+    /// shared reservation. Body and Source storage have separate owners.
     #[doc(hidden)]
     pub fn final_state_shared_storage_bytes(&self) -> Result<usize, RepositoryWorkspaceError> {
-        let bytes = self
-            .final_state()
-            .shareable_entry_storage_bytes(self.created_boundary.is_some())?;
+        let state = self.final_state();
+        let reservation = self.transcript.reservation();
+        if !Arc::ptr_eq(state.reservation(), reservation) {
+            return Err(RepositoryWorkspaceError::ForeignReservation);
+        }
+        // The original transcript pays this once at initial_retention.
+        // A derived marker state clones that Arc from the original state.
+        let reservation_bytes = reservation.metadata()?;
+        let entry_bytes = state.shareable_entry_storage_bytes(self.created_boundary.is_some())?;
         let paid = match &self.created_boundary {
             Some(boundary) => boundary
                 .retained_bytes
-                .checked_sub(array_bytes::<u8>(0)?)
-                .ok_or(RepositoryWorkspaceError::RetentionLimit)?,
-            None => self.transcript.retention.metadata_bytes,
-        };
-        if bytes > paid {
+                .checked_sub(array_bytes::<u8>(0)?),
+            None => self
+                .transcript
+                .retention
+                .metadata_bytes
+                .checked_sub(reservation_bytes),
+        }
+        .ok_or(RepositoryWorkspaceError::RetentionLimit)?;
+        if entry_bytes > paid {
             return Err(RepositoryWorkspaceError::RetentionLimit);
         }
-        Ok(bytes)
+        add(entry_bytes, reservation_bytes)
     }
 
     pub fn final_state(&self) -> &Arc<RepositoryWorkspaceState> {

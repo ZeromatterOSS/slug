@@ -41,9 +41,9 @@ impl ArchiveFileFrame {
     }
 }
 
-/// Covers the final state and entry slice allocations and their paid heap names.
-/// Body allocations, Source bindings, the reservation, and the anchor keep
-/// their own coverage. The block owns no native authority.
+/// Covers the final state, its entry allocations and its exact reservation.
+/// Body allocations, Source bindings, and the anchor keep their own coverage.
+/// The block owns no native authority.
 #[derive(Clone, Debug)]
 pub(super) struct FinalizedStateStorage {
     storage: slug_workspace_v2::BudgetedImageBlock<Arc<RepositoryWorkspaceState>>,
@@ -202,6 +202,18 @@ pub(super) fn root_state_storage_bytes(
         .ok_or(PhysicalRootError::Reservation)
 }
 
+fn exact_reservation_storage(
+    left: &Arc<RepositoryWorkspaceReservation>,
+    right: &Arc<RepositoryWorkspaceReservation>,
+) -> Result<usize, PhysicalRootError> {
+    if Arc::ptr_eq(left, right) {
+        left.retained_storage_bytes()
+            .map_err(PhysicalRootError::Protocol)
+    } else {
+        Ok(0)
+    }
+}
+
 pub(super) fn seal(
     mut builder: RepositoryPhysicalRootBuilder,
     realization: &RepositoryWorkspaceRealization,
@@ -253,10 +265,13 @@ pub(super) fn seal(
     let anchor_bound = state
         .resolution_anchor_storage_bytes()
         .map_err(PhysicalRootError::Protocol)?;
+    let builder_reservation_bytes =
+        exact_reservation_storage(state.reservation(), &builder.reservation)?;
     let covered_bytes = match &final_state_storage {
         Some(storage) if bodies.is_some() => storage.covered_bytes(state, &builder.resources)?,
         Some(_) => return Err(PhysicalRootError::Reservation),
-        None => 0,
+        // from_writable_mount already paid for the builder's reservation.
+        None => builder_reservation_bytes,
     };
     let retained_state = retained
         .checked_sub(covered_bytes)
@@ -370,7 +385,7 @@ pub(super) fn seal(
     };
     #[cfg(not(all(target_arch = "x86_64", target_pointer_width = "64")))]
     let read_file = ReadRootFile::Tmpfs(builder.file);
-    Ok(Arc::new(RepositoryPhysicalRoot {
+    let mut root = RepositoryPhysicalRoot {
         read_file,
         #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
         archive_overlay,
@@ -392,7 +407,20 @@ pub(super) fn seal(
         _body_coverage: bodies,
         archive_digests: Mutex::new(archive_digests),
         credit: builder.credit,
-    }))
+    };
+    if root._final_state_storage.is_some() && builder_reservation_bytes != 0 {
+        // The root now owns the shared charge. Its state and reservation drop
+        // before that charge, including on rollback. Other backing pins have
+        // their own credit and may outlive this data root.
+        let retained = root
+            .credit
+            .bytes
+            .charged_bytes()
+            .checked_sub(builder_reservation_bytes)
+            .ok_or(PhysicalRootError::Reservation)?;
+        root.credit.shrink_retained_to(retained)?;
+    }
+    Ok(Arc::new(root))
 }
 
 pub(super) fn verify(
@@ -765,8 +793,11 @@ fn final_state_rows_follow_both_owners_and_refuse_equal_foreign_state() {
             vec![root, link],
         ).unwrap()
     };
+    let foreign_reservation = Arc::new(workspace.as_ref().clone());
+    let reservation_bytes = workspace.retained_storage_bytes().unwrap();
+    assert_ne!(reservation_bytes, 0);
     let transcript = build(workspace.clone());
-    let foreign = build(workspace);
+    let foreign = build(foreign_reservation.clone());
     let bank = super::tests::resources();
     let other_bank = super::tests::resources();
     let baseline = bank.snapshot().retained_bytes;
@@ -785,6 +816,15 @@ fn final_state_rows_follow_both_owners_and_refuse_equal_foreign_state() {
         let state = exact.final_state();
         assert_eq!(state, equal_foreign.final_state());
         assert_eq!(state.entry("REPO.bazel").is_some(), marker);
+        assert_eq!(state.reservation(), &foreign_reservation);
+        assert_eq!(
+            exact_reservation_storage(state.reservation(), &workspace).unwrap(),
+            reservation_bytes,
+        );
+        assert_eq!(
+            exact_reservation_storage(state.reservation(), &foreign_reservation).unwrap(),
+            0,
+        );
         let admitted = exact
             .body_covered_storage_partition()
             .unwrap()
@@ -797,7 +837,7 @@ fn final_state_rows_follow_both_owners_and_refuse_equal_foreign_state() {
         let cells = std::mem::size_of::<RepositoryWorkspaceState>()
             + state.entries().len() * std::mem::size_of::<RepositoryWorkspaceEntry>();
         let headers = 4 * std::mem::size_of::<usize>();
-        let names = rows - cells - headers;
+        let names = rows - cells - headers - reservation_bytes;
         if marker {
             assert_eq!(names, logical_names);
         } else {

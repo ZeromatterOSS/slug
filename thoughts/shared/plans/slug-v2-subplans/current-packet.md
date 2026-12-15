@@ -23,14 +23,14 @@ fields in the same evaluation. The `compile_data` follow-up found the exact
 artifact definition and seven direct members. Its frozen root alias and the
 earlier `cfgs` alias remain open.
 
-On installed O3 image `8e67a48a…/98636944`, the fresh Build reached the expected
-worker Action in 1,234.92 s. The retained run passed sealed-tree verification
-and reached a later Archive initializer at 368.45 s, with 437,077 bytes free
-for a 440,320-byte reservation. Both observers closed and the scope retired.
-Seals now share paid state and entry allocations, including bounded heap
-names. Reaped projected lowers release launch controls and retain backing
-and descriptor ownership. Seven O3 controls passed. Repeat the paired Action
-before the full warm verification.
+On installed O3 image `4f07a2ab…/98633048`, the fresh Build reached the expected
+worker Action in 1,233.39 s. The retained run passed the `form_urlencoded`
+initializer and reached `futures-executor` at 398.03 s, where initialization
+was 3,614 retained bytes short. Both observers closed and the scope retired.
+Retained roster storage now settles after acceptance, writer tickets pay as
+they grow, and published replay controls follow each actual owner. Sealed
+roots share exact reservation allocations. Seven O3 controls passed. Repeat
+the paired Action before the full warm verification.
 
 For full warm verification, require one hit for every cold action, zero
 direct-local actions, identical order, producers, output and publication
