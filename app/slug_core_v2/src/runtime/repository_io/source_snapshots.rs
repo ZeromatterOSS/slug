@@ -109,11 +109,11 @@ impl NativeSelectionDomain {
         if claims.rows.len() >= self.max_source_claims {
             return Err(refusal());
         }
-        let retained = request.retained_storage_bytes().map_err(|_| refusal())?;
-        let credit = self
+        let nested = request.retained_storage_bytes().map_err(|_| refusal())?;
+        let mut credit = self
             .resources()
             .reserve(
-                retained
+                nested
                     .checked_add(std::mem::size_of::<SourceSnapshotClaim>() + 8192)
                     .ok_or_else(refusal)?,
                 0,
@@ -146,6 +146,10 @@ impl NativeSelectionDomain {
             hex::encode(candidate)
         ))
         .map_err(|_| refusal())?;
+        // Formatting and normalization have retired their temporary buffers.
+        let retained = reservations::claim_retained_bytes::<SourceSnapshotClaim>(nested, &display)
+            .ok_or_else(refusal)?;
+        credit.shrink_retained_to(retained).map_err(|_| refusal())?;
         let claim = Arc::new(SourceSnapshotClaim {
             request,
             display,

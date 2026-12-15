@@ -512,7 +512,7 @@ impl From<super::repository_io::ArchiveMaterializationError> for PhysicalRootErr
 fn add(a: usize, b: usize) -> Result<usize, PhysicalRootError> {
     a.checked_add(b).ok_or(PhysicalRootError::Resource)
 }
-fn arc_bytes<T>() -> Result<usize, PhysicalRootError> {
+pub(super) fn arc_bytes<T>() -> Result<usize, PhysicalRootError> {
     let (layout, _) = std::alloc::Layout::new::<[usize; 2]>()
         .extend(std::alloc::Layout::new::<T>())
         .map_err(|_| PhysicalRootError::Resource)?;

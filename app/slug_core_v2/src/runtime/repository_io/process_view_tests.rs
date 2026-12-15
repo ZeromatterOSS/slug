@@ -1592,7 +1592,18 @@ fn native_selected_execute_records_replays_and_retains_data_after_controller_dro
         let state = actor.state.lock().unwrap();
         assert_eq!(state.accepted.len(), 2);
         assert_eq!(state.accepted_roots.len(), 1);
-        let controls = state.accepted.len() * 128 + 256 + accepted_dynamic;
+        let controls = state.accepted.len() * 128 + 256;
+        let owned_paths = state
+            .accepted
+            .iter()
+            .map(|row| match &row.success {
+                RepositoryMaterializationSuccess::Immutable { generation_root, .. } => {
+                    generation_root.capacity()
+                }
+                RepositoryMaterializationSuccess::Local => 0,
+            })
+            .sum::<usize>();
+        assert!(owned_paths < accepted_dynamic);
         let charged = state
             .accepted_roots_credit
             .as_ref()
@@ -1602,7 +1613,8 @@ fn native_selected_execute_records_replays_and_retains_data_after_controller_dro
             charged,
             state.accepted.capacity() * std::mem::size_of::<AcceptedRepository>()
                 + state.accepted_roots.capacity() * std::mem::size_of::<RetainedRepositoryRoot>()
-                + controls,
+                + controls
+                + owned_paths,
         );
         assert!(
             charged
@@ -1610,6 +1622,7 @@ fn native_selected_execute_records_replays_and_retains_data_after_controller_dro
                     * (std::mem::size_of::<AcceptedRepository>()
                         + std::mem::size_of::<RetainedRepositoryRoot>())
                     + controls
+                    + accepted_dynamic
         );
         assert!(state.accepted_roots.iter().any(|row| {
             row.observation_instance == instance

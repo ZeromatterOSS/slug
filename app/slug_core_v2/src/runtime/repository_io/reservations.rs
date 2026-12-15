@@ -25,6 +25,17 @@ fn plus(a: usize, b: usize) -> Result<usize, RepositorySessionError> {
 fn arc_size<T>() -> usize {
     std::mem::size_of::<T>() + 2 * std::mem::size_of::<usize>() + 64
 }
+
+/// The claim retains the full nested key or request and the completed path.
+pub(super) fn claim_retained_bytes<T>(
+    nested: usize,
+    display: &NormalizedAbsolutePath,
+) -> Option<usize> {
+    let owner = crate::runtime::repository_physical_root::arc_bytes::<T>().ok()?;
+    nested
+        .checked_add(owner)?
+        .checked_add(display.retained_storage_bytes()?)
+}
 #[derive(Debug)]
 pub(in crate::runtime) struct SourceRootClaim {
     key: Arc<RepositoryWorkspaceStableKey>,
@@ -256,10 +267,10 @@ impl NativeSelectionDomain {
         if claims.rows.len() >= self.max_general_claims {
             return Err(refusal());
         }
-        let retained = key.retained_storage_bytes().map_err(|_| refusal())?;
-        let credit = self
+        let nested = key.retained_storage_bytes().map_err(|_| refusal())?;
+        let mut credit = self
             .resources
-            .reserve(plus(retained, arc_size::<SourceRootClaim>() + 4096)?, 0, 0)
+            .reserve(plus(nested, arc_size::<SourceRootClaim>() + 4096)?, 0, 0)
             .map_err(|_| refusal())?;
         let row_credit = self
             .resources
@@ -287,6 +298,11 @@ impl NativeSelectionDomain {
             write!(&mut name, "{byte:02x}").map_err(|_| refusal())?;
         }
         let display = NormalizedAbsolutePath::new(name).map_err(|_| refusal())?;
+        // The name buffer has become the canonical path. Keep only the
+        // live allocations before installing the claim and its weak row.
+        let retained = claim_retained_bytes::<SourceRootClaim>(nested, &display)
+            .ok_or_else(refusal)?;
+        credit.shrink_retained_to(retained).map_err(|_| refusal())?;
         let claim = Arc::new(SourceRootClaim {
             key,
             display,
@@ -1144,7 +1160,39 @@ mod tests {
                 before_retained + growth
             );
         }
+        let general_claim = general.claim().clone();
+        let source_claim = source.claim().clone();
+        let domain = general_claim.domain.clone();
+        let general_bytes = claim_retained_bytes::<SourceRootClaim>(
+            general_claim.key().retained_storage_bytes().unwrap(),
+            general_claim.display(),
+        )
+        .unwrap();
+        let source_bytes = claim_retained_bytes::<super::super::source_snapshots::SourceSnapshotClaim>(
+            source.reservation().request().retained_storage_bytes().unwrap(),
+            source_claim.display(),
+        )
+        .unwrap();
+        // The external strong claims survive their tickets and actor. Their
+        // weak registry rows keep independent charges until pruned.
         drop((general, source, actor));
+        let both = resources.snapshot();
+        drop(general_claim);
+        let one = resources.snapshot();
+        assert_eq!(both.retained_bytes - one.retained_bytes, general_bytes);
+        drop(source_claim);
+        let weak_only = resources.snapshot();
+        assert_eq!(one.retained_bytes - weak_only.retained_bytes, source_bytes);
+        let inventory = domain.claim_inventory_for_test();
+        assert_eq!((inventory.general.dead_rows, inventory.source.dead_rows), (1, 1));
+        domain.prune_retired_claims();
+        let pruned = resources.snapshot();
+        assert_eq!(
+            weak_only.retained_bytes - pruned.retained_bytes,
+            inventory.general.dead_row_bytes + inventory.source.dead_row_bytes,
+        );
+        assert_eq!((pruned.native_fds, pruned.backing_bytes), (0, 0));
+        drop(domain);
         assert_eq!(resources.snapshot().retained_bytes, baseline);
     }
 

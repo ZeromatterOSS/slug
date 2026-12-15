@@ -2260,8 +2260,18 @@ impl RepositoryMaterializer {
                         .len()
                         .checked_mul(128)
                         .and_then(|n| n.checked_add(256))
-                        .and_then(|n| n.checked_add(dynamic))
                         .ok_or_else(storage_overflow)?;
+                    // Accepted rows own one success path. Request names and
+                    // validation rows stay with their existing shared owners.
+                    let durable_controls = accepted.iter().try_fold(controls, |bytes, row| {
+                        let path_bytes = match &row.success {
+                            RepositoryMaterializationSuccess::Immutable { generation_root, .. } => {
+                                generation_root.capacity()
+                            }
+                            RepositoryMaterializationSuccess::Local => 0,
+                        };
+                        bytes.checked_add(path_bytes).ok_or_else(storage_overflow)
+                    })?;
                     // Preserve the complete prior peak while the old tables
                     // and acceptance snapshots still coexist.
                     let peak = accepted
@@ -2271,12 +2281,13 @@ impl RepositoryMaterializer {
                                 + std::mem::size_of::<AcceptedRepository>()),
                         )
                         .and_then(|n| n.checked_add(controls))
+                        .and_then(|n| n.checked_add(dynamic))
                         .ok_or_else(storage_overflow)?;
                     let credit = domain.reserve_acceptance_storage(
                         peak,
                         RepositoryStorageStage::AcceptedRoots,
                     )?;
-                    Ok::<_, RepositorySessionError>((credit, peak, controls))
+                    Ok::<_, RepositorySessionError>((credit, peak, durable_controls))
                 })
                 .transpose()?;
             let mut retained = Vec::new();
