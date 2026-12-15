@@ -284,8 +284,7 @@ impl AcceptedBodyComparison<'_> {
                 .prior
                 ._body_coverage
                 .as_ref()
-                .and_then(|set| set.storage.bodies.get(&key(body)))
-                .cloned(),
+                .and_then(|set| set.lease(body)),
             #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
             ComparisonSource::Projected { ledger, .. } => ledger.lookup(body, active)?,
         }

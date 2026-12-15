@@ -1001,19 +1001,23 @@ impl RepositoryWorkspaceProgress {
                 )
             })?,
         };
-        let final_bodies = self.body_ledger().final_set(
-            |visit| {
-                realization
-                    .final_state()
-                    .try_visit_body_allocations(&mut |body| visit(body))
-            },
-            active,
-        ).map_err(|error| {
-            error.at_workspace_allocation(
-                &self.scope,
-                WorkspaceAllocationPhase::FinalizationBodyCoverage,
-            )
-        })?;
+        let bodies = realization
+            .final_state()
+            .entries()
+            .iter()
+            .filter_map(|entry| match entry.node() {
+                RepositoryWorkspaceNode::File(body) => Some(body),
+                _ => None,
+            });
+        let final_bodies = self
+            .body_ledger()
+            .final_set(bodies, active)
+            .map_err(|error| {
+                error.at_workspace_allocation(
+                    &self.scope,
+                    WorkspaceAllocationPhase::FinalizationBodyCoverage,
+                )
+            })?;
         Ok((deps, final_bodies))
     }
 }

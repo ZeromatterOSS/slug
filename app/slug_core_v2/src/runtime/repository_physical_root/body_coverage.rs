@@ -71,9 +71,14 @@ pub(in crate::runtime) struct NativeBodyCandidates {
 
 /// Filtered final-data coverage, deliberately without a ledger/history edge.
 pub(in crate::runtime) struct NativeBodySet {
-    storage: BodyMap,
+    storage: FinalBodyStorage,
     origin: Arc<Origin>,
     _credit: ImageDescriptorReservation,
+}
+
+enum FinalBodyStorage {
+    Compact(Vec<NativeBodyLease>),
+    Indexed(BodyMap),
 }
 
 /// Admission for a fresh allocation. Allocate its actual Arc only AFTER this
@@ -313,27 +318,76 @@ impl NativeBodyLedger {
         }
         Ok(())
     }
-    pub(in crate::runtime) fn final_set(
+    pub(in crate::runtime) fn final_set<'a>(
         &self,
-        mut visit: impl FnMut(&mut Visitor<'_>) -> Result<(), PhysicalRootError>,
+        bodies: impl Iterator<Item = &'a RepositoryWorkspaceBody> + Clone,
         active: &dyn Fn() -> bool,
     ) -> Result<NativeBodySet, PhysicalRootError> {
-        let mut storage = BodyMap::new(&self.origin.resources)?;
-        visit(&mut |body| {
+        let mut count = 0usize;
+        for _ in bodies.clone() {
             self.origin.check(active)?;
-            storage.insert(
+            count = add(count, 1)?;
+        }
+        let control = std::mem::size_of::<NativeBodySet>();
+        let compact = add(
+            control,
+            Layout::array::<NativeBodyLease>(count)
+                .map_err(|_| PhysicalRootError::Resource)?
+                .size(),
+        )?;
+        let credit = match self.origin.resources.reserve_body_bytes(compact) {
+            Ok(credit) => credit,
+            Err(PhysicalRootError::ResourceLimit {
+                bank: NativeResourceBank::RetainedBytes,
+                ..
+            }) => {
+                // Many file positions can share a small number of bodies.
+                // Preserve the existing distinct-allocation admission for
+                // cases where the compact occurrence quote cannot fit.
+                let mut storage = BodyMap::new(&self.origin.resources)?;
+                for body in bodies {
+                    storage.insert(
+                        self.lookup(body, active)?
+                            .ok_or(PhysicalRootError::Reservation)?,
+                    )?;
+                }
+                self.origin.check(active)?;
+                return Ok(NativeBodySet {
+                    storage: FinalBodyStorage::Indexed(storage),
+                    origin: self.origin.clone(),
+                    _credit: self.origin.resources.reserve_body_bytes(control)?,
+                });
+            }
+            Err(error) => return Err(error),
+        };
+        let mut leases = Vec::new();
+        leases
+            .try_reserve_exact(count)
+            .map_err(|_| PhysicalRootError::Resource)?;
+        if leases.capacity() != count {
+            return Err(PhysicalRootError::Resource);
+        }
+        for body in bodies {
+            if leases.len() == count {
+                return Err(PhysicalRootError::Reservation);
+            }
+            leases.push(
                 self.lookup(body, active)?
                     .ok_or(PhysicalRootError::Reservation)?,
-            )
-        })?;
+            );
+        }
+        if leases.len() != count {
+            return Err(PhysicalRootError::Reservation);
+        }
+        // Sealed coverage is immutable. Read allocation keys from the
+        // sorted leases and charge the full vector capacity.
+        leases.sort_unstable_by_key(|lease| key(lease.body()));
+        leases.dedup_by_key(|lease| key(lease.body()));
         self.origin.check(active)?;
         Ok(NativeBodySet {
-            storage,
+            storage: FinalBodyStorage::Compact(leases),
             origin: self.origin.clone(),
-            _credit: self
-                .origin
-                .resources
-                .reserve_body_bytes(std::mem::size_of::<NativeBodySet>())?,
+            _credit: credit,
         })
     }
 }
@@ -478,13 +532,26 @@ impl NativeBodyCandidates {
     }
 }
 impl NativeBodySet {
+    fn lease(&self, body: &RepositoryWorkspaceBody) -> Option<NativeBodyLease> {
+        let allocation = key(body);
+        match &self.storage {
+            FinalBodyStorage::Compact(leases) => {
+                let index = leases
+                    .binary_search_by_key(&allocation, |lease| key(lease.body()))
+                    .ok()?;
+                Some(leases[index].clone())
+            }
+            FinalBodyStorage::Indexed(storage) => storage.bodies.get(&allocation).cloned(),
+        }
+    }
+
     pub(in crate::runtime) fn lookup(
         &self,
         body: &RepositoryWorkspaceBody,
         active: &dyn Fn() -> bool,
     ) -> Result<Option<NativeBodyLease>, PhysicalRootError> {
         self.origin.check(active)?;
-        Ok(self.storage.bodies.get(&key(body)).cloned())
+        Ok(self.lease(body))
     }
     pub(in crate::runtime) fn check_origin(
         &self,

@@ -11,25 +11,27 @@ and action topology, RepoMappingManifest, literal writes and the Rustc crate
 root have matching historical receipts. Current complete typed coverage and
 the independently repeated REAPI fixed point remain open.
 
-The installed O3 Aquery fixture proved action 519's Cargo child and standalone
-callback in 40,836 visits and 2,651,011 bytes. The prerequisite walk used
-79,529 structural visits and preserved 89,217 shared visits. Its 1,259 direct
-singleton checks and one general walk used 3,788 visits and 144 bytes.
-The runfiles-tree proof stopped at action 2606 with 146 visits. Eight C++
-recipes remain open. The first owner passed implementation with its direct
-subrule and reached the callable witness budget.
+The installed O3 Aquery fixture proved action 519's Cargo callback in 40,836
+visits and 2,651,011 bytes. The prerequisite walk used 79,529 of 171,127
+structural visits. The candidate passed 100 coupled runfiles family checks.
+After 1,739 singleton checks and one general walk, action 3631 reached the
+provider visit limit. Eight C++ recipes remain open. The first callable reached
+a 2,818-byte source frame with 1,723 bytes available. The two Rustc dirname
+calls matched 958 exact direct descriptors and had 84 slots without an anchor.
 
-The paired Cquery fixture proves 125 SourceTarget fields and leaves 965
-CrateInfo omissions in both variants. A `cfgs` root follow-up needed another
-committed definition before it could emit a row. After Source, 3,155 alias
-slots and 13,445 writer visits remained, with zero resolver visits.
+Both Cquery variants still show 965 CrateInfo omissions. The latest candidate
+proved 124 SourceTarget fields versus 125 in the preceding run. Verify that
+difference before adopting the candidate. The `cfgs` root follow-up reached
+the `compile_data` file-depset definition with 13,412 writer visits and no
+resolver visits remaining after Source.
 
-On installed O3 image `9764dd4d…/98678040`, the first Build reached the
-expected worker Action in 1,242.85 s. After finalization, the retained request
-refused `SnapshotCompareDecode` for Archive index 0 in 226.44 s. It requested
-291,344 bytes with 290,509 free. Both observers closed and the scope retired.
-Pay for the inline comparison before the verified read and admit the lookahead
-stripe and helper stack together when the optional path is available.
+On installed O3 image `0adf4df5…/98696864`, the fresh Build reached the expected
+worker Action in 1,232.57 s. The retained request passed Archive comparison
+and reached `SealArchiveOverlay` in 227.04 s with 183,841 of the 440,320 bytes
+needed for helper launch. Both observers closed and the scope retired.
+The sealed body index now stores sorted lease pointers and preserves
+distinct-allocation admission for aliased files. Nine O3 controls passed.
+Repeat the same first Action on a fresh and a retained request.
 
 For full warm verification, require one hit for every cold action, zero
 direct-local actions, identical order, producers, output and publication

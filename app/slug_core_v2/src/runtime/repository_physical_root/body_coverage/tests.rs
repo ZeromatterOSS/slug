@@ -60,7 +60,13 @@ fn canonical_reuse_foreign_coexistence_and_filtered_last_owner() {
         &mut candidates,
         &[a.clone(), equal_foreign.clone()],
     );
-    let set = ledger.final_set(|visit| visit(&a), &|| true).unwrap();
+    let before_set = bank.snapshot().retained_bytes;
+    let set = ledger.final_set([&a, &a].into_iter(), &|| true).unwrap();
+    assert!(matches!(&set.storage, FinalBodyStorage::Compact(leases) if leases.len() == 1));
+    assert_eq!(
+        bank.snapshot().retained_bytes - before_set,
+        std::mem::size_of::<NativeBodySet>() + 2 * std::mem::size_of::<NativeBodyLease>(),
+    );
     assert!(set.lookup(&a, &|| true).unwrap().is_some());
     assert!(set.lookup(&equal_foreign, &|| true).unwrap().is_none());
     for debug in [
@@ -83,6 +89,42 @@ fn canonical_reuse_foreign_coexistence_and_filtered_last_owner() {
     assert_eq!(bank.snapshot().retained_bytes, baseline);
     assert_eq!(bank.snapshot().native_fds, 0);
     assert_eq!(bank.snapshot().backing_bytes, 0);
+}
+
+#[test]
+fn sealed_set_preserves_shared_body_admission_when_occurrences_outgrow_credit() {
+    const LIMIT: usize = 64 * 1024;
+    let bank = RepositoryRootResources::new(
+        RepositoryRootResourceLimits::new(LIMIT, 4, ARCHIVE_BYTES).unwrap(),
+    )
+    .unwrap();
+    let baseline = bank.snapshot().retained_bytes;
+    let ledger = make_ledger(&bank);
+    let mut candidates = ledger.candidates().unwrap();
+    let body = RepositoryWorkspaceBody::from_arc(Arc::from(&b"shared"[..]));
+    drop(candidates.retain(&body, &|| true).unwrap());
+    commit(&ledger, &mut candidates, std::slice::from_ref(&body));
+    drop(candidates);
+    let before = bank.snapshot().retained_bytes;
+    let indexed = std::mem::size_of::<NativeBodySet>()
+        + std::mem::size_of::<BodyMap>()
+        + map_bound(4).unwrap();
+    let pressure = bank.reserve(LIMIT - before - indexed, 0, 0).unwrap();
+    let files = || std::iter::repeat_n(&body, 4_096);
+    let set = ledger.final_set(files(), &|| true).unwrap();
+    assert!(matches!(&set.storage, FinalBodyStorage::Indexed(map) if map.bodies.len() == 1));
+    assert_eq!(bank.snapshot().retained_bytes, LIMIT);
+    assert!(set.lookup(&body, &|| true).unwrap().unwrap().body().ptr_eq(&body));
+    drop(set);
+    let one = bank.reserve(1, 0, 0).unwrap();
+    assert!(matches!(
+        ledger.final_set(files(), &|| true),
+        Err(PhysicalRootError::ResourceLimit {
+            bank: NativeResourceBank::RetainedBytes, used, requested, limit,
+        }) if used + requested == limit + 1
+    ));
+    drop((one, pressure, ledger, body));
+    assert_eq!(bank.snapshot().retained_bytes, baseline);
 }
 
 #[test]

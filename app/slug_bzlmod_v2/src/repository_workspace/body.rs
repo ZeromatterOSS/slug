@@ -93,7 +93,7 @@ impl PackedData {
         &self.payloads[index / BLOCKS_PER_PAYLOAD][start..end]
     }
 }
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RepositoryWorkspaceBodyAllocation {
     address: usize,
     logical: usize,
