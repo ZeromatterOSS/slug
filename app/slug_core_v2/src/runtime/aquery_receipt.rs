@@ -233,6 +233,8 @@ impl<'a> PrerequisiteCapture<'a> {
         producers: &Producers<'_>,
         seeds: PendingActions,
         budget: &mut (usize, usize),
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+        provider_membership: &mut [u32; 2],
     ) -> Result<prerequisite_membership::Commitment, (&'static str, GraphReceiptError)> {
         use prerequisite_membership::Commitment;
         use prerequisite_membership::charge;
@@ -288,6 +290,8 @@ impl<'a> PrerequisiteCapture<'a> {
                             .ok_or(missing)
                     },
                     |work, bytes| charge(budget, work, bytes),
+                    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+                    provider_membership,
                 )
                 .inspect_err(|_| phase = "provider")?;
             }
@@ -345,8 +349,11 @@ impl<'a> AqueryDeclarationReceipt<'a> {
                 seeds.insert(ordinal);
             }
         })?;
-        let commitment = capture.close(evaluation, &self.producers, seeds, budget)
-            .map_err(|(_, error)| error)?;
+        let commitment = capture.close(
+            evaluation, &self.producers, seeds, budget,
+            #[cfg(feature = "installed-cquery-diagnostic")]
+            &mut [0; 2],
+        ).map_err(|(_, error)| error)?;
         Ok((commitment.count, commitment.digest))
     }
 
@@ -778,6 +785,8 @@ impl<'a> AqueryDeclarationReceipt<'a> {
                         &self.producers,
                         seeds.expect("capture owns seed table"),
                         &mut remaining,
+                        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+                        &mut samples.prerequisite_provider_membership,
                     )
                 });
                 // This partial operand evidence spends only the allowance left
@@ -1082,6 +1091,8 @@ struct OmissionSamples {
     cargo_manifest_inputs: cargo_manifest_inputs::Census,
     cpp_owner: CppOwnerProgress,
     prerequisite_capture_refusal: Option<(&'static str, &'static str)>,
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    prerequisite_provider_membership: [u32; 2],
 }
 
 impl OmissionSamples {
@@ -1127,9 +1138,14 @@ impl OmissionSamples {
                 sample.map(|(ordinal, reason)| (ordinal, category, reason))
             })
             .collect::<Vec<_>>();
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+        let membership = self.prerequisite_provider_membership;
+        #[cfg(not(all(test, feature = "installed-cquery-diagnostic")))]
+        let membership = [0u32; 2];
         if samples.is_empty()
             && self.prerequisite_capture_refusal.is_none()
             && !self.cpp_owner.observed()
+            && membership == [0; 2]
         {
             return;
         }
@@ -1226,7 +1242,9 @@ impl OmissionSamples {
             }
         }
         if output.len() - start + "}}\n".len() > 2_048 {
-            if self.prerequisite_capture_refusal.is_some() || self.cpp_owner.observed() {
+            if self.prerequisite_capture_refusal.is_some() || self.cpp_owner.observed()
+                || membership != [0; 2]
+            {
                 output.truncate(controls);
                 output.push_str(r#","samples":[]"#);
             } else {
@@ -1235,6 +1253,10 @@ impl OmissionSamples {
             }
         }
         self.cpp_owner.append(output);
+        let [singleton, fallback] = membership;
+        if membership != [0; 2] {
+            write!(output, r#","prerequisite_provider_membership":[{singleton},{fallback}]"#).unwrap();
+        }
         output.push_str("}}\n");
     }
 }

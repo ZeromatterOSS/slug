@@ -325,11 +325,38 @@ impl RetainedArtifactInputs {
     pub fn contains_charged<E>(
         &self,
         expected: &AnalysisArtifact,
-        mut charge: impl FnMut(usize, usize) -> Result<(), E>,
+        charge: impl FnMut(usize, usize) -> Result<(), E>,
         invalid: impl Fn() -> E,
     ) -> Result<bool, crate::depset::DepsetTraversalError<E>> {
+        self.contains_charged_observing_singleton(expected, charge, invalid, || {})
+    }
+
+    /// Run the same membership check and report a completed direct singleton.
+    #[doc(hidden)]
+    pub fn contains_charged_observing_singleton<E>(
+        &self,
+        expected: &AnalysisArtifact,
+        mut charge: impl FnMut(usize, usize) -> Result<(), E>,
+        invalid: impl Fn() -> E,
+        on_singleton: impl FnOnce(),
+    ) -> Result<bool, crate::depset::DepsetTraversalError<E>> {
+        use crate::depset::DepsetTraversalError::Operation;
+
+        // The existing first root visit pays the bounded row inspection.
+        charge(1, 0).map_err(Operation)?;
+        if let Some(value) = self.0.singleton_value() {
+            // The canonical row established exact EOF and a direct slot.
+            // Pay the typed leaf inspection and exact artifact comparison.
+            charge(2, 0).map_err(Operation)?;
+            let AnalysisValueKind::Artifact(artifact) = value.kind() else {
+                return Err(Operation(invalid()));
+            };
+            let found = artifact == expected;
+            on_singleton();
+            return Ok(found);
+        }
         let mut found = false;
-        self.0.visit_borrowed_members(
+        self.0.visit_borrowed_members_after_root_visit(
             &mut (),
             |_, work, bytes| charge(work, bytes),
             |_, value| {
@@ -345,6 +372,101 @@ impl RetainedArtifactInputs {
 
     fn publication_eq_with(&self, other: &Self, state: &mut PublicationEqState) -> bool {
         self.0.publication_eq_with(&other.0, state)
+    }
+}
+
+#[test]
+fn charged_artifact_membership_uses_exact_singleton_without_scratch() {
+    use crate::AnalysisValue;
+    use crate::DepsetOrder;
+    use crate::depset::DepsetTraversalError::Operation;
+    use slug_identity_v2::CanonicalLabel;
+
+    let file = |label| AnalysisArtifact::Source(CanonicalLabel::parse(label).unwrap());
+    let exact = file("@@//:exact");
+    let foreign = file("@@//:foreign");
+    let singleton = |leaf| AnalysisDepset::new(DepsetOrder::Default, vec![leaf], vec![]).unwrap();
+    let inputs = RetainedArtifactInputs::new(singleton(AnalysisValue::artifact(exact.clone()))).unwrap();
+    let run = |inputs: &RetainedArtifactInputs, expected: &AnalysisArtifact, limit: usize| {
+        let mut left = limit;
+        let mut singleton = false;
+        let result = inputs.contains_charged_observing_singleton(
+            expected,
+            |work, bytes| {
+                assert_eq!(bytes, 0);
+                left = left.checked_sub(work).ok_or("work")?;
+                Ok(())
+            },
+            || "malformed",
+            || singleton = true,
+        );
+        (result, left, singleton)
+    };
+    assert_eq!(run(&inputs, &exact, 3), (Ok(true), 0, true));
+    assert_eq!(run(&inputs, &exact, 4), (Ok(true), 1, true));
+    assert_eq!(run(&inputs, &exact, 2), (Err(Operation("work")), 1, false));
+    assert_eq!(run(&inputs, &foreign, 3), (Ok(false), 0, true));
+    assert_eq!(
+        inputs.contains_charged(&exact, |_, _| Ok(()), || "malformed"),
+        Ok(true),
+    );
+
+    // Bypass constructor typing to check the guarded leaf test itself.
+    let malformed = RetainedArtifactInputs(singleton(AnalysisValue::string("not a File")));
+    assert_eq!(run(&malformed, &exact, 3), (Err(Operation("malformed")), 0, false));
+
+    let child = AnalysisDepset::new(
+        DepsetOrder::Default,
+        vec![AnalysisValue::artifact(exact.clone()), AnalysisValue::artifact(foreign)],
+        vec![],
+    ).unwrap();
+    let graph = AnalysisDepset::new(
+        DepsetOrder::Default,
+        vec![AnalysisValue::artifact(file("@@//:root"))],
+        vec![child],
+    ).unwrap();
+    let mut baseline = Vec::new();
+    graph.visit_borrowed_members(
+        &mut baseline,
+        |charges, visits, bytes| { charges.push((visits, bytes)); Ok::<_, &str>(()) },
+        |_, _| Ok(()),
+    ).unwrap();
+    let (visits, bytes) = baseline.iter().fold((0, 0), |(a, b), (v, n)| (a + v, b + n));
+    let inputs = RetainedArtifactInputs::new(graph).unwrap();
+    let trial = |(mut visits, mut bytes): (usize, usize), optimized| {
+        let mut charges = Vec::new();
+        let mut charge = |work, scratch| {
+            charges.push((work, scratch));
+            let next_work = visits.checked_sub(work).ok_or("work")?;
+            let next_bytes = bytes.checked_sub(scratch).ok_or("bytes")?;
+            (visits, bytes) = (next_work, next_bytes);
+            Ok(())
+        };
+        let result = if optimized {
+            inputs.contains_charged_observing_singleton(
+                &exact, &mut charge, || "malformed", || panic!("transitive fallback"),
+            )
+        } else {
+            let mut found = false;
+            inputs.0.visit_borrowed_members(&mut (), |_, work, bytes| charge(work, bytes), |_, leaf| {
+                let AnalysisValueKind::Artifact(file) = leaf.kind() else {
+                    return Err("malformed");
+                };
+                found |= file == &exact;
+                Ok(())
+            }).map(|()| found)
+        };
+        (result, charges)
+    };
+    for (remaining, result) in [
+        ((visits, bytes), Ok(true)),
+        ((visits - 1, bytes), Err(Operation("work"))),
+        ((visits, bytes - 1), Err(Operation("bytes"))),
+        ((0, 0), Err(Operation("work"))),
+    ] {
+        let previous = trial(remaining, false);
+        assert_eq!(previous.0, result);
+        assert_eq!(trial(remaining, true), previous);
     }
 }
 

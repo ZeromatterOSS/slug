@@ -26,13 +26,24 @@ pub(crate) fn visit_borrowed_members<T, M, B, E>(
     root: &super::Depset<T, M>,
     budget: &mut B,
     mut charge: impl FnMut(&mut B, usize, usize) -> std::result::Result<(), E>,
+    visit: impl FnMut(&mut B, &T) -> std::result::Result<(), E>,
+) -> Result<(), E> {
+    pay(&mut |work, bytes| charge(budget, work, bytes), 1, 0)?;
+    visit_borrowed_members_after_root_visit(root, budget, charge, visit)
+}
+
+/// The caller already paid the first root visit. Keep the original initial
+/// stack reservation and the remaining traversal charges in the same order.
+pub(crate) fn visit_borrowed_members_after_root_visit<T, M, B, E>(
+    root: &super::Depset<T, M>,
+    budget: &mut B,
+    mut charge: impl FnMut(&mut B, usize, usize) -> std::result::Result<(), E>,
     mut visit: impl FnMut(&mut B, &T) -> std::result::Result<(), E>,
 ) -> Result<(), E> {
     let mut stack = Vec::new();
     let mut nodes = Slots::new();
-    push(&mut stack, root.clone(), &mut |work, bytes| {
-        charge(budget, work, bytes)
-    })?;
+    reserve(&mut stack, 1, 0, &mut |work, bytes| charge(budget, work, bytes))?;
+    stack.push(root.clone());
     while !stack.is_empty() {
         pay(&mut |work, bytes| charge(budget, work, bytes), 1, 0)?;
         let node = stack.pop().expect("nonempty traversal stack");

@@ -439,6 +439,13 @@ def decode_omission_samples(stderr, verb):
                     "fingerprint", "provider", "sort", "envelope",
                 } or (phase == "residual") != (reason == "residual_unavailable")):
                     raise ValueError("invalid prerequisite capture phase")
+        if verb == "aquery" and isinstance(record, dict) and "prerequisite_provider_membership" in record:
+            keys.add("prerequisite_provider_membership")
+            membership = record["prerequisite_provider_membership"]
+            if (not isinstance(membership, list) or len(membership) != 2
+                    or any(type(count) is not int or not 0 <= count <= 2_000_000 for count in membership)
+                    or not 1 <= sum(membership) <= 2_000_000):
+                raise ValueError("invalid prerequisite provider membership counts")
         if verb == "cquery":
             keys.add("oversize_identity_skipped")
             if isinstance(record, dict):

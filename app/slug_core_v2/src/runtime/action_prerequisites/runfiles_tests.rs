@@ -200,6 +200,8 @@ fn charged_files_to_run_checks_shared_support_and_its_exact_files() {
                 )?;
                 Ok(())
             },
+            #[cfg(feature = "installed-cquery-diagnostic")]
+            &mut [0; 2],
         )
     };
     check(provider.clone(), actions.clone()).unwrap();

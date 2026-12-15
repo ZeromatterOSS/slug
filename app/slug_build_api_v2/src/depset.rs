@@ -35,6 +35,7 @@ pub use bounded_storage::DepsetStorageVisitSet;
 pub use bounded_traversal::DepsetTraversalError;
 pub use bounded_traversal::traverse_depset_bounded;
 pub(crate) use bounded_traversal::visit_borrowed_members;
+pub(crate) use bounded_traversal::visit_borrowed_members_after_root_visit;
 use dense_successors::DenseSuccessors;
 
 pub const MAX_DEPTH: usize = 3500;
@@ -800,6 +801,17 @@ impl<T, M> Depset<T, M> {
             owner,
             next: range.start,
             end: range.start + range.len,
+        }
+    }
+
+    pub(crate) fn direct_singleton(&self) -> Option<&T> {
+        let (owner, range) = self.canonical_row();
+        if range.len != 1 {
+            return None;
+        }
+        match owner.successors().at(range.start as usize) {
+            DenseSuccessor::Leaf(index) => owner.leaves().get(index as usize),
+            _ => None,
         }
     }
 

@@ -1507,6 +1507,15 @@ impl AnalysisDepset {
         crate::depset::visit_borrowed_members(&self.0, budget, charge, visit)
     }
 
+    pub(crate) fn visit_borrowed_members_after_root_visit<B, E>(
+        &self,
+        budget: &mut B,
+        charge: impl FnMut(&mut B, usize, usize) -> Result<(), E>,
+        visit: impl FnMut(&mut B, &AnalysisValue) -> Result<(), E>,
+    ) -> Result<(), crate::depset::DepsetTraversalError<E>> {
+        crate::depset::visit_borrowed_members_after_root_visit(&self.0, budget, charge, visit)
+    }
+
     pub(crate) fn visit<E>(
         &self,
         visitor: impl FnMut(&AnalysisValue) -> Result<(), E>,
@@ -1515,11 +1524,7 @@ impl AnalysisDepset {
     }
 
     pub fn singleton_value(&self) -> Option<&AnalysisValue> {
-        let mut successors = self.0.successors();
-        match (successors.next(), successors.next()) {
-            (Some(DepsetSuccessor::Direct(value)), None) => Some(value),
-            _ => None,
-        }
+        self.0.direct_singleton()
     }
 
     pub fn shares_occurrence_with(&self, other: &Self) -> bool {

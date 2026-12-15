@@ -210,6 +210,7 @@ pub(in crate::runtime) fn validate_providers_charged<'a>(
     spawn: &SpawnSpec,
     resolve: impl Fn(&AnalysisArtifact) -> Result<&'a ConfiguredAction, GraphReceiptError>,
     mut charge: impl FnMut(usize, usize) -> Result<(), GraphReceiptError>,
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))] completed: &mut [u32; 2],
 ) -> Result<(), GraphReceiptError> {
     const SUPPORT: GraphReceiptError = GraphReceiptError::Unsupported("FilesToRun prerequisite support");
     let shells = spawn.inputs().sources().len()
@@ -224,13 +225,25 @@ pub(in crate::runtime) fn validate_providers_charged<'a>(
             &resolve,
             Arc::ptr_eq,
             |support, executable| {
-                RetainedArtifactInputs::new(support.runfiles.files.clone())
-                    .map_err(|_| SUPPORT)?
-                    .contains_charged(executable, &mut charge, || SUPPORT)
-                    .map_err(|error| match error {
-                        DepsetTraversalError::Operation(error) => error,
-                        _ => GraphReceiptError::Limit(GraphReceiptLimit::Bytes),
-                    })
+                let inputs =
+                    RetainedArtifactInputs::new(support.runfiles.files.clone()).map_err(|_| SUPPORT)?;
+                #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+                let mut singleton = false;
+                #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+                let result = inputs.contains_charged_observing_singleton(
+                    executable, &mut charge, || SUPPORT, || singleton = true,
+                );
+                #[cfg(not(all(test, feature = "installed-cquery-diagnostic")))]
+                let result = inputs.contains_charged(executable, &mut charge, || SUPPORT);
+                let found = result.map_err(|error| match error {
+                    DepsetTraversalError::Operation(error) => error,
+                    _ => GraphReceiptError::Limit(GraphReceiptLimit::Bytes),
+                })?;
+                #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+                {
+                    completed[usize::from(!singleton)] += 1;
+                }
+                Ok(found)
             },
             |_| SUPPORT,
         )
