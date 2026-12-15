@@ -24,6 +24,7 @@ use crate::DefaultInfo;
 use crate::FilesToRunProvider;
 use crate::OutputGroupInfo;
 use crate::OwnerDependencyProviderWitnesses;
+use crate::PackageSpecificationInfo;
 use crate::ProviderCollection;
 use crate::ProviderIdentity;
 use crate::ProviderValue;
@@ -31,6 +32,7 @@ use crate::RetainedArgsInputs;
 use crate::RetainedArgsMapper;
 use crate::RetainedRunfiles;
 use crate::RunfilesConflictPolicy;
+use crate::package_specification::receipt as package_receipt;
 use crate::published_value::FunctionEvaluationOwner;
 use crate::published_value::FunctionOwnerDomain;
 use crate::published_value::FunctionSymbolName;
@@ -374,11 +376,17 @@ impl SourceValues<'_, '_> {
     fn native_providers(&mut self, providers: &ProviderCollection) -> Result {
         match providers.len() {
             0 => self.writer.tag(0),
-            1 => {
-                let default = providers.default_info().ok_or(WitnessError::Unsupported)?;
-                self.writer.tag(1)?;
-                self.default_info(default)
-            }
+            1 => match providers.iter().next().map(|(_, value)| value) {
+                Some(ProviderValue::DefaultInfo(default)) => {
+                    self.writer.tag(1)?;
+                    self.default_info(default)
+                }
+                Some(ProviderValue::PackageSpecificationInfo(info)) => {
+                    self.writer.tag(5)?;
+                    self.package_specification(info)
+                }
+                _ => Err(WitnessError::Unsupported),
+            },
             count @ (2 | 3) => {
                 let default = providers.default_info().ok_or(WitnessError::Unsupported)?;
                 let groups = providers
@@ -398,6 +406,25 @@ impl SourceValues<'_, '_> {
             }
             _ => Err(WitnessError::Unsupported),
         }
+    }
+
+    fn package_specification(&mut self, info: &PackageSpecificationInfo) -> Result {
+        // Publication Eq treats this provider by value. The existing codec
+        // covers the ordered include body and unordered exact package sets.
+        self.writer
+            .budget()
+            .charge(1, package_receipt::SCRATCH_BYTES)?;
+        let offered = self
+            .writer
+            .budget()
+            .remaining()
+            .0
+            .min(package_receipt::WORK_BYTES);
+        let mut work = offered;
+        let mut storage = [0; package_receipt::MAX_BODY_BYTES];
+        let body = package_receipt::encode(info, &mut storage, &mut work);
+        self.writer.budget().charge(offered - work, 0)?;
+        self.writer.bytes(body.ok_or(WitnessError::Limit)?)
     }
 
     fn mixed_source_provider<'a>(

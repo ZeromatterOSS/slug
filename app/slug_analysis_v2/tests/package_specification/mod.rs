@@ -240,6 +240,62 @@ async fn package_group_hidden_membership_invalidates_nested_publication_and_rest
 }
 
 #[tokio::test]
+async fn configured_owner_witness_preserves_native_package_group_dependency() {
+    use slug_build_api_v2::analysis_value::owner_witness::WitnessBudget;
+    use slug_build_api_v2::analysis_value::owner_witness::WitnessError;
+    use slug_build_api_v2::analysis_value::owner_witness::WitnessWriter;
+    use slug_build_api_v2::analysis_value::owner_witness::write_source_dependency_values;
+    use slug_build_api_v2::published_value::PublishedValueArenaBuilder;
+
+    let root = workspace();
+    let dice = Dice::builder().build(DetectCycles::Enabled);
+    let witness = |result: &ConfiguredNodeResult, limit: (usize, usize)| {
+        let providers = result.providers();
+        assert_eq!(providers.len(), 1);
+        assert!(providers.package_specification_info().is_some());
+        let dependency = PublishedValueArenaBuilder::new()
+            .snapshot_owner_dependency_providers(providers)
+            .unwrap();
+        assert!(!dependency.requires_original_witness());
+        let mut budget = WitnessBudget::new(limit.0, limit.1);
+        let mut writer = WitnessWriter::new(&mut budget, b"package-group-owner-test")?;
+        write_source_dependency_values(
+            &mut writer,
+            std::iter::once((&dependency, None)),
+            &AnalysisValue::tuple(Vec::new()),
+        )?;
+        let digest = writer.finish();
+        let remaining = budget.remaining();
+        Ok::<_, WitnessError>((digest, (limit.0 - remaining.0, limit.1 - remaining.1)))
+    };
+
+    let first = request(&dice, &root, "group").await.unwrap();
+    let (digest, spent) = witness(&first, (65_536, 16 << 10)).unwrap();
+    assert_eq!(witness(&first, spent), Ok((digest, spent)));
+    assert_eq!(
+        witness(&first, (spent.0 - 1, spent.1)),
+        Err(WitnessError::Limit)
+    );
+    assert_eq!(
+        witness(&first, (spent.0, spent.1 - 1)),
+        Err(WitnessError::Limit)
+    );
+
+    let groups = root.join("groups/BUILD.bazel");
+    fs::write(&groups, GROUPS.replace("'//switch'", "'//swapin'")).unwrap();
+    let changed = request(&dice, &root, "group").await.unwrap();
+    assert_eq!(first.key(), changed.key());
+    let (edited_digest, edited_spent) = witness(&changed, spent).unwrap();
+    assert_eq!(edited_spent, spent);
+    assert_ne!(edited_digest, digest);
+
+    fs::write(&groups, GROUPS).unwrap();
+    let restored = request(&dice, &root, "group").await.unwrap();
+    assert_eq!(witness(&restored, spent), Ok((digest, spent)));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
 async fn external_package_group_contents_restore_without_starlark_equality_cutoff() {
     let root = workspace();
     let dice = Dice::builder().build(DetectCycles::Enabled);
