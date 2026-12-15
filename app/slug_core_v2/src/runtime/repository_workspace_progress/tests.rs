@@ -610,6 +610,122 @@ fn native_file_and_template_separate_replay_and_mutation_credits() {
     }
 }
 
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+#[test]
+#[ignore = "requires the explicit trusted bwrap tmpfs/SCM_RIGHTS fixture"]
+fn native_parked_file_and_template_preflight_the_actual_write_decoder() {
+    use crate::runtime::dice::source_service::InstalledCommandClock;
+
+    const LIMIT: usize = 8 << 20;
+    let fixture = tempfile::tempdir().unwrap();
+    let selected = reservation(&fixture.path().join("root"), 949);
+    let single = RepositoryWorkspaceBody::decode_scratch_bytes();
+    for template in [false, true] {
+        for raw in [false, true] {
+            let bank = resources();
+            let baseline = bank.snapshot().retained_bytes;
+            let scope = SourceServiceScope::new_installed_command(
+                selected.workspace().clone(),
+                Default::default(),
+                crate::runtime::dice::source_service::SourceServiceLimits::default().into(),
+                bank.clone(),
+                InstalledCommandClock::BootstrapBuild,
+            )
+            .unwrap();
+            let builder = empty_builder(selected.clone(), bank.clone(), &scope);
+            let fd = builder.file.as_raw_fd();
+            let progress = RepositoryWorkspaceProgress::new(builder, &scope, &|| true).unwrap();
+            let mut progress = apply(progress, packed_file_operation(), &scope);
+            let RepositoryWorkspaceNode::File(predecessor) =
+                progress.transcript().current().entry("out").unwrap().node()
+            else {
+                panic!("expected the real packed predecessor");
+            };
+            assert!(predecessor.raw_arc().is_none());
+            assert!(predecessor.native_storage_bytes() < predecessor.len());
+            let body = if raw {
+                RepositoryWorkspaceBody::from_arc(Arc::from(b"raw output".as_slice()))
+            } else {
+                predecessor.clone()
+            };
+            let operation = if template {
+                RepositoryWorkspaceOperation::Template {
+                    path: "out".into(),
+                    mode: 0o640,
+                    body,
+                    source: HostRepositoryLabelPathValue::new(
+                        NormalizedAbsolutePath::new("/tracked/template-source").unwrap(),
+                        PathObservationNamespace::Host,
+                    )
+                    .unwrap(),
+                    source_body: predecessor.clone(),
+                    substitutions: SmallMap::new(),
+                }
+            } else {
+                RepositoryWorkspaceOperation::File {
+                    path: "out".into(),
+                    mode: 0o640,
+                    body,
+                }
+            };
+            let mut incoming = IncomingOperation {
+                request: progress.transcript().request(operation).unwrap(),
+                candidates: progress.body_ledger().candidates().unwrap(),
+            };
+            incoming.cover(&|| true).unwrap();
+            progress
+                .admit_link_sources(SourceLinkSet::empty(&bank, &scope, &|| true).unwrap())
+                .unwrap();
+            assert!(
+                progress
+                    .transcript()
+                    .is_exact_next_request(&incoming.request)
+            );
+            let mut workspace = CommandComparisonWorkspace::new_parked(&bank).unwrap();
+            let room = IO_METADATA_SCRATCH + if raw { 0 } else { single - 1 };
+            let fill = bank
+                .reserve_optional(LIMIT - bank.snapshot().retained_bytes - room, 0, 0)
+                .unwrap();
+            let error = progress
+                .apply_with_candidates(
+                    incoming.request,
+                    incoming.candidates,
+                    &scope,
+                    &|| true,
+                    None,
+                    None,
+                    Some(&mut workspace),
+                )
+                .err()
+                .expect("the pressure must refuse decoder admission or later capture");
+            if raw {
+                // The same actual File/Template write and final frame completed
+                // at zero free decoder bytes. Only the next snapshot needs work.
+                assert!(matches!(
+                    error,
+                    PhysicalRootError::ResourceLimitAt {
+                        phase: WorkspaceAllocationPhase::SnapshotCaptureWorking,
+                        bank: NativeResourceBank::RetainedBytes,
+                        requested,
+                        ..
+                    } if requested == IO_SCRATCH as u64
+                ));
+            } else {
+                assert!(matches!(
+                    error,
+                    PhysicalRootError::ResourceLimitAt {
+                        phase: WorkspaceAllocationPhase::OperationWriteDecode,
+                        bank: NativeResourceBank::RetainedBytes,
+                        used, requested, limit, ..
+                    } if used + requested == limit + 1 && requested == single as u64
+                ));
+            }
+            drop((workspace, fill, scope));
+            assert_released(&bank, baseline, fd);
+        }
+    }
+}
+
 #[test]
 #[ignore = "requires the explicit trusted bwrap tmpfs/SCM_RIGHTS fixture"]
 fn native_ordered_progress_samples_replays_and_seals_without_host_path() {

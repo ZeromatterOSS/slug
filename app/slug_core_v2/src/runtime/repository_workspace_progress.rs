@@ -391,8 +391,10 @@ impl RepositoryWorkspaceProgress {
         }
         let mut input = CompletionInput { result, incoming };
         check(scope, active)?;
-        let sources = match &self.link_sources {
-            Some(sources) => sources.clone(),
+        // Capture consumes the operation-local wrapper. The transcript owns
+        // the source dependencies that completion still needs.
+        let sources = match self.link_sources.take() {
+            Some(sources) => sources,
             None => SourceLinkSet::empty(&self.builder.resources, scope, active)?,
         };
         #[cfg(all(test, feature = "native-probe-observer"))]
@@ -468,7 +470,6 @@ impl RepositoryWorkspaceProgress {
         // `next` now covers every shared immutable allocation. The prior
         // table and control remain separately covered until this assignment.
         self.transcript = next;
-        self.link_sources = None;
         #[cfg(all(test, feature = "native-probe-observer"))]
         drop(record);
         #[cfg(all(test, feature = "native-probe-observer"))]
@@ -634,10 +635,18 @@ impl RepositoryWorkspaceProgress {
                 | RepositoryWorkspaceOperation::Template {
                     path, body, mode, ..
                 } => {
+                    // This streams the emitted body without reading a
+                    // Template source or comparing either history operand.
+                    let raw = body.raw_arc();
+                    let decoders = if raw.is_some() {
+                        WorkspaceDecoders::None
+                    } else {
+                        WorkspaceDecoders::Single
+                    };
                     let _decode = WorkspaceDecoderCredit::admit(
                         mutation_workspace,
                         &self.builder.resources,
-                        WorkspaceDecoders::Single,
+                        decoders,
                     )
                     .map_err(|error| {
                         error.at_workspace_allocation(
@@ -649,14 +658,24 @@ impl RepositoryWorkspaceProgress {
                     if let Some(parent) = path.parent() {
                         io.ensure_directory(parent, 0o777)?;
                     }
-                    io.write_file_chunks(
-                        path,
-                        body.len() as u64,
-                        *mode as u32,
-                        WriteMode::ReplaceRegular,
-                        &running,
-                        |visit| body.try_for_each_chunk(&mut |chunk| visit(chunk)),
-                    )?;
+                    if let Some(raw) = raw {
+                        io.write_file(
+                            path,
+                            raw,
+                            *mode as u32,
+                            WriteMode::ReplaceRegular,
+                            &running,
+                        )?;
+                    } else {
+                        io.write_file_chunks(
+                            path,
+                            body.len() as u64,
+                            *mode as u32,
+                            WriteMode::ReplaceRegular,
+                            &running,
+                            |visit| body.try_for_each_chunk(&mut |chunk| visit(chunk)),
+                        )?;
+                    }
                     RepositoryWorkspaceResult::Unit
                 }
                 RepositoryWorkspaceOperation::Read(path) => {
