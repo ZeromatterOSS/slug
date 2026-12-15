@@ -534,6 +534,7 @@ impl RepositoryMaterializer {
                 used,
                 requested,
                 limit,
+                ..
             } => Arc::<str>::from(format!(
                 "selected captured source epoch refused (native_storage stage={stage:?} bank={bank:?} used={used} requested={requested} limit={limit})"
             )),

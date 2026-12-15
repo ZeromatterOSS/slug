@@ -195,6 +195,28 @@ impl WorkspacePhysicalPhase<'_> {
 }
 
 impl CommandComparisonWorkspace {
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    pub(super) fn replay_credit(
+        &self,
+        bank: &RepositoryRootResources,
+    ) -> Option<(&'static str, usize)> {
+        if !self.credit.uses_retained_bank(bank) {
+            return None;
+        }
+        let phase = match self.phase {
+            ComparisonPhase::Ready => "ready",
+            ComparisonPhase::Parked => "parked",
+            ComparisonPhase::ParkedLoan => "loan",
+            ComparisonPhase::Physical {
+                restore_ready: true,
+            } => "physical_ready",
+            ComparisonPhase::Physical {
+                restore_ready: false,
+            } => "physical_parked",
+        };
+        Some((phase, self.credit.bytes.charged_bytes()))
+    }
+
     pub(super) fn new(resources: &Arc<RepositoryRootResources>) -> Result<Self, PhysicalRootError> {
         Ok(Self {
             credit: resources.reserve(comparison_working_bytes(), 0, 0)?,

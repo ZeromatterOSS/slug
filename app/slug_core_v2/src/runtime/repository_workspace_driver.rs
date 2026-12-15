@@ -1289,6 +1289,11 @@ mod native {
             }
         }
 
+        pub(in crate::runtime::dice) fn has_installed_qualification_custody(&self) -> bool {
+            matches!(&self.launcher, RepositoryWorkspaceLauncher::Installed(platform)
+                if platform.has_qualification_custody())
+        }
+
         pub(in crate::runtime::dice) fn has_installed_cquery_staging(&self) -> bool {
             self.workspace_staging.is_some()
                 && matches!(self.launcher, RepositoryWorkspaceLauncher::Installed(_))
@@ -1498,6 +1503,13 @@ mod native {
                     &|| runtime.repository_materializer.session_is_active(token),
                 )
                 .map_err(self.stage_error("selected_replay_authorization", None))
+        }
+
+        pub(in crate::runtime::dice) fn replay_comparison_state(
+            &self,
+            scope: &Arc<source_service::SourceServiceScope>,
+        ) -> Option<(u64, &'static str, usize, usize)> {
+            self.command.as_ref()?.replay_comparison_state(scope)
         }
 
         pub(in crate::runtime::dice) fn park_selected_replay_comparison(

@@ -155,6 +155,7 @@ pub(super) enum RepositorySessionError {
         used: u64,
         requested: u64,
         limit: u64,
+        replay_comparison: Option<Box<ReplayComparisonBankReceipt>>,
     },
     #[cfg(target_os = "linux")]
     NativeStorageRefused(RepositoryStorageStage),
@@ -162,6 +163,45 @@ pub(super) enum RepositorySessionError {
     AdoptWorkspaceRefused(WorkspaceAdoptionCheck),
     InvalidImageAuthority,
     SourceService(SourceServiceError),
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub(super) struct ReplayComparisonBoundary {
+    pub(super) stage: u64,
+    pub(super) lease: u64,
+    pub(super) phase: &'static str,
+    pub(super) decoder: usize,
+    pub(super) used: usize,
+}
+
+#[cfg(target_os = "linux")]
+impl std::fmt::Display for ReplayComparisonBoundary {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{}/{}/{}/{}/{}",
+            self.stage, self.lease, self.phase, self.decoder, self.used
+        )
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Debug, Eq, PartialEq)]
+pub(super) struct ReplayComparisonBankReceipt {
+    pub(super) parked: ReplayComparisonBoundary,
+    pub(super) failed: Option<ReplayComparisonBoundary>,
+}
+
+#[cfg(target_os = "linux")]
+impl std::fmt::Display for ReplayComparisonBankReceipt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, " [replay_comparison_bank_v1 park={} fail=", self.parked)?;
+        match self.failed {
+            Some(failed) => write!(f, "{failed}]"),
+            None => f.write_str("unavailable]"),
+        }
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -236,6 +276,7 @@ fn native_storage_error(
             used,
             requested,
             limit,
+            replay_comparison: None,
         },
         error => fallback(error),
     }

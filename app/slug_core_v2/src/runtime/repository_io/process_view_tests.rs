@@ -861,6 +861,7 @@ fn observe_mixed_archive_generations_at_merge_limit(
         used: (limit - free) as u64,
         requested: requested as u64,
         limit: limit as u64,
+        replay_comparison: None,
     };
     let (prequote_bytes, backing_credit) = {
         let (collected, input_credit) = actor

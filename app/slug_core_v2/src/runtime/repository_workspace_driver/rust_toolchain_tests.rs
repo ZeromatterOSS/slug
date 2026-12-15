@@ -500,6 +500,7 @@ fn repository_error(error: &crate::runtime::repository_io::RepositorySessionErro
             used,
             requested,
             limit,
+            ..
         } => Some(json!({
             "stage": format!("{stage:?}"), "bank": format!("{bank:?}"),
             "used": used, "requested": requested, "limit": limit,

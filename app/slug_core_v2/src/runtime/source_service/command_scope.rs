@@ -228,6 +228,15 @@ impl SourceServiceScope {
         }
     }
 
+    pub(in crate::runtime) fn bootstrap_build_writer_stage(&self) -> Option<u64> {
+        let command = self.command.as_ref()?;
+        matches!(
+            command.clock,
+            SourceCommandClock::Installed(InstalledCommandClock::BootstrapBuild)
+        )
+        .then_some(command.retired_stages)
+    }
+
     pub(in crate::runtime) fn installed_cquery_progress(&self) -> Option<(u64, u64)> {
         let command = self.command.as_ref()?;
         if !matches!(command.clock, SourceCommandClock::Installed(_)) {
@@ -385,6 +394,11 @@ fn assert_installed_clock_survives_writer_handoff(profile: InstalledCommandClock
     ) || diagnostic;
     assert_eq!(scope.allows_action_source_lookahead(), allows_lookahead);
     assert_eq!(scope.reports_qualification_graph(), reports_graph);
+    let bootstrap_build = matches!(profile, InstalledCommandClock::BootstrapBuild);
+    assert_eq!(
+        scope.bootstrap_build_writer_stage(),
+        bootstrap_build.then_some(0)
+    );
     let work = scope.work_deadline();
     let cleanup = scope.cleanup_deadline();
     let expected = Duration::from_secs(seconds);
@@ -423,6 +437,7 @@ fn assert_installed_clock_survives_writer_handoff(profile: InstalledCommandClock
     .unwrap();
     assert!(!ordinary.allows_action_source_lookahead());
     assert!(!ordinary.reports_qualification_graph());
+    assert!(ordinary.bootstrap_build_writer_stage().is_none());
     assert!(ordinary.installed_cquery_progress().is_none());
     drop(ordinary);
 
@@ -450,6 +465,10 @@ fn assert_installed_clock_survives_writer_handoff(profile: InstalledCommandClock
     assert_eq!(successor.limits().source_attempts, limits.source_attempts);
     assert_eq!(successor.allows_action_source_lookahead(), allows_lookahead);
     assert_eq!(successor.reports_qualification_graph(), reports_graph);
+    assert_eq!(
+        successor.bootstrap_build_writer_stage(),
+        bootstrap_build.then_some(1)
+    );
     assert_eq!(successor.installed_cquery_progress(), Some((1, 8)));
     assert_eq!(
         successor

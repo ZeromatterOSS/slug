@@ -1067,12 +1067,17 @@ fn fmt_repository_session_diagnostic(
         used,
         requested,
         limit,
+        replay_comparison,
     } = error
     {
-        return write!(
+        write!(
             f,
             "repository session failed (native_storage stage={stage:?} bank={bank:?} used={used} requested={requested} limit={limit})"
-        );
+        )?;
+        if let Some(receipt) = replay_comparison {
+            write!(f, "{receipt}")?;
+        }
+        return Ok(());
     }
     if let E::NativeWorkspace(message) = error {
         // Only fixed observation-frontier categories are exposed;
@@ -1799,6 +1804,12 @@ struct QualificationGraphProgress {
     action_staging: Arc<action_chain_staging::QualificationActionStaging>,
     #[cfg(feature = "installed-cquery-diagnostic")]
     action_source_rounds: u32,
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    replay_comparison_parked: Option<super::repository_io::ReplayComparisonBoundary>,
 }
 
 fn bounded_terminal_diagnostic(error: &impl fmt::Display) -> String {
@@ -10105,6 +10116,36 @@ impl<'a> NativeDemandPreflight<'a> {
 
 #[allow(dead_code)]
 impl NativeDemandCommand<'_> {
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    fn replay_comparison_boundary(&self) -> Option<super::repository_io::ReplayComparisonBoundary> {
+        let scope = self.command_scope.as_ref()?;
+        let stage = scope.bootstrap_build_writer_stage()?;
+        if !self.owns_command_scope
+            || !self
+                .runtime
+                .general_workspaces
+                .as_ref()?
+                .has_installed_qualification_custody()
+        {
+            return None;
+        }
+        let (lease, phase, decoder, used) = self
+            .workspace_progress
+            .as_ref()?
+            .replay_comparison_state(scope)?;
+        Some(super::repository_io::ReplayComparisonBoundary {
+            stage,
+            lease,
+            phase,
+            decoder,
+            used,
+        })
+    }
+
     fn begin_attempt(&self) -> Result<NativeDemandAttempt, NativeDemandSessionError> {
         let tracker = self
             .effects
@@ -11670,6 +11711,39 @@ impl<'a> NativeDemandAbortGuard<'a> {
         result
     }
 
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    fn with_replay_comparison_receipt(
+        &self,
+        mut original: NativeDemandSessionError,
+    ) -> NativeDemandSessionError {
+        use super::repository_io::ReplayComparisonBankReceipt;
+        use super::repository_io::RepositorySessionError;
+        use super::repository_io::RepositoryStorageStage;
+        use super::repository_physical_root::NativeResourceBank;
+
+        if let NativeDemandSessionError::Repository(RepositorySessionError::NativeStorageLimit {
+            stage: RepositoryStorageStage::PhysicalObservation,
+            bank: NativeResourceBank::RetainedBytes,
+            replay_comparison,
+            ..
+        }) = &mut original
+            && let Some(parked) = self
+                .qualification_graph
+                .as_ref()
+                .and_then(|graph| graph.replay_comparison_parked)
+        {
+            *replay_comparison = Some(Box::new(ReplayComparisonBankReceipt {
+                parked,
+                failed: self.command().replay_comparison_boundary(),
+            }));
+        }
+        original
+    }
+
     fn abort<T>(
         &mut self,
         original: NativeDemandSessionError,
@@ -11678,6 +11752,12 @@ impl<'a> NativeDemandAbortGuard<'a> {
             self.phase = NativeDemandAbortPhase::FailClosed;
             return Err(original);
         }
+        #[cfg(all(
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_pointer_width = "64"
+        ))]
+        let original = self.with_replay_comparison_receipt(original);
         #[cfg(all(
             target_os = "linux",
             target_arch = "x86_64",
@@ -12693,6 +12773,64 @@ mod tests {
             drop((charge, held));
             assert_eq!(resources.snapshot().retained_bytes, baseline);
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn installed_bootstrap_replay_comparison_receipt_is_bounded_native_storage_detail() {
+        use crate::runtime::repository_io::ReplayComparisonBankReceipt;
+        use crate::runtime::repository_io::ReplayComparisonBoundary;
+        use crate::runtime::repository_io::RepositorySessionError;
+        use crate::runtime::repository_io::RepositoryStorageStage;
+        use crate::runtime::repository_physical_root::NativeResourceBank;
+
+        let detail = |replay_comparison| {
+            installed_repository_step_detail(&NativeDemandSessionError::Repository(
+                RepositorySessionError::NativeStorageLimit {
+                    stage: RepositoryStorageStage::PhysicalObservation,
+                    bank: NativeResourceBank::RetainedBytes,
+                    used: 536854662,
+                    requested: 17056,
+                    limit: 536870912,
+                    replay_comparison,
+                },
+            ))
+            .to_string()
+        };
+        const LIMIT: &str = "repository session failed (native_storage stage=PhysicalObservation bank=RetainedBytes used=536854662 requested=17056 limit=536870912)";
+        assert_eq!(detail(None), LIMIT);
+        let parked = ReplayComparisonBoundary {
+            stage: 1,
+            lease: 10,
+            phase: "parked",
+            decoder: 0,
+            used: 536270000,
+        };
+        let failed = ReplayComparisonBoundary {
+            stage: 2,
+            lease: 11,
+            phase: "ready",
+            decoder: 582688,
+            used: 536854662,
+        };
+        assert_eq!(
+            detail(Some(Box::new(ReplayComparisonBankReceipt {
+                parked,
+                failed: Some(failed),
+            }))),
+            format!(
+                "{LIMIT} [replay_comparison_bank_v1 park=1/10/parked/0/536270000 fail=2/11/ready/582688/536854662]"
+            ),
+        );
+        assert_eq!(
+            detail(Some(Box::new(ReplayComparisonBankReceipt {
+                parked,
+                failed: None
+            }))),
+            format!(
+                "{LIMIT} [replay_comparison_bank_v1 park=1/10/parked/0/536270000 fail=unavailable]"
+            ),
+        );
     }
 
     #[cfg(target_os = "linux")]

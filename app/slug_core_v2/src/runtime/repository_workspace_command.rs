@@ -783,6 +783,24 @@ impl RepositoryWorkspaceCommand {
         self.comparison_workspace.park_after_replay(&self.resources)
     }
 
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    pub(in crate::runtime) fn replay_comparison_state(
+        &self,
+        scope: &Arc<SourceServiceScope>,
+    ) -> Option<(u64, &'static str, usize, usize)> {
+        let bank = scope.command_resources()?;
+        if !Arc::ptr_eq(&self.scope, scope) || !Arc::ptr_eq(&self.resources, bank) {
+            return None;
+        }
+        let (phase, credit) = self.comparison_workspace.replay_credit(bank)?;
+        Some((
+            self.epoch().lease()?,
+            phase,
+            credit,
+            bank.retained_descriptor_budget().used_bytes(),
+        ))
+    }
+
     pub(in crate::runtime) fn retirement_observer(&self) -> RepositoryWorkspaceRetirementObserver {
         RepositoryWorkspaceRetirementObserver {
             state: self._retirement.state.clone(),

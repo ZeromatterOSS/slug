@@ -88,6 +88,10 @@ impl InstalledProcessPlatform {
         Ok(retirement)
     }
 
+    pub(in crate::runtime) fn has_qualification_custody(&self) -> bool {
+        self.custody().is_some()
+    }
+
     pub(super) fn custody(&self) -> Option<&custody::StageAuthority> {
         self.0.custody.as_ref()
     }
