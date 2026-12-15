@@ -603,6 +603,7 @@ fn native_command_scope_origin_survives_acceptance_without_renewal_by_next_comma
             &[bytes_b],
             Some((&mut receipts_a, None)),
             None,
+            None,
         ),
         Err(crate::runtime::path_observation::rooted::RootedObservationError::RootIo(error))
             if error.kind() == io::ErrorKind::InvalidInput

@@ -81,7 +81,7 @@ mod source_generations;
 pub(super) use source_generations::NativeSourceGenerations;
 
 #[cfg(target_os = "linux")]
-use super::repository_physical_root::ResourceCredit;
+use super::repository_physical_root::{ObservationReductionCredit, ResourceCredit};
 
 struct LocalRepositoryIo {
     immutable_roots: Mutex<RetainedImmutableRoots>,
@@ -953,7 +953,7 @@ impl RepositoryMaterializer {
         let observed = observe(&root_owners, roots, demands).map_err(native_observation_error)?;
         #[cfg(target_os = "linux")]
         let observed = {
-            let (epochs, _) = physical.observe(self, token, None)?;
+            let (epochs, _) = physical.observe(self, token, None, None)?;
             let merged =
                 merge_native_observation_epochs(std::iter::once(&observed).chain(&epochs))?;
             let state = self
@@ -1923,7 +1923,7 @@ impl RepositoryMaterializer {
             .zip(native_input_credit.as_ref())
             .map(|(bytes, credit)| (credit, bytes));
         #[cfg(target_os = "linux")]
-        let (_reduction, reused) = self.reserve_native_batch_reduction(
+        let (reduction, reused) = self.reserve_native_batch_reduction(
             token,
             merge_rows,
             usize::from(!physical.legacy.is_empty())
@@ -1955,7 +1955,7 @@ impl RepositoryMaterializer {
         )
         .map_err(native_observation_error);
         #[cfg(target_os = "linux")]
-        let _reduction_input = native_input_credit.and_then(|mut input| {
+        let retired_input = native_input_credit.and_then(|mut input| {
             // The legacy observer has consumed the vector. Its returned
             // epoch owns a separately allocated sorted map. Retain only the
             // admitted part of this debit for merge and association checks.
@@ -1966,8 +1966,11 @@ impl RepositoryMaterializer {
             })
         });
         #[cfg(target_os = "linux")]
+        let mut reduction = ObservationReductionCredit::new(reduction, retired_input);
+        #[cfg(target_os = "linux")]
         let observed = observed.and_then(|legacy| {
-            let (physical_epochs, pending) = physical.observe(self, token, certificate)?;
+            let (physical_epochs, pending) =
+                physical.observe(self, token, certificate, Some(&mut reduction))?;
             let source_epochs = sources.observe(self, token, certificate)?;
             let result = reduce(legacy, &physical_epochs, &source_epochs)?;
             sources.recheck(self, token)?;

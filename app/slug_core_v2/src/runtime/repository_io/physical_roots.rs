@@ -1036,6 +1036,7 @@ impl PhysicalObservationBatch {
         actor: &RepositoryMaterializer,
         token: RepositorySessionToken,
         certificate: Option<&PathObservationEpoch>,
+        reduction: Option<&mut ObservationReductionCredit>,
     ) -> Result<
         (
             Vec<PathObservationEpoch>,
@@ -1043,13 +1044,14 @@ impl PhysicalObservationBatch {
         ),
         RepositorySessionError,
     > {
-        self.observe_impl(actor, token, certificate, Ok)
+        self.observe_impl(actor, token, certificate, reduction, Ok)
     }
     fn observe_impl<T>(
         &self,
         actor: &RepositoryMaterializer,
         token: RepositorySessionToken,
         certificate: Option<&PathObservationEpoch>,
+        mut reduction: Option<&mut ObservationReductionCredit>,
         finish: impl FnOnce(Vec<PathObservationEpoch>) -> Result<T, RepositorySessionError>,
     ) -> Result<(T, Vec<PendingArchiveDigestReceipts<'_>>), RepositorySessionError> {
         let mut epochs = Vec::with_capacity(self.physical.len());
@@ -1081,6 +1083,7 @@ impl PhysicalObservationBatch {
                         .staged
                         .then_some(StagedWorkspaceRead { root, scope }),
                     output,
+                    reduction.as_deref_mut(),
                 )
                 .map_err(|error| {
                     native_root_observation_error(NativeRootObservationOwner::General, error)
@@ -1163,7 +1166,7 @@ impl RepositoryMaterializer {
         )?;
         let legacy = self.observe_native(token, std::mem::take(&mut batch.legacy))?;
         batch
-            .observe_impl(self, token, None, |epochs| {
+            .observe_impl(self, token, None, None, |epochs| {
                 let merged = crate::runtime::path_observation::merge_native_batches(
                     std::iter::once(&legacy).chain(&epochs),
                 )
@@ -1641,6 +1644,7 @@ fn rooted_output_credit_keeps_local_meter_and_refuses_foreign_or_short_bank() {
             LOCAL,
             &demands,
             Some(make_output(&outer)),
+            None,
         );
         if short == 0 {
             let credit = credit.unwrap();

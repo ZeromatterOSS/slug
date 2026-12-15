@@ -29,6 +29,7 @@ use crate::runtime::dice::source_service::SourceCounter;
 use crate::runtime::dice::source_service::read_open_regular_file_after_attempt;
 use crate::runtime::repository_io::physical_roots::PhysicalObservationOutput;
 use crate::runtime::repository_physical_root::PendingArchiveDigestReceipts;
+use crate::runtime::repository_physical_root::RootedObservationReadPhase;
 use crate::runtime::repository_physical_root::SealedGeneralObservation;
 use crate::runtime::repository_physical_root::source::SealedSourceObservation;
 use crate::runtime::repository_root_io::DIRECTORY_READ_BUFFER_BYTES;
@@ -48,6 +49,7 @@ const MAX_DIRECTORY_ENTRIES: usize = 131_072;
 const MAX_DIRECTORY_NAMES: usize = 4 * 1024 * 1024;
 const PATH_LIMIT: usize = 4096;
 const NATIVE_CONTROL_CREDIT: usize = PATH_CONTROL_BYTES;
+const ROOTED_BATCH_MAP_GROWTH_BYTES: usize = 4096;
 #[cfg(test)]
 const NATIVE_CREDIT: usize = NATIVE_CONTROL_CREDIT + FILE_READ_BUFFER_BYTES;
 
@@ -223,7 +225,7 @@ pub(in crate::runtime) fn observe_rooted_at(
     lane: &'static str,
 ) -> Result<PathObservationEpoch, RootedObservationError> {
     observe_batch(
-        root, anchor, demands, scope, active, None, None, None, lane, None,
+        root, anchor, demands, scope, active, None, None, None, lane, None, None,
     )
 }
 
@@ -238,6 +240,7 @@ pub(in crate::runtime) fn observe_sealed_general(
         Option<&PathObservationEpoch>,
     )>,
     output: Option<PhysicalObservationOutput<'_>>,
+    loan: Option<&RootedObservationReadPhase<'_>>,
 ) -> Result<PathObservationEpoch, RootedObservationError> {
     if tracking
         .as_ref()
@@ -265,6 +268,7 @@ pub(in crate::runtime) fn observe_sealed_general(
         None,
         lane,
         output,
+        loan,
     )
 }
 
@@ -283,7 +287,36 @@ pub(in crate::runtime) fn observe_sealed_source(
         Some(owner),
         "captured-source",
         None,
+        None,
     )
+}
+
+/// Scratch from the same layout used to allocate this batch's vectors.
+pub(in crate::runtime) struct RootedReadBatchScratch {
+    actual: usize,
+    unallocated: usize,
+}
+
+impl RootedReadBatchScratch {
+    // The two Source reservations already quote their normal inline wrappers.
+    // Prepay the additional phase, scratch descriptor and loan wrapper layout
+    // before constructing the Read phase. This replaces part of the retired
+    // fixed map growth debit in the command bank only.
+    pub(in crate::runtime) const COMMAND_CONTROL_BYTES: usize = {
+        let bytes = std::mem::size_of::<Option<RootedObservationReadPhase<'static>>>()
+            + std::mem::size_of::<Option<(&RootedObservationReadPhase<'static>, Self)>>()
+            + 2 * SourceServiceScope::rooted_read_reservation_delta_bytes();
+        assert!(bytes < ROOTED_BATCH_MAP_GROWTH_BYTES);
+        bytes
+    };
+
+    pub(in crate::runtime) fn actual(&self) -> usize {
+        self.actual
+    }
+
+    pub(in crate::runtime) fn unallocated(&self) -> usize {
+        self.unallocated
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -301,6 +334,7 @@ fn observe_batch(
     source: Option<&SealedSourceObservation<'_>>,
     lane: &'static str,
     output: Option<PhysicalObservationOutput<'_>>,
+    loan: Option<&RootedObservationReadPhase<'_>>,
 ) -> Result<PathObservationEpoch, RootedObservationError> {
     check(scope, active)?;
     let paths = validate_rooted_demands(anchor, demands)?;
@@ -314,9 +348,35 @@ fn observe_batch(
         .and_then(|bytes| bytes.checked_mul(rows))
         .ok_or(RootedObservationError::Bound)?;
     let order_bytes = if sorted { 0 } else { array::<usize>(rows)? };
-    let control = add(order_bytes, add(array::<SourceBufferReservation>(rows)?, 4096)?)?;
-    let batch = add(paths, add(map, add(results, control)?)?)?;
-    let _batch_credit = scope.reserve_rooted_batch_buffer(batch, demands, output)?;
+    let control = add(order_bytes, array::<SourceBufferReservation>(rows)?)?;
+    let logical_control = add(control, ROOTED_BATCH_MAP_GROWTH_BYTES)?;
+    let batch = add(paths, add(map, add(results, logical_control)?)?)?;
+    let loan = loan.filter(|loan| loan.matches(scope));
+    // Only a directory or a link can push a persistent payload credit.
+    let payload_slots = if loan.is_some() {
+        demands
+            .iter()
+            .filter(|demand| {
+                matches!(
+                    demand.operation(),
+                    PathObservationOperation::ReadLink | PathObservationOperation::DirectoryEntries
+                )
+            })
+            .count()
+    } else {
+        rows
+    };
+    let actual = add(order_bytes, array::<SourceBufferReservation>(payload_slots)?)?;
+    let read_scratch = loan.map(|loan| {
+        (
+            loan,
+            RootedReadBatchScratch {
+                actual,
+                unallocated: logical_control - actual,
+            },
+        )
+    });
+    let _batch_credit = scope.reserve_rooted_batch_buffer(batch, demands, output, read_scratch)?;
     let mut order = Vec::new();
     if !sorted {
         order = vector::<usize>(rows)?;
@@ -329,7 +389,7 @@ fn observe_batch(
     }
     // Error unwinding drops later locals first: retained result payloads must
     // close before their modeled live-bank credits can be reused elsewhere.
-    let mut credits = vector(rows)?;
+    let mut credits = vector(payload_slots)?;
     let mut observations = SmallMap::try_with_capacity_bounded(
         rows,
         &mut |_, bytes| {
@@ -341,7 +401,7 @@ fn observe_batch(
         },
     )
     .map_err(|_| RootedObservationError::Bound)?;
-    let control_credit = reserve(scope, NATIVE_CONTROL_CREDIT, SourceBufferSite::RootedObservationIo)?;
+    let control_credit = scope.reserve_rooted_observation_io(NATIVE_CONTROL_CREDIT, loan)?;
     for position in 0..rows {
         let index = index_at(position);
         check(scope, active)?;

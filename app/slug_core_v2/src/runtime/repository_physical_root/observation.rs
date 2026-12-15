@@ -1,7 +1,9 @@
 //! Borrowed observation custody, minted only from the actual sealed owner.
+use std::cell::Cell;
 use std::path::Path;
 
 use slug_bzlmod_v2::RepositoryWorkspaceNode;
+use slug_workspace_v2::ImageDescriptorReservation;
 
 use super::*;
 
@@ -26,6 +28,145 @@ impl PhysicalObservationError {
         phase: PhysicalObservationPhase,
     ) -> impl FnOnce(PhysicalRootError) -> Self {
         move |error| Self { phase, error }
+    }
+}
+
+/// Idle byte-only reduction coverage. The caller retains this owner through
+/// reduction and only lends it after the input vector has actually retired.
+#[derive(Debug)]
+pub(in crate::runtime) struct ObservationReductionCredit {
+    extra: Option<ResourceCredit>,
+    retired_input: Option<ImageDescriptorReservation>,
+}
+
+impl ObservationReductionCredit {
+    pub(in crate::runtime) fn new(
+        extra: Option<ResourceCredit>,
+        retired_input: Option<ImageDescriptorReservation>,
+    ) -> Self {
+        Self {
+            extra,
+            retired_input,
+        }
+    }
+
+    pub(super) fn same_bank_bytes(&self, resources: &RepositoryRootResources) -> usize {
+        let extra = self.extra.as_ref().map_or(0, |credit| {
+            if credit.covers_retained_only(resources, 0) {
+                credit.bytes.charged_bytes()
+            } else {
+                0
+            }
+        });
+        let retired = self.retired_input.as_ref().map_or(0, |credit| {
+            if credit.same_budget(resources.retained_descriptor_budget()) {
+                credit.charged_bytes()
+            } else {
+                0
+            }
+        });
+        extra.saturating_add(retired)
+    }
+
+    fn borrow_phase(
+        &mut self,
+        resources: &Arc<RepositoryRootResources>,
+        bytes: usize,
+    ) -> Result<ObservationPhaseBytes<'_>, PhysicalRootError> {
+        let missing = bytes.saturating_sub(self.same_bank_bytes(resources));
+        let shortfall = if missing == 0 {
+            None
+        } else {
+            Some(resources.reserve(missing, 0, 0)?)
+        };
+        Ok(ObservationPhaseBytes {
+            _shortfall: shortfall,
+            _lender: Some(self),
+        })
+    }
+}
+
+/// Retires supplemental coverage before making the idle debit available to
+/// another phase. The exclusive borrow cannot cross into reduction.
+#[derive(Debug)]
+pub(super) struct ObservationPhaseBytes<'a> {
+    _shortfall: Option<ResourceCredit>,
+    _lender: Option<&'a mut ObservationReductionCredit>,
+}
+
+impl Drop for ObservationPhaseBytes<'_> {
+    fn drop(&mut self) {
+        drop(self._shortfall.take());
+    }
+}
+
+/// The whole reduction credit is borrowed until General Read retires. Its two
+/// transient reservations may overlap, but every byte can cover only one.
+pub(in crate::runtime) struct RootedObservationReadPhase<'a> {
+    scope: &'a Arc<SourceServiceScope>,
+    unused: Cell<usize>,
+    _lender: &'a mut ObservationReductionCredit,
+}
+
+impl<'a> RootedObservationReadPhase<'a> {
+    fn new(
+        scope: &'a Arc<SourceServiceScope>,
+        bank: &RepositoryRootResources,
+        lender: &'a mut ObservationReductionCredit,
+    ) -> Option<Self> {
+        let bytes = lender.same_bank_bytes(bank);
+        (bytes != 0).then(|| Self {
+            scope,
+            unused: Cell::new(bytes),
+            _lender: lender,
+        })
+    }
+
+    pub(in crate::runtime) fn matches(&self, scope: &Arc<SourceServiceScope>) -> bool {
+        Arc::ptr_eq(self.scope, scope)
+    }
+
+    pub(in crate::runtime) fn lend(
+        &self,
+        scope: &Arc<SourceServiceScope>,
+        maximum: usize,
+    ) -> Option<RootedObservationReadLoan<'_>> {
+        if !self.matches(scope) {
+            return None;
+        }
+        let unused = self.unused.get();
+        let bytes = unused.min(maximum);
+        if bytes == 0 {
+            return None;
+        }
+        self.unused.set(unused - bytes);
+        Some(RootedObservationReadLoan {
+            unused: &self.unused,
+            bytes,
+        })
+    }
+}
+
+pub(in crate::runtime) struct RootedObservationReadLoan<'a> {
+    unused: &'a Cell<usize>,
+    bytes: usize,
+}
+
+impl RootedObservationReadLoan<'_> {
+    pub(in crate::runtime) fn bytes(&self) -> usize {
+        self.bytes
+    }
+}
+
+impl Drop for RootedObservationReadLoan<'_> {
+    fn drop(&mut self) {
+        self.unused.set(self.unused.get() + self.bytes);
+    }
+}
+
+impl Drop for RootedObservationReadPhase<'_> {
+    fn drop(&mut self) {
+        // Keep the reduction exclusively borrowed through this scope.
     }
 }
 
@@ -72,6 +213,31 @@ impl<'a> RootedObservationCredit<'a> {
         self.shared_bank
             .map(|bank| bank.reserve(IO_FD_METADATA_SCRATCH, 0, 0))
             .transpose()
+    }
+
+    pub(super) fn fd_metadata_using<'loan>(
+        &self,
+        reduction: Option<&'loan mut ObservationReductionCredit>,
+    ) -> Result<ObservationPhaseBytes<'loan>, PhysicalRootError> {
+        if let (Some(bank), Some(reduction)) = (self.shared_bank, reduction) {
+            return reduction.borrow_phase(bank, IO_FD_METADATA_SCRATCH);
+        }
+        Ok(ObservationPhaseBytes {
+            _shortfall: self.fd_metadata()?,
+            _lender: None,
+        })
+    }
+
+    pub(super) fn read_phase<'loan>(
+        &self,
+        owner: &SealedGeneralObservation<'loan>,
+        reduction: Option<&'loan mut ObservationReductionCredit>,
+    ) -> Option<RootedObservationReadPhase<'loan>> {
+        let bank = self.shared_bank?;
+        if !Arc::ptr_eq(bank, &owner.root.resources) {
+            return None;
+        }
+        RootedObservationReadPhase::new(owner.scope, bank, reduction?)
     }
 }
 
@@ -263,6 +429,130 @@ mod tests {
                 assert_eq!(bank.snapshot().retained_bytes, baseline);
                 assert_eq!(bank.snapshot().native_fds, 0);
             }
+        }
+    }
+
+    #[test]
+    fn rooted_fd_metadata_borrows_reduction_before_and_after_read() {
+        const LIMIT: usize = 512 << 20;
+        const HEADROOM: usize = 681;
+        const RETIRED: usize = 251;
+        let extra = IO_FD_METADATA_SCRATCH - HEADROOM - RETIRED;
+        for (available, foreign) in [(HEADROOM, false), (HEADROOM - 1, false), (HEADROOM, true)] {
+            let bank = RepositoryRootResources::new(
+                RepositoryRootResourceLimits::new(LIMIT, 3, 1).unwrap(),
+            )
+            .unwrap();
+            let foreign_bank = RepositoryRootResources::new(
+                RepositoryRootResourceLimits::new(LIMIT, 3, 1).unwrap(),
+            )
+            .unwrap();
+            let scope = scope_in(&bank);
+            let baseline = bank.snapshot().retained_bytes;
+            let foreign_baseline = foreign_bank.snapshot().retained_bytes;
+            let credit = RootedObservationCredit::new(&bank, &scope, 0).unwrap();
+            let paying = if foreign { &foreign_bank } else { &bank };
+            let retired = paying.reserve_body_bytes(RETIRED).unwrap();
+            let extra = paying.reserve(extra, 0, 0).unwrap();
+            let mut reduction = ObservationReductionCredit::new(Some(extra), Some(retired));
+            let pressure = bank
+                .reserve(LIMIT - bank.snapshot().retained_bytes - available, 0, 0)
+                .unwrap();
+
+            // Preflight and Recheck each have to reacquire the loan.
+            for _ in 0..2 {
+                match credit.fd_metadata_using(Some(&mut reduction)) {
+                    Ok(phase) if available == HEADROOM && !foreign => {
+                        assert_eq!(bank.snapshot().retained_bytes, LIMIT);
+                        assert_eq!(bank.snapshot().native_fds, 3);
+                        drop(phase);
+                    }
+                    Err(PhysicalRootError::ResourceLimit {
+                        bank: NativeResourceBank::RetainedBytes,
+                        used,
+                        requested,
+                        limit,
+                    }) if available < HEADROOM || foreign => {
+                        let expected = if foreign { IO_FD_METADATA_SCRATCH } else { HEADROOM };
+                        assert_eq!(used, (LIMIT - available) as u64);
+                        assert_eq!(requested, expected as u64);
+                        assert_eq!(limit, LIMIT as u64);
+                    }
+                    other => panic!("unexpected phase debit: {other:?}"),
+                }
+                assert_eq!(bank.snapshot().retained_bytes, LIMIT - available);
+                assert_eq!(bank.snapshot().native_fds, 3);
+            }
+            drop((credit, pressure, reduction));
+            assert_eq!(bank.snapshot().retained_bytes, baseline);
+            assert_eq!(bank.snapshot().native_fds, 0);
+            assert_eq!(foreign_bank.snapshot().retained_bytes, foreign_baseline);
+        }
+    }
+
+    #[test]
+    fn rooted_read_reduction_loans_are_disjoint_and_keep_source_live_bytes() {
+        const LIMIT: usize = 512 << 20;
+        const PAID: usize = 3 * 1024;
+        const BATCH_SCRATCH: usize = 1024;
+        const ROOT_IO: usize = super::super::super::repository_root_io::PATH_CONTROL_BYTES;
+        const FILE_READ: usize = super::super::super::repository_root_io::MIN_FILE_READ_BUFFER_BYTES;
+        let shortfall = ROOT_IO - (PAID - BATCH_SCRATCH)
+            + std::mem::size_of::<SourceBufferReservation>();
+
+        for shortage in [0, 1] {
+            let bank = RepositoryRootResources::new(
+                RepositoryRootResourceLimits::new(LIMIT, 3, 1).unwrap(),
+            )
+            .unwrap();
+            let scope = scope_in(&bank);
+            let same_bank_foreign_scope = scope_in(&bank);
+            let baseline = bank.snapshot().retained_bytes;
+            let inline = crate::runtime::path_observation::rooted::RootedReadBatchScratch::COMMAND_CONTROL_BYTES;
+            let custody = RootedObservationCredit::new(&bank, &scope, inline).unwrap();
+            assert_eq!(
+                bank.snapshot().retained_bytes - baseline,
+                inline + std::mem::size_of::<RootedObservationCredit<'_>>()
+            );
+            let mut reduction =
+                ObservationReductionCredit::new(Some(bank.reserve(PAID, 0, 0).unwrap()), None);
+            let phase = RootedObservationReadPhase::new(&scope, &bank, &mut reduction).unwrap();
+            assert!(phase.lend(&same_bank_foreign_scope, PAID).is_none());
+
+            let pressure = bank
+                .reserve(LIMIT - bank.snapshot().retained_bytes - shortfall + shortage, 0, 0)
+                .unwrap();
+            let batch = phase.lend(&scope, BATCH_SCRATCH).unwrap();
+            assert_eq!(batch.bytes(), BATCH_SCRATCH);
+            let io = scope.reserve_rooted_observation_io(ROOT_IO, Some(&phase));
+            if shortage == 0 {
+                let io = io.unwrap();
+                assert_eq!(scope.snapshot().live_buffer_bytes, ROOT_IO);
+                assert_eq!(bank.snapshot().retained_bytes, LIMIT);
+                assert!(phase.lend(&scope, 1).is_none());
+                // A genuine additional read slab still requires new credit.
+                assert!(matches!(
+                    scope.reserve_buffer(FILE_READ),
+                    Err(SourceServiceError::RetainedBytes { requested, .. })
+                        if requested == (FILE_READ + std::mem::size_of::<SourceBufferReservation>()) as u64
+                ));
+                drop(io);
+            } else {
+                assert!(matches!(
+                    io.err().unwrap(),
+                    SourceServiceError::RetainedBytes { used, requested, limit }
+                        if used + requested == limit + 1 && requested == shortfall as u64
+                ));
+            }
+            assert_eq!(scope.snapshot().live_buffer_bytes, 0);
+            drop(batch);
+            let all = phase.lend(&scope, PAID).unwrap();
+            assert_eq!(all.bytes(), PAID);
+            drop((all, pressure));
+            drop(phase);
+            drop((custody, reduction));
+            assert_eq!(bank.snapshot().retained_bytes, baseline);
+            assert_eq!(bank.snapshot().native_fds, 0);
         }
     }
 

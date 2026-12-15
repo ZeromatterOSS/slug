@@ -698,16 +698,28 @@ fn native_process_finalization_preserves_actual_record_and_data_after_setup_auth
                 0,
             )
             .unwrap();
+        let mut reduction = crate::runtime::repository_physical_root::ObservationReductionCredit::new(
+            Some(bank.reserve(1956, 0, 0).unwrap()),
+            None,
+        );
         let (bounded, pending) = root
-            .observe_with_archive_digests(&metadata, &scope, &|| true, None, None, None)
+            .observe_with_archive_digests(
+                &metadata,
+                &scope,
+                &|| true,
+                None,
+                None,
+                None,
+                Some(&mut reduction),
+            )
             .unwrap();
         assert_eq!(bounded, ordinary);
-        drop((bounded, pending));
+        drop((bounded, pending, reduction));
 
         // This full fresh content observation has no room for the packed
         // decoder. The ordinary bytes, digest, and exact name still agree.
         let (bounded, pending) = root
-            .observe_with_archive_digests(&demands, &scope, &|| true, None, None, None)
+            .observe_with_archive_digests(&demands, &scope, &|| true, None, None, None, None)
             .unwrap();
         assert_eq!(bounded, first);
         drop((bounded, pending));
@@ -723,7 +735,7 @@ fn native_process_finalization_preserves_actual_record_and_data_after_setup_auth
         let before = scope.snapshot();
         let work = read_work_for_test::begin();
         let (observed, pending) = root
-            .observe_with_archive_digests(&[bytes], &scope, &|| true, Some(&first), None, None)
+            .observe_with_archive_digests(&[bytes], &scope, &|| true, Some(&first), None, None, None)
             .unwrap();
         root.publish_archive_digests(pending);
         assert_eq!(work.snapshot().digest_sha, b"process".len() as u64);
@@ -737,7 +749,7 @@ fn native_process_finalization_preserves_actual_record_and_data_after_setup_auth
         let before = scope.snapshot();
         let work = read_work_for_test::begin();
         let (replayed, _) = root
-            .observe_with_archive_digests(&demands, &scope, &|| true, Some(&first), None, None)
+            .observe_with_archive_digests(&demands, &scope, &|| true, Some(&first), None, None, None)
             .unwrap();
         assert_eq!(replayed, first);
         assert_eq!(work.snapshot().digest_payload, 0);
@@ -751,6 +763,7 @@ fn native_process_finalization_preserves_actual_record_and_data_after_setup_auth
                 &foreign_scope,
                 &|| true,
                 Some(&first),
+                None,
                 None,
                 None,
             ),

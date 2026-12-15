@@ -85,8 +85,11 @@ mod initialize;
 mod materialization;
 pub(in crate::runtime) use materialization::SealedWorkspaceMaterialization;
 mod observation;
+pub(in crate::runtime) use observation::ObservationReductionCredit;
 pub(in crate::runtime) use observation::PhysicalObservationError;
 pub(in crate::runtime) use observation::PhysicalObservationPhase;
+pub(in crate::runtime) use observation::RootedObservationReadLoan;
+pub(in crate::runtime) use observation::RootedObservationReadPhase;
 mod read_view;
 use read_view::ReadRootFile;
 use read_view::WorkspaceRead;
@@ -993,10 +996,11 @@ impl RepositoryPhysicalRoot {
         scope: &Arc<SourceServiceScope>,
         active: &dyn Fn() -> bool,
     ) -> Result<PathObservationEpoch, PhysicalRootError> {
-        self.observe_inner(demands, scope, active, None, None, None)
+        self.observe_inner(demands, scope, active, None, None, None, None)
             .map_err(|error| error.error)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(in crate::runtime) fn observe_with_archive_digests<'root>(
         &'root self,
         demands: &[PathObservationDemand],
@@ -1005,6 +1009,7 @@ impl RepositoryPhysicalRoot {
         certificate: Option<&PathObservationEpoch>,
         stage: Option<super::repository_io::physical_roots::StagedWorkspaceRead<'_>>,
         output: Option<super::repository_io::physical_roots::PhysicalObservationOutput<'_>>,
+        reduction: Option<&mut ObservationReductionCredit>,
     ) -> Result<(PathObservationEpoch, PendingArchiveDigestReceipts<'root>), PhysicalObservationError>
     {
         let mut pending = PendingArchiveDigestReceipts::new(self);
@@ -1015,6 +1020,7 @@ impl RepositoryPhysicalRoot {
             Some((&mut pending, certificate)),
             stage,
             output,
+            reduction,
         )?;
         Ok((observations, pending))
     }
@@ -1026,6 +1032,7 @@ impl RepositoryPhysicalRoot {
         pending.publish(self);
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn observe_inner(
         &self,
         demands: &[PathObservationDemand],
@@ -1037,25 +1044,42 @@ impl RepositoryPhysicalRoot {
         )>,
         stage: Option<super::repository_io::physical_roots::StagedWorkspaceRead<'_>>,
         output: Option<super::repository_io::physical_roots::PhysicalObservationOutput<'_>>,
+        mut reduction: Option<&mut ObservationReductionCredit>,
     ) -> Result<PathObservationEpoch, PhysicalObservationError> {
         use PhysicalObservationPhase as Phase;
 
         self.check_observation_authority(scope, active, stage)
             .map_err(PhysicalObservationError::at(Phase::Authority))?;
-        let credit = observation::RootedObservationCredit::new(
-            &self.resources,
-            scope,
-            std::mem::size_of::<(WorkspaceRead<'_>, SealedGeneralObservation<'_>)>(),
-        )
-        .map_err(PhysicalObservationError::at(Phase::Custody))?;
-        let (preflight, read, flags) = (|| -> Result<_, PhysicalRootError> {
-            let preflight = credit.fd_metadata()?;
+        #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+        let read_credit_eligible = output.as_ref().zip(reduction.as_deref()).is_some_and(
+            |(output, reduction)| {
+                scope
+                    .command_resources()
+                    .is_some_and(|bank| Arc::ptr_eq(bank, &self.resources))
+                    && reduction.same_bank_bytes(&self.resources) != 0
+                    && output.covered_bytes(scope, demands) != 0
+            },
+        );
+        #[cfg(not(all(target_arch = "x86_64", target_pointer_width = "64")))]
+        let read_credit_eligible = false;
+        let controls = std::mem::size_of::<(WorkspaceRead<'_>, SealedGeneralObservation<'_>)>()
+            + if read_credit_eligible {
+                super::path_observation::rooted::RootedReadBatchScratch::COMMAND_CONTROL_BYTES
+            } else {
+                0
+            };
+        let credit = observation::RootedObservationCredit::new(&self.resources, scope, controls)
+            .map_err(PhysicalObservationError::at(Phase::Custody))?;
+        let preflight = credit
+            .fd_metadata_using(reduction.as_deref_mut())
+            .map_err(PhysicalObservationError::at(Phase::Preflight))?;
+        let (read, flags) = (|| -> Result<_, PhysicalRootError> {
             let read = self.read_view()?;
             let flags = read.validate()?;
             if stage.is_some() {
                 mount_lease::readonly::validate_flags(flags).map_err(PhysicalRootError::mount)?;
             }
-            Ok((preflight, read, flags))
+            Ok((read, flags))
         })()
         .map_err(PhysicalObservationError::at(Phase::Preflight))?;
         // Only the consuming finalizer can authorize a Process backing. A
@@ -1068,12 +1092,22 @@ impl RepositoryPhysicalRoot {
         let owner = SealedGeneralObservation::new(&read, scope, active, stage)
             .map_err(PhysicalObservationError::at(Phase::Preflight))?;
         drop(preflight);
-        let result =
-            super::path_observation::rooted::observe_sealed_general(&owner, demands, tracking, output)
-                .map_err(PhysicalRootError::Observation)
-                .map_err(PhysicalObservationError::at(Phase::Read))?;
+        let loan = credit.read_phase(
+            &owner,
+            reduction.as_deref_mut().filter(|_| read_credit_eligible),
+        );
+        let result = super::path_observation::rooted::observe_sealed_general(
+            &owner,
+            demands,
+            tracking,
+            output,
+            loan.as_ref(),
+        )
+        .map_err(PhysicalRootError::Observation)
+        .map_err(PhysicalObservationError::at(Phase::Read))?;
+        drop(loan);
         (|| -> Result<_, PhysicalRootError> {
-            let _validation = credit.fd_metadata()?;
+            let _validation = credit.fd_metadata_using(reduction)?;
             let flags = read.validate()?;
             if tracked || stage.is_some() {
                 mount_lease::readonly::validate_flags(flags).map_err(PhysicalRootError::mount)?;

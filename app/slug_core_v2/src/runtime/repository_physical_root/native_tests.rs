@@ -233,6 +233,7 @@ fn native_archive_and_process_roots_seal_same_backing_and_readers_own_last_relea
                 Some(&observed),
                 None,
                 None,
+                None,
             )
             .unwrap();
         assert_eq!(reobserved, observed);

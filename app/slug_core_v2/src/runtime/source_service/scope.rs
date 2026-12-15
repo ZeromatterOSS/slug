@@ -12,7 +12,13 @@ use slug_workspace_v2::NormalizedAbsolutePath;
 use slug_workspace_v2::PathObservationDemand;
 
 #[cfg(target_os = "linux")]
+use crate::runtime::path_observation::rooted::RootedReadBatchScratch;
+#[cfg(target_os = "linux")]
 use crate::runtime::repository_io::physical_roots::PhysicalObservationOutput;
+#[cfg(target_os = "linux")]
+use crate::runtime::repository_physical_root::{
+    RootedObservationReadLoan, RootedObservationReadPhase,
+};
 
 #[cfg(all(test, target_os = "linux"))]
 #[path = "copy_counts.rs"]
@@ -1597,14 +1603,21 @@ impl SourceServiceScope {
     }
 
     #[cfg(target_os = "linux")]
+    pub(in crate::runtime) const fn rooted_read_reservation_delta_bytes() -> usize {
+        std::mem::size_of::<RootedReadBuffer<'static>>()
+            - std::mem::size_of::<SourceBufferReservation>()
+    }
+
+    #[cfg(target_os = "linux")]
     #[track_caller]
-    pub(in crate::runtime) fn reserve_rooted_batch_buffer<'a>(
+    pub(in crate::runtime) fn reserve_rooted_batch_buffer<'output, 'loan>(
         self: &Arc<Self>,
         bytes: usize,
         _demands: &[PathObservationDemand],
-        output: Option<PhysicalObservationOutput<'a>>,
+        output: Option<PhysicalObservationOutput<'output>>,
+        read: Option<(&'loan RootedObservationReadPhase<'_>, RootedReadBatchScratch)>,
     ) -> Result<
-        (SourceBufferReservation, Option<PhysicalObservationOutput<'a>>),
+        (RootedReadBuffer<'loan>, Option<PhysicalObservationOutput<'output>>),
         SourceServiceError,
     > {
         #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
@@ -1612,10 +1625,55 @@ impl SourceServiceScope {
             .as_ref()
             .map_or(0, |output| output.covered_bytes(self, _demands));
         #[cfg(not(all(target_arch = "x86_64", target_pointer_width = "64")))]
-        let covered = 0;
-        let credit =
-            self.reserve_buffer_inner(bytes, covered, SourceBufferSite::RootedObservationBatch)?;
+        let covered = 0usize;
+        let (covered, loan) = match read {
+            Some((phase, scratch)) if covered != 0 && phase.matches(self) => {
+                // The producer builds the final map directly and allocates
+                // only the payload-credit slots its operations can use.
+                let covered = covered.saturating_add(scratch.unallocated());
+                (covered, phase.lend(self, scratch.actual()))
+            }
+            _ => (covered, None),
+        };
+        let credit = self.reserve_rooted_read_inner(
+            bytes,
+            covered,
+            SourceBufferSite::RootedObservationBatch,
+            loan,
+        )?;
         Ok((credit, output))
+    }
+
+    #[cfg(target_os = "linux")]
+    #[track_caller]
+    pub(in crate::runtime) fn reserve_rooted_observation_io<'loan>(
+        self: &Arc<Self>,
+        bytes: usize,
+        read: Option<&'loan RootedObservationReadPhase<'_>>,
+    ) -> Result<RootedReadBuffer<'loan>, SourceServiceError> {
+        self.reserve_rooted_read_inner(
+            bytes,
+            0,
+            SourceBufferSite::RootedObservationIo,
+            read.and_then(|phase| phase.lend(self, bytes)),
+        )
+    }
+
+    #[cfg(target_os = "linux")]
+    #[track_caller]
+    fn reserve_rooted_read_inner<'loan>(
+        self: &Arc<Self>,
+        bytes: usize,
+        output_coverage: usize,
+        site: SourceBufferSite,
+        loan: Option<RootedObservationReadLoan<'loan>>,
+    ) -> Result<RootedReadBuffer<'loan>, SourceServiceError> {
+        let covered = output_coverage.saturating_add(loan.as_ref().map_or(0, |loan| loan.bytes()));
+        let credit = self.reserve_buffer_inner(bytes, covered, site)?;
+        Ok(RootedReadBuffer {
+            _source: credit,
+            _loan: loan,
+        })
     }
 
     #[cfg_attr(
@@ -1660,7 +1718,7 @@ impl SourceServiceScope {
             target_pointer_width = "64"
         ))]
         // Preserve the full independent Source live-buffer debit above. Only
-        // the bytes already paid in this global bank are removed here.
+        // the command-bank quote can use prepayment or omit absent storage.
         let command_credit = match bytes
             .checked_sub(_covered)
             .and_then(|bytes| bytes.checked_add(std::mem::size_of::<SourceBufferReservation>()))
@@ -1867,6 +1925,12 @@ impl SourceServiceScope {
         }
         Ok(())
     }
+}
+
+#[cfg(target_os = "linux")]
+pub(in crate::runtime) struct RootedReadBuffer<'a> {
+    _source: SourceBufferReservation,
+    _loan: Option<RootedObservationReadLoan<'a>>,
 }
 
 pub(in crate::runtime) struct SourceBufferReservation {
