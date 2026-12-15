@@ -1355,8 +1355,19 @@ def _run_stages(
             first_cold_digests = cold_digests
             first_components = components
     if warm_report is not None:
-        if observer_digest is not None and not _closed_installed_outer(warm_report["stage"], 2):
+        stage = warm_report["stage"]
+        installed_closed = _closed_installed_outer(stage, 2)
+        if observer_digest is not None and not installed_closed:
             warm_report["warm_republish_passed"] = False
+        worker_custody = stage.get("worker_executable_custody", {})
+        warm_report["observed_probe_passed"] = (
+            warm_report["warm_republish_passed"]
+            and warm_report["action_cas_witness_passed"] is True
+            and stage["warm"]["producer_outputs_match"] is True
+            and installed_closed
+            and worker_custody.get("scope") == "nativelink_worker"
+            and worker_custody.get("status") == "closed"
+        )
         return warm_report
     directory_comparison = None
     directory_sample_collected = False
@@ -1500,6 +1511,9 @@ def main() -> int:
         parser.exit(1, f"Public bootstrap failed: {error}\n")
     print(json.dumps(result, sort_keys=True))
     if options.warm_republish_only:
+        if (options.installed_executable_custody and options.worker_executable_custody
+                and options.action_witness_harness is not None):
+            return 0 if result["observed_probe_passed"] else 2
         passed = result["warm_republish_passed"] and result["action_cas_witness_passed"] is not False
         return 0 if passed else 2
     passed = "retained_probe_passed" if options.retained_probe else "receipt_checks_passed"

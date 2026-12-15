@@ -988,6 +988,14 @@ class PublicBootstrapTest(unittest.TestCase):
                 self._check_bootstrap_warm_retry(mode, warm_republish_only=True)
         self._check_bootstrap_warm_retry("hit", warm_republish_only=True, output_mismatch="absent")
 
+    def test_observed_warm_republish_requires_both_observers_and_producer_outputs(self) -> None:
+        for worker, outputs in ((True, None), (False, None), (True, "absent")):
+            with self.subTest(worker=worker, outputs=outputs):
+                self._check_bootstrap_warm_retry(
+                    "hit", warm_republish_only=True, observe_installed=True,
+                    observe_worker=worker, output_mismatch=outputs,
+                )
+
     def test_warm_republish_keeps_requested_observer_refusal_in_report(self) -> None:
         self._check_bootstrap_warm_retry(
             "hit", warm_republish_only=True, refuse_installed_retirement=True,
@@ -1269,7 +1277,7 @@ class PublicBootstrapTest(unittest.TestCase):
         witness_fault=None, graph_cutoff=None, qualify=False, stage1_graph_defect=None,
         output_mismatch=None, drop_validation=False, wrong_root_producer=False,
         extra_publication=False, root_mismatch=False, prerequisite_mismatch=None,
-        observe_worker=False, refuse_installed_retirement=False,
+        observe_worker=False, observe_installed=False, refuse_installed_retirement=False,
     ) -> None:
         from tools.v2_oracle import public_bootstrap
         from tools.v2_oracle.bootstrap_action_witness import ROW_BYTES
@@ -1330,7 +1338,9 @@ class PublicBootstrapTest(unittest.TestCase):
                 typed_graphs=qualify or directory_witness is not None,
                 action_directory_witness=directory_witness not in (None, "absent"),
                 worker_executable_custody=observe_worker,
-                installed_executable_custody="fixture-interpreter" if refuse_installed_retirement else None,
+                installed_executable_custody=(
+                    "fixture-interpreter" if observe_installed or refuse_installed_retirement else None
+                ),
             )
             output = {
                 "producer": 1, "manifest_sha256": "manifest", "digest": "executable",
@@ -1508,7 +1518,10 @@ class PublicBootstrapTest(unittest.TestCase):
                 capture=capture,
                 observe_installed_stage=mock.Mock(return_value=nullcontext(SimpleNamespace(
                     run=capture, sample=lambda daemon: daemon.sample(),
-                    retire=mock.Mock(side_effect=RuntimeError("observer exit refused")),
+                    retire=mock.Mock(
+                        side_effect=RuntimeError("observer exit refused") if refuse_installed_retirement else None,
+                        return_value=SimpleNamespace(observer_pid=2, daemon_pid=1, clients=2),
+                    ),
                 ))),
                 capture_components=components,
                 capture_directory_witness=directory_capture,
@@ -1611,6 +1624,11 @@ class PublicBootstrapTest(unittest.TestCase):
                 if hit and output_mismatch == "absent":
                     self.assertIsNone(report["stage"]["warm"]["producer_outputs_match"])
                 self.assertEqual(report["action_cas_witness_passed"], witness_fault is None)
+                self.assertEqual(report["observed_probe_passed"], (
+                    hit and observe_installed and observe_worker
+                    and not refuse_installed_retirement and witness_fault is None
+                    and output_mismatch != "absent"
+                ))
                 self.assertEqual(report["stage"]["retained_hits"], 2 if hit else 0)
                 self.assertNotIn("graphs", report["stage"])
                 self.assertNotIn("typed_graph_coverage", report)

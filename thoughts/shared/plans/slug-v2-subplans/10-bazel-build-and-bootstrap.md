@@ -706,7 +706,9 @@ against ordinary Aquery. Even when `comparison_checks_passed=true`, missing
 installed or worker observations leave qualification open.
 
 Use the single-stage `--warm-republish-only` and `--retained-probe` modes
-for M7A diagnostics. They cannot establish Bazel parity. Inspect
+for M7A diagnostics. Require `observed_probe_passed=true` for the
+cleared-output control with both observers and the Action witness. They
+cannot establish Bazel parity. Inspect
 [required sections and omission counts](../../../../tools/v2_oracle/typed_graph_capture.py)
 before a full trial. The strict runner stops after an incomplete stage1.
 
