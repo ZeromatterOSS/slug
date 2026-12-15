@@ -5,10 +5,11 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::fs::symlink;
 use std::path::Path;
 
+use slug_bzlmod_v2::REPOSITORY_WORKSPACE_BODY_CHUNK_BYTES;
 use slug_bzlmod_v2::RepositoryWorkspaceMode;
 
 use super::super::native_fixture::BODY;
-use super::super::native_tests::completed_fixture;
+use super::super::native_tests::completed_body_fixture;
 use super::super::native_tests::realization;
 use super::super::native_tests::reservation;
 use super::super::tests::resources;
@@ -155,13 +156,27 @@ fn finalization_verification_streams_the_same_state_at_live_pressure() {
     let limit = resources.retained_descriptor_budget().limit_bytes();
     let compact_bytes =
         IO_DIRECTORY_SCRATCH + std::mem::size_of::<WorkspaceSourceDigestVerification<'_>>();
+    let mut builder = RepositoryWorkspaceBodyBuilder::new(body.len()).unwrap();
+    for chunk in body.chunks(REPOSITORY_WORKSPACE_BODY_CHUNK_BYTES) {
+        builder.append(chunk, &mut |_| Ok::<(), ()>(())).unwrap();
+    }
+    let packed = builder.finish().unwrap();
+    assert!(packed.contiguous_logical_bytes().is_none());
 
     for (available, full_read) in [(93_696, true), (compact_bytes, false)] {
+        let terminal = completed_body_fixture(
+            selected.clone(),
+            RepositoryWorkspaceMode::Archive,
+            packed.clone(),
+        )
+        .realize_for_seal(1)
+        .unwrap();
         let pressure = resources
             .reserve(limit - decoder_paid - available, 0, 0)
             .unwrap();
-        let working = admit_verification_working(&resources, &scope, Some(&mut workspace)).unwrap();
-        assert_eq!(working.full_read, full_read);
+        let working =
+            admit_verification_working(&resources, &scope, Some(&mut workspace), true).unwrap();
+        assert_eq!(working.read.full_buffer, full_read);
         let expected_working =
             compact_bytes + usize::from(full_read) * super::VERIFICATION_FULL_READ_EXTRA;
         assert_eq!(
@@ -170,9 +185,6 @@ fn finalization_verification_streams_the_same_state_at_live_pressure() {
         );
         assert_eq!(resources.snapshot().native_fds, 3);
 
-        let terminal = completed_fixture(selected.clone(), RepositoryWorkspaceMode::Archive, &body)
-            .realize_for_seal(1)
-            .unwrap();
         let mut source_digest = terminal.source_digest_verification().unwrap();
         let witness = read_work_for_test::begin();
         verify_impl(
@@ -182,7 +194,7 @@ fn finalization_verification_streams_the_same_state_at_live_pressure() {
             &|| true,
             None,
             Some(&mut source_digest),
-            working.full_read,
+            working.read,
         )
         .unwrap();
         assert!(
@@ -206,7 +218,7 @@ fn finalization_verification_streams_the_same_state_at_live_pressure() {
                     &|| true,
                     None,
                     None,
-                    working.full_read,
+                    working.read,
                 ),
                 Err(PhysicalRootError::Snapshot)
             ));

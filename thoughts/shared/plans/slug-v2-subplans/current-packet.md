@@ -30,8 +30,11 @@ worker Action in 1,232.50 s. The retained request passed Archive mount packing
 at writer handoff, then sealed-tree verification requested 291,344 bytes with
 52,223 free at 277.96 s. Both observers closed and the scope retired. The Pack
 helper now uses exact path and sparse spawn charges. Both installed Archive
-mount and writer retirement controls passed against this helper. Verify the
-decoder, rooted I/O and history overlap before repeating the paired Action.
+mount and writer retirement controls passed against this helper. Seal now
+shares exact epoch history before the scan, with one required decode block
+for noncontiguous bodies and separately admitted lookahead. Five O3 seal
+controls passed. Repeat the paired Action and run the typed fixtures with
+the helper from the same Stage 0 build.
 
 For full warm verification, require one hit for every cold action, zero
 direct-local actions, identical order, producers, output and publication

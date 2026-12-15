@@ -184,6 +184,51 @@ impl RepositoryWorkspaceCommand {
             ProcessViewSlot::Source(i) => self.source_views.slots[i].process_view = Some(view),
         }
     }
+
+    fn shareable_epoch_history_bytes(
+        &self,
+        slot: usize,
+        transcript: &RepositoryWorkspaceTranscript,
+        history: &NativeWorkspaceHistoryGuard,
+    ) -> Result<Option<usize>, PhysicalRootError> {
+        let Some(row) = self
+            .epoch()
+            .transcripts()
+            .ok_or(PhysicalRootError::Reservation)?
+            .iter()
+            .find(|row| same_transcript_allocations(row, transcript))
+        else {
+            return Ok(None);
+        };
+        let bytes = row.retention().metadata_bytes();
+        if !history.covers_epoch_history(&self.resources, &self.roots[slot].body_ledger, bytes) {
+            return Ok(None);
+        }
+        // The epoch table still owns its own inline row.
+        bytes
+            .checked_sub(std::mem::size_of::<RepositoryWorkspaceTranscript>())
+            .map(Some)
+            .ok_or(PhysicalRootError::Resource)
+    }
+
+    pub(super) fn share_pending_epoch_history(
+        &mut self,
+        slot: usize,
+        transcript: &RepositoryWorkspaceTranscript,
+        history: &Arc<NativeWorkspaceHistoryGuard>,
+    ) -> Result<(), PhysicalRootError> {
+        if self.roots[slot].pending_epoch_history.is_some() {
+            return Err(PhysicalRootError::Reservation);
+        }
+        if let Some(bytes) = self.shareable_epoch_history_bytes(slot, transcript, history)? {
+            // Install the owner before any refund. On verification or binding
+            // refusal the consuming command drops its epoch before this slot.
+            self.roots[slot].pending_epoch_history = Some(history.clone());
+            self.epoch.share_finalized_history(bytes)?;
+        }
+        Ok(())
+    }
+
     pub(in crate::runtime::repository_physical_root) fn install_process_view(
         mut self,
         sealed: &super::super::super::SealedWorkspaceMaterialization,
@@ -194,10 +239,13 @@ impl RepositoryWorkspaceCommand {
         self.check_scope(scope, active)?;
         let reservation = sealed.root().reservation();
         let slot = self.reservation_slot(reservation)?;
+        let credit = sealed.history_credit();
+        let pending = self.roots[slot].pending_epoch_history.as_ref();
         if self.roots[slot].progress.is_some()
             || self.roots[slot].initial.is_some()
             || self.roots[slot].lease.is_some()
             || self.roots[slot].pending_claim.is_some()
+            || pending.is_some_and(|pending| !Arc::ptr_eq(pending, credit))
             || view.instance() != reservation.instance()
             || view.root_identity() != sealed.root().identity
             || !view.in_domain(
@@ -226,32 +274,21 @@ impl RepositoryWorkspaceCommand {
         else {
             return Err(PhysicalRootError::Reservation);
         };
-        let overlap = self
-            .epoch()
-            .transcripts()
-            .ok_or(PhysicalRootError::Reservation)?
-            .iter()
-            .find(|row| same_transcript_allocations(row, realization.transcript()));
-        let credit = sealed.history_credit();
-        let mut epoch_history = None;
-        if let Some(row) = overlap {
-            let bytes = row.retention().metadata_bytes();
-            if credit.covers_epoch_history(&self.resources, &self.roots[slot].body_ledger, bytes) {
-                // The epoch owns its own inline row. The sealed history keeps
-                // its exact allocation graph charged through later updates.
-                let shared = bytes
-                    .checked_sub(std::mem::size_of::<RepositoryWorkspaceTranscript>())
-                    .ok_or(PhysicalRootError::Resource)?;
-                self.epoch.share_finalized_history(shared)?;
-                epoch_history = Some(credit.clone());
-            }
-        }
+        let late_epoch_history = if pending.is_none()
+            && let Some(bytes) =
+                self.shareable_epoch_history_bytes(slot, realization.transcript(), credit)?
+        {
+            self.epoch.share_finalized_history(bytes)?;
+            Some(credit.clone())
+        } else {
+            None
+        };
         let root = self.roots.swap_remove(slot);
         self.finalized.push(FinalizedWorkspaceSlot {
             reservation: root.reservation,
             process_view: Some(RetainedProcessView { view, data }),
             body_ledger: root.body_ledger,
-            _epoch_history: epoch_history,
+            _epoch_history: root.pending_epoch_history.or(late_epoch_history),
         });
         self.source_dependencies = next;
         Ok(self)

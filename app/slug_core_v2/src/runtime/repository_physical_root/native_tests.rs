@@ -85,6 +85,18 @@ pub(super) fn completed_fixture(
     mode: RepositoryWorkspaceMode,
     body: &[u8],
 ) -> RepositoryWorkspaceTranscript {
+    completed_body_fixture(
+        reservation,
+        mode,
+        RepositoryWorkspaceBody::from_arc(Arc::from(body)),
+    )
+}
+
+pub(super) fn completed_body_fixture(
+    reservation: Arc<RepositoryWorkspaceReservation>,
+    mode: RepositoryWorkspaceMode,
+    body: RepositoryWorkspaceBody,
+) -> RepositoryWorkspaceTranscript {
     let initial = RepositoryWorkspaceTranscript::new(reservation.clone(), 0o755).unwrap();
     let (operation, result) = match mode {
         RepositoryWorkspaceMode::Archive => (
@@ -144,9 +156,7 @@ pub(super) fn completed_fixture(
                 RepositoryWorkspaceEntry::new(
                     "dir/body".into(),
                     0o644,
-                    RepositoryWorkspaceNode::File(
-                        slug_bzlmod_v2::RepositoryWorkspaceBody::from_arc(Arc::from(body)),
-                    ),
+                    RepositoryWorkspaceNode::File(body),
                 )
                 .unwrap(),
                 RepositoryWorkspaceEntry::new(

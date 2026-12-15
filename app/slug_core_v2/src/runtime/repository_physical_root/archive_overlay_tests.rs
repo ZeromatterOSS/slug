@@ -1003,9 +1003,21 @@ fn run_archive_projection_command(checkpoint: Option<retained_pressure_test::Che
             .sum();
         command.check_archive_epoch_pressure_for_test(RETAINED_LIMIT, shared);
     }
+    let before_seal = command.epoch_debit_for_test();
+    let first_history = command
+        .epoch()
+        .transcripts()
+        .unwrap()
+        .iter()
+        .find(|row| Arc::ptr_eq(row.reservation(), first.reservation()))
+        .unwrap()
+        .retention()
+        .metadata_bytes()
+        - std::mem::size_of::<slug_bzlmod_v2::RepositoryWorkspaceTranscript>();
     let (command, sealed, view) = runtime
         .block_on(command.finalize_read_view(terminal.clone(), &scope, &|| true))
         .unwrap();
+    assert_eq!(command.epoch_debit_for_test() + first_history, before_seal);
     assert_eq!(sealed.request().as_ref(), terminal.as_ref());
     assert_eq!(sealed.root().reservation(), first.reservation());
     assert_eq!(
@@ -1169,21 +1181,11 @@ fn run_archive_projection_command(checkpoint: Option<retained_pressure_test::Che
     let history = Arc::downgrade(sealed.history_credit());
     let history_owners = history.strong_count();
     let before_install = command.epoch_debit_for_test();
-    let first_history = command
-        .epoch()
-        .transcripts()
-        .unwrap()
-        .iter()
-        .find(|row| Arc::ptr_eq(row.reservation(), first.reservation()))
-        .unwrap()
-        .retention()
-        .metadata_bytes()
-        - std::mem::size_of::<slug_bzlmod_v2::RepositoryWorkspaceTranscript>();
     let mut command = command
         .install_process_view(&sealed, view, &scope, &|| true)
         .unwrap();
-    assert_eq!(command.epoch_debit_for_test() + first_history, before_install);
-    assert_eq!(history.strong_count(), history_owners + 1);
+    assert_eq!(command.epoch_debit_for_test(), before_install);
+    assert_eq!(history.strong_count(), history_owners);
     materializer
         .adopt_workspace(
             token,

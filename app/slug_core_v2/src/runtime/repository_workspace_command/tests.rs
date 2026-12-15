@@ -936,6 +936,11 @@ fn native_command_closed_realization_rehomes_equal_aliases_and_refuses_changed_h
             .body_covered_storage_partition()
             .unwrap()
             .owned_bytes();
+        #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+        let epoch_history_bytes = native.retention().metadata_bytes()
+            - std::mem::size_of::<RepositoryWorkspaceTranscript>();
+        #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+        let before_seal = command.epoch_debit_for_test();
         let (realization, weak) = if native_input {
             (native_realization, None)
         } else {
@@ -1013,11 +1018,29 @@ fn native_command_closed_realization_rehomes_equal_aliases_and_refuses_changed_h
             assert_eq!(realization.source_identity(), &identity);
             assert!(Arc::ptr_eq(realization.final_state(), &native_state));
             assert!(Arc::ptr_eq(root.state(), &native_state));
+            #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+            {
+                let pending = command.roots[0].pending_epoch_history.as_ref();
+                assert_eq!(pending.is_some(), native_input);
+                if let Some(pending) = pending {
+                    assert!(Arc::ptr_eq(pending, &history));
+                }
+                assert_eq!(
+                    command.epoch_debit_for_test()
+                        + usize::from(native_input) * epoch_history_bytes,
+                    before_seal,
+                );
+            }
             drop(request);
             assert!(weak.is_none_or(|weak| weak.upgrade().is_none()));
             assert_eq!(scope.snapshot().source_attempts, counters.source_attempts);
             assert_eq!(scope.snapshot().decoded_bytes, counters.decoded_bytes);
-            drop((command, canonical, root, history, native_state));
+            let history_owner = Arc::downgrade(&history);
+            drop((canonical, root, history, native_state));
+            #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+            assert_eq!(history_owner.strong_count(), usize::from(native_input));
+            drop(command);
+            assert!(history_owner.upgrade().is_none());
             drop(producer);
             release(&bank, baseline, fd);
             continue;

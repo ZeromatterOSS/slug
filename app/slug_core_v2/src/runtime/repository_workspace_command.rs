@@ -354,6 +354,10 @@ struct NativeRootSlot {
     initial: Option<InitialRepositoryMount>,
     lease: Option<RepositoryMountLease>,
     body_ledger: Arc<NativeBodyLedger>,
+    // A consuming seal may share epoch storage before a process view exists.
+    // The command drops the epoch before its root slots and their guards.
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    pending_epoch_history: Option<Arc<NativeWorkspaceHistoryGuard>>,
 }
 
 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
@@ -1390,6 +1394,8 @@ impl RepositoryWorkspaceCommand {
             initial: None,
             lease: None,
             body_ledger,
+            #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+            pending_epoch_history: None,
         });
         Ok(self)
     }
@@ -2387,9 +2393,17 @@ impl MaterializationSealAdmission {
         };
         struct CreditedRequest {
             request: Arc<slug_bzlmod_v2::RepositoryMaterializationRequest>,
-            final_state_storage: Option<seal::FinalizedStateStorage>,
+            progress: Option<RepositoryWorkspaceProgress>,
             bodies: NativeBodyCandidates,
             credit: ResourceCredit,
+        }
+        struct GuardedRequest {
+            request: Arc<slug_bzlmod_v2::RepositoryMaterializationRequest>,
+            progress: RepositoryWorkspaceProgress,
+            final_state_storage: Option<seal::FinalizedStateStorage>,
+            _bodies: NativeBodyCandidates,
+            history: Arc<NativeWorkspaceHistoryGuard>,
+            _progress_credit: Option<slug_workspace_v2::ImageDescriptorReservation>,
         }
         if !command
             .source_dependencies
@@ -2477,7 +2491,7 @@ impl MaterializationSealAdmission {
         };
         let mut retained = CreditedRequest {
             request,
-            final_state_storage: None,
+            progress: None,
             bodies,
             credit,
         };
@@ -2516,36 +2530,74 @@ impl MaterializationSealAdmission {
                 .ok_or(PhysicalRootError::Reservation)?
                 .transfer_transcript_bytes(&mut retained.credit)?;
         }
-        let progress = command.roots[slot]
-            .progress
-            .take()
-            .ok_or(PhysicalRootError::Reservation)?;
-        let root = if let Some(bytes) = exact_retained {
+        retained.progress = command.roots[slot].progress.take();
+        let (final_state_storage, progress_credit) = if let Some(bytes) = exact_retained {
             // Split the shared cells before verification. Keep them charged
             // under the request while the root's independent coverage is armed.
-            retained.final_state_storage = seal::FinalizedStateStorage::from_history(
+            let storage = seal::FinalizedStateStorage::from_history(
                 expected.final_state(),
                 &mut retained.credit,
             )?;
-            let root = progress.seal_shared_realization(
+            let shared = storage
+                .as_ref()
+                .map_or(0, seal::FinalizedStateStorage::shared_bytes);
+            let history_bytes = bytes
+                .checked_sub(shared)
+                .ok_or(PhysicalRootError::Reservation)?;
+            // The copied progress header remains live through the consuming seal.
+            let progress_bytes = retained
+                .credit
+                .bytes
+                .charged_bytes()
+                .checked_sub(history_bytes)
+                .ok_or(PhysicalRootError::Reservation)?;
+            let credit = retained
+                .credit
+                .bytes
+                .try_split_off(progress_bytes)
+                .map_err(|_| PhysicalRootError::Resource)?;
+            (storage, Some(credit))
+        } else {
+            (None, None)
+        };
+        let progress = retained
+            .progress
+            .take()
+            .ok_or(PhysicalRootError::Reservation)?;
+        let ledger = retained.bodies.ledger().clone();
+        let history = NativeWorkspaceHistoryGuard::new_with_bodies(
+            dependencies,
+            ledger,
+            final_state_storage.clone(),
+            retained.credit,
+        );
+        let retained = GuardedRequest {
+            request: retained.request,
+            progress,
+            final_state_storage,
+            _bodies: retained.bodies,
+            history,
+            _progress_credit: progress_credit,
+        };
+        let slug_bzlmod_v2::RepositoryMaterializationKind::GeneralWorkspace(expected) =
+            &retained.request.kind
+        else {
+            unreachable!()
+        };
+        #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+        if exact_retained.is_some() {
+            command.share_pending_epoch_history(slot, expected.transcript(), &retained.history)?;
+        }
+        let root = if exact_retained.is_some() {
+            retained.progress.seal_shared_realization(
                 expected,
-                retained.final_state_storage.clone(),
+                retained.final_state_storage,
                 scope,
                 active,
                 &mut command.comparison_workspace,
-            )?;
-            let shared = retained
-                .final_state_storage
-                .as_ref()
-                .map_or(0, seal::FinalizedStateStorage::shared_bytes);
-            retained.credit.shrink_retained_to(
-                bytes
-                    .checked_sub(shared)
-                    .ok_or(PhysicalRootError::Reservation)?,
-            )?;
-            root
+            )?
         } else {
-            progress.seal_realization(
+            retained.progress.seal_realization(
                 expected,
                 scope,
                 active,
@@ -2555,12 +2607,7 @@ impl MaterializationSealAdmission {
         let sealed = super::super::SealedWorkspaceMaterialization::from_command(
             retained.request,
             root,
-            NativeWorkspaceHistoryGuard::new_with_bodies(
-                dependencies,
-                retained.bodies.ledger().clone(),
-                retained.final_state_storage,
-                retained.credit,
-            ),
+            retained.history,
         );
         Ok((self.command, sealed))
     }

@@ -147,6 +147,7 @@ impl Drop for CommandComparisonLoan<'_> {
 pub(super) enum WorkspaceDecoders {
     None,
     Single,
+    InlineSingle,
     InlinePair,
     Pair,
 }
@@ -156,6 +157,7 @@ impl WorkspaceDecoders {
         match self {
             Self::None => 0,
             Self::Single => RepositoryWorkspaceBody::decode_scratch_bytes(),
+            Self::InlineSingle => RepositoryWorkspaceBody::inline_range_comparison_scratch_bytes(),
             Self::InlinePair => RepositoryWorkspaceBody::inline_comparison_scratch_bytes(),
             Self::Pair => comparison_working_bytes(),
         }
