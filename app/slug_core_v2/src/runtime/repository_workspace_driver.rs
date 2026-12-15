@@ -1411,6 +1411,7 @@ mod native {
                 error,
                 stage,
                 operation,
+                source_selection: None,
             }
         } else {
             physical(error)

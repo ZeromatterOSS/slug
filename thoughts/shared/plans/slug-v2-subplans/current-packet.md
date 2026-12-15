@@ -23,13 +23,14 @@ fields in the same evaluation. The `compile_data` follow-up found the exact
 artifact definition and seven direct members. Its frozen root alias and the
 earlier `cfgs` alias remain open.
 
-On installed O3 image `58bb5c94…/98814080`, the fresh Build reached the expected
-worker Action in 1,232.43 s. The retained run passed the previous initializer
-and reached a later Archive overlay seal at 689.89 s, with 406,657 bytes free
-for a 440,320-byte reservation. Both observers closed and the scope retired.
-General and Source claims now release their construction allowance when the
-canonical display is ready. Accepted rows retain their actual owned paths.
-Five O3 controls passed. Repeat the paired Action before full warm verification.
+On installed O3 image `33e044a5…/98700144`, the fresh Build reached the expected
+worker Action in 1,237.67 s. The retained run cleared the Archive seal and
+reached terminal source selection at 1,260.32 s. It requested 31,460,909 bytes
+with 579,179 free. Both observers closed and the scratch slot retired.
+Terminal selection counts distinct demands before allocating its table. Body
+leases keep their exact charge, which also covers proven shared history
+controls. Eight focused O3 checks passed. Repeat the paired Action before
+full warm verification.
 
 For full warm verification, require one hit for every cold action, zero
 direct-local actions, identical order, producers, output and publication

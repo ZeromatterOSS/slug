@@ -1,5 +1,64 @@
 // Producer namespaces classify image facts; path spellings grant no exemption.
 use super::*;
+use crate::runtime::demands::selection_path_backing_bytes;
+
+#[test]
+fn source_selection_counts_shared_path_backing_across_slices() {
+    let path = NormalizedAbsolutePath::new("/workspace/shared").unwrap();
+    let alias = path.clone();
+    let independent = NormalizedAbsolutePath::new("/workspace/shared").unwrap();
+    let alias_bytes = path.retained_storage_bytes().unwrap();
+    let independent_bytes = independent.retained_storage_bytes().unwrap();
+    let demand = |path| {
+        PathObservationDemand::new(
+            PathObservationNamespace::Host,
+            path,
+            PathObservationOperation::Lstat,
+        )
+    };
+    let mut selected = SelectedWorkspaceDemands::for_test([], [demand(path.clone())]);
+    selected.command_paths = Arc::from([demand(alias.clone())]);
+    let shared_bytes = selected.retained_source_selection_storage_bytes().unwrap();
+    selected.command_paths = Arc::from([demand(independent.clone())]);
+    assert_eq!(
+        selected.retained_source_selection_storage_bytes(),
+        Some(shared_bytes + independent_bytes)
+    );
+
+    // One slot forces a collision. Reordering changes neither its winner nor
+    // the charge, and removing the winner still covers the remaining owner.
+    let paths = [&path, &alias, &independent, &independent];
+    let collision = 2 * alias_bytes + 2 * independent_bytes
+        - if path
+            .as_path()
+            .as_os_str()
+            .as_encoded_bytes()
+            .as_ptr()
+            .addr()
+            < independent
+                .as_path()
+                .as_os_str()
+                .as_encoded_bytes()
+                .as_ptr()
+                .addr()
+        {
+            alias_bytes
+        } else {
+            independent_bytes
+        };
+    assert_eq!(
+        selection_path_backing_bytes::<1>(paths.into_iter()),
+        Some(collision)
+    );
+    assert_eq!(
+        selection_path_backing_bytes::<1>(paths.into_iter().rev()),
+        Some(collision)
+    );
+    assert_eq!(
+        selection_path_backing_bytes::<1>([&independent, &independent].into_iter()),
+        Some(independent_bytes)
+    );
+}
 
 #[test]
 fn command_source_partition_keeps_host_and_other_materialization_validation() {

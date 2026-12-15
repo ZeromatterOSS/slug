@@ -9,6 +9,8 @@
  */
 
 use std::borrow::Borrow;
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
 use std::fmt;
 use std::future::Future;
 use std::hash::Hash;
@@ -948,6 +950,24 @@ struct NativeDemandSessionOwner {
     workspace_stage: Mutex<&'static str>,
 }
 
+#[cfg(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+#[derive(Debug)]
+pub(in crate::runtime) struct SourceSelectionCensus {
+    paths: usize,
+    unique_paths: usize,
+    validation_scopes: usize,
+    validation_paths: usize,
+    partition_peak: usize,
+    retained_upper: usize,
+    snapshot_peak: usize,
+    prior_credit_bytes: usize,
+    current_rows: usize,
+}
+
 #[allow(dead_code)]
 #[derive(Debug)]
 pub(in crate::runtime) enum NativeDemandSessionError {
@@ -1000,6 +1020,7 @@ pub(in crate::runtime) enum NativeDemandSessionError {
         error: super::repository_physical_root::PhysicalRootError,
         stage: &'static str,
         operation: Option<(&'static str, usize)>,
+        source_selection: Option<Box<SourceSelectionCensus>>,
     },
     RevisionInternalNonProgress,
     Revision(RequestRevisionError),
@@ -1272,10 +1293,30 @@ impl fmt::Display for NativeDemandSessionError {
                 error,
                 stage,
                 operation,
+                source_selection,
             } => {
                 write!(f, "repository workspace: {error:?} at {stage}")?;
                 if let Some((kind, index)) = operation {
                     write!(f, " ({kind} index={index})")?;
+                }
+                if let Some(census) = source_selection {
+                    write!(
+                        f,
+                        concat!(
+                            " (source selection paths={} unique_paths={} validation_scopes={} validation_paths={}",
+                            " partition_peak={} retained_upper={} snapshot_peak={}",
+                            " prior_credit_bytes={} current_rows={})"
+                        ),
+                        census.paths,
+                        census.unique_paths,
+                        census.validation_scopes,
+                        census.validation_paths,
+                        census.partition_peak,
+                        census.retained_upper,
+                        census.snapshot_peak,
+                        census.prior_credit_bytes,
+                        census.current_rows,
+                    )?;
                 }
                 Ok(())
             }
@@ -1392,6 +1433,26 @@ impl std::error::Error for NativeDemandSessionError {
     target_pointer_width = "64"
 ))]
 impl NativeDemandSessionError {
+    fn with_source_selection_census(mut self, census: SourceSelectionCensus) -> Self {
+        use super::repository_physical_root::NativeResourceBank;
+        use super::repository_physical_root::PhysicalRootError;
+
+        if let Self::RepositoryWorkspaceAt {
+            stage: "source_selection",
+            error:
+                PhysicalRootError::ResourceLimit {
+                    bank: NativeResourceBank::RetainedBytes,
+                    ..
+                },
+            source_selection,
+            ..
+        } = &mut self
+        {
+            *source_selection = Some(Box::new(census));
+        }
+        self
+    }
+
     fn with_retained_source_reservation_site(
         self,
         scope: Option<&source_service::SourceServiceScope>,
@@ -10926,6 +10987,8 @@ impl NativeDemandCommand<'_> {
             .native_demand_sessions
             .mark_workspace_stage("selection");
         let source_epoch = self.current_source_snapshot_epoch();
+        #[allow(unused_mut)]
+        let mut path_count = None;
         #[cfg(target_os = "linux")]
         let mut command_paths_credit: Option<
             super::repository_physical_root::ResourceCredit,
@@ -10935,56 +10998,61 @@ impl NativeDemandCommand<'_> {
             target_arch = "x86_64",
             target_pointer_width = "64"
         ))]
+        let mut path_merge_credit = None;
+        #[cfg(all(
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_pointer_width = "64"
+        ))]
         if source_epoch
             .states()
             .is_some_and(|states| !states.is_empty())
         {
-            let (sizing, snapshot_peak) = selected
+            let owner = self.workspace_progress.as_ref().ok_or_else(|| {
+                NativeDemandSessionError::Computation(anyhow::anyhow!(
+                    "source selection lacks command owner"
+                ))
+            })?;
+            let overflow = || {
+                NativeDemandSessionError::Computation(anyhow::anyhow!(
+                    "source selection storage overflow"
+                ))
+            };
+            let merge_bytes = SelectionPaths::storage_bytes(&selected).ok_or_else(overflow)?;
+            path_merge_credit = Some(owner.source_selection_credit(merge_bytes)?);
+            // Source partition changes reuse eligibility without changing the demand union.
+            let unique_paths = SelectionPaths::new(&selected).count();
+            path_count = Some(unique_paths);
+            let sizing = selected
                 .source_selection_sizing(&source_epoch)
-                .and_then(|sizing| {
-                    let peak = source_snapshot_selection_peak(
-                        sizing.retained_upper,
-                        sizing.path_count,
-                        sizing.validation_scope_count,
-                        sizing.validation_path_count,
-                        selection_download_map_bytes(&selected)?,
-                    )?;
-                    Some((sizing, peak))
-                })
-                .ok_or_else(|| {
-                    NativeDemandSessionError::Computation(anyhow::anyhow!(
-                        "source selection storage overflow"
-                    ))
-                })?;
+                .ok_or_else(overflow)?;
+            let snapshot_peak = source_snapshot_selection_peak(
+                sizing.retained_upper,
+                unique_paths,
+                sizing.validation_scope_count,
+                sizing.validation_path_count,
+                selection_download_map_bytes(&selected).ok_or_else(overflow)?,
+            )
+            .ok_or_else(overflow)?;
             // Partition buffers retire before the snapshot tables are built.
             let bytes = sizing.partition_peak.max(snapshot_peak);
-            let result = self
-                .workspace_progress
-                .as_ref()
-                .ok_or_else(|| {
-                    NativeDemandSessionError::Computation(anyhow::anyhow!(
-                        "source selection lacks command owner"
-                    ))
-                })?
-                .source_selection_credit(bytes);
-            #[cfg(feature = "installed-cquery-diagnostic")]
-            if result.is_err()
-                && self
-                    .command_scope
-                    .as_ref()
-                    .and_then(|scope| scope.installed_cquery_progress())
-                    .is_some()
-            {
-                eprintln!(
-                    "SLUG_SOURCE_SELECTION paths={} validation_scopes={} validation_paths={} partition_peak={} retained_upper={} snapshot_peak={snapshot_peak}",
-                    sizing.path_count,
-                    sizing.validation_scope_count,
-                    sizing.validation_path_count,
-                    sizing.partition_peak,
-                    sizing.retained_upper,
-                );
-            }
-            command_paths_credit = Some(result?);
+            command_paths_credit = Some(owner.source_selection_credit(bytes).map_err(|error| {
+                error.with_source_selection_census(SourceSelectionCensus {
+                    paths: sizing.path_count,
+                    unique_paths,
+                    validation_scopes: sizing.validation_scope_count,
+                    validation_paths: sizing.validation_path_count,
+                    partition_peak: sizing.partition_peak,
+                    retained_upper: sizing.retained_upper,
+                    snapshot_peak,
+                    prior_credit_bytes: self
+                        .prior
+                        ._command_paths_credit
+                        .as_ref()
+                        .map_or(0, |credit| credit.charged_bytes()),
+                    current_rows: self.path_observations.observations().len(),
+                })
+            })?);
         }
         let selected = selected.partition_command_sources(&source_epoch);
         let repository_results = self
@@ -10992,7 +11060,15 @@ impl NativeDemandCommand<'_> {
             .repository_materializer
             .selected_epoch(self.repository_session, selected.repository_requests())
             .map_err(NativeDemandSessionError::Repository)?;
-        let path_observations = select_path_observations(&selected, &self.path_observations)?;
+        let path_count = path_count.unwrap_or_else(|| SelectionPaths::new(&selected).count());
+        let path_observations =
+            select_path_observations(&selected, &self.path_observations, path_count)?;
+        #[cfg(all(
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_pointer_width = "64"
+        ))]
+        drop(path_merge_credit);
         #[allow(unused_mut)]
         let mut validation = super::repository_io::RepositoryAcceptanceValidation::from(
             select_repository_validation(&selected, &path_observations)?,
@@ -11075,6 +11151,75 @@ impl NativeDemandCommand<'_> {
 
 type SelectionObservationMap = SmallMap<PathObservationDemand, Arc<PathObservationResult>>;
 type SelectionValidationRow = (PathObservationDemand, PathObservationResult);
+type SelectionPathHead<'a> = Reverse<(
+    &'a PathObservationDemand,
+    usize,
+    &'a [PathObservationDemand],
+)>;
+
+/// Merge the canonical path slices with one cursor per slice, skipping duplicates.
+struct SelectionPaths<'a> {
+    heads: BinaryHeap<SelectionPathHead<'a>>,
+    previous: Option<&'a PathObservationDemand>,
+}
+
+impl<'a> SelectionPaths<'a> {
+    fn slice_count(selected: &SelectedWorkspaceDemands) -> usize {
+        // Each validation row plus the unscoped and command-only slices.
+        selected.repository_validations().len() + 2
+    }
+
+    #[cfg(any(
+        test,
+        all(
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_pointer_width = "64"
+        )
+    ))]
+    fn storage_bytes(selected: &SelectedWorkspaceDemands) -> Option<usize> {
+        Self::slice_count(selected).checked_mul(std::mem::size_of::<SelectionPathHead<'_>>())
+    }
+
+    fn new(selected: &'a SelectedWorkspaceDemands) -> Self {
+        let slices = std::iter::once(selected.unscoped_paths())
+            .chain(std::iter::once(selected.command_paths()))
+            .chain(
+                selected
+                    .repository_validations()
+                    .iter()
+                    .map(|row| row.paths()),
+            );
+        let mut heads = Vec::with_capacity(Self::slice_count(selected));
+        heads.extend(slices.enumerate().filter_map(|(index, slice)| {
+            debug_assert!(slice.is_sorted());
+            let (head, tail) = slice.split_first()?;
+            // The unique slice index breaks ties without comparing the tails.
+            Some(Reverse((head, index, tail)))
+        }));
+        Self {
+            heads: BinaryHeap::from(heads),
+            previous: None,
+        }
+    }
+}
+
+impl<'a> Iterator for SelectionPaths<'a> {
+    type Item = &'a PathObservationDemand;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        while let Some(Reverse((demand, index, tail))) = self.heads.pop() {
+            if let Some((next, tail)) = tail.split_first() {
+                self.heads.push(Reverse((next, index, tail)));
+            }
+            if self.previous != Some(demand) {
+                self.previous = Some(demand);
+                return Some(demand);
+            }
+        }
+        None
+    }
+}
 
 struct SelectionValidationGroup<'a> {
     request: &'a Arc<RepositoryMaterializationRequest>,
@@ -11088,30 +11233,16 @@ type SelectionValidationGroups<'a> =
 fn select_path_observations(
     selected: &SelectedWorkspaceDemands,
     current: &PathObservationEpoch,
+    path_count: usize,
 ) -> Result<PathObservationEpoch, NativeDemandSessionError> {
-    let demands = || {
-        selected
-            .unscoped_paths()
-            .iter()
-            .chain(selected.command_paths())
-            .chain(
-                selected
-                    .repository_validations()
-                    .iter()
-                    .flat_map(|validation| validation.paths()),
-            )
-    };
-    let mut paths = Vec::with_capacity(demands().count());
-    paths.extend(demands());
-    paths.sort_unstable();
-    paths.dedup();
-    let mut observations = SelectionObservationMap::with_capacity(paths.len());
-    for demand in paths {
+    let mut observations = SelectionObservationMap::with_capacity(path_count);
+    for demand in SelectionPaths::new(selected) {
         let result = current
             .get(demand)
             .ok_or_else(|| NativeDemandSessionError::MissingSelectedPath(demand.clone()))?;
         observations.insert_hashed_unique_unchecked(Hashed::new(demand.clone()), result.dupe());
     }
+    debug_assert_eq!(observations.len(), path_count);
     PathObservationEpoch::from_presorted_shared(SortedMap::from_presorted(observations))
         .map_err(NativeDemandSessionError::PathEpoch)
 }
@@ -11207,7 +11338,6 @@ fn source_snapshot_selection_peak(
     validation_paths: usize,
     downloads: usize,
 ) -> Option<usize> {
-    let path_index = paths.checked_mul(std::mem::size_of::<&PathObservationDemand>())?;
     let rows = validation_paths.checked_mul(std::mem::size_of::<SelectionValidationRow>())?;
     let control = if scopes != 0 {
         SELECTION_REUSABLE_CREDIT_BYTES
@@ -11217,14 +11347,11 @@ fn source_snapshot_selection_peak(
     let validation = selection_validation_headers_bytes(scopes)?
         .checked_add(rows)?
         .checked_add(control)?;
-    // Validation's Vec buffers overlap their final Arc slices. The borrowed
-    // path index has already dropped, and downloads follow validation.
+    // Validation's Vec buffers overlap their final Arc slices. Downloads follow validation.
     let grouping = SelectionValidationGroups::storage_bytes_for_capacity(scopes)?
         .checked_add(rows)?
         .checked_add(validation)?;
-    let phase_peak = path_index
-        .max(grouping)
-        .max(validation.checked_add(downloads)?);
+    let phase_peak = grouping.max(validation.checked_add(downloads)?);
     retained_selected
         .checked_add(selection_observation_storage_bytes(paths)?)?
         .checked_add(phase_peak)?
@@ -18341,6 +18468,63 @@ parent = rule(implementation = _parent, attrs = {"left": attr.label(cfg = left),
         assert!(matches!(graph.phase, QualificationGraphPhase::Root));
     }
 
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    #[test]
+    fn installed_source_selection_failure_reports_bounded_census() {
+        use crate::runtime::repository_physical_root::NativeResourceBank;
+        use crate::runtime::repository_physical_root::PhysicalRootError;
+
+        let census = || SourceSelectionCensus {
+            paths: 70_001,
+            unique_paths: 69_901,
+            validation_scopes: 19,
+            validation_paths: 812,
+            partition_peak: 30_000_000,
+            retained_upper: 20_000_000,
+            snapshot_peak: 31_460_909,
+            prior_credit_bytes: 24_000_000,
+            current_rows: 71_234,
+        };
+        let failure = |stage, bank| NativeDemandSessionError::RepositoryWorkspaceAt {
+            error: PhysicalRootError::ResourceLimit {
+                bank,
+                used: 536_291_733,
+                requested: 31_460_909,
+                limit: 536_870_912,
+            },
+            stage,
+            operation: None,
+            source_selection: None,
+        };
+        let selected = failure("source_selection", NativeResourceBank::RetainedBytes);
+        let original = installed_repository_step_detail(&selected).to_string();
+        let selected = selected.with_source_selection_census(census());
+        assert_eq!(
+            installed_repository_step_detail(&selected).to_string(),
+            format!(
+                "{original} (source selection paths=70001 unique_paths=69901 validation_scopes=19 validation_paths=812 partition_peak=30000000 retained_upper=20000000 snapshot_peak=31460909 prior_credit_bytes=24000000 current_rows=71234)"
+            )
+        );
+        let digest_stage = failure("finalization", NativeResourceBank::RetainedBytes);
+        let original = digest_stage.to_string();
+        assert_eq!(
+            digest_stage
+                .with_source_selection_census(census())
+                .to_string(),
+            original
+        );
+        let fd_stage = failure("source_selection", NativeResourceBank::NativeDescriptors);
+        let original = fd_stage.to_string();
+        assert_eq!(
+            fd_stage.with_source_selection_census(census()).to_string(),
+            original
+        );
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn source_selection_preflight_covers_shared_observations_and_validation() {
@@ -18357,6 +18541,7 @@ parent = rule(implementation = _parent, attrs = {"left": attr.label(cfg = left),
         };
         let first = demand("/workspace/a");
         let second = demand("/workspace/b");
+        let unselected = demand("/workspace/c");
         let request = local_native_request(&workspace, "dep+", "local");
         let selected = SelectedWorkspaceDemands::for_test_with_validation(
             vec![request.clone()],
@@ -18373,16 +18558,22 @@ parent = rule(implementation = _parent, attrs = {"left": attr.label(cfg = left),
                 second.clone(),
                 PathObservationResult::Lstat(PathOperationResult::Missing),
             ),
+            (
+                unselected.clone(),
+                PathObservationResult::Lstat(PathOperationResult::Missing),
+            ),
         ])
         .unwrap();
         let sizing = selected
             .source_selection_sizing(&slug_bzlmod_v2::RepositorySourceSnapshotEpoch::revoked())
             .unwrap();
         assert_eq!(sizing.path_count, 3);
+        let paths = SelectionPaths::new(&selected).count();
+        assert_eq!(paths, 2);
         let peak = sizing.partition_peak.max(
             source_snapshot_selection_peak(
                 sizing.retained_upper,
-                sizing.path_count,
+                paths,
                 sizing.validation_scope_count,
                 sizing.validation_path_count,
                 selection_download_map_bytes(&selected).unwrap(),
@@ -18394,12 +18585,18 @@ parent = rule(implementation = _parent, attrs = {"left": attr.label(cfg = left),
                 .unwrap()
         };
         let control_bytes = resources(peak).snapshot().retained_bytes;
-        assert!(resources(control_bytes + peak - 1).reserve(peak, 0, 0).is_err());
-        let bank = resources(control_bytes + peak);
+        let merge_bytes = SelectionPaths::storage_bytes(&selected).unwrap();
+        let short = resources(control_bytes + peak + merge_bytes - 1);
+        let _merge = short.reserve(merge_bytes, 0, 0).unwrap();
+        assert!(short.reserve(peak, 0, 0).is_err());
+        let bank = resources(control_bytes + peak + merge_bytes);
+        let merge = bank.reserve(merge_bytes, 0, 0).unwrap();
         let mut credit = bank.reserve(peak, 0, 0).unwrap();
-        let projected = select_path_observations(&selected, &original).unwrap();
+        let projected = select_path_observations(&selected, &original, paths).unwrap();
+        drop(merge);
         let validation = select_repository_validation(&selected, &projected).unwrap();
         assert_eq!(projected.observations().len(), 2);
+        assert!(projected.get(&unselected).is_none());
         assert!(Arc::ptr_eq(
             projected.get(&second).unwrap(),
             original.get(&second).unwrap()

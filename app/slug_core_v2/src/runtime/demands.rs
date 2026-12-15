@@ -204,14 +204,49 @@ impl SelectedRepositoryValidation {
 }
 
 #[cfg(any(test, target_os = "linux"))]
-fn selection_scope_backing_bytes(scope: &RepositorySourceScope) -> Option<(usize, usize)> {
-    let workspace = scope.workspace.retained_storage_bytes()?;
-    let name = if scope.module_name.is_heap_allocated() {
+fn selection_scope_name_bytes(scope: &RepositorySourceScope) -> usize {
+    if scope.module_name.is_heap_allocated() {
         scope.module_name.capacity()
     } else {
         0
+    }
+}
+
+#[cfg(any(test, target_os = "linux"))]
+fn selection_path_backing_bytes<'a, const SLOTS: usize>(
+    mut paths: impl Iterator<Item = &'a NormalizedAbsolutePath> + Clone,
+) -> Option<usize> {
+    let identity = |path: &NormalizedAbsolutePath| {
+        // Each live PathBuf owns its nonempty byte buffer. Cloning the
+        // normalized path clones its Arc and preserves this allocation.
+        let bytes = path.as_path().as_os_str().as_encoded_bytes();
+        (!bytes.is_empty()).then(|| {
+            let address = bytes.as_ptr().addr();
+            let slot =
+                starlark_map::StarlarkHashValue::hash_64(address as u64).get() as usize % SLOTS;
+            (address, slot)
+        })
     };
-    Some((workspace, name))
+
+    // Select one exact owner per slot independently of traversal order. A
+    // surviving winner cannot become a loser as partitioning removes owners.
+    // Charge every occurrence of other owners conservatively.
+    let mut owners = [0; SLOTS];
+    for (address, slot) in paths.clone().filter_map(identity) {
+        if owners[slot] == 0 || address < owners[slot] {
+            owners[slot] = address;
+        }
+    }
+    let mut paid = [false; SLOTS];
+    paths.try_fold(0usize, |total, path| {
+        if let Some((address, slot)) = identity(path)
+            && owners[slot] == address
+            && std::mem::replace(&mut paid[slot], true)
+        {
+            return Some(total);
+        }
+        total.checked_add(path.retained_storage_bytes()?)
+    })
 }
 
 #[cfg(any(test, target_os = "linux"))]
@@ -333,11 +368,11 @@ impl SelectedWorkspaceDemands {
                 changed_validations = true;
                 replace_paths(row.paths().len(), retained)?;
             }
-            name_bytes = name_bytes.checked_add(selection_scope_backing_bytes(row.scope())?.1)?;
+            name_bytes = name_bytes.checked_add(selection_scope_name_bytes(row.scope()))?;
         }
 
-        // Cloning descriptors keeps their normalized backing. Charge it once
-        // per original occurrence even when equal paths have distinct owners.
+        // Cloning descriptors keeps their normalized backing. The original's
+        // backing charge still covers those owners during and after partition.
         let mut scratch = 0usize;
         if command_paths != self.command_paths.len() {
             old_slices = old_slices
@@ -376,13 +411,6 @@ impl SelectedWorkspaceDemands {
 
     #[cfg(any(test, target_os = "linux"))]
     pub(super) fn retained_source_selection_storage_bytes(&self) -> Option<usize> {
-        fn path_slice_bytes(paths: &[PathObservationDemand]) -> Option<usize> {
-            paths.iter().try_fold(
-                selection_slice_bytes::<PathObservationDemand>(paths.len())?,
-                |bytes, path| bytes.checked_add(path.path().retained_storage_bytes()?),
-            )
-        }
-
         let bytes = selection_slice_bytes::<Arc<RepositoryMaterializationRequest>>(
             self.repository_requests.len(),
         )?
@@ -392,17 +420,32 @@ impl SelectedWorkspaceDemands {
         .checked_add(selection_slice_bytes::<
             Arc<SelectedExtensionDownloadRequest>,
         >(self.download_requests.len())?)?
-        .checked_add(path_slice_bytes(self.unscoped_paths())?)?
-        .checked_add(path_slice_bytes(self.command_paths())?)?;
-        self.repository_validations
+        .checked_add(selection_slice_bytes::<PathObservationDemand>(
+            self.unscoped_paths.len(),
+        )?)?
+        .checked_add(selection_slice_bytes::<PathObservationDemand>(
+            self.command_paths.len(),
+        )?)?;
+        let inline_and_names =
+            self.repository_validations
+                .iter()
+                .try_fold(bytes, |bytes, row| {
+                    bytes
+                        .checked_add(selection_slice_bytes::<PathObservationDemand>(
+                            row.paths.len(),
+                        )?)?
+                        .checked_add(selection_scope_name_bytes(row.scope()))
+                })?;
+        let paths = self
+            .unscoped_paths
             .iter()
-            .try_fold(bytes, |bytes, row| {
-                let (workspace, name) = selection_scope_backing_bytes(row.scope())?;
-                bytes
-                    .checked_add(path_slice_bytes(row.paths())?)?
-                    .checked_add(workspace)?
-                    .checked_add(name)
-            })
+            .chain(self.command_paths.iter())
+            .map(PathObservationDemand::path)
+            .chain(self.repository_validations.iter().flat_map(|row| {
+                std::iter::once(&row.scope.workspace)
+                    .chain(row.paths.iter().map(PathObservationDemand::path))
+            }));
+        inline_and_names.checked_add(selection_path_backing_bytes::<2048>(paths)?)
     }
 
     /// Images are immutable facts of this command. Their producer namespaces
@@ -466,10 +509,19 @@ impl SelectedWorkspaceDemands {
         repository_requests: impl Into<Arc<[Arc<RepositoryMaterializationRequest>]>>,
         unscoped_paths: impl Into<Arc<[PathObservationDemand]>>,
     ) -> Self {
+        let unscoped_paths = unscoped_paths.into();
+        let unscoped_paths = if unscoped_paths.windows(2).all(|pair| pair[0] < pair[1]) {
+            unscoped_paths
+        } else {
+            let mut sorted = unscoped_paths.to_vec();
+            sorted.sort_unstable();
+            sorted.dedup();
+            sorted.into()
+        };
         Self {
             repository_requests: repository_requests.into(),
             repository_validations: Arc::from([]),
-            unscoped_paths: unscoped_paths.into(),
+            unscoped_paths,
             command_paths: Arc::from([]),
             download_requests: Arc::from([]),
             scratch_elf_cells: std::array::from_fn(|_| None),
