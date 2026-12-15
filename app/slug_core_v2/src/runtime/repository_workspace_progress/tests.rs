@@ -12,6 +12,16 @@ use crate::runtime::repository_physical_root::native_tests::reservation;
 use crate::runtime::repository_physical_root::tests::resources;
 use crate::runtime::repository_physical_root::tests::scope;
 
+#[test]
+fn equal_transcripts_only_share_credit_when_their_allocations_match() {
+    let reservation = reservation(Path::new("/shared-epoch-history"), 456);
+    let transcript = RepositoryWorkspaceTranscript::new(reservation.clone(), 0o755).unwrap();
+    let independently_owned = RepositoryWorkspaceTranscript::new(reservation, 0o755).unwrap();
+    assert_eq!(transcript, independently_owned);
+    assert!(!same_transcript_allocations(&transcript, &independently_owned));
+    assert!(same_transcript_allocations(&transcript, &transcript.clone()));
+}
+
 pub(super) fn empty_builder(
     reservation: Arc<RepositoryWorkspaceReservation>,
     resources: Arc<RepositoryRootResources>,

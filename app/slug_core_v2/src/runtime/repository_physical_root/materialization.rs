@@ -29,6 +29,13 @@ impl SealedWorkspaceMaterialization {
     pub(in crate::runtime) fn root(&self) -> &Arc<RepositoryPhysicalRoot> {
         &self.root
     }
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    pub(in crate::runtime::repository_physical_root) fn history_credit(
+        &self,
+    ) -> &Arc<NativeWorkspaceHistoryGuard> {
+        &self.credit
+    }
+
     pub(in crate::runtime) fn into_parts(
         self,
     ) -> (

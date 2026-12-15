@@ -61,6 +61,17 @@ fn filesystem_request_already_replayed(
         .map_err(PhysicalRootError::Protocol)
 }
 
+/// Structural equality alone cannot witness shared transcript allocations.
+fn same_transcript_allocations(
+    left: &RepositoryWorkspaceTranscript,
+    right: &RepositoryWorkspaceTranscript,
+) -> bool {
+    Arc::ptr_eq(left.reservation(), right.reservation())
+        && Arc::ptr_eq(left.initial(), right.initial())
+        && std::ptr::eq(left.records(), right.records())
+        && left.retention() == right.retention()
+}
+
 struct IncomingOperation {
     request: RepositoryWorkspaceRequest,
     candidates: NativeBodyCandidates,
@@ -793,11 +804,7 @@ impl RepositoryWorkspaceProgress {
     /// Exact immutable history equality, including the inline retention facts.
     /// The pointer checks are local proofs against this owned progress only.
     fn shares_transcript(&self, other: &RepositoryWorkspaceTranscript) -> bool {
-        let native = self.transcript();
-        Arc::ptr_eq(native.reservation(), other.reservation())
-            && Arc::ptr_eq(native.initial(), other.initial())
-            && std::ptr::eq(native.records(), other.records())
-            && native.retention() == other.retention()
+        same_transcript_allocations(self.transcript(), other)
     }
 
     /// Metadata already paid by live native progress. Only an exact immutable

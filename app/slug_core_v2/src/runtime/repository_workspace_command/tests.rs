@@ -62,10 +62,7 @@ fn epoch_transition_admits_exact_overlap_and_preserves_prior_on_refusal() {
         RepositoryRootResources::new(RepositoryRootResourceLimits::new(LIMIT, 1, 1).unwrap())
             .unwrap();
     let baseline = resources.snapshot().retained_bytes;
-    let mut owner = CreditedEpoch {
-        epoch,
-        credit: resources.reserve(prior, 0, 0).unwrap(),
-    };
+    let mut owner = CreditedEpoch::new(epoch, resources.reserve(prior, 0, 0).unwrap());
     let exact = resources
         .reserve(LIMIT - baseline - next - plan.1, 0, 0)
         .unwrap();
@@ -142,10 +139,7 @@ fn projected_archive_retires_shared_request_owners_before_initialization() {
         .unwrap()
         .owned_bytes()
         + std::mem::size_of::<CreditedEpoch>();
-    let epoch = CreditedEpoch {
-        epoch,
-        credit: resources.reserve(epoch_charge, 0, 0).unwrap(),
-    };
+    let epoch = CreditedEpoch::new(epoch, resources.reserve(epoch_charge, 0, 0).unwrap());
     let canonical = &epoch.epoch.transcripts().unwrap()[0];
     assert!(!Arc::ptr_eq(canonical.current(), request.predecessor()));
     let shared = canonical.reservation().retained_storage_bytes().unwrap()
@@ -1128,10 +1122,7 @@ fn native_command_refuses_rewritten_epoch_and_actual_tree_drift_before_quota_set
             let credit = bank
                 .reserve(alternate.retained_storage_bytes().unwrap(), 0, 0)
                 .unwrap();
-            command.epoch = CreditedEpoch {
-                epoch: alternate,
-                credit,
-            };
+            command.epoch = CreditedEpoch::new(alternate, credit);
         }
         let result = command.admit_first_execute(request, &scope, &|| true);
         if drift {

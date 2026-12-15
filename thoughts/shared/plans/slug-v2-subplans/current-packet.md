@@ -25,14 +25,14 @@ The `cfgs` root follow-up reached
 the `compile_data` file-depset definition with 13,412 writer visits and no
 resolver visits remaining after Source.
 
-On installed O3 image `4afe225f…/98677928`, the fresh Build reached the expected
-worker Action in 1,237.72 s. Compact sealed body coverage let the retained
-request admit the seal helper. It reached `ProcessSpawnActions` in 263.86 s
-with 1,395 of the required 4,096 bytes. Both observers closed and the scope
-retired. The helper phase now shares credit for exact same-bank histories,
-preserves each epoch slot's storage and restores the epoch charge after reap.
-The O3 fixture passed exact admission, one-byte-short refusal and restoration.
-Repeat the same first Action on a fresh and a retained request.
+On installed O3 image `7670f949…/98676656`, the fresh Build reached the expected
+worker Action in 1,234.12 s. The retained request completed overlay sealing
+and reached the next Archive's runtime helper in 264.25 s with 436,872 of
+the required 440,320 bytes. Both observers closed and the scope retired.
+Finalized slots now keep the same-bank guard for exact epoch history. The
+epoch pays for its own table and both tables during replacement. Six O3
+controls passed, including later reservation, publication and last-owner
+release. Repeat the same first Action on a fresh and a retained request.
 
 For full warm verification, require one hit for every cold action, zero
 direct-local actions, identical order, producers, output and publication

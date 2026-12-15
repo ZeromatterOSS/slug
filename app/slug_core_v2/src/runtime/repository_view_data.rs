@@ -519,6 +519,29 @@ impl NativeWorkspaceHistoryGuard {
     pub(in crate::runtime) fn read_view_data(&self) -> &[Arc<NativeReadViewData>] {
         self.dependencies.owners()
     }
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    pub(super) fn covers_epoch_history(
+        &self,
+        resources: &RepositoryRootResources,
+        body_ledger: &Arc<NativeBodyLedger>,
+        bytes: usize,
+    ) -> bool {
+        self._bodies
+            .as_ref()
+            .is_some_and(|ledger| Arc::ptr_eq(ledger, body_ledger))
+            && self._credit.uses_retained_bank(resources)
+            && self
+                ._credit
+                .bytes
+                .charged_bytes()
+                .checked_add(
+                    self._final_state_storage
+                        .as_ref()
+                        .map_or(0, seal::FinalizedStateStorage::shared_bytes),
+                )
+                .is_some_and(|charged| charged >= bytes)
+    }
+
     pub(super) fn new(
         dependencies: Arc<NativeReadViewDependencies>,
         credit: ResourceCredit,

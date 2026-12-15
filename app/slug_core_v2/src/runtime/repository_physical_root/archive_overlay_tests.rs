@@ -649,7 +649,7 @@ fn run_archive_projection_command(checkpoint: Option<retained_pressure_test::Che
         .unwrap();
     let terminal = Arc::new(RepositoryMaterializationRequest {
         id: RepositoryMaterializationRequestId {
-            workspace,
+            workspace: workspace.clone(),
             canonical_repo: seed.reservation().repository().clone(),
         },
         repo_spec: spec.as_ref().clone(),
@@ -1166,9 +1166,24 @@ fn run_archive_projection_command(checkpoint: Option<retained_pressure_test::Che
         Err(crate::runtime::input_image::InputImageCaptureError::StaleSource)
     ));
     let mut reader = sealed.root().open_member(entry, &scope, &|| true).unwrap();
-    let command = command
+    let history = Arc::downgrade(sealed.history_credit());
+    let history_owners = history.strong_count();
+    let before_install = command.epoch_debit_for_test();
+    let first_history = command
+        .epoch()
+        .transcripts()
+        .unwrap()
+        .iter()
+        .find(|row| Arc::ptr_eq(row.reservation(), first.reservation()))
+        .unwrap()
+        .retention()
+        .metadata_bytes()
+        - std::mem::size_of::<slug_bzlmod_v2::RepositoryWorkspaceTranscript>();
+    let mut command = command
         .install_process_view(&sealed, view, &scope, &|| true)
         .unwrap();
+    assert_eq!(command.epoch_debit_for_test() + first_history, before_install);
+    assert_eq!(history.strong_count(), history_owners + 1);
     materializer
         .adopt_workspace(
             token,
@@ -1186,6 +1201,44 @@ fn run_archive_projection_command(checkpoint: Option<retained_pressure_test::Che
     );
     drop(terminal);
 
+    if rustc.is_none() {
+        let epoch_debits = |command: &RepositoryWorkspaceCommand| {
+            let nominal = command
+                .epoch()
+                .body_covered_storage_partition()
+                .unwrap()
+                .owned_bytes();
+            (nominal, command.epoch_debit_for_test())
+        };
+        let installed = epoch_debits(&command);
+        let after_seal = ticket("after_seal");
+        command = command
+            .reserve_claimed_root(
+                after_seal.reservation().clone(),
+                after_seal.claim().clone(),
+                &scope,
+                &|| true,
+            )
+            .unwrap();
+        let reserved = epoch_debits(&command);
+        assert_eq!(reserved.0 - installed.0, reserved.1 - installed.1);
+        let exists = command
+            .request(
+                peer.reservation(),
+                RepositoryWorkspaceOperation::Exists(entry.into()),
+                &scope,
+                &|| true,
+            )
+            .unwrap();
+        command = command
+            .apply(exists, &runtime, &distdirs, &scope, &|| true)
+            .unwrap();
+        let published = epoch_debits(&command);
+        assert_eq!(published.0 - reserved.0, published.1 - reserved.1);
+        record(&command, peer.reservation(), 3);
+        assert_eq!(history.strong_count(), 2);
+    }
+
     let before_refusal = scope.snapshot();
     let foreign = RepositoryWorkspaceTranscript::new(rejected.reservation().clone(), 0o700)
         .unwrap()
@@ -1200,8 +1253,11 @@ fn run_archive_projection_command(checkpoint: Option<retained_pressure_test::Che
         before_refusal.source_attempts
     );
     assert!(retirement.wait_until(scope.cleanup_deadline()));
+    assert_eq!(history.strong_count(), 1);
     drop((seed, first, peer, rejected));
     materializer.discard(token).unwrap();
+    assert_eq!(history.strong_count(), 0);
+    drop(history);
     drop((retirement, materializer));
     let lower_debit = if rustc.is_some() {
         512 << 20

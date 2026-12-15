@@ -253,8 +253,31 @@ impl Drop for RepositoryProcessJobDrain<'_> {
 struct CreditedEpoch {
     epoch: RepositoryWorkspaceEpoch,
     credit: resources::ResourceCredit,
+    finalized_history_bytes: usize,
 }
 impl CreditedEpoch {
+    fn new(epoch: RepositoryWorkspaceEpoch, credit: resources::ResourceCredit) -> Self {
+        Self {
+            epoch,
+            credit,
+            finalized_history_bytes: 0,
+        }
+    }
+
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    fn share_finalized_history(&mut self, bytes: usize) -> Result<(), PhysicalRootError> {
+        let shared = add(self.finalized_history_bytes, bytes)?;
+        let retained = self
+            .credit
+            .bytes
+            .charged_bytes()
+            .checked_sub(bytes)
+            .ok_or(PhysicalRootError::Resource)?;
+        self.credit.shrink_retained_to(retained)?;
+        self.finalized_history_bytes = shared;
+        Ok(())
+    }
+
     fn replace(
         &mut self,
         resources: &Arc<RepositoryRootResources>,
@@ -264,7 +287,11 @@ impl CreditedEpoch {
         )
             -> Result<RepositoryWorkspaceEpoch, slug_bzlmod_v2::RepositoryWorkspaceError>,
     ) -> Result<(), PhysicalRootError> {
-        let successor = add(successor, std::mem::size_of::<Self>())?;
+        // Finalized histories keep their slot guards across reservation and
+        // publication. The old epoch's own table still overlaps.
+        let successor = add(successor, std::mem::size_of::<Self>())?
+            .checked_sub(self.finalized_history_bytes)
+            .ok_or(PhysicalRootError::Resource)?;
         // Retention is additive during the command. Reserve the growth and
         // only the independently live old allocations before constructing.
         let growth = successor
@@ -335,6 +362,8 @@ struct FinalizedWorkspaceSlot {
     process_view: Option<selected::RetainedProcessView>,
     // Bodies referenced by the replay epoch remain credited while a view is checked out.
     body_ledger: Arc<NativeBodyLedger>,
+    // The command retires epoch aliases before this shared history owner.
+    _epoch_history: Option<Arc<NativeWorkspaceHistoryGuard>>,
 }
 
 /// The checked predecessor of one operation on an exclusively owned Archive root.
@@ -577,7 +606,7 @@ impl RepositoryWorkspaceCommand {
             archive_lower: None,
             #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
             selected_runtime_base: SelectedRuntimeBaseSlot::default(),
-            epoch: CreditedEpoch { epoch, credit },
+            epoch: CreditedEpoch::new(epoch, credit),
             source_dependencies: dependencies,
             scope,
             resources,
@@ -1109,6 +1138,11 @@ impl RepositoryWorkspaceCommand {
     pub(in crate::runtime) fn epoch(&self) -> &RepositoryWorkspaceEpoch {
         &self.epoch.epoch
     }
+    #[cfg(all(test, target_arch = "x86_64", target_pointer_width = "64"))]
+    pub(in crate::runtime::repository_physical_root) fn epoch_debit_for_test(&self) -> usize {
+        self.epoch.credit.bytes.charged_bytes()
+    }
+
     /// Component tests select only data already owned by an actual command.
     /// This mints no Source root, result, controller or current actor authority.
     #[cfg(test)]

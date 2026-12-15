@@ -1,6 +1,8 @@
 //! Exclusive controller checkout. All selected facts validate before any token
 //! leaves the command; ordinary semantic records use the same actual runner.
+use slug_bzlmod_v2::RepositoryMaterializationKind;
 use slug_bzlmod_v2::RepositoryWorkspaceReadViewManifest;
+use slug_bzlmod_v2::RepositoryWorkspaceTranscript;
 
 use super::super::super::mount_lease::batch::NativeViewBatch;
 use super::super::super::mount_lease::batch::RestoredProcessViews;
@@ -220,11 +222,36 @@ impl RepositoryWorkspaceCommand {
                 error.at_workspace_allocation(scope, WorkspaceAllocationPhase::FinalizedViewSlots)
             },
         )?;
+        let RepositoryMaterializationKind::GeneralWorkspace(realization) = &sealed.request().kind
+        else {
+            return Err(PhysicalRootError::Reservation);
+        };
+        let overlap = self
+            .epoch()
+            .transcripts()
+            .ok_or(PhysicalRootError::Reservation)?
+            .iter()
+            .find(|row| same_transcript_allocations(row, realization.transcript()));
+        let credit = sealed.history_credit();
+        let mut epoch_history = None;
+        if let Some(row) = overlap {
+            let bytes = row.retention().metadata_bytes();
+            if credit.covers_epoch_history(&self.resources, &self.roots[slot].body_ledger, bytes) {
+                // The epoch owns its own inline row. The sealed history keeps
+                // its exact allocation graph charged through later updates.
+                let shared = bytes
+                    .checked_sub(std::mem::size_of::<RepositoryWorkspaceTranscript>())
+                    .ok_or(PhysicalRootError::Resource)?;
+                self.epoch.share_finalized_history(shared)?;
+                epoch_history = Some(credit.clone());
+            }
+        }
         let root = self.roots.swap_remove(slot);
         self.finalized.push(FinalizedWorkspaceSlot {
             reservation: root.reservation,
             process_view: Some(RetainedProcessView { view, data }),
             body_ledger: root.body_ledger,
+            _epoch_history: epoch_history,
         });
         self.source_dependencies = next;
         Ok(self)
