@@ -800,6 +800,20 @@ impl RepositoryWorkspaceProgress {
             && native.retention() == other.retention()
     }
 
+    /// Metadata already paid by live native progress. Only an exact immutable
+    /// alias in the same bank can use this proof.
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    pub(super) fn shared_epoch_metadata_bytes(
+        &self,
+        other: &RepositoryWorkspaceTranscript,
+        resources: &RepositoryRootResources,
+    ) -> Option<usize> {
+        let bytes = other.retention().metadata_bytes();
+        (self.shares_transcript(other)
+            && self.transcript.credit.covers_retained_bytes(resources, bytes))
+        .then_some(bytes)
+    }
+
     pub(super) fn shared_transcript_owned_bytes(
         &self,
         other: &RepositoryWorkspaceTranscript,

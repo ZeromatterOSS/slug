@@ -25,6 +25,80 @@ pub(in crate::runtime::repository_physical_root) struct NativeViewFinalization {
 #[derive(Debug)]
 pub(in crate::runtime::repository_physical_root) struct FrozenProcessBacking(());
 
+/// A helper may change the selected mount while native progress continues
+/// to pay for the exact immutable histories borrowed by the epoch.
+#[must_use = "restore the epoch debit before resuming a successful command"]
+struct ArchiveEpochPhase<'a> {
+    credit: &'a mut ResourceCredit,
+    roots: &'a mut [NativeRootSlot],
+    shared: usize,
+}
+
+impl<'a> ArchiveEpochPhase<'a> {
+    fn begin(
+        epoch: &'a mut CreditedEpoch,
+        roots: &'a mut [NativeRootSlot],
+        resources: &RepositoryRootResources,
+    ) -> Result<Self, PhysicalRootError> {
+        if !epoch.credit.uses_retained_bank(resources) {
+            return Err(PhysicalRootError::Reservation);
+        }
+        let histories = epoch
+            .epoch
+            .transcripts()
+            .ok_or(PhysicalRootError::Reservation)?;
+        let mut shared = 0;
+        for history in histories {
+            let native = roots
+                .iter()
+                .find(|root| Arc::ptr_eq(&root.reservation, history.reservation()))
+                .and_then(|root| root.progress.as_ref());
+            let Some(bytes) = native
+                .and_then(|native| native.shared_epoch_metadata_bytes(history, resources))
+            else {
+                continue;
+            };
+            // The epoch table owns its own inline transcript.
+            let bytes = bytes
+                .checked_sub(std::mem::size_of::<slug_bzlmod_v2::RepositoryWorkspaceTranscript>())
+                .ok_or(PhysicalRootError::Resource)?;
+            shared = add(shared, bytes)?;
+        }
+        if shared != 0 {
+            let retained = epoch
+                .credit
+                .bytes
+                .charged_bytes()
+                .checked_sub(shared)
+                .ok_or(PhysicalRootError::Resource)?;
+            epoch.credit.shrink_retained_to(retained)?;
+        }
+        Ok(Self {
+            credit: &mut epoch.credit,
+            roots,
+            shared,
+        })
+    }
+
+    fn builder(
+        &mut self,
+        slot: usize,
+    ) -> Result<&mut RepositoryPhysicalRootBuilder, PhysicalRootError> {
+        self.roots
+            .get_mut(slot)
+            .and_then(|root| root.progress.as_mut())
+            .map(|progress| &mut progress.builder)
+            .ok_or(PhysicalRootError::Reservation)
+    }
+
+    fn finish(self) -> Result<(), PhysicalRootError> {
+        if self.shared != 0 {
+            self.credit.grow_bytes(self.shared)?;
+        }
+        Ok(())
+    }
+}
+
 impl RepositoryWorkspaceCommand {
     #[cfg(test)]
     pub(in crate::runtime::repository_physical_root) fn admit_view_finalization_for_test(
@@ -35,6 +109,68 @@ impl RepositoryWorkspaceCommand {
     ) -> Result<NativeViewFinalization, PhysicalRootError> {
         self.admit_view_finalization(request, scope, active)
     }
+    /// Exercise retained-byte admission under an actual archive history loan.
+    /// The fixture runs normal helper finalization after the pressure control.
+    #[cfg(test)]
+    pub(in crate::runtime::repository_physical_root) fn check_archive_epoch_pressure_for_test(
+        &mut self,
+        retained_limit: usize,
+        expected_shared: usize,
+    ) {
+        const OBSERVED_QUOTE: usize = 440_320;
+        let resources = &self.resources;
+        assert!(resources.archive_replay().is_none());
+        assert!((1..OBSERVED_QUOTE).contains(&expected_shared));
+        let foreign = RepositoryRootResources::new(
+            RepositoryRootResourceLimits::new(1024, 1, 1).unwrap(),
+        ).unwrap();
+        let epoch_bytes = self.epoch.credit.bytes.charged_bytes();
+        assert!(matches!(
+            ArchiveEpochPhase::begin(&mut self.epoch, &mut self.roots, &foreign),
+            Err(PhysicalRootError::Reservation)
+        ));
+        assert_eq!(self.epoch.credit.bytes.charged_bytes(), epoch_bytes);
+        let baseline = resources.snapshot();
+        let physical = self.comparison_workspace.physical_phase(resources).unwrap();
+        let before_loan = resources.snapshot().retained_bytes;
+        for shortage in [1, 0] {
+            let room = OBSERVED_QUOTE - expected_shared - shortage;
+            let pressure = resources
+                .reserve_optional(retained_limit - before_loan - room, 0, 0)
+                .unwrap();
+            let epoch =
+                ArchiveEpochPhase::begin(&mut self.epoch, &mut self.roots, resources).unwrap();
+            assert_eq!(epoch.shared, expected_shared);
+            let result =
+                resources.reserve_process_temporary(OBSERVED_QUOTE, 0, RunMode::SealArchiveOverlay);
+            if shortage == 0 {
+                let control = result.unwrap();
+                assert_eq!(resources.snapshot().retained_bytes, retained_limit);
+                drop(control);
+            } else {
+                let Err(PhysicalRootError::ResourceLimit {
+                    bank: NativeResourceBank::RetainedBytes,
+                    used,
+                    requested,
+                    limit,
+                }) = result
+                else {
+                    panic!("one-short archive seal must refuse its retained quote");
+                };
+                assert_eq!((used + requested, limit), (limit + 1, retained_limit as u64));
+            }
+            epoch.finish().unwrap();
+            drop(pressure);
+            assert_eq!(resources.snapshot().retained_bytes, before_loan);
+        }
+        physical.finish().unwrap();
+        let after = resources.snapshot();
+        assert_eq!(
+            (after.retained_bytes, after.native_fds, after.backing_bytes),
+            (baseline.retained_bytes, baseline.native_fds, baseline.backing_bytes),
+        );
+    }
+
     fn admit_view_finalization(
         self,
         request: Arc<RepositoryMaterializationRequest>,
@@ -95,18 +231,32 @@ impl RepositoryWorkspaceCommand {
             };
             let slot = admission.seal_admission.slot;
             let command = &mut admission.seal_admission.command;
-            let builder = &mut command.roots[slot]
-                .progress
-                .as_mut()
-                .ok_or(PhysicalRootError::Reservation)?
-                .builder;
             let physical = command.comparison_workspace.physical_phase(&command.resources)?;
+            let mut epoch = ArchiveEpochPhase::begin(
+                &mut command.epoch,
+                &mut command.roots,
+                &command.resources,
+            )?;
             let (pending, upper) = seal_bound_archive(
-                builder, &domain, retirement, rolling, &launcher, scope, active,
+                epoch.builder(slot)?,
+                &domain,
+                retirement,
+                rolling,
+                &launcher,
+                scope,
+                active,
             )
             .await
             .map_err(|error| {
                 error.at_workspace_allocation(scope, WorkspaceAllocationPhase::FinalizationBacking)
+            })?;
+            // The helper's temporary debit has retired. On refusal or
+            // cancellation the command instead drops the epoch before progress.
+            epoch.finish().map_err(|error| {
+                error.at_workspace_allocation(
+                    scope,
+                    WorkspaceAllocationPhase::FinalizationEpochRestore,
+                )
             })?;
             physical.finish().map_err(|error| {
                 error.at_workspace_allocation(

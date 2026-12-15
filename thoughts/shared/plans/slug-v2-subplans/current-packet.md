@@ -19,18 +19,19 @@ provider visit limit. Eight C++ recipes remain open. The first callable reached
 a 2,818-byte source frame with 1,723 bytes available. The two Rustc dirname
 calls matched 958 exact direct descriptors and had 84 slots without an anchor.
 
-Both Cquery variants still show 965 CrateInfo omissions. The latest candidate
-proved 124 SourceTarget fields versus 125 in the preceding run. Verify that
-difference before adopting the candidate. The `cfgs` root follow-up reached
+Both Cquery variants still show 965 CrateInfo omissions and 124 matching
+SourceTarget fields in the same evaluation. The preceding run proved 125.
+The `cfgs` root follow-up reached
 the `compile_data` file-depset definition with 13,412 writer visits and no
 resolver visits remaining after Source.
 
-On installed O3 image `0adf4df5…/98696864`, the fresh Build reached the expected
-worker Action in 1,232.57 s. The retained request passed Archive comparison
-and reached `SealArchiveOverlay` in 227.04 s with 183,841 of the 440,320 bytes
-needed for helper launch. Both observers closed and the scope retired.
-The sealed body index now stores sorted lease pointers and preserves
-distinct-allocation admission for aliased files. Nine O3 controls passed.
+On installed O3 image `4afe225f…/98677928`, the fresh Build reached the expected
+worker Action in 1,237.72 s. Compact sealed body coverage let the retained
+request admit the seal helper. It reached `ProcessSpawnActions` in 263.86 s
+with 1,395 of the required 4,096 bytes. Both observers closed and the scope
+retired. The helper phase now shares credit for exact same-bank histories,
+preserves each epoch slot's storage and restores the epoch charge after reap.
+The O3 fixture passed exact admission, one-byte-short refusal and restoration.
 Repeat the same first Action on a fresh and a retained request.
 
 For full warm verification, require one hit for every cold action, zero

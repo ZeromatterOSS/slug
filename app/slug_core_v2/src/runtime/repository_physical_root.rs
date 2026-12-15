@@ -293,6 +293,7 @@ pub(in crate::runtime) enum WorkspaceAllocationPhase {
     FinalizationAdmission,
     FinalizationBoundaryIo,
     FinalizationBacking,
+    FinalizationEpochRestore,
     FinalizationDecoderRestore,
     FinalizationHistory,
     FinalizationDependencies,

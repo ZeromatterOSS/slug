@@ -984,6 +984,25 @@ fn run_archive_projection_command(checkpoint: Option<retained_pressure_test::Che
         repo_spec: spec.as_ref().clone(),
         kind: RepositoryMaterializationKind::GeneralWorkspace(transcript.realize(4).unwrap()),
     });
+    if rustc.is_none() {
+        use slug_bzlmod_v2::RepositoryWorkspaceTranscript;
+
+        let shared = [first.reservation(), peer.reservation()]
+            .into_iter()
+            .map(|reservation| {
+                let row = command
+                    .epoch()
+                    .transcripts()
+                    .unwrap()
+                    .iter()
+                    .find(|row| Arc::ptr_eq(row.reservation(), reservation))
+                    .unwrap();
+                row.retention().metadata_bytes()
+                    - std::mem::size_of::<RepositoryWorkspaceTranscript>()
+            })
+            .sum();
+        command.check_archive_epoch_pressure_for_test(RETAINED_LIMIT, shared);
+    }
     let (command, sealed, view) = runtime
         .block_on(command.finalize_read_view(terminal.clone(), &scope, &|| true))
         .unwrap();
