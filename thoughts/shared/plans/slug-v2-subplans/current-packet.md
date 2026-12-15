@@ -24,12 +24,12 @@ CrateInfo omissions in both variants. A `cfgs` root follow-up needed another
 committed definition before it could emit a row. After Source, 3,155 alias
 slots and 13,445 writer visits remained, with zero resolver visits.
 
-On installed O3 image `1a7263ee…/98692544`, the first Build reached the
-expected worker Action in 1,213.07 s. The retained request passed physical
-observation after Execute 1 returned 903 entries and refused `OperationWriteDecode`
-for File index 1 in 220.32 s. The parked writer requested the 582,688-byte
-comparison allowance with 567,383 free. Both observers closed and the scope
-retired. Meter decoder storage from the body and the specific synchronous use.
+On installed O3 image `9a7e1268…/98669888`, the first Build reached the
+expected worker Action in 1,214.19 s. The retained request passed File index 1
+after Execute 1 returned 903 entries and refused `CompletionWorking` for Delete
+index 2 in 221.35 s. The parked writer requested 582,688 bytes with 580,574
+free. Both observers closed and the scope retired. Quote synchronous completion
+decoding separately from Archive lookahead.
 
 For full warm verification, require one hit for every cold action, zero
 direct-local actions, identical order, producers, output and publication

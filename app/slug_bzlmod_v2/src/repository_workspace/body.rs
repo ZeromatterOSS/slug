@@ -28,6 +28,8 @@ pub use builder::RepositoryWorkspaceBodyBuilder;
 pub const REPOSITORY_WORKSPACE_BODY_CHUNK_BYTES: usize = 64 * 1024;
 const CHUNK: usize = REPOSITORY_WORKSPACE_BODY_CHUNK_BYTES;
 const BLOCKS_PER_PAYLOAD: usize = 4;
+type DecodedBlock = [u8; CHUNK];
+const DECODE_CONTROL_BYTES: usize = 8192;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RepositoryWorkspaceBodyError {
@@ -171,6 +173,12 @@ impl RepositoryWorkspaceBody {
     pub fn decode_scratch_bytes() -> usize {
         291_344
     }
+    /// Synchronous logical comparisons may keep two decoded blocks live.
+    /// Callers that admit lookahead still need the general decode allowance.
+    #[doc(hidden)]
+    pub const fn inline_comparison_scratch_bytes() -> usize {
+        size_of::<[DecodedBlock; 2]>() + DECODE_CONTROL_BYTES
+    }
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
@@ -269,7 +277,7 @@ impl RepositoryWorkspaceBody {
                 }
             }
             Repr::Packed(data) => {
-                let mut output = [0u8; CHUNK];
+                let mut output: DecodedBlock = [0; CHUNK];
                 for index in 0..data.ends.len() {
                     let length = (data.logical - index * CHUNK).min(CHUNK);
                     let block = data.block(index);
@@ -302,7 +310,7 @@ impl RepositoryWorkspaceBody {
         match &self.0 {
             Repr::Raw { bytes, .. } => out.copy_from_slice(&bytes[offset..offset + out.len()]),
             Repr::Packed(data) => {
-                let mut scratch = [0u8; CHUNK];
+                let mut scratch: DecodedBlock = [0; CHUNK];
                 let mut position = offset;
                 let mut written = 0;
                 while written < out.len() {

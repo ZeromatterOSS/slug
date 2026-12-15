@@ -313,6 +313,25 @@ fn filesystem_replay_admits_comparison_only_for_independent_owners_or_old_index(
     drop(workspace);
     drop(pressure);
     assert_eq!(bank.snapshot().retained_bytes, baseline);
+
+    let mut parked = CommandComparisonWorkspace::new_parked(&bank).unwrap();
+    let inline = RepositoryWorkspaceBody::inline_comparison_scratch_bytes();
+    let pressure = bank.reserve(LIMIT - baseline - inline, 0, 0).unwrap();
+    let extra = bank.reserve(1, 0, 0).unwrap();
+    assert!(matches!(
+        filesystem_request_already_replayed(&transcript, &replay, &bank, &scope, Some(&mut parked)),
+        Err(PhysicalRootError::ResourceLimit {
+            bank: NativeResourceBank::RetainedBytes, used, requested, limit,
+        }) if used + requested == limit + 1 && requested == inline as u64
+    ));
+    drop(extra);
+    assert!(
+        filesystem_request_already_replayed(&transcript, &replay, &bank, &scope, Some(&mut parked))
+            .unwrap()
+    );
+    assert_eq!(bank.snapshot().retained_bytes, LIMIT - inline);
+    drop((pressure, parked));
+    assert_eq!(bank.snapshot().retained_bytes, baseline);
 }
 
 #[test]

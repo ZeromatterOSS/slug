@@ -381,6 +381,125 @@ fn completed_snapshot_transfers_shared_history_only_after_validation() {
 }
 
 #[test]
+fn parked_delete_completion_admits_exact_inline_decoder_quote() {
+    const LIMIT: usize = 256 * 1024 * 1024;
+    const OBSERVED_USED: usize = 536_290_338;
+    const OBSERVED_LIMIT: usize = 512 * 1024 * 1024;
+    let inline = RepositoryWorkspaceBody::inline_comparison_scratch_bytes();
+    let old_pair = 2 * RepositoryWorkspaceBody::decode_scratch_bytes();
+    assert_eq!(inline, 139_264);
+    assert_eq!(OBSERVED_USED + old_pair - OBSERVED_LIMIT, 2_114);
+    assert!(inline < OBSERVED_LIMIT - OBSERVED_USED);
+
+    let fixture = tempfile::tempdir().unwrap();
+    prepare(fixture.path());
+    let kept = [b'k'; 4097];
+    let kept_path = fixture.path().join("kept");
+    fs::write(&kept_path, kept).unwrap();
+    fs::set_permissions(&kept_path, fs::Permissions::from_mode(0o644)).unwrap();
+    fs::write(fixture.path().join("removed"), b"old").unwrap();
+    fs::remove_file(fixture.path().join("removed")).unwrap();
+    let mut packed = RepositoryWorkspaceBodyBuilder::new(kept.len()).unwrap();
+    packed.append(&kept, &mut |_| Ok::<_, ()>(())).unwrap();
+    let packed = packed.finish().unwrap();
+    assert!(packed.raw_arc().is_none());
+
+    let selected = reservation(fixture.path(), 238);
+    let transcript = prior(
+        selected.clone(),
+        vec![
+            root_entry(),
+            RepositoryWorkspaceEntry::new(
+                "kept".into(),
+                0o644,
+                RepositoryWorkspaceNode::File(packed.clone()),
+            )
+            .unwrap(),
+            file_entry("removed", b"old"),
+        ],
+    );
+    let request = transcript
+        .request(RepositoryWorkspaceOperation::Delete("removed".into()))
+        .unwrap();
+    let result = RepositoryWorkspaceResult::Delete(true);
+    let mode = RepositoryWorkspaceMode::Archive;
+    let fd = File::open(fixture.path()).unwrap();
+    let io = RootIo::new(&fd, io_limits(mode, &selected)).unwrap();
+    let scope = scope();
+    let bank = resources();
+    let baseline = bank.snapshot().retained_bytes;
+    let header = std::mem::size_of::<CreditedWorkspaceTranscript>();
+    let control = std::mem::size_of::<CapturedWorkspaceSnapshot>();
+    let shared_history = transcript.shared_completion_history_bytes().unwrap();
+    let previous_bytes = transcript.retained_storage_bytes().unwrap() + header;
+    let mut previous = bank.reserve(previous_bytes, 0, 0).unwrap();
+    let mut workspace = CommandComparisonWorkspace::new_parked(&bank).unwrap();
+    for shortage in [1, 0] {
+        let mut captured = sample(
+            &io,
+            &selected,
+            mode,
+            transcript.current(),
+            &bank,
+            &scope,
+            &|| true,
+        )
+        .unwrap();
+        assert!(body(captured.entries(), "kept").ptr_eq(&packed));
+        let (storage, scratch) = transcript
+            .completion_storage_parts(&request, &result, mode, captured.entries())
+            .unwrap();
+        assert_eq!(scratch, 0);
+        let successor = storage.total_bytes().unwrap() + header;
+        let incremental = successor - shared_history;
+        assert!(incremental <= inline);
+        // Prepay the complete finish overlap from capture, as a larger
+        // capture naturally can, to isolate the exact decoder admission.
+        let capture_extra =
+            (control + incremental).saturating_sub(captured.credit.bytes.charged_bytes());
+        captured.credit.grow_bytes(capture_extra).unwrap();
+        let pressure = bank
+            .reserve(LIMIT - bank.snapshot().retained_bytes - inline + shortage, 0, 0)
+            .unwrap();
+        let completed = captured.complete_with_previous_credit(
+            &transcript,
+            request.clone(),
+            result.clone(),
+            None,
+            &|| true,
+            Some(&mut previous),
+            Some(&mut workspace),
+            |_| {
+                assert_eq!(shortage, 0);
+                Ok(())
+            },
+        );
+        if shortage != 0 {
+            assert!(matches!(
+                completed,
+                Err(PhysicalRootError::ResourceLimit {
+                    bank: NativeResourceBank::RetainedBytes, used, requested, limit,
+                }) if requested == inline as u64 && used + requested == limit + 1
+            ));
+            assert_eq!(previous.bytes.charged_bytes(), previous_bytes);
+        } else {
+            let completed = completed.unwrap();
+            assert_eq!(bank.snapshot().peak_retained_bytes, LIMIT);
+            assert_eq!(completed.credit.bytes.charged_bytes(), successor);
+            assert!(transcript.shares_completed_history(completed.transcript()));
+            let next = completed.transcript().current();
+            assert!(next.entry("removed").is_none());
+            assert!(body(next.entries(), "kept").ptr_eq(&packed));
+            assert_eq!(previous.bytes.charged_bytes(), previous_bytes - shared_history);
+        }
+        assert!(!workspace.ready(&bank).unwrap());
+        drop(pressure);
+    }
+    drop((previous, workspace));
+    assert_eq!(bank.snapshot().retained_bytes, baseline);
+}
+
+#[test]
 fn source_free_archive_snapshot_bridges_exact_retained_headroom() {
     let fixture = tempfile::tempdir().unwrap();
     prepare(fixture.path());

@@ -147,6 +147,7 @@ impl Drop for CommandComparisonLoan<'_> {
 pub(super) enum WorkspaceDecoders {
     None,
     Single,
+    InlinePair,
     Pair,
 }
 
@@ -155,6 +156,7 @@ impl WorkspaceDecoders {
         match self {
             Self::None => 0,
             Self::Single => RepositoryWorkspaceBody::decode_scratch_bytes(),
+            Self::InlinePair => RepositoryWorkspaceBody::inline_comparison_scratch_bytes(),
             Self::Pair => comparison_working_bytes(),
         }
     }
@@ -181,6 +183,20 @@ impl<'a> WorkspaceDecoderCredit<'a> {
         Ok(Self::Owned {
             _credit: resources.reserve(decoders.bytes(), 0, 0)?,
         })
+    }
+
+    /// Replay and completion use only inline body comparisons. Narrow a parked
+    /// writer's loan while preserving Ready and standalone admission.
+    pub(super) fn admit_inline_comparison(
+        workspace: Option<&'a mut CommandComparisonWorkspace>,
+        resources: &Arc<RepositoryRootResources>,
+    ) -> Result<Self, PhysicalRootError> {
+        let decoders = if workspace.is_some() {
+            WorkspaceDecoders::InlinePair
+        } else {
+            WorkspaceDecoders::Pair
+        };
+        Self::admit(workspace, resources, decoders)
     }
 
     pub(super) fn borrowed_retained_bytes(&self) -> usize {

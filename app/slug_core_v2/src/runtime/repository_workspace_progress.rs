@@ -51,7 +51,7 @@ fn filesystem_request_already_replayed(
     }
     // Foreign owners or replayed records can compare independently allocated
     // bodies. This workspace retires before mutation and snapshot admission.
-    let _working = WorkspaceDecoderCredit::admit(workspace, resources, WorkspaceDecoders::Pair)
+    let _working = WorkspaceDecoderCredit::admit_inline_comparison(workspace, resources)
         .map_err(|error| {
             error.at_workspace_allocation(scope, WorkspaceAllocationPhase::SemanticWorking)
         })?;
@@ -320,10 +320,9 @@ impl RepositoryWorkspaceProgress {
         // Replay can compare independently allocated predecessor bodies.
         // The exclusive decoder loan ends before acquisition or rooted capture.
         let replayed = {
-            let _working = WorkspaceDecoderCredit::admit(
+            let _working = WorkspaceDecoderCredit::admit_inline_comparison(
                 workspace.as_deref_mut(),
                 &self.builder.resources,
-                WorkspaceDecoders::Pair,
             )
             .map_err(|error| {
                 error.at_workspace_allocation(scope, WorkspaceAllocationPhase::SemanticWorking)

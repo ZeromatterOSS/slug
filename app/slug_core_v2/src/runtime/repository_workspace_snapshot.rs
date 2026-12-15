@@ -222,9 +222,9 @@ impl CapturedWorkspaceSnapshot<'_> {
             )?;
         }
         // Preserve the existing body-free reservation refusal before admission,
-        // then pay independent predecessor/pool collision decoding through completion.
+        // then pay synchronous predecessor and pool collision comparisons.
         input.body_working = Some(
-            WorkspaceDecoderCredit::admit(workspace, &snapshot.resources, WorkspaceDecoders::Pair)
+            WorkspaceDecoderCredit::admit_inline_comparison(workspace, &snapshot.resources)
                 .map_err(|error| {
                     error.at_workspace_allocation(
                         &snapshot.scope,

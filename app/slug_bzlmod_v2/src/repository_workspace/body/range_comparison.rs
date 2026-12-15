@@ -31,8 +31,8 @@ pub(super) fn compare_packed_bodies<const DECODE: bool, E>(
 // Equal stored blocks need neither decoded storage nor a decode.
 #[inline(never)]
 fn decoded_blocks_equal(left: &[u8], right: &[u8], length: usize) -> bool {
-    let mut left_scratch = [0; CHUNK];
-    let mut right_scratch = [0; CHUNK];
+    let mut left_scratch: DecodedBlock = [0; CHUNK];
+    let mut right_scratch: DecodedBlock = [0; CHUNK];
     block_bytes(left, length, &mut left_scratch) == block_bytes(right, length, &mut right_scratch)
 }
 
@@ -78,7 +78,7 @@ fn prepared_packed_range_comparison<R>(
 ) -> R {
     #[cfg(test)]
     super::range_comparison_work_for_test::initialize(CHUNK);
-    let mut scratch = [0u8; CHUNK];
+    let mut scratch: DecodedBlock = [0; CHUNK];
     let mut compare = |offset: usize, bytes: &[u8]| {
         if offset
             .checked_add(bytes.len())
@@ -97,7 +97,7 @@ fn prepared_packed_range_comparison<R>(
 pub(super) fn single_packed_range_eq(data: &PackedData, offset: usize, bytes: &[u8]) -> bool {
     #[cfg(test)]
     super::range_comparison_work_for_test::initialize(CHUNK);
-    let mut scratch = [0u8; CHUNK];
+    let mut scratch: DecodedBlock = [0; CHUNK];
     packed_range_eq(data, offset, bytes, &mut scratch)
 }
 
@@ -107,7 +107,7 @@ pub(super) fn packed_range_eq(
     data: &PackedData,
     offset: usize,
     bytes: &[u8],
-    scratch: &mut [u8; CHUNK],
+    scratch: &mut DecodedBlock,
 ) -> bool {
     compare_ranges(data, offset, bytes, |index, range, actual| {
         block_bytes(data.block(index), block_len(data, index), scratch)[range] == *actual
