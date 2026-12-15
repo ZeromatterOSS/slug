@@ -25,14 +25,14 @@ The `cfgs` root follow-up reached
 the `compile_data` file-depset definition with 13,412 writer visits and no
 resolver visits remaining after Source.
 
-On installed O3 image `7670f949…/98676656`, the fresh Build reached the expected
-worker Action in 1,234.12 s. The retained request completed overlay sealing
-and reached the next Archive's runtime helper in 264.25 s with 436,872 of
-the required 440,320 bytes. Both observers closed and the scope retired.
-Finalized slots now keep the same-bank guard for exact epoch history. The
-epoch pays for its own table and both tables during replacement. Six O3
-controls passed, including later reservation, publication and last-owner
-release. Repeat the same first Action on a fresh and a retained request.
+On installed O3 image `701fa9fb…/98669592`, the fresh Build reached the expected
+worker Action in 1,231.49 s. The retained request passed Archive runtime
+startup, then a later seal helper requested 3,328 bytes with 1,230 free in
+272.71 s. Both observers closed and the scope retired. Host mirror collection,
+plan funding and proc table admission now report separate phases. Mirrors and
+pins grow in their final columns, and authenticated HELLO retires the parent's
+spawn debit. Single-Archive provenance uses a bitmap. Eight O3 controls passed.
+Repeat the same first Action on a fresh and a retained request.
 
 For full warm verification, require one hit for every cold action, zero
 direct-local actions, identical order, producers, output and publication

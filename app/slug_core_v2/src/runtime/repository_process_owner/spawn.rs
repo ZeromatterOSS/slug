@@ -29,12 +29,13 @@ impl Pin {
     }
 }
 
-struct Row {
-    row: wire::MirrorEntry,
-    pin: Option<Pin>,
-}
 pub(super) struct HostMirror {
     pins: Vec<Pin>,
+}
+impl HostMirror {
+    pub(super) fn pin_capacity(&self) -> usize {
+        self.pins.capacity()
+    }
 }
 pub(super) const MIRROR_PIN_BYTES: usize = size_of::<Pin>();
 // Keep the preexisting floor, including for whole-plan launch modes.
@@ -49,13 +50,12 @@ const MIRROR_ARG_SLOTS: usize = 3;
 const FD_ARGUMENT_PREFIX: &[u8] = b"/proc/self/fd/";
 const FD_ARGUMENT_BYTES: usize = FD_ARGUMENT_PREFIX.len() + 3;
 const _: () = assert!(wire::FIRST_MIRROR_FD as usize + wire::MAX_MIRRORS + 2 < 1000);
-// Collection keeps the staging table while moving its entries into the two
-// final tables. CString storage moves with each row and pays one NUL per item.
-// The worker stack covers the getdents and readlink buffers. The directory
-// cursor and every opened pin retain their existing descriptor credits.
+// Each final column can keep its old allocation during growth. Strings
+// retain one NUL per item. The worker stack covers getdents and readlink
+// buffers, and pins keep their descriptor credits.
 pub(super) const MIRROR_COLLECTION_BYTES: usize = wire::MAX_MIRROR_TEXT
     + wire::MAX_MIRRORS
-        * (2 + size_of::<Row>() + size_of::<Pin>() + size_of::<wire::MirrorEntry>());
+        * (2 + 2 * (size_of::<Pin>() + size_of::<wire::MirrorEntry>()));
 
 fn exact_table<T>(count: usize) -> Result<Vec<T>, PhysicalRootError> {
     let mut table = Vec::new();
@@ -68,25 +68,38 @@ fn exact_table<T>(count: usize) -> Result<Vec<T>, PhysicalRootError> {
     Ok(table)
 }
 
+pub(super) struct ClosedMetadataPlanBytes {
+    pub(super) launch: usize,
+    pub(super) after_hello: usize,
+}
+
 pub(super) fn closed_metadata_plan_bytes(
     paths: [&[u8]; 3],
-    rows: &[wire::MirrorEntry],
+    rows: &Vec<wire::MirrorEntry>,
+    pin_capacity: usize,
     launcher: &Path,
-) -> Option<usize> {
+) -> Option<ClosedMetadataPlanBytes> {
     let wire = wire::metadata_wire_len(paths, rows)?;
     let binds = rows
         .iter()
         .filter(|row| matches!(&row.source, wire::MirrorSource::Bind { .. }))
         .count();
-    // Parent plan strings, exact encodings or decoded helper strings, and
-    // the variable part of spawn text. No encode Vec crosses posix_spawn.
+    if !(binds..=wire::MAX_MIRRORS).contains(&pin_capacity)
+        || rows.capacity() > wire::MAX_MIRRORS
+    {
+        return None;
+    }
+    // Cover both plans, their owning text, codec buffers and variable
+    // spawn text. Keep the full wire-size allowance across HELLO.
     let strings = wire.checked_mul(4)?;
-    let bind_storage = binds.checked_mul(MIRROR_PIN_BYTES + FD_ARGUMENT_BYTES + 1)?;
-    // Parent and helper mirror entries plus three argv objects and
-    // pointers. One slash and the fixed mirror option fit this row cost.
-    let rows = rows.len().checked_mul(
-        2 * size_of::<wire::MirrorEntry>()
-            + MIRROR_ARG_SLOTS * (size_of::<CString>() + size_of::<*mut libc::c_char>())
+    let tables = (rows.capacity() + rows.len()).checked_mul(size_of::<wire::MirrorEntry>())?;
+    let after_hello = strings.checked_add(tables)?;
+    let bind_storage = pin_capacity
+        .checked_mul(MIRROR_PIN_BYTES)?
+        .checked_add(binds.checked_mul(FD_ARGUMENT_BYTES + 1)?)?;
+    // The parent's argv objects and pointer array retire after spawning.
+    let mirror_argv = rows.len().checked_mul(
+        MIRROR_ARG_SLOTS * (size_of::<CString>() + size_of::<*mut libc::c_char>())
             + c"--symlink".to_bytes_with_nul().len()
             + 1,
     )?;
@@ -94,16 +107,18 @@ pub(super) fn closed_metadata_plan_bytes(
         + (FIXED_ARG_SLOTS + 1) * size_of::<*mut libc::c_char>();
     // Other fixed short setup strings remain on the existing process
     // control allowance. Test platforms can have longer launcher paths.
-    strings
+    let launch = after_hello
         .checked_add(bind_storage)?
-        .checked_add(rows)?
+        .checked_add(mirror_argv)?
         .checked_add(fixed_argv)?
         .checked_add(launcher.as_os_str().as_bytes().len().checked_add(1)?)?
-        .checked_next_multiple_of(4096)
+        .checked_next_multiple_of(4096)?;
+    Some(ClosedMetadataPlanBytes { launch, after_hello })
 }
 
 struct MirrorRows<'a> {
-    rows: Vec<Row>,
+    rows: Vec<wire::MirrorEntry>,
+    pins: Vec<Pin>,
     resources: &'a Arc<RepositoryRootResources>,
     // The Driver owns this credit before, during and after collection,
     // including every failure while this borrowed staging table drops.
@@ -114,30 +129,18 @@ impl<'a> MirrorRows<'a> {
     fn new(
         resources: &'a Arc<RepositoryRootResources>,
         credit: Option<&'a mut resources::ResourceCredit>,
-    ) -> Result<Self, PhysicalRootError> {
-        let rows = if credit.is_some() {
-            Vec::new()
-        } else {
-            exact_table(wire::MAX_MIRRORS)?
-        };
-        Ok(Self { rows, resources, credit })
+    ) -> Self {
+        Self {
+            rows: Vec::new(),
+            pins: Vec::new(),
+            resources,
+            credit,
+        }
     }
 
     fn admit(&mut self, bytes: usize) -> Result<(), PhysicalRootError> {
         if let Some(credit) = &mut self.credit {
             grow_metadata_credit(self.resources, credit, bytes)?;
-        }
-        Ok(())
-    }
-
-    fn retire(&mut self, bytes: usize) -> Result<(), PhysicalRootError> {
-        if let Some(credit) = &mut self.credit {
-            let retained = credit
-                .bytes
-                .charged_bytes()
-                .checked_sub(bytes)
-                .ok_or(PhysicalRootError::Resource)?;
-            credit.shrink_retained_to(retained)?;
         }
         Ok(())
     }
@@ -150,22 +153,16 @@ impl<'a> MirrorRows<'a> {
         wire::exact_cstring(text.to_bytes()).map_err(Into::into)
     }
 
-    fn push(&mut self, row: Row) -> Result<(), PhysicalRootError> {
-        if self.rows.len() == self.rows.capacity() {
-            let old = self.rows.capacity();
-            let capacity = old.saturating_mul(2).max(1).min(wire::MAX_MIRRORS);
-            if capacity <= old {
-                return Err(PhysicalRootError::Resource);
+    fn push(&mut self, mut row: wire::MirrorEntry, pin: Option<Pin>) -> Result<(), PhysicalRootError> {
+        reserve_mirror_slot(&mut self.rows, self.resources, self.credit.as_deref_mut())?;
+        match (&mut row.source, pin) {
+            (wire::MirrorSource::Bind { fd, .. }, Some(pin)) => {
+                reserve_mirror_slot(&mut self.pins, self.resources, self.credit.as_deref_mut())?;
+                *fd = wire::FIRST_MIRROR_FD + self.pins.len() as i32;
+                self.pins.push(pin);
             }
-            // Both allocations can coexist during growth.
-            self.admit(capacity * size_of::<Row>())?;
-            self.rows
-                .try_reserve_exact(capacity - old)
-                .map_err(|_| PhysicalRootError::Resource)?;
-            if self.rows.capacity() != capacity {
-                return Err(PhysicalRootError::Resource);
-            }
-            self.retire(old * size_of::<Row>())?;
+            (wire::MirrorSource::Symlink(_), None) => {}
+            _ => return Err(failure("Host mirror row has inconsistent pin custody")),
         }
         self.rows.push(row);
         Ok(())
@@ -173,31 +170,64 @@ impl<'a> MirrorRows<'a> {
 
     fn finish(mut self) -> Result<(HostMirror, Vec<wire::MirrorEntry>), PhysicalRootError> {
         self.rows
-            .sort_unstable_by(|a, b| a.row.name.as_bytes().cmp(b.row.name.as_bytes()));
-        let count = self.rows.len();
-        let binds = self.rows.iter().filter(|row| row.pin.is_some()).count();
-        self.admit(binds * size_of::<Pin>() + count * size_of::<wire::MirrorEntry>())?;
-        let mut pins = exact_table(binds)?;
-        let mut mirrors = exact_table(count)?;
-        let staging = self.rows.capacity() * size_of::<Row>();
-        for mut row in std::mem::take(&mut self.rows) {
-            if mirrors
-                .last()
-                .is_some_and(|last: &wire::MirrorEntry| last.name == row.row.name)
-            {
-                return Err(failure("duplicate Host mirror"));
-            }
-            if let wire::MirrorSource::Bind { fd, .. } = &mut row.row.source {
-                *fd = wire::FIRST_MIRROR_FD + pins.len() as i32;
-            }
-            mirrors.push(row.row);
-            pins.extend(row.pin);
+            .sort_unstable_by(|a, b| a.name.as_bytes().cmp(b.name.as_bytes()));
+        if self.rows.windows(2).any(|rows| rows[0].name == rows[1].name) {
+            return Err(failure("duplicate Host mirror"));
         }
-        // Text and pins moved intact. The consuming iterator and staging
-        // allocation are gone before returning their charge.
-        self.retire(staging)?;
-        Ok((HostMirror { pins }, mirrors))
+        // Bind rows record the original pin position. The permutation keeps
+        // inherited descriptors in the sorted wire order without a copy.
+        const _: () = assert!(wire::MAX_MIRRORS < u8::MAX as usize);
+        let mut order = [0u8; wire::MAX_MIRRORS];
+        let mut next = 0u8;
+        for row in &mut self.rows {
+            if let wire::MirrorSource::Bind { fd, .. } = &mut row.source {
+                order[(*fd - wire::FIRST_MIRROR_FD) as usize] = next;
+                *fd = wire::FIRST_MIRROR_FD + i32::from(next);
+                next += 1;
+            }
+        }
+        for index in 0..self.pins.len() {
+            while usize::from(order[index]) != index {
+                let target = usize::from(order[index]);
+                self.pins.swap(index, target);
+                order.swap(index, target);
+            }
+        }
+        Ok((HostMirror { pins: self.pins }, self.rows))
     }
+}
+
+fn reserve_mirror_slot<T>(
+    rows: &mut Vec<T>,
+    resources: &Arc<RepositoryRootResources>,
+    mut credit: Option<&mut resources::ResourceCredit>,
+) -> Result<(), PhysicalRootError> {
+    let old = rows.capacity();
+    if rows.len() < old {
+        return Ok(());
+    }
+    // Modest geometric growth limits both spare entries and the peak
+    // while this column's previous allocation is still live.
+    let capacity = (old + (old / 2).max(1)).min(wire::MAX_MIRRORS);
+    if capacity <= old {
+        return Err(PhysicalRootError::Resource);
+    }
+    if let Some(credit) = &mut credit {
+        grow_metadata_credit(resources, credit, capacity * size_of::<T>())?;
+    }
+    rows.try_reserve_exact(capacity - old).map_err(|_| PhysicalRootError::Resource)?;
+    if rows.capacity() != capacity {
+        return Err(PhysicalRootError::Resource);
+    }
+    if let Some(credit) = credit {
+        let retained = credit
+            .bytes
+            .charged_bytes()
+            .checked_sub(old * size_of::<T>())
+            .ok_or(PhysicalRootError::Resource)?;
+        credit.shrink_retained_to(retained)?;
+    }
+    Ok(())
 }
 
 pub(super) fn stat(fd: BorrowedFd<'_>) -> io::Result<libc::stat> {
@@ -239,7 +269,7 @@ impl HostMirror {
         }
         let root = unsafe { File::from_raw_fd(raw) };
         let before = stat(root.as_fd())?;
-        let mut rows = MirrorRows::new(resources, credit)?;
+        let mut rows = MirrorRows::new(resources, credit);
         let mut text = 0usize;
         let mut seen = 0usize;
         let active = || {
@@ -352,10 +382,7 @@ impl HostMirror {
                 (source, Some(pin))
             };
             let name = rows.copy(entry)?;
-            rows.push(Row {
-                row: wire::MirrorEntry { name, source },
-                pin,
-            })
+            rows.push(wire::MirrorEntry { name, source }, pin)
         };
         // This FD was just opened and no other owner uses its directory
         // cursor. Relative stat and pin acquisition do not change it.
@@ -1069,11 +1096,11 @@ mod metadata_budget_tests {
         assert_eq!(wire.len(), wire::PLAN_FIXED_BYTES + 12 + 128 + 53 + 128 + 466);
         let decoded = RunPlan::decode(&wire).unwrap();
         assert_eq!(decoded.encode().unwrap(), wire);
-        let allowance =
-            closed_metadata_plan_bytes(paths(&plan), &plan.mirrors, platform.launcher_path())
-                .unwrap();
-        assert!(allowance <= 32 * 1024);
-        assert!(allowance < wire::actual_closed_plan_allowance(paths(&plan), &plan.mirrors, &[]).unwrap());
+        let allowance = closed_metadata_plan_bytes(
+            paths(&plan), &plan.mirrors, plan.mirror_bind_count(), platform.launcher_path(),
+        ).unwrap();
+        assert!(allowance.launch <= 32 * 1024);
+        assert!(allowance.launch < wire::actual_closed_plan_allowance(paths(&plan), &plan.mirrors, &[]).unwrap());
         let bwrap_fd = wire::FIRST_MIRROR_FD + plan.mirror_bind_count() as i32;
         let argv = arguments(&platform, &plan, true, bwrap_fd).unwrap();
         let argv_bytes = argv
@@ -1084,12 +1111,20 @@ mod metadata_budget_tests {
             + (argv.len() + 1) * size_of::<*mut libc::c_char>()
             + (plan.mirrors.capacity() + decoded.mirrors.capacity()) * size_of::<wire::MirrorEntry>()
             + plan.mirror_bind_count() * MIRROR_PIN_BYTES;
-        assert!(arrays + argv_bytes + 3 * wire.len() <= allowance);
+        assert!(arrays + argv_bytes + 3 * wire.len() <= allowance.launch);
+        assert!(
+            2 * wire.len()
+                + (plan.mirrors.capacity() + decoded.mirrors.capacity())
+                    * size_of::<wire::MirrorEntry>()
+                <= allowance.after_hello
+        );
         let mut fd = [0; FD_ARGUMENT_BYTES];
         assert_eq!(closed_fd_argument(136, &mut fd).unwrap(), b"/proc/self/fd/136");
         assert!(closed_fd_argument(1000, &mut fd).is_err());
         let invalid_paths = [plan.display.as_bytes(), b"relative", plan.cwd.as_bytes()];
-        assert!(closed_metadata_plan_bytes(invalid_paths, &plan.mirrors, platform.launcher_path()).is_none());
+        assert!(closed_metadata_plan_bytes(
+            invalid_paths, &plan.mirrors, plan.mirror_bind_count(), platform.launcher_path(),
+        ).is_none());
     }
 
     #[test]
@@ -1116,23 +1151,31 @@ mod metadata_budget_tests {
         bank: &Arc<RepositoryRootResources>,
         staged: &mut MirrorRows<'_>,
         wire::MirrorEntry { name, source }: wire::MirrorEntry,
-    ) -> Row {
+    ) -> (wire::MirrorEntry, Option<Pin>) {
         let name = staged.copy(&name).unwrap();
         let (source, pin) = match source {
-            wire::MirrorSource::Bind { .. } => {
-                // Exercise pin custody without dispatching synthetic rows.
-                let pin = Pin::acquire(bank, || File::open("/dev/null")).unwrap();
-                (source, Some(pin))
+            wire::MirrorSource::Bind { fd, .. } => {
+                let pin = Pin::acquire(bank, tempfile::tempfile).unwrap();
+                let facts = stat(pin.file.as_fd()).unwrap();
+                (
+                    wire::MirrorSource::Bind {
+                        fd,
+                        device: facts.st_dev as u64,
+                        inode: facts.st_ino as u64,
+                        mode: facts.st_mode,
+                    },
+                    Some(pin),
+                )
             }
             wire::MirrorSource::Symlink(link) => {
                 (wire::MirrorSource::Symlink(staged.copy(&link).unwrap()), None)
             }
         };
-        Row { row: wire::MirrorEntry { name, source }, pin }
+        (wire::MirrorEntry { name, source }, pin)
     }
 
     #[test]
-    fn mirror_pin_custody_clears_the_416_byte_growth_with_371_bytes_left() {
+    fn separate_mirror_columns_fit_the_growth_of_an_existing_bind() {
         const LIMIT: usize = 512 * 1024 * 1024;
         const OLD_HEADROOM: usize = 371;
         let mode = RunMode::InitializeSelectedRuntime;
@@ -1146,32 +1189,31 @@ mod metadata_budget_tests {
             .reserve_process_temporary(SPARSE_METADATA_CONTROL_BYTES, CONTROL_FDS, mode)
             .unwrap();
         let captures = capture::Captures::new(&bank, mode).unwrap();
-        let mut staged = MirrorRows::new(&bank, Some(&mut credit)).unwrap();
+        let mut staged = MirrorRows::new(&bank, Some(&mut credit));
         let mut rows = small_metadata_mirror_rows().into_iter();
         for _ in 0..2 {
-            let row = stage_fixture_row(&bank, &mut staged, rows.next().unwrap());
-            assert!(row.pin.is_some());
-            staged.push(row).unwrap();
+            let (row, pin) = stage_fixture_row(&bank, &mut staged, rows.next().unwrap());
+            assert!(pin.is_some());
+            staged.push(row, pin).unwrap();
         }
-        let third = stage_fixture_row(&bank, &mut staged, rows.next().unwrap());
-        assert!(third.pin.is_some());
+        let (row, pin) = stage_fixture_row(&bank, &mut staged, rows.next().unwrap());
+        assert!(pin.is_some());
         assert_eq!(staged.rows.capacity(), 2);
-        let growth = 4 * size_of::<Row>();
+        assert_eq!(staged.pins.capacity(), 2);
+        let growth = 4 * (size_of::<wire::MirrorEntry>() + MIRROR_PIN_BYTES);
         assert_eq!(growth, 416);
-        let retired = 3 * MIRROR_PIN_BYTES;
         let pressure = bank
-            .reserve(LIMIT - bank.snapshot().retained_bytes - OLD_HEADROOM - retired, 0, 0)
+            .reserve(LIMIT - bank.snapshot().retained_bytes - OLD_HEADROOM, 0, 0)
             .unwrap();
-        let duplicate = bank.reserve(retired, 0, 0).unwrap();
         assert!(matches!(
             bank.reserve(growth, 0, 0),
             Err(PhysicalRootError::ResourceLimit {
                 bank: NativeResourceBank::RetainedBytes, used, requested: 416, limit,
             }) if limit - used == 371
         ));
-        drop(duplicate);
-        staged.push(third).unwrap();
-        assert_eq!(staged.rows.capacity(), 4);
+        staged.push(row, pin).unwrap();
+        assert_eq!(staged.rows.capacity(), 3);
+        assert_eq!(staged.pins.capacity(), 3);
         assert_eq!(bank.snapshot().native_fds, CONTROL_FDS + 3);
         drop(staged);
         drop((captures, credit, pressure));
@@ -1214,17 +1256,24 @@ mod metadata_budget_tests {
             .reserve_process_temporary(fixed, CONTROL_FDS, mode)
             .unwrap();
         let captures = capture::Captures::new(&bank, mode).unwrap();
-        let mut staged = MirrorRows::new(&bank, Some(&mut credit)).unwrap();
-        for row in small_metadata_mirror_rows() {
-            let row = stage_fixture_row(&bank, &mut staged, row);
-            staged.push(row).unwrap();
+        let mut staged = MirrorRows::new(&bank, Some(&mut credit));
+        for row in small_metadata_mirror_rows().into_iter().rev() {
+            let (row, pin) = stage_fixture_row(&bank, &mut staged, row);
+            staged.push(row, pin).unwrap();
         }
-        assert_eq!(staged.rows.capacity(), 32);
+        assert_eq!(staged.rows.capacity(), 19);
         let (mirror, rows) = staged.finish().unwrap();
-        assert_eq!((mirror.pins.capacity(), rows.capacity()), (BINDS, 18));
-        // The last growth holds 16 + 32 rows and 17 names/targets. It
-        // exceeds the overlap of the 32 staging and two final tables.
-        assert_eq!(bank.snapshot().peak_retained_bytes, OCCUPIED + fixed + 5_628);
+        assert_eq!((mirror.pins.capacity(), rows.capacity()), (13, 19));
+        assert!(rows.windows(2).all(|pair| pair[0].name < pair[1].name));
+        let binds = rows.iter().filter_map(|row| match row.source {
+            wire::MirrorSource::Bind { fd, inode, .. } => Some((fd, inode)),
+            wire::MirrorSource::Symlink(_) => None,
+        });
+        for (index, ((fd, inode), pin)) in binds.zip(&mirror.pins).enumerate() {
+            assert_eq!(fd, wire::FIRST_MIRROR_FD + index as i32);
+            assert_eq!(inode, stat(pin.file.as_fd()).unwrap().st_ino as u64);
+        }
+        assert!(bank.snapshot().peak_retained_bytes < OCCUPIED + fixed + 5_628);
         let strings = rows.iter().map(|row| {
             row.name.to_bytes_with_nul().len()
                 + match &row.source {
@@ -1234,19 +1283,19 @@ mod metadata_budget_tests {
         }).sum::<usize>();
         assert_eq!(
             credit.bytes.charged_bytes(),
-            fixed + strings + BINDS * size_of::<Pin>()
-                + rows.len() * size_of::<wire::MirrorEntry>()
+            fixed + strings + mirror.pin_capacity() * size_of::<Pin>()
+                + rows.capacity() * size_of::<wire::MirrorEntry>()
         );
         let mut plan = closed_plan(rows);
         plan.mode = mode;
         plan.display = CString::new(wire::SELECTED_RUNTIME_ROOT).unwrap();
         plan.cwd = plan.display.clone();
         let platform = platform();
-        let allowance =
-            closed_metadata_plan_bytes(paths(&plan), &plan.mirrors, platform.launcher_path())
-                .unwrap();
-        fund_metadata_plan(&bank, &mut credit, allowance, fixed).unwrap();
-        assert_eq!(credit.bytes.charged_bytes(), fixed + allowance);
+        let allowance = closed_metadata_plan_bytes(
+            paths(&plan), &plan.mirrors, mirror.pin_capacity(), platform.launcher_path(),
+        ).unwrap();
+        fund_metadata_plan(&bank, &mut credit, allowance.launch, fixed).unwrap();
+        assert_eq!(credit.bytes.charged_bytes(), fixed + allowance.launch);
         let bwrap_fd = wire::FIRST_MIRROR_FD + BINDS as i32;
         let argv = arguments(&platform, &plan, true, bwrap_fd).unwrap();
         let wire = plan.encode().unwrap();
@@ -1259,7 +1308,7 @@ mod metadata_budget_tests {
         let scratch = bank.reserve(quote, 0, 0).unwrap();
         let spawning = bank.snapshot();
         assert_eq!(spawning.retained_bytes, before_spawn.retained_bytes + 4_096);
-        assert_eq!(spawning.peak_retained_bytes, OCCUPIED + fixed + 12_800);
+        assert_eq!(spawning.peak_retained_bytes, before_spawn.retained_bytes + quote);
         assert!(spawning.retained_bytes < LIMIT);
         drop(scratch);
 
@@ -1279,7 +1328,16 @@ mod metadata_budget_tests {
         assert_eq!(bank.snapshot().retained_bytes, LIMIT);
         drop((scratch, exact_fill, argv, wire, mirror));
 
-        let slab = wire::ProcMountQuote::from_words([2, 20, 7, 1, 2, 3, 4, 0]).unwrap();
+        let slab = wire::ProcMountQuote::from_words([32, 3_072, 7, 1, 2, 3, 4, 0]).unwrap();
+        let occupied = bank.reserve(LIMIT - bank.snapshot().retained_bytes - 1_230, 0, 0).unwrap();
+        assert!(matches!(
+            bank.reserve(slab.slab_bytes(), 0, 0),
+            Err(PhysicalRootError::ResourceLimit { used, requested: 3_328, limit, .. })
+                if used + 3_328 == limit + 2_098
+        ));
+        credit.shrink_retained_to(fixed + allowance.after_hello).unwrap();
+        drop(bank.reserve(slab.slab_bytes(), 0, 0).unwrap());
+        drop(occupied);
         let used = bank.snapshot().retained_bytes;
         let tight = bank
             .reserve(LIMIT - used - slab.slab_bytes(), 0, 0)

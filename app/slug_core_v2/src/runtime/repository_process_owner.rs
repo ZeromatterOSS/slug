@@ -1061,7 +1061,7 @@ fn drive<L: ProcessLaunch>(
     )
     .map_err(|error| {
         if sparse {
-            error.at_workspace_allocation(owner.scope(), WorkspaceAllocationPhase::ProcessTemporary(mode))
+            error.at_workspace_allocation(owner.scope(), WorkspaceAllocationPhase::ProcessHostMirror(mode))
         } else {
             error
         }
@@ -1072,17 +1072,24 @@ fn drive<L: ProcessLaunch>(
     }
     let mut control_bytes = POST_REAP_CONTROL_BYTES;
     let mut quote_proc = false;
+    let mut metadata_after_hello = None;
     if let Some((paths, views)) = closed_plan {
         if stop.load(Ordering::Acquire) {
             return Err(PhysicalRootError::Inactive);
         }
         owner.scope().check()?;
         let allowance = if sparse {
-            match spawn::closed_metadata_plan_bytes(paths, &rows, platform.launcher_path()) {
+            match spawn::closed_metadata_plan_bytes(
+                paths,
+                &rows,
+                mirror.pin_capacity(),
+                platform.launcher_path(),
+            ) {
                 Some(allowance) => {
                     control_bytes = SPARSE_METADATA_CONTROL_BYTES;
                     quote_proc = true;
-                    allowance
+                    metadata_after_hello = Some(add(control_bytes, allowance.after_hello)?);
+                    allowance.launch
                 }
                 None => mode.plan_retained_bytes(),
             }
@@ -1094,7 +1101,7 @@ fn drive<L: ProcessLaunch>(
             |error| {
                 error.at_workspace_allocation(
                     owner.scope(),
-                    WorkspaceAllocationPhase::ProcessTemporary(mode),
+                    WorkspaceAllocationPhase::ProcessMetadataPlan(mode),
                 )
             },
         )?;
@@ -1192,6 +1199,11 @@ fn drive<L: ProcessLaunch>(
                     Kind::Hello if phase == Phase::Hello => {
                         let plan = driver.plan.as_ref().unwrap();
                         life.accept_hello(plan, frame, rights, child.selected_image.as_ref())?;
+                        if let Some(retained) = metadata_after_hello.take() {
+                            // Parent argv and its mirror pins have retired.
+                            // Both plans and inherited descriptors stay paid.
+                            driver.credit.shrink_retained_to(retained)?;
+                        }
                         if mode.selected_execution()
                             && let Some(observer) = platform.custody()
                         {
@@ -1229,7 +1241,7 @@ fn drive<L: ProcessLaunch>(
                             .map_err(|error| {
                                 error.at_workspace_allocation(
                                     owner.scope(),
-                                    WorkspaceAllocationPhase::ProcessTemporary(mode),
+                                    WorkspaceAllocationPhase::ProcessProcMountTable(mode),
                                 )
                             })?;
                         driver.proc_slab = Some((quote, credit));
