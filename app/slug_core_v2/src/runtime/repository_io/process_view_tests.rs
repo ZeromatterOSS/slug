@@ -647,7 +647,9 @@ fn native_archive_stage_reads_exact_prior_generation_under_successor_scope() {
     assert_eq!(scope.snapshot().source_attempts, 1);
     assert_eq!(scope.remaining(attempts), Ok(0));
     let retired = first.retire_workspace_stage(&runtime, &active).unwrap();
-    let (second_scope, second_lease, _) = actor.advance_workspace_stage(token, retired).unwrap();
+    let second = actor.advance_workspace_stage(token, retired).unwrap();
+    let (second_scope, second_lease) = (second.scope().clone(), second.lease());
+    drop(second);
     assert_eq!(catalog_path_bytes(), first_path.len());
     assert_ne!(lease, second_lease);
     assert_eq!(scope.work_deadline(), second_scope.work_deadline());
@@ -667,7 +669,9 @@ fn native_archive_stage_reads_exact_prior_generation_under_successor_scope() {
     let (second, second_request, second_root, second_demand, second_path) =
         initialize("second", 1, &second_scope, second_lease);
     let retired = second.retire_workspace_stage(&runtime, &active).unwrap();
-    let (third_scope, third_lease, _) = actor.advance_workspace_stage(token, retired).unwrap();
+    let third = actor.advance_workspace_stage(token, retired).unwrap();
+    let (third_scope, third_lease) = (third.scope().clone(), third.lease());
+    drop(third);
     assert_eq!(catalog_path_bytes(), first_path.len() + second_path.len());
     assert_ne!(second_lease, third_lease);
     assert_eq!(second_scope.snapshot().source_attempts, 1);
@@ -1136,8 +1140,9 @@ fn native_writer_retirement_packs_archives_and_preserves_live_readers() {
     assert_eq!(bank.snapshot().native_fds, with_reader - 2);
     assert_eq!(bank.snapshot().native_fds, baseline.native_fds + 2);
 
-    let (successor, _, _) = actor.advance_workspace_stage(token, retired).unwrap();
-    assert_eq!(successor.work_deadline(), deadline);
+    let successor = actor.advance_workspace_stage(token, retired).unwrap();
+    assert_eq!(successor.scope().work_deadline(), deadline);
+    drop(successor);
     let observed = actor.observe_native(token, demands.clone()).unwrap();
     for (demand, expected) in demands
         .iter()

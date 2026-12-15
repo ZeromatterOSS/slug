@@ -210,6 +210,10 @@ ext = module_extension(implementation=impl)
 #[test]
 #[ignore = "requires the installed native helper and host GNU as/ld"]
 fn installed_ordinary_successor_rebinds_replay_after_writer_handoff() {
+    use crate::runtime::dice::source_service::SourceServiceError;
+    use crate::runtime::repository_physical_root::NativeResourceBank;
+    use crate::runtime::repository_physical_root::ViewComparison;
+
     let inputs = staged_inputs();
     let StagedInputs {
         generator_sha,
@@ -287,6 +291,11 @@ ext = module_extension(implementation=impl, tag_classes={{'inputs': input_tag}})
     let session = first_command.repository_session;
     let initial_writer = first_command.current_workspace_epoch().lease().unwrap();
     let initial_scope = first_command.extension_discovery_scope().unwrap().dupe();
+    let decoder_bytes = 2 * slug_bzlmod_v2::RepositoryWorkspaceBody::decode_scratch_bytes();
+    assert!(matches!(
+        first_command.workspace_progress.as_ref().unwrap().replay_comparison_state(&initial_scope),
+        Some((lease, "ready", bytes, _)) if lease == initial_writer && bytes == decoder_bytes
+    ));
     let mut first = first.prepare(tool_policy).unwrap();
     let mut query = first.execute_native_selected_view(None, true).unwrap();
     assert_eq!(query.result().return_code(), 81);
@@ -298,7 +307,7 @@ ext = module_extension(implementation=impl, tag_classes={{'inputs': input_tag}})
 
     // The serial Label reads finalize the first Archive before demanding
     // the second reservation, which opens the next writer before Generate.
-    let NativeCommandOutcome::Claimed(next) = first
+    let NativeCommandOutcome::Claimed(mut next) = first
         .resume_ordinary(root.clone(), &prior)
         .unwrap_or_else(|error| panic!("claim after writer handoff: {error}"))
     else {
@@ -312,8 +321,76 @@ ext = module_extension(implementation=impl, tag_classes={{'inputs': input_tag}})
     );
     let next_scope = next_command.extension_discovery_scope().unwrap().dupe();
     assert_eq!(next_scope.work_deadline(), initial_scope.work_deadline());
+    assert_eq!(
+        next_scope.cleanup_deadline(),
+        initial_scope.cleanup_deadline()
+    );
     assert!(initial_scope.check().is_err());
     assert!(prior.records().is_err());
+
+    let bank = next_scope.command_resources().unwrap();
+    assert!(Arc::ptr_eq(
+        bank,
+        initial_scope.command_resources().unwrap()
+    ));
+    let next_lease = next_command.current_workspace_epoch().lease().unwrap();
+    let budget = bank.retained_descriptor_budget();
+    let baseline = budget.used_bytes();
+    let limit = budget.limit_bytes();
+    let active = || runtime.repository_materializer.session_is_active(session);
+    let progress = next
+        .guard
+        .command
+        .as_mut()
+        .unwrap()
+        .workspace_progress
+        .as_mut()
+        .unwrap();
+    assert_eq!(
+        progress.replay_comparison_state(&next_scope),
+        Some((next_lease, "parked", 0, baseline)),
+    );
+    assert!(matches!(
+        progress.admit_replay_comparison_for_test(&next_scope, initial_writer, &active),
+        Err(PhysicalRootError::Reservation)
+    ));
+    assert!(matches!(
+        progress.admit_replay_comparison_for_test(&initial_scope, next_lease, &active),
+        Err(PhysicalRootError::SourceService(
+            SourceServiceError::ForeignScope
+        ))
+    ));
+
+    // These tiny archived inputs do not create a reclaimable packed encoder.
+    let shortage = bank
+        .reserve_optional(limit - baseline - decoder_bytes + 1, 0, 0)
+        .unwrap();
+    let before = budget.used_bytes();
+    assert!(matches!(
+        progress.admit_replay_comparison_for_test(&next_scope, next_lease, &active),
+        Err(PhysicalRootError::ResourceLimit {
+            bank: NativeResourceBank::RetainedBytes, used, requested, limit,
+        }) if used + requested == limit + 1 && requested == decoder_bytes as u64
+    ));
+    assert_eq!(budget.used_bytes(), before);
+    drop(shortage);
+
+    let exact = decoder_bytes + ViewComparison::control_bytes();
+    let held = bank
+        .reserve_optional(limit - baseline - exact, 0, 0)
+        .unwrap();
+    assert_eq!(
+        progress
+            .admit_replay_comparison_for_test(&next_scope, next_lease, &active)
+            .unwrap(),
+        limit
+    );
+    assert_eq!(
+        progress.replay_comparison_state(&next_scope),
+        Some((next_lease, "parked", 0, limit - exact)),
+    );
+    drop(held);
+    assert_eq!(budget.used_bytes(), baseline);
     assert!(
         runtime
             .native_demand_sessions

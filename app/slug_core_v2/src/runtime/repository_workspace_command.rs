@@ -27,6 +27,8 @@ use super::super::mount_lease::selected_runtime_volume::archive_overlay::grow_bo
 use super::view_comparison::CommandComparisonWorkspace;
 use super::*;
 use crate::runtime::repository_io::reservations::SourceRootClaim;
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+use crate::runtime::repository_io::reservations::WorkspaceStageSuccessor;
 
 struct RetirementState {
     counts: std::sync::Mutex<RetirementCounts>,
@@ -431,6 +433,7 @@ pub(in crate::runtime) struct RetiredWorkspaceStage {
     lease: u64,
     roots: Vec<Arc<RepositoryPhysicalRoot>>,
     sources: StagedSourceViews,
+    comparison_parked: bool,
     _control: ResourceCredit,
 }
 
@@ -458,8 +461,8 @@ impl RetiredWorkspaceStage {
                 .data
         })
     }
-    pub(in crate::runtime) fn into_sources(self) -> StagedSourceViews {
-        self.sources
+    pub(in crate::runtime) fn into_successor_parts(self) -> (StagedSourceViews, bool) {
+        (self.sources, self.comparison_parked)
     }
 }
 
@@ -481,6 +484,8 @@ impl RepositoryWorkspaceCommand {
             scope,
             #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
             RepositoryWorkspaceLauncher::TestFixture,
+            #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+            None,
             active,
         )
     }
@@ -494,6 +499,9 @@ impl RepositoryWorkspaceCommand {
         scope: Arc<SourceServiceScope>,
         #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
         launcher: RepositoryWorkspaceLauncher,
+        #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))] successor: Option<
+            WorkspaceStageSuccessor,
+        >,
         active: &dyn Fn() -> bool,
     ) -> Result<Self, PhysicalRootError> {
         check(&scope, active)?;
@@ -511,9 +519,22 @@ impl RepositoryWorkspaceCommand {
                 SourceServiceError::ForeignScope,
             ));
         }
-        // Keep the initial decoder allowance ready for native comparisons.
-        // Ordinary selected replay can park it once its result is authorized.
+        #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+        let (staged_sources, comparison_parked) = match successor {
+            Some(successor) => {
+                let (sources, parked) = successor.bind_writer(&scope, lease, &resources)?;
+                (Some(sources), parked)
+            }
+            None => (None, false),
+        };
         let control = resources.reserve(std::mem::size_of::<Self>(), 0, 0)?;
+        #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+        let comparison_workspace = if comparison_parked {
+            CommandComparisonWorkspace::new_parked(&resources)?
+        } else {
+            CommandComparisonWorkspace::new(&resources)?
+        };
+        #[cfg(not(all(target_arch = "x86_64", target_pointer_width = "64")))]
         let comparison_workspace = CommandComparisonWorkspace::new(&resources)?;
         let retirement_credit = resources.reserve(arc_bytes::<RetirementState>()?, 0, 0)?;
         let retirement = RepositoryWorkspaceRetirementGuard {
@@ -537,14 +558,19 @@ impl RepositoryWorkspaceCommand {
         let epoch = RepositoryWorkspaceEpoch::fresh(workspace, lease, limits)
             .map_err(PhysicalRootError::Protocol)?;
         let dependencies = NativeReadViewDependencies::empty(&resources, limits.max_roots())?;
+        let empty_sources = StagedSourceViews {
+            slots: Vec::new(),
+            control: Some(resources.reserve(0, 0, 0)?),
+        };
+        #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+        let source_views = staged_sources.unwrap_or(empty_sources);
+        #[cfg(not(all(target_arch = "x86_64", target_pointer_width = "64")))]
+        let source_views = empty_sources;
         Ok(Self {
             roots: Vec::new(),
             #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
             finalized: Vec::new(),
-            source_views: StagedSourceViews {
-                slots: Vec::new(),
-                control: Some(resources.reserve(0, 0, 0)?),
-            },
+            source_views,
             mount_domain: None,
             #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
             archive_lower: None,
@@ -635,6 +661,7 @@ impl RepositoryWorkspaceCommand {
             return Err(PhysicalRootError::Reservation);
         }
         let lease = self.epoch().lease().ok_or(PhysicalRootError::Reservation)?;
+        let comparison_parked = !self.comparison_workspace.ready(&self.resources)?;
         let control = self.resources.reserve(
             add(
                 self.finalized.len() * std::mem::size_of::<Arc<RepositoryPhysicalRoot>>(),
@@ -747,15 +774,9 @@ impl RepositoryWorkspaceCommand {
             lease,
             roots,
             sources,
+            comparison_parked,
             _control: control,
         })
-    }
-
-    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
-    pub(in crate::runtime) fn with_staged_source_views(mut self, views: StagedSourceViews) -> Self {
-        debug_assert!(self.source_views.slots.is_empty());
-        self.source_views = views;
-        self
     }
 
     #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]

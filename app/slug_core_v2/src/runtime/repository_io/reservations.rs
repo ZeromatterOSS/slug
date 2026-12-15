@@ -13,6 +13,8 @@ use super::*;
 use crate::runtime::repository_physical_root::RepositoryRootResources;
 use crate::runtime::repository_physical_root::ResourceCredit;
 use crate::runtime::repository_physical_root::SealedWorkspaceMaterialization;
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+use crate::runtime::repository_physical_root::StagedSourceViews;
 
 fn refusal() -> RepositorySessionError {
     RepositorySessionError::NativeWorkspace("native workspace reservation refused".into())
@@ -408,6 +410,52 @@ impl ReservedRepositoryWorkspace {
         &self.claim
     }
 }
+/// Writer inputs bound by the actor to one committed acquisition successor.
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+pub(in crate::runtime) struct WorkspaceStageSuccessor {
+    scope: Arc<SourceServiceScope>,
+    lease: u64,
+    sources: StagedSourceViews,
+    comparison_parked: bool,
+}
+
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+impl WorkspaceStageSuccessor {
+    pub(in crate::runtime) fn scope(&self) -> &Arc<SourceServiceScope> {
+        &self.scope
+    }
+
+    pub(in crate::runtime) fn lease(&self) -> u64 {
+        self.lease
+    }
+
+    pub(in crate::runtime) fn bind_writer(
+        self,
+        scope: &Arc<SourceServiceScope>,
+        lease: u64,
+        resources: &Arc<RepositoryRootResources>,
+    ) -> Result<
+        (StagedSourceViews, bool),
+        crate::runtime::repository_physical_root::PhysicalRootError,
+    > {
+        use crate::runtime::repository_physical_root::PhysicalRootError;
+
+        if !Arc::ptr_eq(self.scope(), scope)
+            || !scope
+                .command_resources()
+                .is_some_and(|bank| Arc::ptr_eq(bank, resources))
+        {
+            return Err(PhysicalRootError::SourceService(
+                SourceServiceError::ForeignScope,
+            ));
+        }
+        if self.lease() != lease {
+            return Err(PhysicalRootError::Reservation);
+        }
+        Ok((self.sources, self.comparison_parked))
+    }
+}
+
 impl RepositoryMaterializer {
     pub(in crate::runtime) fn begin_general_workspace(
         &self,
@@ -485,14 +533,7 @@ impl RepositoryMaterializer {
         &self,
         token: RepositorySessionToken,
         retired: crate::runtime::repository_physical_root::RetiredWorkspaceStage,
-    ) -> Result<
-        (
-            Arc<SourceServiceScope>,
-            u64,
-            crate::runtime::repository_physical_root::StagedSourceViews,
-        ),
-        RepositorySessionError,
-    > {
+    ) -> Result<WorkspaceStageSuccessor, RepositorySessionError> {
         let previous = retired.scope();
         self.check_command_scope(token, previous)?;
         if self.source_scope.is_some() {
@@ -564,7 +605,13 @@ impl RepositoryMaterializer {
         };
         drop(slots);
         drop(credit);
-        Ok((next, lease, retired.into_sources()))
+        let (sources, comparison_parked) = retired.into_successor_parts();
+        Ok(WorkspaceStageSuccessor {
+            scope: next,
+            lease,
+            sources,
+            comparison_parked,
+        })
     }
 
     pub(in crate::runtime) fn reserve_workspace(

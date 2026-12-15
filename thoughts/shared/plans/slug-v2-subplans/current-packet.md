@@ -24,13 +24,13 @@ CrateInfo omissions in both variants. A `cfgs` root follow-up needed another
 committed definition before it could emit a row. After Source, 3,155 alias
 slots and 13,445 writer visits remained, with zero resolver visits.
 
-On installed O3 image `ee983334…/98655280`, the first Build reached the
-expected worker Action in 1,212.40 s. The retained request refused
-`PhysicalObservation` in 220.38 s after Execute 1 returned 903 entries.
-It requested 17,056 bytes with 16,250 free. The preceding image reached
-`RootedObservationBatch` and requested 708 bytes with 29 free. Both
-observers closed and the scope retired. Trace bank ownership and the decoder
-credit across replay before repeating the installed pair.
+On installed O3 image `bd8cadcb…/98683056`, the first Build reached the
+expected worker Action in 1,214.41 s. The retained request refused
+`PhysicalObservation` in 220.15 s after Execute 1 returned 903 entries.
+It requested 17,056 bytes with 16,077 free. The authenticated receipt shows a
+parked writer at stage 0 and a ready successor at stage 7 carrying 582,688
+decoder bytes. Both observers closed and the scope retired. Carry the parked
+disposition through the authenticated handoff, then repeat the installed pair.
 
 For full warm verification, require one hit for every cold action, zero
 direct-local actions, identical order, producers, output and publication

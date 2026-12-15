@@ -224,7 +224,20 @@ impl CommandComparisonWorkspace {
         })
     }
 
-    fn ready(&self, resources: &RepositoryRootResources) -> Result<bool, PhysicalRootError> {
+    #[cfg(any(test, all(target_arch = "x86_64", target_pointer_width = "64")))]
+    pub(super) fn new_parked(
+        resources: &Arc<RepositoryRootResources>,
+    ) -> Result<Self, PhysicalRootError> {
+        Ok(Self {
+            credit: resources.reserve(0, 0, 0)?,
+            phase: ComparisonPhase::Parked,
+        })
+    }
+
+    pub(super) fn ready(
+        &self,
+        resources: &RepositoryRootResources,
+    ) -> Result<bool, PhysicalRootError> {
         if !self.credit.uses_retained_bank(resources) {
             return Err(PhysicalRootError::Reservation);
         }
@@ -801,6 +814,24 @@ mod tests {
         const LIMIT: usize = 512 << 20;
         const FRONTIER_HEADROOM: usize = 29;
         const FRONTIER_QUOTE: usize = 708;
+        let empty =
+            RepositoryRootResources::new(RepositoryRootResourceLimits::new(LIMIT, 8, 1).unwrap())
+                .unwrap();
+        let baseline = empty.snapshot().retained_bytes;
+        let full = empty.reserve(LIMIT - baseline, 0, 0).unwrap();
+        let successor = CommandComparisonWorkspace::new_parked(&empty).unwrap();
+        assert!(!successor.ready(&empty).unwrap());
+        assert_eq!(empty.snapshot().retained_bytes, LIMIT);
+        assert!(matches!(
+            CommandComparisonWorkspace::new(&empty),
+            Err(PhysicalRootError::ResourceLimit {
+                bank: NativeResourceBank::RetainedBytes,
+                ..
+            })
+        ));
+        drop((successor, full));
+        assert_eq!(empty.snapshot().retained_bytes, baseline);
+
         let decoder_bytes = comparison_working_bytes();
         assert_eq!(decoder_bytes, 582_688);
 

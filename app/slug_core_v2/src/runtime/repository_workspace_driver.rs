@@ -831,13 +831,13 @@ impl NativeDemandCommand<'_> {
                 previous.command_resources().expect("owned scope bank"),
             )
             .map_err(NativeDemandSessionError::Injection)?;
-        let (next, _, staged_sources) = runtime
+        let successor = runtime
             .repository_materializer
             .advance_workspace_stage(token, retired)
             .map_err(NativeDemandSessionError::Repository)?;
         // Abort cleanup uses the same successor scope as the actor even when
         // construction of the successor writer fails.
-        self.command_scope = Some(next);
+        self.command_scope = Some(successor.scope().clone());
         let archive_replay = progress.command_archive_replay.take();
         drop(self.workspace_progress.take());
         self.workspace_progress = NativeWorkspaceProgress::new(
@@ -846,7 +846,7 @@ impl NativeDemandCommand<'_> {
             self.command_scope.as_ref(),
             Some(source_epoch),
             archive_replay,
-            Some(staged_sources),
+            Some(successor),
         )?;
         #[cfg(test)]
         runtime
@@ -1227,6 +1227,7 @@ mod native {
     use crate::runtime::repository_io::process_views::OperationSelection;
     use crate::runtime::repository_io::reservations::ReservedRepositoryWorkspace;
     use crate::runtime::repository_io::reservations::WorkspaceAdmissionLimits;
+    use crate::runtime::repository_io::reservations::WorkspaceStageSuccessor;
     use crate::runtime::repository_physical_root::ArchiveReplay;
     use crate::runtime::repository_physical_root::PhysicalRootError;
     use crate::runtime::repository_physical_root::RepositoryProcessJobDrain;
@@ -1234,7 +1235,6 @@ mod native {
     use crate::runtime::repository_physical_root::RepositoryRootResources;
     use crate::runtime::repository_physical_root::RepositoryWorkspaceCommand;
     use crate::runtime::repository_physical_root::ResourceCredit;
-    use crate::runtime::repository_physical_root::StagedSourceViews;
 
     #[derive(Clone, Copy)]
     pub(super) struct WorkspaceStaging {
@@ -1512,6 +1512,22 @@ mod native {
             self.command.as_ref()?.replay_comparison_state(scope)
         }
 
+        #[cfg(test)]
+        pub(in crate::runtime::dice) fn admit_replay_comparison_for_test(
+            &mut self,
+            scope: &Arc<source_service::SourceServiceScope>,
+            lease: u64,
+            active: &dyn Fn() -> bool,
+        ) -> Result<usize, PhysicalRootError> {
+            let resources = &self.resources;
+            self.command
+                .as_mut()
+                .ok_or(PhysicalRootError::Reservation)?
+                .with_view_comparison(lease, resources, scope, active, |_| {
+                    Ok(resources.retained_descriptor_budget().used_bytes())
+                })
+        }
+
         pub(in crate::runtime::dice) fn park_selected_replay_comparison(
             &mut self,
             scope: &Arc<source_service::SourceServiceScope>,
@@ -1563,7 +1579,7 @@ mod native {
             command_scope: Option<&Arc<source_service::SourceServiceScope>>,
             source_epoch: Option<Arc<slug_bzlmod_v2::RepositorySourceSnapshotEpoch>>,
             command_archive_replay: Option<Arc<ArchiveReplay>>,
-            staged_sources: Option<StagedSourceViews>,
+            successor: Option<WorkspaceStageSuccessor>,
         ) -> Result<Option<Self>, NativeDemandSessionError> {
             let Some(config) = &runtime.general_workspaces else {
                 return Ok(None);
@@ -1611,14 +1627,10 @@ mod native {
                 config.resources.clone(),
                 scope.clone(),
                 config.launcher.clone(),
+                successor,
                 &|| runtime.repository_materializer.session_is_active(token),
             )
             .map_err(admission_error)?;
-            let command = if let Some(sources) = staged_sources {
-                command.with_staged_source_views(sources)
-            } else {
-                command
-            };
             let retirement = command.retirement_observer();
             #[cfg(test)]
             let command = if let Some(probe) = &config.probe {

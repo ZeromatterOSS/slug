@@ -626,6 +626,7 @@ fn run_archive_projection_command(checkpoint: Option<retained_pressure_test::Che
         resources.clone(),
         scope.clone(),
         launcher,
+        None,
         &|| true,
     )
     .unwrap();
