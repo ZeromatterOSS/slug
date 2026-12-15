@@ -401,6 +401,138 @@ fn packed_body_controls_and_block_allocations_remain_covered_until_last_data_own
 }
 
 #[test]
+fn seal_root_charges_file_controls_only_through_exact_final_body_leases() {
+    use slug_bzlmod_v2::RepositoryWorkspaceEntry;
+    use slug_bzlmod_v2::RepositoryWorkspaceNode;
+    use slug_bzlmod_v2::RepositoryWorkspaceResult;
+    use slug_bzlmod_v2::RepositoryWorkspaceTranscript;
+
+    const LIMIT: usize = 8 * 1024 * 1024;
+    let bank = RepositoryRootResources::new(
+        RepositoryRootResourceLimits::new(LIMIT, 4, ARCHIVE_BYTES).unwrap(),
+    )
+    .unwrap();
+    let baseline = bank.snapshot().retained_bytes;
+    let scope = scope();
+    let reservation = reservation(Path::new("/seal-body-controls"), 1902);
+    let fixture_credit = bank.reserve(512 * 1024, 0, 0).unwrap();
+    let raw = RepositoryWorkspaceBody::from_arc(Arc::from(b"raw".as_slice()));
+    let mut builder = RepositoryWorkspaceBodyBuilder::new(257).unwrap();
+    builder
+        .append(&[0x6d; 257], &mut |_| Ok::<(), PhysicalRootError>(()))
+        .unwrap();
+    let packed = builder.finish().unwrap();
+    assert!(raw.raw_arc().is_some() && packed.raw_arc().is_none());
+    let raw_weak = raw.downgrade();
+    let packed_weak = packed.downgrade();
+
+    let ledger = NativeBodyLedger::new(&bank, &scope, &reservation, &|| true).unwrap();
+    let mut candidates = ledger.candidates().unwrap();
+    candidates.retain(&raw, &|| true).unwrap();
+    candidates.retain(&packed, &|| true).unwrap();
+    commit(&ledger, &mut candidates, &[raw.clone(), packed.clone()]);
+
+    let mut transcript = RepositoryWorkspaceTranscript::new(reservation.clone(), 0o755).unwrap();
+    for (path, body) in [("packed", &packed), ("raw-a", &raw), ("raw-b", &raw)] {
+        let request = transcript
+            .request(RepositoryWorkspaceOperation::File {
+                path: path.into(),
+                body: body.clone(),
+                mode: 0o644,
+            })
+            .unwrap();
+        let mut entries = transcript.current().entries().to_vec();
+        entries.push(
+            RepositoryWorkspaceEntry::new(
+                path.into(),
+                0o644,
+                RepositoryWorkspaceNode::File(body.clone()),
+            )
+            .unwrap(),
+        );
+        transcript = transcript
+            .complete(
+                request,
+                RepositoryWorkspaceResult::Unit,
+                RepositoryWorkspaceMode::Archive,
+                entries,
+            )
+            .unwrap();
+    }
+    let state = transcript.current();
+    let set = ledger
+        .final_set([&raw, &packed, &raw].into_iter(), &|| true)
+        .unwrap();
+    let incomplete = ledger
+        .final_set(std::iter::once(&packed), &|| true)
+        .unwrap();
+    let quote = |bodies: Option<&NativeBodySet>| {
+        super::super::seal::root_state_storage_bytes(
+            state,
+            bodies,
+            &bank,
+            &scope,
+            &reservation,
+            &|| true,
+        )
+    };
+    assert_eq!(
+        quote(None).unwrap(),
+        state.storage_partition().unwrap().owned_bytes(),
+    );
+    assert!(matches!(
+        quote(Some(&incomplete)),
+        Err(PhysicalRootError::Reservation)
+    ));
+    let foreign = resources();
+    assert!(matches!(
+        super::super::seal::root_state_storage_bytes(
+            state,
+            Some(&set),
+            &foreign,
+            &scope,
+            &reservation,
+            &|| true,
+        ),
+        Err(PhysicalRootError::Reservation)
+    ));
+
+    let old = state
+        .body_covered_storage_partition()
+        .unwrap()
+        .owned_bytes();
+    let covered = quote(Some(&set)).unwrap();
+    assert_eq!(covered, state.retained_metadata_bytes().unwrap());
+    assert_eq!(
+        old - covered,
+        2 * raw.control_storage_bytes() + packed.control_storage_bytes()
+    );
+    drop(incomplete);
+
+    let pressure = bank
+        .reserve(LIMIT - bank.snapshot().retained_bytes - covered, 0, 0)
+        .unwrap();
+    let mut root_credit = bank.reserve(0, 0, 0).unwrap();
+    root_credit.grow_bytes(covered).unwrap();
+    assert_eq!(bank.snapshot().retained_bytes, LIMIT);
+    root_credit.shrink_retained_to(0).unwrap();
+    let short = bank.reserve(1, 0, 0).unwrap();
+    assert!(matches!(
+        root_credit.grow_bytes(covered),
+        Err(PhysicalRootError::ResourceLimit {
+            bank: NativeResourceBank::RetainedBytes, used, requested, limit,
+        }) if requested == covered as u64 && used + requested == limit + 1
+    ));
+    drop((short, pressure, root_credit));
+
+    drop((transcript, raw, packed, candidates, ledger, fixture_credit));
+    assert!(raw_weak.upgrade().is_some() && packed_weak.upgrade().is_some());
+    drop(set);
+    assert!(raw_weak.upgrade().is_none() && packed_weak.upgrade().is_none());
+    assert_eq!(bank.snapshot().retained_bytes, baseline);
+}
+
+#[test]
 fn body_map_retires_predecessor_credit_after_each_paid_growth() {
     const LIMIT: usize = 128 * 1024;
     let bank = RepositoryRootResources::new(

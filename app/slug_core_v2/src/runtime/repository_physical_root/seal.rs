@@ -173,6 +173,39 @@ fn admit_verification_working<'a>(
     })
 }
 
+pub(super) fn root_state_storage_bytes(
+    state: &RepositoryWorkspaceState,
+    bodies: Option<&NativeBodySet>,
+    resources: &Arc<RepositoryRootResources>,
+    scope: &Arc<SourceServiceScope>,
+    reservation: &Arc<RepositoryWorkspaceReservation>,
+    active: &dyn Fn() -> bool,
+) -> Result<usize, PhysicalRootError> {
+    let Some(bodies) = bodies else {
+        return state
+            .storage_partition()
+            .map(|partition| partition.owned_bytes())
+            .map_err(PhysicalRootError::Protocol);
+    };
+    bodies.check_origin(resources, scope, reservation, active)?;
+    let mut controls = 0;
+    state.try_visit_body_allocations(&mut |body| {
+        bodies
+            .lookup(body, active)?
+            .ok_or(PhysicalRootError::Reservation)?;
+        // The exact lease pays for the body allocation, including its
+        // controls. The state quote charges controls per File occurrence.
+        controls = add(controls, body.control_storage_bytes())?;
+        Ok::<(), PhysicalRootError>(())
+    })?;
+    state
+        .body_covered_storage_partition()
+        .map_err(PhysicalRootError::Protocol)?
+        .owned_bytes()
+        .checked_sub(controls)
+        .ok_or(PhysicalRootError::Reservation)
+}
+
 pub(super) fn seal(
     mut builder: RepositoryPhysicalRootBuilder,
     realization: &RepositoryWorkspaceRealization,
@@ -213,21 +246,14 @@ pub(super) fn seal(
     if state.mode() != builder.mode {
         return Err(PhysicalRootError::Mode);
     }
-    // Exact live allocation witnesses cover payloads only. Bare factories keep
-    // the original complete bound; neither route authenticates state by pointer.
-    let retained = if let Some(bodies) = &bodies {
-        bodies.check_origin(&builder.resources, scope, &builder.reservation, active)?;
-        state.try_visit_body_allocations(&mut |body| {
-            bodies
-                .lookup(body, active)?
-                .ok_or(PhysicalRootError::Reservation)?;
-            Ok::<(), PhysicalRootError>(())
-        })?;
-        state.body_covered_storage_partition()
-    } else {
-        state.storage_partition()
-    }
-    .map_err(PhysicalRootError::Protocol)?;
+    let retained = root_state_storage_bytes(
+        state,
+        bodies.as_ref(),
+        &builder.resources,
+        scope,
+        &builder.reservation,
+        active,
+    )?;
     let anchor_bound = state
         .resolution_anchor_storage_bytes()
         .map_err(PhysicalRootError::Protocol)?;
@@ -237,7 +263,6 @@ pub(super) fn seal(
         None => 0,
     };
     let retained_state = retained
-        .owned_bytes()
         .checked_sub(covered_bytes)
         .ok_or(PhysicalRootError::Reservation)?;
     builder

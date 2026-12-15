@@ -12,29 +12,24 @@ root have matching historical receipts. Current complete typed coverage and
 the independently repeated REAPI fixed point remain open.
 
 The installed O3 Aquery fixture proved action 519's Cargo callback in 40,836
-visits and 2,651,011 bytes. The prerequisite walk used 79,529 of 171,127
-structural visits. The candidate passed 100 coupled runfiles family checks.
-After 1,739 singleton checks and one general walk, action 3631 reached the
-provider visit limit. Eight C++ recipes remain open. The first callable reached
-a 2,818-byte source frame with 1,723 bytes available. The two Rustc dirname
-calls matched 958 exact direct descriptors and had 84 slots without an anchor.
+visits and 2,651,011 bytes. Provider validation completed with 1,836 singleton
+checks and one general walk. After 113 coupled runfiles checks, the symlink
+tree at action 3898 reached the family visit limit with 143 visits left.
+Eight C++ recipes remain open. The first callable passed its source frame and
+reached the configured group context limit. The Rustc dirname coverage remains open.
 
-Both Cquery variants still show 965 CrateInfo omissions and 124 matching
-SourceTarget fields in the same evaluation. The preceding run proved 125.
-The `cfgs` root follow-up reached
-the `compile_data` file-depset definition with 13,412 writer visits and no
-resolver visits remaining after Source.
+Both Cquery variants show 965 CrateInfo omissions and 125 matching SourceTarget
+fields in the same evaluation. The `compile_data` follow-up found the exact
+artifact definition and seven direct members. Its frozen root alias and the
+earlier `cfgs` alias remain open.
 
-On installed O3 image `9cefa335…/98734448`, the fresh Build reached the expected
-worker Action in 1,232.50 s. The retained request passed Archive mount packing
-at writer handoff, then sealed-tree verification requested 291,344 bytes with
-52,223 free at 277.96 s. Both observers closed and the scope retired. The Pack
-helper now uses exact path and sparse spawn charges. Both installed Archive
-mount and writer retirement controls passed against this helper. Seal now
-shares exact epoch history before the scan, with one required decode block
-for noncontiguous bodies and separately admitted lookahead. Five O3 seal
-controls passed. Repeat the paired Action and run the typed fixtures with
-the helper from the same Stage 0 build.
+On installed O3 image `c49fff54…/98633232`, the fresh Build reached the expected
+worker Action in 1,235.75 s. At 278.42 s the retained request had 68,025 bytes
+free for the 73,728-byte inline decoder, before rooted I/O. Both observers
+closed and the scope retired. Exact finalized body leases now pay for file
+controls without a separate debit in the root. Exact fit, one-byte-short,
+last-owner, and installed Archive publication controls passed at O3. Repeat
+the paired Action before the full warm verification.
 
 For full warm verification, require one hit for every cold action, zero
 direct-local actions, identical order, producers, output and publication
