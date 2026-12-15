@@ -939,6 +939,16 @@ type PhysicalObservationMap =
     starlark_map::small_map::SmallMap<PathObservationDemand, Arc<PathObservationResult>>;
 
 #[cfg(target_os = "linux")]
+type PhysicalObservationSelection = (RetainedRepositoryRoot, bool, usize);
+
+#[cfg(target_os = "linux")]
+const _: () = assert!(
+    std::mem::size_of::<PhysicalObservationSelection>()
+        + std::mem::size_of::<PhysicalObservationRoot>()
+        <= 4 * std::mem::size_of::<RetainedRepositoryRoot>()
+);
+
+#[cfg(target_os = "linux")]
 fn physical_observation_storage_bytes(
     roots: usize,
     matched: usize,
@@ -1273,7 +1283,7 @@ impl RepositoryMaterializer {
                     .count()
             }
         };
-        let (credit, rows) = {
+        let (credit, selection_credit, rows) = {
             let state = self
                 .state
                 .lock()
@@ -1345,7 +1355,7 @@ impl RepositoryMaterializer {
                         "physical observation storage overflow".into(),
                     )
                 })?;
-            let credit = reserve_native_storage(
+            let mut credit = reserve_native_storage(
                 domain.resources(),
                 bytes,
                 RepositoryStorageStage::PhysicalObservation,
@@ -1359,7 +1369,13 @@ impl RepositoryMaterializer {
                     )
                 },
             )?;
-            let mut rows = Vec::with_capacity(count);
+            let selection_bytes = count
+                .checked_mul(std::mem::size_of::<PhysicalObservationSelection>())
+                .expect("preflighted physical observation storage");
+            let selection_credit = credit
+                .split_retained_bytes(selection_bytes)
+                .expect("paid physical observation selection");
+            let mut rows: Vec<PhysicalObservationSelection> = Vec::with_capacity(count);
             rows.extend(
                 state
                     .accepted_roots
@@ -1376,7 +1392,7 @@ impl RepositoryMaterializer {
                         (count != 0).then(|| (row.clone(), staged, count))
                     }),
             );
-            (credit, rows)
+            (credit, selection_credit, rows)
         };
         let mut physical = Vec::with_capacity(rows.len());
         for (row, staged, count) in rows {
@@ -1414,6 +1430,9 @@ impl RepositoryMaterializer {
                 staged,
             });
         }
+        // The iterator has retired the selection backing. The producer rows,
+        // demand vectors and eventual result maps keep their original credit.
+        drop(selection_credit);
         let mut paths = 0usize;
         let mut result = Ok(());
         demands.retain(|demand| {
@@ -1546,8 +1565,14 @@ fn physical_observation_storage_fits_live_frontier_without_duplicate_table() {
     assert!(resources.reserve(required, 0, 0).is_err());
     drop(one_short);
     let exact = resources.reserve(LIMIT - LIVE - required, 0, 0).unwrap();
-    let admitted = resources.reserve(required, 0, 0).unwrap();
+    let mut admitted = resources.reserve(required, 0, 0).unwrap();
     assert_eq!(resources.snapshot().retained_bytes, LIMIT);
+    let selection_bytes = ROOTS * std::mem::size_of::<PhysicalObservationSelection>();
+    let selection = admitted.split_retained_bytes(selection_bytes).unwrap();
+    assert_eq!(resources.snapshot().retained_bytes, LIMIT);
+    drop(selection);
+    assert_eq!(resources.snapshot().retained_bytes, LIMIT - selection_bytes);
+    assert!(resources.reserve(selection_bytes + 1, 0, 0).is_err());
     drop((admitted, exact, parked));
     assert_eq!(resources.snapshot().retained_bytes, baseline);
 }

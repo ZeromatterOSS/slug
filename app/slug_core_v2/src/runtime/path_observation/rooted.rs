@@ -304,26 +304,27 @@ fn observe_batch(
 ) -> Result<PathObservationEpoch, RootedObservationError> {
     check(scope, active)?;
     let paths = validate_rooted_demands(anchor, demands)?;
-    // The sorted demand ordinals authorize insertion directly into the final
-    // map. Result bodies keep their separate claims through publication.
+    // The registry already sorts producer demands. Other callers can supply
+    // unsorted rows, which need an index before writing the ordered map.
+    // Result bodies keep their separate claims through publication.
     let rows = demands.len();
+    let sorted = demands.is_sorted();
     let map = native_observation_map_bytes(rows).ok_or(RootedObservationError::Bound)?;
     let results = observation_arc_bytes::<PathObservationResult>()
         .and_then(|bytes| bytes.checked_mul(rows))
         .ok_or(RootedObservationError::Bound)?;
-    let control = add(
-        array::<usize>(rows)?,
-        add(array::<SourceBufferReservation>(rows)?, 4096)?,
-    )?;
+    let order_bytes = if sorted { 0 } else { array::<usize>(rows)? };
+    let control = add(order_bytes, add(array::<SourceBufferReservation>(rows)?, 4096)?)?;
     let batch = add(paths, add(map, add(results, control)?)?)?;
     let _batch_credit = scope.reserve_rooted_batch_buffer(batch, demands, output)?;
-    let mut order = vector::<usize>(demands.len())?;
-    order.extend(0..demands.len());
-    order.sort_unstable_by(|a, b| demands[*a].cmp(&demands[*b]));
-    if order
-        .windows(2)
-        .any(|pair| demands[pair[0]] == demands[pair[1]])
-    {
+    let mut order = Vec::new();
+    if !sorted {
+        order = vector::<usize>(rows)?;
+        order.extend(0..rows);
+        order.sort_unstable_by(|a, b| demands[*a].cmp(&demands[*b]));
+    }
+    let index_at = |position| if sorted { position } else { order[position] };
+    if (1..rows).any(|position| demands[index_at(position - 1)] == demands[index_at(position)]) {
         return Err(RootedObservationError::DuplicateDemand);
     }
     // Error unwinding drops later locals first: retained result payloads must
@@ -341,7 +342,8 @@ fn observe_batch(
     )
     .map_err(|_| RootedObservationError::Bound)?;
     let control_credit = reserve(scope, NATIVE_CONTROL_CREDIT, SourceBufferSite::RootedObservationIo)?;
-    for index in order {
+    for position in 0..rows {
+        let index = index_at(position);
         check(scope, active)?;
         let demand = &demands[index];
         let path = relative(anchor, demand, index)?;

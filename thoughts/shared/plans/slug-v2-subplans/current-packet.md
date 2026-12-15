@@ -11,20 +11,19 @@ and action topology, RepoMappingManifest, literal writes and the Rustc crate
 root have matching historical receipts. Current complete typed coverage and
 the independently repeated REAPI fixed point remain open.
 
-The aligned O3 Aquery fixture passed five controls. The prerequisite walk
-used 79,529 visits. Fingerprinting then refused execution-family work with
-577 visits left before sort. Action 519 proved the exact Cargo child operand
-in 1,536 visits and 145,405 bytes. Its mapper helper owner refused. Eight
-C++ recipes remain open, with the first callback owned by the configured
-toolchain rule. Compare the exact prerequisite SHA with the Build plan and
-inspect the helper and C++ owner before retiring any coverage omissions.
+The aligned O3 Aquery fixture proved the action 519 Cargo child operand
+and its pinned callback in the standalone witness. The supplement uses
+1,536 visits and 145,405 bytes for the operand. The complete standalone callback trial uses
+40,836 visits and 2,651,011 bytes including the operand. Production
+prerequisite verification advances to FilesToRun provider work before
+exhausting its shared visits. Eight C++ recipes remain open. The first
+open callback is owned by the selected configured toolchain rule.
 
-The aligned Cquery fixture reached analysis using the reviewed shallow Git
-mirror. Its inherited CrateInfo trial spent 80,168 frame visits, recorded 76
-exact definition misses and recovered no rows. Both sides have 965 CrateInfo
-omissions and 124 proved SourceTarget fields. Keep the established production
-order and measure the missing field shapes before reopening the inherited
-turn.
+The aligned Cquery fixture leaves 965 CrateInfo omissions and proves 124
+SourceTarget fields on each side. All 76 inherited definition misses are
+sealed `cfgs` lists. Prove that the original list matches the required body
+and carries an exact frozen alias before reusing that receipt. Keep the
+established source and provider order.
 
 On installed O3 image `1aa59b81…/98617488`, the first Build reached the
 expected worker Action in 1,218.20 s. The same daemon's second request
