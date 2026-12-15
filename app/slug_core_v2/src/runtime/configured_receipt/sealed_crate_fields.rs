@@ -59,6 +59,39 @@ enum DepsetOrdinalSuffix {
     Refused,
     Open(Depsets),
 }
+
+pub(super) const DEPSET_OCCURRENCE_LIMIT: &str = "cc_info_depset_occurrence_limit";
+pub(super) const TERMINAL_DEP_INFO_DEPSET_REASONS: [&str; 3] = [
+    "dep_info_depset_legacy_full",
+    "dep_info_depset_prefix_append_work",
+    "dep_info_depset_prefix_append_index",
+];
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum DepsetOrdinalRefusal {
+    LegacyFull,
+    PrefixAppendWork,
+    PrefixAppendIndex,
+    Suffix,
+}
+
+impl DepsetOrdinalRefusal {
+    fn from_prefix_append(error: PublishedValueError) -> Self {
+        match error {
+            PublishedValueError::Limit("receipt original occurrence work") => Self::PrefixAppendWork,
+            _ => Self::PrefixAppendIndex,
+        }
+    }
+
+    fn terminal_dep_info_reason(self) -> &'static str {
+        match self {
+            Self::LegacyFull => TERMINAL_DEP_INFO_DEPSET_REASONS[0],
+            Self::PrefixAppendWork => TERMINAL_DEP_INFO_DEPSET_REASONS[1],
+            Self::PrefixAppendIndex => TERMINAL_DEP_INFO_DEPSET_REASONS[2],
+            Self::Suffix => DEPSET_OCCURRENCE_LIMIT,
+        }
+    }
+}
 type FileNodes = SmallMap<AnalysisDepsetNodeIdentity, ()>;
 const MAX_SOURCE_MEMBERS_PER_FIELD: usize = 256;
 const MAX_SOURCE_MEMBERS: usize = 2_048;
@@ -351,6 +384,18 @@ impl SealedCrateFields {
             .map_err(descriptor_error)
     }
 
+    pub(super) fn terminal_source_wire_reserve(
+        &self,
+        candidates: usize,
+        artifact_work: &super::artifact_depsets::SealedArtifactWork,
+    ) -> (usize, usize) {
+        if candidates == 0 {
+            return (0, 0);
+        }
+        let original = self.0.as_ref().map_or(0, |state| state.resolver.remaining_work());
+        source_targets::terminal_wire_reserve(candidates, original + artifact_work.remaining())
+    }
+
     pub(super) fn begin_terminal_source_targets(
         &mut self,
         artifact_work: super::artifact_depsets::SealedArtifactWork,
@@ -497,6 +542,22 @@ impl SealedCrateFields {
             provider,
             required_body_digest,
             selected_links,
+        )
+    }
+
+    pub(super) fn write_inherited_crate_from_residual(
+        &mut self,
+        writer: &mut GraphReceiptWriter,
+        residual: &mut (usize, usize),
+        source_reserve: (usize, usize),
+        required_body_digest: &[u8; 32],
+        selected: &super::SelectedCrateLinks<'_>,
+    ) -> Result<Result<(), &'static str>, GraphReceiptError> {
+        let (Some(originals), Some(joint)) = (&mut self.0, &mut self.1) else {
+            return Ok(Err(cc_info::DEFINITION_LIMIT));
+        };
+        joint.write_inherited_crate_from_residual(
+            originals, writer, residual, source_reserve, required_body_digest, selected,
         )
     }
 
@@ -1047,13 +1108,23 @@ impl Originals {
     }
 
     fn depset_ordinal(&mut self, key: &AnalysisDepsetOccurrence) -> Option<u32> {
+        self.try_depset_ordinal(key).ok()
+    }
+
+    fn try_depset_ordinal(
+        &mut self,
+        key: &AnalysisDepsetOccurrence,
+    ) -> Result<u32, DepsetOrdinalRefusal> {
         if let Some(id) = self.depsets.get_index_of(key) {
-            return Some(id as u32);
+            return Ok(id as u32);
         }
-        let id = self.depsets.len();
-        if id < MAX_DEPSET_OCCURRENCES {
+        if self.depsets.len() < MAX_DEPSET_OCCURRENCES {
             return self.resolver.append_sibling_ordinal(&mut self.depsets, key.clone())
-                .ok().map(|index| index as u32);
+                .map(|index| index as u32)
+                .map_err(DepsetOrdinalRefusal::from_prefix_append);
+        }
+        if matches!(self.depset_suffix, DepsetOrdinalSuffix::Closed) {
+            return Err(DepsetOrdinalRefusal::LegacyFull);
         }
         if matches!(self.depset_suffix, DepsetOrdinalSuffix::Ready) {
             self.depset_suffix = match self.resolver.reserve_sibling_index(LATE_DEPSET_OCCURRENCES) {
@@ -1062,17 +1133,17 @@ impl Originals {
             };
         }
         let DepsetOrdinalSuffix::Open(suffix) = &mut self.depset_suffix else {
-            return None;
+            return Err(DepsetOrdinalRefusal::Suffix);
         };
         if let Some(ordinal) = suffix.get_index_of(key) {
-            return Some((MAX_DEPSET_OCCURRENCES + ordinal) as u32);
+            return Ok((MAX_DEPSET_OCCURRENCES + ordinal) as u32);
         }
-        let ordinal = suffix.len();
-        if ordinal == LATE_DEPSET_OCCURRENCES {
-            return None;
+        if suffix.len() == LATE_DEPSET_OCCURRENCES {
+            return Err(DepsetOrdinalRefusal::Suffix);
         }
-        self.resolver.append_sibling_ordinal(suffix, key.clone()).ok()
+        self.resolver.append_sibling_ordinal(suffix, key.clone())
             .map(|index| (MAX_DEPSET_OCCURRENCES + index) as u32)
+            .map_err(|_| DepsetOrdinalRefusal::Suffix)
     }
 
     fn file_node_ordinal(&mut self, key: AnalysisDepsetNodeIdentity) -> Option<u32> {
@@ -1899,7 +1970,21 @@ mod tests {
             assert_eq!(originals.depset_ordinal(&AnalysisDepsetOccurrence::new()), Some(index as u32));
         }
         let rejected = AnalysisDepsetOccurrence::new();
-        assert_eq!(originals.depset_ordinal(&rejected), None);
+        assert_eq!(
+            originals.try_depset_ordinal(&rejected),
+            Err(DepsetOrdinalRefusal::LegacyFull),
+        );
+        let rebuild_refusal = PublishedValueError::Limit("receipt original occurrence work");
+        assert_eq!(
+            DepsetOrdinalRefusal::from_prefix_append(rebuild_refusal),
+            DepsetOrdinalRefusal::PrefixAppendWork,
+        );
+        assert_eq!(
+            DepsetOrdinalRefusal::from_prefix_append(PublishedValueError::Invalid(
+                "receipt original occurrence index",
+            )),
+            DepsetOrdinalRefusal::PrefixAppendIndex,
+        );
 
         fields.with_terminal_shape_work(1, |fields, opened| {
             assert!(opened);

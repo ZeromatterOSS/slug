@@ -121,6 +121,28 @@ class PublicBootstrapTest(unittest.TestCase):
             else:
                 with self.assertRaises(ValueError):
                     typed.decode_omission_samples(wire, "cquery")
+        depset_detail = {"cc_info_depset_occurrence_limit": 3}
+        causes = {"legacy_full": 2, "prefix_append_work": 1, "prefix_append_index": 0}
+        for table, split, good in (
+            (depset_detail, causes, True),
+            (depset_detail, dict(causes, legacy_full=True), False),
+            (depset_detail, dict(causes, legacy_full=3), False),
+            (depset_detail, dict(causes, foreign=0), False),
+            (depset_detail, dict(causes, legacy_full=0, prefix_append_work=0), False),
+            (detail, causes, False),
+        ):
+            wire = envelope("cquery", [provider], oversize_identity_skipped=True,
+                            counts=dep_info_counts, dep_info_refusals=refusals,
+                            terminal_shapes={"dep_info": dict(
+                                dep_turn, other_refusals=table, depset_ordinal_causes=split,
+                            )})
+            if good:
+                decoded = typed.decode_omission_samples(wire, "cquery")
+                self.assertEqual(decoded["terminal_shapes"]["dep_info"]["depset_ordinal_causes"], causes)
+                self.assertEqual(typed.decode_sections(wire, "cquery"), ({}, {}))
+            else:
+                with self.assertRaises(ValueError):
+                    typed.decode_omission_samples(wire, "cquery")
         cc_info = dict(identity, source="@@rules_cc+//cc/private:cc_info.bzl",
                        name="CcInfo", count=3)
         cc_counts = dict(dep_info_counts, rows=[

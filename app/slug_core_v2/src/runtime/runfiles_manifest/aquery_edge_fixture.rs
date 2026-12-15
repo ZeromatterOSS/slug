@@ -93,6 +93,30 @@ pub(super) fn is_installed_bootstrap(fixture: &Value) -> bool {
         })
 }
 
+#[test]
+#[ignore = "requires the reviewed installed Bootstrap workspace and retained inputs"]
+fn installed_bootstrap_cquery_inherited_crate_comparison() {
+    const EXPRESSION: &str = "deps(//app/slug_cli_v2:slug)";
+    let fixture = manifest();
+    assert!(is_installed_bootstrap(&fixture));
+    let inputs = bootstrap_inputs(&fixture);
+    inputs.runtime.require_cquery_bootstrap_graph_receipt(EXPRESSION, false, true).unwrap();
+    let accepted = inputs.runtime.cquery_command_with_repository_environment_and_distdirs(
+        EXPRESSION,
+        false,
+        true,
+        BzlmodCommandPolicyKey::from_flags(None, false).unwrap(),
+        BzlmodEnvironmentPolicyKey::from_bzlmod_allow_yanked_versions(None).unwrap(),
+        LockfileMode::Off,
+        &inputs.registries,
+        inputs.environment,
+        inputs.configuration,
+        inputs.archive_policy,
+    ).expect("protected Cquery preparation failed");
+    let evaluation = accepted.terminal().as_ref().as_ref().expect("protected Cquery failed");
+    crate::runtime::configured_receipt::check_installed_inherited_crate_turn(evaluation);
+}
+
 pub(super) fn bazel_graph(fixture: &Value) -> Vec<u8> {
     if is_installed_bootstrap(fixture) {
         return read_pinned(

@@ -941,7 +941,7 @@ def _validate_terminal_shapes(shapes, dep_other):
         if family not in shapes:
             continue
         row = shapes[family]
-        optional = {"other_refusals"} if family == "dep_info" else set()
+        optional = {"other_refusals", "depset_ordinal_causes"} if family == "dep_info" else set()
         if not isinstance(row, dict) or set(row) - optional != {
             "opened", "candidates", "attempted", "written", "work", "definitions",
         }:
@@ -960,6 +960,14 @@ def _validate_terminal_shapes(shapes, dep_other):
                     or any(type(count) is not int or count <= 0 for count in detail.values())
                     or sum(detail.values()) > min(attempted - written, dep_other)):
                 raise ValueError("invalid terminal DepInfo other refusals")
+        if "depset_ordinal_causes" in row:
+            causes = row["depset_ordinal_causes"]
+            total = row.get("other_refusals", {}).get("cc_info_depset_occurrence_limit", 0)
+            if (not isinstance(causes, dict)
+                    or set(causes) != {"legacy_full", "prefix_append_work", "prefix_append_index"}
+                    or any(type(count) is not int or not 0 <= count <= total for count in causes.values())
+                    or not 0 < sum(causes.values()) <= total):
+                raise ValueError("invalid terminal DepInfo depset ordinal causes")
         work = row["work"]
         if (not isinstance(work, list) or len(work) != 2
                 or any(type(count) is not int for count in work)):

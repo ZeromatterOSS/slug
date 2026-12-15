@@ -45,6 +45,7 @@ use super::super::required_crate_leaf;
 use super::super::write_artifact_with;
 use super::super::write_crate_label;
 use super::CC_ORIGINALS;
+use super::DEPSET_OCCURRENCE_LIMIT;
 use super::MAX_DEPSET_OCCURRENCES;
 use super::Originals;
 use super::ReceiptConfigurations;
@@ -923,6 +924,7 @@ fn failed_frame_reason(reason: &str, sticky_writer: bool) -> usize {
         | "cc_info_occurrence_table_limit"
         | "cc_info_depset_occurrence_limit"
         | "cc_info_synthetic_ordinal_limit" => 3,
+        _ if super::TERMINAL_DEP_INFO_DEPSET_REASONS.contains(&reason) => 3,
         _ => 5,
     }
 }
@@ -1553,6 +1555,50 @@ impl CcInfos {
         self.finish_trial_row(writer, budget, before, row)
     }
 
+    pub(super) fn write_inherited_crate_from_residual(
+        &mut self,
+        originals: &mut Originals,
+        writer: &mut GraphReceiptWriter,
+        residual: &mut (usize, usize),
+        source_reserve: (usize, usize),
+        required_body_digest: &[u8; 32],
+        selected: &SelectedCrateLinks<'_>,
+    ) -> Admission<()> {
+        // This lane uses only the inherited shape. Leave the definition and
+        // original frontiers unchanged, including when their tails are closed.
+        let count = selected.provider.fields().len();
+        if self.writer_refusal.is_some()
+            || !selected.links.has_evidence()
+            || count > RUST_CRATE_FIELDS.len()
+        {
+            return Ok(Err(DEFINITION_LIMIT));
+        }
+        let (used_visits, used_bytes) = writer.finished_usage()?;
+        // Exact inherited-overlay record framing, plus one packed five-byte leaf
+        // value per provider field. Optional trials debit actual usage.
+        let mut wire = (10 + count, 96 + 14 * count);
+        let Some(work) = residual.0.checked_sub(wire.0).filter(|&work| work != 0) else {
+            return Ok(Err(DEFINITION_LIMIT));
+        };
+        if wire.1 > residual.1
+            || wire.0 + source_reserve.0 > writer.visit_usage().1 - used_visits
+            || wire.1 + source_reserve.1 > writer.encoded_byte_usage().1 - used_bytes
+        {
+            return Ok(Err(DEFINITION_LIMIT));
+        }
+        let quoted = wire;
+        debug_assert!(!self.terminal_shape_work);
+        self.terminal_shape_work = true;
+        let previous = self.work.replace(work);
+        let result = self.write_required_crate_overlay(
+            originals, writer, &mut wire, selected.coordinate, selected.provider,
+            required_body_digest, Some(selected),
+        );
+        residual.0 -= self.finish_terminal_shape_work(work, previous) + quoted.0 - wire.0;
+        residual.1 -= quoted.1 - wire.1;
+        result
+    }
+
     pub(super) fn write_required_crate_overlay(
         &self,
         originals: &mut Originals,
@@ -1820,10 +1866,16 @@ impl CcInfos {
                 Node::Header(_) => (None, None, false),
             };
             let depset = if let Some(occurrence) = occurrence {
-                let Some(id) = originals.depset_ordinal(&occurrence) else {
-                    return Ok(Err("cc_info_depset_occurrence_limit"));
-                };
-                Some(id)
+                match originals.try_depset_ordinal(&occurrence) {
+                    Ok(id) => Some(id),
+                    Err(refusal) => return Ok(Err(
+                        if tag == DEP_INFO_FRAME && self.terminal_shape_work {
+                            refusal.terminal_dep_info_reason()
+                        } else {
+                            DEPSET_OCCURRENCE_LIMIT
+                        },
+                    )),
+                }
             } else {
                 None
             };
@@ -2905,17 +2957,45 @@ fn terminal_crate_overlay_reuses_required_bodies_and_exact_committed_definitions
     assert_eq!(budget, prior_wire_budget);
     assert_eq!(originals.resolver.remaining_work(), source_balance);
     assert_eq!(originals.resolver.ordinal_checkpoint(), source_ordinals);
-    joint.work.set(exact_work);
-    assert_eq!(
-        capture(&joint, &mut originals, &mut writer, &mut budget),
-        Ok(()),
+    joint.finish_terminal_shape_work(1024, work);
+
+    // A closed legacy loan has no authority to run the frame. The fallback
+    // can spend the exact shape and wire cost while leaving Source headroom
+    // whole in both section dimensions and leaving other frontiers intact.
+    let quote = (10 + exact.fields().len(), 96 + 14 * exact.fields().len());
+    let exact_total = (exact_work + quote.0, quote.1);
+    let usage = writer.finished_usage().unwrap();
+    let source = (
+        writer.visit_usage().1 - usage.0 - quote.0,
+        writer.encoded_byte_usage().1 - usage.1 - quote.1,
     );
-    assert_eq!(joint.work.get(), 0);
+    assert_eq!(
+        super::super::terminal_dep_info_visit_budget(exact_total.0, writer.visit_usage()),
+        (exact_total.0, 0),
+    );
+    let mut trial = |residual: &mut (usize, usize), source: (usize, usize)| {
+        joint.write_inherited_crate_from_residual(
+            &mut originals, &mut writer, residual, source, &required.sha256, &links,
+        ).unwrap()
+    };
+    for larger in [(source.0 + 1, source.1), (source.0, source.1 + 1)] {
+        let mut residual = exact_total;
+        assert_eq!(trial(&mut residual, larger), Err(DEFINITION_LIMIT));
+        assert_eq!(residual, exact_total);
+    }
+    let mut short = (exact_total.0 - 1, exact_total.1);
+    assert_eq!(trial(&mut short, source), Err(DEFINITION_LIMIT));
+    assert_eq!(short, quote);
+    let mut one_short_byte = (exact_total.0, exact_total.1 - 1);
+    assert_eq!(trial(&mut one_short_byte, source), Err(DEFINITION_LIMIT));
+    assert_eq!(one_short_byte, (exact_total.0, exact_total.1 - 1));
+    let mut residual = exact_total;
+    assert_eq!(trial(&mut residual, source), Ok(()));
+    assert_eq!(residual, (0, 0));
+    assert_eq!(writer.finished_usage().unwrap(), (usage.0 + quote.0, usage.1 + quote.1));
     assert_eq!(originals.resolver.remaining_work(), source_balance);
     assert_eq!(originals.resolver.ordinal_checkpoint(), source_ordinals);
-    assert!(writer.finished_usage().unwrap().0 > before.0);
     assert_eq!(joint.definition_count(), committed);
-    joint.finish_terminal_shape_work(1024, work);
 }
 
 #[test]

@@ -542,6 +542,9 @@ const DEP_INFO_OTHER_LOG_BYTES: usize = {
     bytes
 };
 
+const DEP_INFO_DEPSET_LOG_BYTES: usize =
+    r#","depset_ordinal_causes":{"legacy_full":65535,"prefix_append_work":65535,"prefix_append_index":65535}"#.len();
+
 fn dep_info_other_reasons() -> impl Iterator<Item = &'static str> {
     sealed_crate_fields::CC_INFO_REFUSALS.into_iter().chain(DEP_INFO_OTHER_REASONS)
 }
@@ -556,6 +559,7 @@ struct ProviderOmissions {
     late_rust_shape: Option<([usize; 2], sealed_crate_fields::LateIndexWork)>,
     terminal_shapes: [Option<TerminalShapeProgress>; 2],
     terminal_dep_info_other: [u16; DEP_INFO_OTHER_BUCKETS],
+    terminal_dep_info_depset_causes: [u16; sealed_crate_fields::TERMINAL_DEP_INFO_DEPSET_REASONS.len()],
     dep_info_refusals: [u32; sealed_crate_fields::DEP_INFO_REFUSALS.len()],
     cc_info_refusals: [u32; sealed_crate_fields::CC_INFO_REFUSALS.len()],
     allocator_archive_refusals: [u32; AllocatorArchiveRefusal::NAMES.len()],
@@ -565,13 +569,24 @@ struct ProviderOmissions {
 }
 
 impl ProviderOmissions {
-    fn record_terminal_dep_info_other(&mut self, reason: &'static str) {
+    fn record_terminal_dep_info_other(&mut self, reason: &'static str) -> &'static str {
+        let reason = match sealed_crate_fields::TERMINAL_DEP_INFO_DEPSET_REASONS
+            .iter()
+            .position(|&candidate| candidate == reason)
+        {
+            Some(index) => {
+                self.terminal_dep_info_depset_causes[index] += 1;
+                sealed_crate_fields::DEPSET_OCCURRENCE_LIMIT
+            }
+            None => reason,
+        };
         let reasons = &sealed_crate_fields::DEP_INFO_REFUSALS;
         if !reasons[..reasons.len() - 1].contains(&reason) {
             let fallback = sealed_crate_fields::CC_INFO_REFUSALS.len() - 1;
             let index = dep_info_other_reasons().position(|name| name == reason).unwrap_or(fallback);
             self.terminal_dep_info_other[index] += 1;
         }
+        reason
     }
 
     fn record_terminal_outcome(
@@ -674,8 +689,24 @@ impl ProviderOmissions {
         self.record(node, slot, identity, AllocatorArchiveRefusal::NAMES[bucket]);
     }
 
+    // A successful final proof removes only its own old omission. Refused
+    // retries leave the original records and all remaining sample order intact.
+    fn remove_recovered_crate(&mut self, coordinate: (usize, usize), identity: &ProviderIdentity) {
+        if let Some(count) = self.counts.get_mut(identity) {
+            *count -= 1;
+            if *count == 0 {
+                self.counts.shift_remove(identity);
+            }
+        } else {
+            self.outside_count_slots -= 1;
+        }
+        self.samples.retain(|sample| sample.coordinate != coordinate || &sample.identity != identity);
+    }
+
     fn write_stderr(&self, stderr: &mut String) {
-        if self.samples.is_empty() && self.oversize_identities == 0 {
+        if self.samples.is_empty() && self.counts.is_empty()
+            && self.outside_count_slots == 0 && self.oversize_identities == 0
+        {
             return;
         }
         let start = stderr.len();
@@ -826,8 +857,10 @@ impl ProviderOmissions {
             && stderr.len() - start <= (48 << 10) - TERMINAL_SHAPES_MAX - "}}\n".len()
         {
             // Preserve the base shape receipt if its optional detail cannot fit.
-            let detail_fits = stderr.len() - start
-                <= (48 << 10) - TERMINAL_SHAPES_MAX - DEP_INFO_OTHER_LOG_BYTES - "}}\n".len();
+            let detail_room =
+                (48 << 10) - TERMINAL_SHAPES_MAX - DEP_INFO_OTHER_LOG_BYTES - "}}\n".len();
+            let detail_fits = stderr.len() - start <= detail_room;
+            let depset_detail_fits = stderr.len() - start <= detail_room - DEP_INFO_DEPSET_LOG_BYTES;
             stderr.push_str(r#","terminal_shapes":{"#);
             let mut separator = "";
             for (family, progress) in ["dep_info", "cc_info"]
@@ -868,6 +901,13 @@ impl ProviderOmissions {
                         }
                     }
                     stderr.push('}');
+                    let [full, append_work, append_index] = self.terminal_dep_info_depset_causes;
+                    if depset_detail_fits && (full != 0 || append_work != 0 || append_index != 0) {
+                        write!(stderr, concat!(
+                            r#","depset_ordinal_causes":{{"legacy_full":{},"prefix_append_work":{},"#,
+                            r#""prefix_append_index":{}}}"#,
+                        ), full, append_work, append_index).unwrap();
+                    }
                 }
                 stderr.push('}');
                 separator = ",";
@@ -2107,6 +2147,7 @@ fn write_crate_info_fields<'a>(
     Ok(written)
 }
 
+#[cfg_attr(all(test, feature = "installed-cquery-diagnostic"), derive(Eq, PartialEq))]
 #[derive(Debug, Default)]
 struct SourceTargetFields {
     terminal: Option<[usize; 4]>,
@@ -2123,6 +2164,7 @@ struct SourceTargetFields {
 const SOURCE_CENSUS_BYTES: usize = 320;
 const SOURCE_CENSUS_WITH_RETRY_BYTES: usize = 448;
 
+#[cfg_attr(all(test, feature = "installed-cquery-diagnostic"), derive(Eq, PartialEq))]
 #[derive(Clone, Copy, Debug, Default)]
 #[repr(u8)]
 enum SourceRetryStop {
@@ -2134,6 +2176,7 @@ enum SourceRetryStop {
     FrozenWork,
 }
 
+#[cfg_attr(all(test, feature = "installed-cquery-diagnostic"), derive(Eq, PartialEq))]
 #[derive(Debug, Default)]
 struct TerminalSourceRetry {
     // Written, shape, selected File, writer limit, then SourceOriginalGate order.
@@ -2147,6 +2190,7 @@ struct TerminalSourceRetry {
 }
 
 /// Work in existing bounded calls, including work spent on refused frames.
+#[cfg_attr(all(test, feature = "installed-cquery-diagnostic"), derive(Eq, PartialEq))]
 #[derive(Debug, Default)]
 struct TerminalSourceWork {
     members: usize,
@@ -3096,9 +3140,11 @@ fn finish_terminal_shapes(
             progress.candidates += 1;
             progress.attempted += u16::from(opened);
             progress.written += u16::from(result.is_ok());
-            if family == 0 && opened && let Err(reason) = result {
-                omissions.record_terminal_dep_info_other(reason);
-            }
+            let result = if family == 0 && opened {
+                result.map_err(|reason| omissions.record_terminal_dep_info_other(reason))
+            } else {
+                result
+            };
             omissions.record_terminal_outcome((node, slot), identity, result, unprojected);
         }
         if ranks.is_some_and(|remaining| remaining != 0) || baseline.next().is_some()
@@ -3163,10 +3209,11 @@ fn finish_terminal_crates(
     source_writer_exhausted: bool,
     omissions: &mut ProviderOmissions,
     unprojected: &mut usize,
-) -> ReceiptResult<()> {
+) -> ReceiptResult<bool> {
     if pending.iter().all(|&word| word == 0) {
-        return Ok(());
+        return Ok(false);
     }
+    let mut dormant = false;
     with_terminal_provider_budget(
         writer,
         fields,
@@ -3175,8 +3222,11 @@ fn finish_terminal_crates(
         |writer, fields, wire_budget, opened| {
             // Preserve both established turns before using inherited proof links.
             // The same bitmap retains only eligible definition refusals.
+            dormant = !opened;
             for (overlay, inherited) in [(false, false), (true, false), (true, true)] {
-                if pending.iter().all(|&word| word == 0) {
+                // A closed loan records the original omissions and leaves
+                // their existing bits available to the final hit-only turn.
+                if (overlay && !opened) || pending.iter().all(|&word| word == 0) {
                     break;
                 }
                 for (node, analysis) in evaluation.analyses().enumerate().rev() {
@@ -3236,14 +3286,105 @@ fn finish_terminal_crates(
                     {
                         continue;
                     }
-                    clear_pending(pending, node);
+                    if opened {
+                        clear_pending(pending, node);
+                    }
                     omissions.record_terminal_outcome((node, slot), identity, result, unprojected);
                 }
             }
             Ok(())
         },
     )
-    .map(drop)
+    .map(|_| dormant)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finish_inherited_crate_fallback(
+    pending: &PendingProofs,
+    required_body_digest: &[u8; 32],
+    required_links: &[CrateOverlayLinks],
+    identity: &ProviderIdentity,
+    evaluation: &CqueryCommandEvaluation,
+    writer: &mut CqueryReceiptSection,
+    fields: &mut sealed_crate_fields::SealedCrateFields,
+    budget: &mut (usize, usize),
+    source_reserve: (usize, usize),
+    omissions: &mut ProviderOmissions,
+    unprojected: &mut usize,
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    mut fixture: Option<&mut InstalledInheritedCrateTurn>,
+) -> ReceiptResult<()> {
+    let mut residual = (
+        budget.0.saturating_sub(source_reserve.0),
+        budget.1.saturating_sub(source_reserve.1),
+    );
+    if required_links.is_empty()
+        || fields.optional_writer_exhausted()
+        || residual.0 == 0
+        || residual.1 == 0
+    {
+        return Ok(());
+    }
+    let (visits, bytes) = writer.write(|writer| writer.finished_usage())?;
+    if writer.writer.visit_usage().1 - visits <= source_reserve.0
+        || writer.writer.encoded_byte_usage().1 - bytes <= source_reserve.1
+    {
+        return Ok(());
+    }
+    let initial = residual;
+    let invalid = || CqueryReceiptFailure::section(
+        PROVIDER_IDENTITY_SECTION, GraphReceiptError::Unsupported("invalid inherited CrateInfo coordinate"),
+    );
+    let result = (|| {
+        'blocks: for (block, mut bits) in pending.iter().copied().enumerate().rev() {
+            let Some(work) = residual.0.checked_sub(1) else { break };
+            residual.0 = work;
+            while bits != 0 {
+                let Some(work) = residual.0.checked_sub(1) else { break 'blocks };
+                residual.0 = work;
+                let bit = u64::BITS - 1 - bits.leading_zeros();
+                let node = block * 64 + bit as usize;
+                bits &= !(1 << bit);
+                let Some(links) = required_links.get(node).copied().filter(|links| links.has_evidence()) else {
+                    continue;
+                };
+                let analysis = evaluation.analysis_at(node).ok_or_else(invalid)?;
+                let Some(work) = residual.0.checked_sub(analysis.providers().len()) else { break 'blocks };
+                residual.0 = work;
+                let Some((slot, (_, ProviderValue::Occurrence(provider)))) = analysis.providers()
+                    .iter().enumerate().find(|(_, (candidate, _))| *candidate == identity)
+                else {
+                    return Err(invalid());
+                };
+                let selected = SelectedCrateLinks {
+                    coordinate: (node as u32, slot),
+                    provider,
+                    links,
+                };
+                #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+                let before = residual.0;
+                let outcome = writer.write(|writer| {
+                    fields.write_inherited_crate_from_residual(
+                        writer, &mut residual, source_reserve, required_body_digest, &selected,
+                    )
+                })?;
+                #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+                if let Some(fixture) = fixture.as_deref_mut() {
+                    fixture.frame_calls += 1;
+                    fixture.frame_visits += before - residual.0;
+                    fixture.frames_written += usize::from(outcome.is_ok());
+                }
+                if outcome.is_ok() {
+                    omissions.remove_recovered_crate((node, slot), identity);
+                    *unprojected -= 1;
+                }
+            }
+        }
+        Ok(())
+    })();
+    budget.0 -= initial.0 - residual.0;
+    budget.1 -= initial.1 - residual.1;
+    result
 }
 
 #[derive(Default)]
@@ -3413,6 +3554,32 @@ fn finish_terminal_source_targets(
 fn cquery_receipt(
     evaluation: &CqueryCommandEvaluation,
     completed_shapes: &mut Option<CrateInfoShapes>,
+) -> ReceiptResult<CqueryGraphReceipt> {
+    cquery_receipt_with_fixture(
+        evaluation,
+        completed_shapes,
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+        None,
+    )
+}
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+#[derive(Default)]
+struct InstalledInheritedCrateTurn {
+    skip: bool,
+    before_wire: (usize, usize),
+    written_wire: (usize, usize),
+    charged_visits: usize,
+    frame_calls: usize,
+    frame_visits: usize,
+    frames_written: usize,
+}
+
+fn cquery_receipt_with_fixture(
+    evaluation: &CqueryCommandEvaluation,
+    completed_shapes: &mut Option<CrateInfoShapes>,
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    mut fixture: Option<&mut InstalledInheritedCrateTurn>,
 ) -> ReceiptResult<CqueryGraphReceipt> {
     let mut configurations = ReceiptConfigurations::default();
     // Keep selected node configuration IDs ahead of retained-only endpoints.
@@ -4195,7 +4362,7 @@ fn cquery_receipt(
         &mut provider_omissions,
         &mut provider_payloads_unprojected,
     )?;
-    finish_terminal_crates(
+    let dormant_crate_proofs = finish_terminal_crates(
         &mut crate_pending,
         &extended[1],
         &crate_info_fields.sha256,
@@ -4221,6 +4388,47 @@ fn cquery_receipt(
         &mut provider_omissions,
         &mut provider_payloads_unprojected,
     )?;
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    let (run_inherited_crates, before) = match fixture.as_ref() {
+        Some(fixture) => (
+            !fixture.skip,
+            Some((
+                provider_identities.write(|writer| writer.finished_usage())?,
+                link_payload_budget.0,
+            )),
+        ),
+        None => (true, None),
+    };
+    #[cfg(not(all(test, feature = "installed-cquery-diagnostic")))]
+    let run_inherited_crates = true;
+    if run_inherited_crates && dormant_crate_proofs && !source_writer_exhausted {
+        // The earlier source census upper-bounds the actual retry bitmap.
+        // Give the hit-only turn only the writer headroom Source cannot use.
+        let source_candidates = if source_artifacts.is_some() {
+            source_retries.as_ref().map_or(0, |_| {
+                usize::from(source_target_fields.origins[SourceOriginalGate::FrozenEntries as usize])
+            }) + native_target_retries.rows.len()
+        } else {
+            0
+        };
+        let source_reserve = sealed_crate_fields.terminal_source_wire_reserve(source_candidates, &artifact_work);
+        finish_inherited_crate_fallback(
+            &crate_pending, &crate_info_fields.sha256,
+            crate_overlay_links.as_deref().unwrap_or_default(), &crate_info_identity,
+            evaluation, &mut provider_identities, &mut sealed_crate_fields,
+            &mut link_payload_budget, source_reserve, &mut provider_omissions,
+            &mut provider_payloads_unprojected,
+            #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+            fixture.as_deref_mut(),
+        )?;
+    }
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    if let (Some(fixture), Some((wire, visits))) = (fixture, before) {
+        let after = provider_identities.write(|writer| writer.finished_usage())?;
+        fixture.before_wire = wire;
+        fixture.written_wire = (after.0 - wire.0, after.1 - wire.1);
+        fixture.charged_visits = visits - link_payload_budget.0;
+    }
     if let Some(sources) = source_artifacts
         && (source_retries.is_some() || !native_target_retries.rows.is_empty())
         && !source_writer_exhausted
@@ -4262,6 +4470,87 @@ fn cquery_receipt(
     })
 }
 
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+pub(super) fn check_installed_inherited_crate_turn(evaluation: &CqueryCommandEvaluation) {
+    let mut skipped = InstalledInheritedCrateTurn {
+        skip: true,
+        ..Default::default()
+    };
+    let mut turn = InstalledInheritedCrateTurn::default();
+    let baseline = cquery_receipt_with_fixture(evaluation, &mut None, Some(&mut skipped)).unwrap();
+    let candidate = cquery_receipt_with_fixture(evaluation, &mut None, Some(&mut turn)).unwrap();
+    let crate_info = rust_crate_info_identity();
+    let omitted = |receipt: &CqueryGraphReceipt| {
+        receipt.provider_omissions.counts.get(&crate_info).copied().unwrap_or(0)
+    };
+    let recovered = omitted(&baseline).checked_sub(omitted(&candidate)).unwrap();
+
+    println!(
+        concat!("SLUG_CQUERY_INHERITED_CRATE baseline={} candidate={} source={} ",
+                "visited={} frame_calls={} frame_visits={} frames_written={} wire={:?}"),
+        omitted(&baseline), omitted(&candidate), candidate.source_target_fields.proved,
+        turn.charged_visits, turn.frame_calls, turn.frame_visits, turn.frames_written,
+        turn.written_wire,
+    );
+    assert!(omitted(&baseline) > 0);
+    assert!(baseline.source_target_fields.proved > 0);
+    assert_eq!(skipped.before_wire, turn.before_wire);
+    assert_eq!(skipped.charged_visits, 0);
+    assert_eq!(skipped.frame_calls, 0);
+    assert!(
+        turn.frame_calls > 0 && turn.frame_visits > 0,
+        "the installed graph did not exercise an inherited CrateInfo frame",
+    );
+    assert_eq!(turn.frames_written, recovered);
+    assert!(turn.written_wire.0 <= turn.frame_visits);
+    assert!(turn.frame_visits <= turn.charged_visits);
+    assert_eq!(
+        baseline.provider_payloads_unprojected.checked_sub(recovered),
+        Some(candidate.provider_payloads_unprojected),
+    );
+    assert_eq!(baseline.source_target_fields, candidate.source_target_fields);
+    assert_eq!(baseline.provider_identities.rows, candidate.provider_identities.rows);
+    assert_eq!(
+        (baseline.provider_identities.visits + turn.written_wire.0,
+         baseline.provider_identities.encoded_bytes + turn.written_wire.1),
+        (candidate.provider_identities.visits, candidate.provider_identities.encoded_bytes),
+    );
+    if recovered == 0 {
+        assert_eq!(baseline.provider_identities, candidate.provider_identities);
+    } else {
+        assert!(turn.written_wire.0 > 0 && turn.written_wire.1 > 0);
+    }
+    for (left, right) in [
+        (baseline.configurations, candidate.configurations),
+        (baseline.topology, candidate.topology),
+        (baseline.filtered_topology, candidate.filtered_topology),
+        (baseline.crate_info_fields, candidate.crate_info_fields),
+        (baseline.output_group_roots, candidate.output_group_roots),
+        (baseline.artifact_depsets, candidate.artifact_depsets),
+        (baseline.native_default.digest, candidate.native_default.digest),
+    ] {
+        assert_eq!(left, right);
+    }
+    let native_omissions = |receipt: &CqueryGraphReceipt| {
+        let native = &receipt.native_default;
+        [
+            native.projected, native.auxiliary_unprojected, native.artifact_provenance_unprojected,
+            native.wrappers_unprojected,
+        ]
+    };
+    assert_eq!(native_omissions(&baseline), native_omissions(&candidate));
+    let left = baseline.provider_omissions;
+    let right = candidate.provider_omissions;
+    assert!(left.counts.iter().filter(|(id, _)| *id != &crate_info)
+        .eq(right.counts.iter().filter(|(id, _)| *id != &crate_info)));
+    assert_eq!(left.outside_count_slots, right.outside_count_slots);
+    assert_eq!(left.oversize_identities, right.oversize_identities);
+    assert_eq!(left.cc_info_refusals, right.cc_info_refusals);
+    assert_eq!(left.dep_info_refusals, right.dep_info_refusals);
+    assert_eq!(left.build_info_refusals, right.build_info_refusals);
+    assert_eq!(left.build_info_original_budget_causes, right.build_info_original_budget_causes);
+}
+
 #[test]
 fn terminal_crate_occurrences_keep_only_final_capacity_refusals() {
     let mut pending = [0; TOPOLOGY_NODES.div_ceil(64)];
@@ -4292,6 +4581,8 @@ fn terminal_provider_census_keeps_the_final_refusal_and_omits_success() {
     omissions.record_terminal_outcome((3, 0), &identity, Err(terminal_refusal), &mut unprojected);
     omissions.record_terminal_outcome((2, 0), &identity, Ok(()), &mut unprojected);
 
+    let other = ProviderIdentity::builtin("OtherProvider");
+    omissions.record(5, 1, &other, terminal_refusal);
     assert_eq!(unprojected, 2);
     assert_eq!(omissions.counts.get(&identity), Some(&2));
     assert!(
@@ -4299,7 +4590,17 @@ fn terminal_provider_census_keeps_the_final_refusal_and_omits_success() {
             .samples
             .iter()
             .map(|sample| (sample.coordinate, sample.reason))
-            .eq([((3, 0), terminal_refusal), ((4, 0), DEFINITION_LIMIT),])
+            .eq([((3, 0), terminal_refusal), ((4, 0), DEFINITION_LIMIT), ((5, 1), terminal_refusal)])
+    );
+    omissions.remove_recovered_crate((4, 0), &identity);
+    assert_eq!(omissions.counts.get(&identity), Some(&1));
+    assert_eq!(omissions.counts.get(&other), Some(&1));
+    assert!(
+        omissions
+            .samples
+            .iter()
+            .map(|sample| (sample.coordinate, sample.reason))
+            .eq([((3, 0), terminal_refusal), ((5, 1), terminal_refusal)])
     );
 }
 
@@ -4558,8 +4859,10 @@ fn provider_omission_samples_keep_first_typed_identity_and_refusal() {
         (920, "cc_info_occurrence_work_limit"),
         (921, "dep_info_build_info_shape_or_proof_limit"),
         (922, "unlisted_reason"),
+        (923, sealed_crate_fields::TERMINAL_DEP_INFO_DEPSET_REASONS[0]),
+        (924, sealed_crate_fields::TERMINAL_DEP_INFO_DEPSET_REASONS[1]),
     ] {
-        samples.record_terminal_dep_info_other(reason);
+        let reason = samples.record_terminal_dep_info_other(reason);
         samples.record(coordinate, 0, &dep_info, reason);
     }
     samples.record_terminal_dep_info_other(DEFINITION_LIMIT);
@@ -4634,8 +4937,8 @@ fn provider_omission_samples_keep_first_typed_identity_and_refusal() {
     samples.terminal_shapes = [
         Some(TerminalShapeProgress {
             opened: true,
-            candidates: 6,
-            attempted: 6,
+            candidates: 7,
+            attempted: 7,
             written: 2,
             work: [23, 23],
             definitions: [4, 7, 9],
@@ -4656,10 +4959,12 @@ fn provider_omission_samples_keep_first_typed_identity_and_refusal() {
         "dep_info": {"traversal_limit": [2, 3, 2]},
     }));
     assert_eq!(diagnostic["terminal_shapes"], serde_json::json!({
-        "dep_info": {"opened": true, "candidates": 6, "attempted": 6, "written": 2,
+        "dep_info": {"opened": true, "candidates": 7, "attempted": 7, "written": 2,
             "work": [23, 23], "definitions": [4, 7, 9],
             "other_refusals": {"cc_info_occurrence_work_limit": 1,
-                               "dep_info_build_info_shape_or_proof_limit": 1, "other": 1}},
+                               "dep_info_build_info_shape_or_proof_limit": 1,
+                               "cc_info_depset_occurrence_limit": 2, "other": 1},
+            "depset_ordinal_causes": {"legacy_full": 1, "prefix_append_work": 1, "prefix_append_index": 0}},
         "cc_info": {"opened": false, "candidates": 7, "attempted": 0, "written": 0,
             "work": [0, 0], "definitions": [7, 7, 9]},
     }));
@@ -4687,7 +4992,7 @@ fn provider_omission_samples_keep_first_typed_identity_and_refusal() {
             "cc_info_definition_limit": 1,
             "cc_info_occurrence_ordinal_limit": 0,
             "cc_info_traversal_work_limit": 0,
-            "other": 4,
+            "other": 6,
         })
     );
     assert_eq!(

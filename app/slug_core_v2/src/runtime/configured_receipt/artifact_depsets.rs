@@ -75,6 +75,10 @@ type Nodes = SmallMap<AnalysisDepsetNodeIdentity, Proof>;
 pub(super) struct SealedArtifactWork(usize);
 
 impl SealedArtifactWork {
+    pub(super) fn remaining(&self) -> usize {
+        self.0
+    }
+
     pub(super) fn into_remaining(self) -> usize {
         self.0
     }
