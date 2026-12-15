@@ -10,13 +10,21 @@ type Sample = [usize; 3];
 pub(in crate::runtime::repository_physical_root) enum Checkpoint {
     Retained,
     CompletionScratch { prior_room: usize },
+    ProjectedArchive,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(in crate::runtime::repository_physical_root) struct Samples {
+    pub scratch: Option<Sample>,
+    pub retained: Option<Sample>,
+    pub request_retired: usize,
 }
 
 #[derive(Clone, Copy)]
 struct Pressure {
     checkpoint: Checkpoint,
-    retired: usize,
-    sample: Option<Sample>,
+    capture_retired: usize,
+    samples: Samples,
 }
 
 thread_local! {
@@ -26,7 +34,7 @@ thread_local! {
 pub(in crate::runtime::repository_physical_root) fn run<T>(
     checkpoint: Checkpoint,
     body: impl FnOnce() -> T,
-) -> (T, Option<Sample>) {
+) -> (T, Samples) {
     struct Reset;
     impl Drop for Reset {
         fn drop(&mut self) {
@@ -38,14 +46,14 @@ pub(in crate::runtime::repository_physical_root) fn run<T>(
         PRESSURE
             .replace(Some(Pressure {
                 checkpoint,
-                retired: 0,
-                sample: None
+                capture_retired: 0,
+                samples: Samples::default(),
             }))
             .is_none()
     );
     let _reset = Reset;
     let result = body();
-    (result, PRESSURE.take().unwrap().sample)
+    (result, PRESSURE.take().unwrap().samples)
 }
 
 pub(super) fn before_retained(
@@ -61,15 +69,26 @@ pub(super) fn before_retained(
         requested,
         requested.checked_sub(WARM_SHORTAGE).unwrap(),
         pressure,
+        |samples| &mut samples.retained,
     ))
 }
 
 pub(super) fn capture_retired(bytes: usize) {
     if let Some(mut pressure) = PRESSURE.get()
-        && matches!(pressure.checkpoint, Checkpoint::CompletionScratch { .. })
+        && !matches!(pressure.checkpoint, Checkpoint::Retained)
     {
-        assert_eq!(pressure.retired, 0);
-        pressure.retired = bytes;
+        assert_eq!(pressure.capture_retired, 0);
+        pressure.capture_retired = bytes;
+        PRESSURE.set(Some(pressure));
+    }
+}
+
+pub(in crate::runtime::repository_physical_root) fn projected_request_retired(bytes: usize) {
+    if let Some(mut pressure) = PRESSURE.get()
+        && matches!(pressure.checkpoint, Checkpoint::ProjectedArchive)
+    {
+        assert_eq!(pressure.samples.request_retired, 0);
+        pressure.samples.request_retired = bytes;
         PRESSURE.set(Some(pressure));
     }
 }
@@ -79,14 +98,36 @@ pub(super) fn before_scratch(
     requested: usize,
 ) -> Option<resources::ResourceCredit> {
     let pressure = PRESSURE.get()?;
-    let Checkpoint::CompletionScratch { prior_room } = pressure.checkpoint else {
-        return None;
+    let prior_room = match pressure.checkpoint {
+        Checkpoint::CompletionScratch { prior_room } => prior_room,
+        Checkpoint::ProjectedArchive => 813,
+        Checkpoint::Retained => return None,
     };
     Some(fill(
         resources,
         requested,
-        prior_room + pressure.retired,
+        prior_room + pressure.capture_retired,
         pressure,
+        |samples| &mut samples.scratch,
+    ))
+}
+
+pub(super) fn before_projected_retained(
+    resources: &Arc<RepositoryRootResources>,
+    requested: usize,
+) -> Option<resources::ResourceCredit> {
+    let pressure = PRESSURE.get()?;
+    if !matches!(pressure.checkpoint, Checkpoint::ProjectedArchive) {
+        return None;
+    }
+    assert!(pressure.samples.scratch.is_some());
+    let prior_room = requested.checked_sub(178).unwrap();
+    Some(fill(
+        resources,
+        requested,
+        prior_room + pressure.samples.request_retired,
+        pressure,
+        |samples| &mut samples.retained,
     ))
 }
 
@@ -95,6 +136,7 @@ fn fill(
     requested: usize,
     room: usize,
     mut pressure: Pressure,
+    sample: impl FnOnce(&mut Samples) -> &mut Option<Sample>,
 ) -> resources::ResourceCredit {
     let limit = resources.retained_descriptor_budget().limit_bytes();
     let used = limit - room;
@@ -106,7 +148,11 @@ fn fill(
             0,
         )
         .unwrap();
-    assert!(pressure.sample.replace([used, requested, limit]).is_none());
+    assert!(
+        sample(&mut pressure.samples)
+            .replace([used, requested, limit])
+            .is_none()
+    );
     PRESSURE.set(Some(pressure));
     assert_eq!(resources.snapshot().retained_bytes, used);
     fill

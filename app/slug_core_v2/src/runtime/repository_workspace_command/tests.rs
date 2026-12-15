@@ -103,7 +103,7 @@ fn epoch_transition_admits_exact_overlap_and_preserves_prior_on_refusal() {
 
 #[test]
 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
-fn projected_archive_retires_only_incoming_request_before_initialization() {
+fn projected_archive_retires_shared_request_owners_before_initialization() {
     use slug_bzlmod_v2::GeneratedRepositoryArchiveEffect;
     use slug_bzlmod_v2::GeneratedRepositoryArchiveFormat;
 
@@ -130,8 +130,6 @@ fn projected_archive_retires_only_incoming_request_before_initialization() {
     );
     let request = separate.request(operation).unwrap();
     archive::first_pinned_archive(&request).unwrap();
-    let canonical_state = epoch.transcripts().unwrap()[0].current();
-    assert!(!Arc::ptr_eq(canonical_state, request.predecessor()));
     let quote = request.body_covered_storage_partition().unwrap().total_bytes().unwrap()
         + std::mem::size_of::<RepositoryWorkspaceRequest>();
     const LIMIT: usize = 64 * 1024;
@@ -139,7 +137,34 @@ fn projected_archive_retires_only_incoming_request_before_initialization() {
         RepositoryRootResources::new(RepositoryRootResourceLimits::new(LIMIT, 1, 1).unwrap())
             .unwrap();
     let baseline = resources.snapshot().retained_bytes;
-    let pressure = resources.reserve(LIMIT - baseline - 2 * quote, 0, 0).unwrap();
+    let epoch_charge = epoch
+        .body_covered_storage_partition()
+        .unwrap()
+        .owned_bytes()
+        + std::mem::size_of::<CreditedEpoch>();
+    let epoch = CreditedEpoch {
+        epoch,
+        credit: resources.reserve(epoch_charge, 0, 0).unwrap(),
+    };
+    let canonical = &epoch.epoch.transcripts().unwrap()[0];
+    assert!(!Arc::ptr_eq(canonical.current(), request.predecessor()));
+    let shared = canonical.reservation().retained_storage_bytes().unwrap()
+        + canonical.current().retained_metadata_bytes().unwrap();
+    assert!(shared > 178);
+    let foreign =
+        RepositoryRootResources::new(RepositoryRootResourceLimits::new(LIMIT, 1, 1).unwrap())
+            .unwrap();
+    assert!(matches!(
+        RepositoryWorkspaceCommand::admit_projected_archive_request(
+            &epoch,
+            &foreign,
+            request.clone()
+        ),
+        Err(PhysicalRootError::Reservation)
+    ));
+    let pressure = resources
+        .reserve(LIMIT - baseline - epoch_charge - 2 * quote, 0, 0)
+        .unwrap();
     let extra = resources.reserve(1, 0, 0).unwrap();
     assert!(matches!(
         RepositoryWorkspaceCommand::admit_projected_archive_request(
@@ -154,13 +179,14 @@ fn projected_archive_retires_only_incoming_request_before_initialization() {
         &epoch, &resources, request,
     )
     .unwrap();
-    assert!(Arc::ptr_eq(canonical_state, expected.predecessor()));
-    assert_eq!(credit.retained_bytes_for_test(), quote);
-    assert_eq!(resources.snapshot().retained_bytes, LIMIT - quote);
-    let initializer = resources.reserve(quote, 0, 0).unwrap();
+    assert!(canonical.is_exact_next_request(&expected));
+    assert_eq!(credit.retained_bytes_for_test(), quote - shared);
+    assert_eq!(resources.snapshot().retained_bytes, LIMIT - quote - shared);
+    let initializer = resources.reserve(quote + shared, 0, 0).unwrap();
     assert_eq!(resources.snapshot().retained_bytes, LIMIT);
     assert!(resources.reserve(1, 0, 0).is_err());
     drop((initializer, expected, credit, pressure));
+    drop(epoch);
     assert_eq!(resources.snapshot().retained_bytes, baseline);
 }
 

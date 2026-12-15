@@ -504,6 +504,12 @@ fn installed_archive_completion_uses_retired_capture_control() {
     ));
 }
 
+#[test]
+#[ignore = "requires the pinned installed repository helper and unprivileged overlayfs"]
+fn installed_archive_retires_shared_request_owners_before_snapshot_retention() {
+    run_archive_projection_command(Some(retained_pressure_test::Checkpoint::ProjectedArchive));
+}
+
 fn run_archive_projection_command(checkpoint: Option<retained_pressure_test::Checkpoint>) {
     use slug_bzlmod_v2::RepoRuleId;
     use slug_bzlmod_v2::RepoSpec;
@@ -667,7 +673,8 @@ fn run_archive_projection_command(checkpoint: Option<retained_pressure_test::Che
     let body = [b'L'; 8192];
     let extra_rows = match checkpoint {
         Some(retained_pressure_test::Checkpoint::Retained) => 32,
-        Some(retained_pressure_test::Checkpoint::CompletionScratch { .. }) => 7,
+        Some(retained_pressure_test::Checkpoint::CompletionScratch { .. }
+             | retained_pressure_test::Checkpoint::ProjectedArchive) => 7,
         None => 0,
     };
     let (fixture, fixture_digest) = tiny_archive_rows(&body, extra_rows);
@@ -718,24 +725,34 @@ fn run_archive_projection_command(checkpoint: Option<retained_pressure_test::Che
     let phase = scope.snapshot();
     let request = requests(first.reservation());
     if let Some(checkpoint) = checkpoint {
-        let (result, sample) =
+        let (result, samples) =
             retained_pressure_test::run(checkpoint, || apply(command, request.clone(), None));
-        let [used, requested, limit] = sample.expect("Archive missed the pressure checkpoint");
-        assert_eq!(limit, RETAINED_LIMIT);
-        let marker = match checkpoint {
+        let (marker, [used, requested, limit]) = match checkpoint {
             retained_pressure_test::Checkpoint::Retained => {
+                let [used, requested, limit] = samples.retained.unwrap();
                 assert_eq!(used + requested, limit + 926);
-                "ARCHIVE_SNAPSHOT_RETAINED"
+                ("ARCHIVE_SNAPSHOT_RETAINED", [used, requested, limit])
             }
             retained_pressure_test::Checkpoint::CompletionScratch { prior_room } => {
+                let [used, requested, limit] = samples.scratch.unwrap();
                 assert_eq!(requested, 1_472);
                 assert_eq!(limit - used, prior_room + 1_024);
-                "ARCHIVE_COMPLETION_SCRATCH"
+                ("ARCHIVE_COMPLETION_SCRATCH", [used, requested, limit])
+            }
+            retained_pressure_test::Checkpoint::ProjectedArchive => {
+                let [scratch_used, scratch, scratch_limit] = samples.scratch.unwrap();
+                assert_eq!((scratch_limit - scratch_used, scratch), (1_837, 1_472));
+                let [used, requested, limit] = samples.retained.unwrap();
+                assert!(samples.request_retired > 178);
+                assert_eq!(limit - used, requested - 178 + samples.request_retired);
+                ("ARCHIVE_PROJECTED_REQUEST", [used, requested, limit])
             }
         };
+        assert_eq!(limit, RETAINED_LIMIT);
         println!(
-            "{marker} input={} used={used} requested={requested} limit={limit}",
-            hex::encode(digest)
+            "{marker} input={} used={used} requested={requested} limit={limit} request_retired={}",
+            hex::encode(digest),
+            samples.request_retired,
         );
         let command = result.unwrap();
         let transcript = command

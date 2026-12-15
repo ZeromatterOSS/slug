@@ -344,10 +344,17 @@ impl CapturedWorkspaceSnapshot<'_> {
         };
         // The idle decoder loan prepays overlap through finish. Capture still
         // covers its moving owners and maintains independent candidate leases.
+        #[cfg(all(test, target_arch = "x86_64", target_pointer_width = "64"))]
+        let projected_pressure = retained_pressure_test::before_projected_retained(
+            &snapshot.resources,
+            new_storage - bridge,
+        );
         let mut permanent = snapshot.resources.reserve(new_storage - bridge, 0, 0).map_err(|error| {
             error.at_workspace_allocation(&snapshot.scope, WorkspaceAllocationPhase::SnapshotRetained)
         })?;
         let mut completed = prepared.finish().map_err(PhysicalRootError::Protocol)?;
+        #[cfg(all(test, target_arch = "x86_64", target_pointer_width = "64"))]
+        drop(projected_pressure);
         if previous_credit.is_some() && !transcript.shares_completed_history(&completed) {
             return Err(PhysicalRootError::Reservation);
         }

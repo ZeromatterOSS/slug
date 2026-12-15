@@ -519,7 +519,7 @@ fn archive_completion_scratch_uses_only_retired_capture_control() {
                 captured.complete(&transcript, request.clone(), result.clone())
             },
         );
-        let [used, requested, limit] = sample.unwrap();
+        let [used, requested, limit] = sample.scratch.unwrap();
         assert_eq!(requested, 1_472);
         assert_eq!(used + requested, limit + shortage);
         if shortage == 0 {

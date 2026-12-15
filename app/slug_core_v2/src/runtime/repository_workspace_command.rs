@@ -1491,10 +1491,13 @@ impl RepositoryWorkspaceCommand {
 
     #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
     fn admit_projected_archive_request(
-        epoch: &RepositoryWorkspaceEpoch,
+        epoch: &CreditedEpoch,
         resources: &Arc<RepositoryRootResources>,
         request: RepositoryWorkspaceRequest,
     ) -> Result<(resources::ResourceCredit, RepositoryWorkspaceRequest), PhysicalRootError> {
+        if !epoch.credit.uses_retained_bank(resources) {
+            return Err(PhysicalRootError::Reservation);
+        }
         let quote = |request: &RepositoryWorkspaceRequest| {
             let bytes = request
                 .body_covered_storage_partition()
@@ -1510,6 +1513,7 @@ impl RepositoryWorkspaceCommand {
         // Both request values retire before credit, including comparison errors.
         let request = request;
         let expected = epoch
+            .epoch
             .request_at(request.reservation(), 0, request.operation().clone())
             .map_err(PhysicalRootError::Protocol)?;
         if request != expected {
@@ -1518,9 +1522,32 @@ impl RepositoryWorkspaceCommand {
             ));
         }
         drop(request);
-        // The exact canonical predecessor and Archive operation survive
-        // through bootstrap, seed and acceptance. Keep only their full quote.
-        credit.shrink_retained_to(quote(&expected)?)?;
+        archive::first_pinned_archive(&expected)?;
+        if !epoch
+            .epoch
+            .transcripts()
+            .is_some_and(|rows| rows.iter().any(|row| row.is_exact_next_request(&expected)))
+        {
+            return Err(PhysicalRootError::Reservation);
+        }
+        // The live epoch pays for the canonical Arc owners. Keep the request
+        // and Archive operation paid while those handles borrow epoch custody.
+        let shared = add(
+            expected
+                .reservation()
+                .retained_storage_bytes()
+                .map_err(PhysicalRootError::Protocol)?,
+            expected
+                .predecessor()
+                .retained_metadata_bytes()
+                .map_err(PhysicalRootError::Protocol)?,
+        )?;
+        let retained = quote(&expected)?
+            .checked_sub(shared)
+            .ok_or(PhysicalRootError::Resource)?;
+        credit.shrink_retained_to(retained)?;
+        #[cfg(test)]
+        super::super::snapshot::retained_pressure_test::projected_request_retired(shared);
         Ok((credit, expected))
     }
 
@@ -1564,7 +1591,7 @@ impl RepositoryWorkspaceCommand {
             return Err(PhysicalRootError::Reservation);
         }
         let (request_credit, expected) =
-            Self::admit_projected_archive_request(self.epoch(), &self.resources, request)?;
+            Self::admit_projected_archive_request(&self.epoch, &self.resources, request)?;
         let domain = self
             .mount_domain
             .as_deref()
