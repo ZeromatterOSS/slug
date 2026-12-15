@@ -942,34 +942,42 @@ type PhysicalObservationMap =
 type PhysicalObservationSelection = (RetainedRepositoryRoot, bool, usize);
 
 #[cfg(target_os = "linux")]
-const _: () = assert!(
-    std::mem::size_of::<PhysicalObservationSelection>()
-        + std::mem::size_of::<PhysicalObservationRoot>()
-        <= 4 * std::mem::size_of::<RetainedRepositoryRoot>()
-);
+struct PhysicalObservationStorage {
+    peak: usize,
+    retained: usize,
+}
 
 #[cfg(target_os = "linux")]
-fn physical_observation_storage_bytes(
+fn physical_observation_storage(
     roots: usize,
     matched: usize,
     producer_maps: usize,
-) -> Option<usize> {
-    // One copied demand slot per matched row. Unmatched rows stay in the
-    // already-paid input vector. Each rooted producer's returned map and
-    // result owner stay paid through merge, after producer scratch drops.
+) -> Option<PhysicalObservationStorage> {
+    // Selected producer rows and demand backing live through reduction.
+    // Root selection is finished before any returned map or receipt exists.
     let result_arc = std::mem::size_of::<PathObservationResult>()
         + 2 * std::mem::size_of::<usize>()
         + std::mem::align_of::<PathObservationResult>();
-    matched
-        .checked_mul(std::mem::size_of::<PathObservationDemand>() + result_arc)?
+
+    let shared = matched
+        .checked_mul(std::mem::size_of::<PathObservationDemand>())?
+        .checked_add(roots.checked_mul(
+            std::mem::size_of::<PhysicalObservationRoot>()
+                + std::mem::size_of::<PhysicalObservationMap>()
+                + 128,
+        )?)?;
+    let selecting = roots.checked_mul(std::mem::size_of::<PhysicalObservationSelection>())?;
+    let observing = matched
+        .checked_mul(result_arc)?
         .checked_add(producer_maps)?
         .checked_add(roots.checked_mul(
-            std::mem::size_of::<RetainedRepositoryRoot>() * 4
-                + std::mem::size_of::<PendingArchiveDigestReceipts<'_>>()
-                + std::mem::size_of::<PhysicalObservationMap>()
-                + std::mem::size_of::<PathObservationEpoch>()
-                + 128,
-        )?)
+            std::mem::size_of::<PendingArchiveDigestReceipts<'_>>()
+                + std::mem::size_of::<PathObservationEpoch>(),
+        )?)?;
+    Some(PhysicalObservationStorage {
+        peak: shared.checked_add(selecting.max(observing))?,
+        retained: shared.checked_add(observing)?,
+    })
 }
 
 /// A physical batch owns each producer's map backing and result Arc allocations
@@ -1286,7 +1294,7 @@ impl RepositoryMaterializer {
                     .count()
             }
         };
-        let (credit, selection_credit, rows) = {
+        let (mut credit, retained_bytes, rows) = {
             let state = self
                 .state
                 .lock()
@@ -1352,32 +1360,27 @@ impl RepositoryMaterializer {
                     "physical observation count exceeds input".into(),
                 )
             })?;
-            let bytes = physical_observation_storage_bytes(count, matched, producer_maps)
+            let storage = physical_observation_storage(count, matched, producer_maps)
                 .ok_or_else(|| {
                     RepositorySessionError::NativeWorkspace(
                         "physical observation storage overflow".into(),
                     )
                 })?;
-            let mut credit = reserve_native_storage(
+            let credit = reserve_native_storage(
                 domain.resources(),
-                bytes,
+                storage.peak,
                 RepositoryStorageStage::PhysicalObservation,
                 |_| {
                     let live = domain.resources().snapshot().retained_bytes;
                     RepositorySessionError::NativeWorkspace(
                         format!(
-                            "physical observation reservation refused (roots={count}, matched={matched}, passthrough={passthrough}, requested_bytes={bytes}, live_bytes={live})"
+                            "physical observation reservation refused (roots={count}, matched={matched}, passthrough={passthrough}, requested_bytes={}, live_bytes={live})",
+                            storage.peak,
                         )
                         .into(),
                     )
                 },
             )?;
-            let selection_bytes = count
-                .checked_mul(std::mem::size_of::<PhysicalObservationSelection>())
-                .expect("preflighted physical observation storage");
-            let selection_credit = credit
-                .split_retained_bytes(selection_bytes)
-                .expect("paid physical observation selection");
             let mut rows: Vec<PhysicalObservationSelection> = Vec::with_capacity(count);
             rows.extend(
                 state
@@ -1395,7 +1398,7 @@ impl RepositoryMaterializer {
                         (count != 0).then(|| (row.clone(), staged, count))
                     }),
             );
-            (credit, selection_credit, rows)
+            (credit, storage.retained, rows)
         };
         let mut physical = Vec::with_capacity(rows.len());
         for (row, staged, count) in rows {
@@ -1433,9 +1436,11 @@ impl RepositoryMaterializer {
                 staged,
             });
         }
-        // The iterator has retired the selection backing. The producer rows,
-        // demand vectors and eventual result maps keep their original credit.
-        drop(selection_credit);
+        // The selection backing has retired. The existing credit can now
+        // cover the producer outputs, without a later bank reservation.
+        credit
+            .shrink_retained_to(retained_bytes)
+            .map_err(native_comparison_error)?;
         let mut paths = 0usize;
         let mut result = Ok(());
         demands.retain(|demand| {
@@ -1546,11 +1551,27 @@ fn physical_observation_storage_fits_live_frontier_without_duplicate_table() {
     const MATCHED: usize = 28_587;
     const LIVE: usize = 521_847_807;
     const PRIOR_RESERVATION: usize = 18_345_396;
+    const OBSERVED_SHORTFALL: usize = 119;
     let duplicate_table = MATCHED * (std::mem::size_of::<PathObservationDemand>() + 64);
-    let prior_without_maps =
-        physical_observation_storage_bytes(ROOTS, MATCHED, 0).unwrap() + duplicate_table;
+    let result_arc = std::mem::size_of::<PathObservationResult>()
+        + 2 * std::mem::size_of::<usize>()
+        + std::mem::align_of::<PathObservationResult>();
+    let previous = |roots, matched| {
+        matched * (std::mem::size_of::<PathObservationDemand>() + result_arc)
+            + roots * (4 * std::mem::size_of::<RetainedRepositoryRoot>()
+                + std::mem::size_of::<PendingArchiveDigestReceipts<'_>>()
+                + std::mem::size_of::<PhysicalObservationMap>()
+                + std::mem::size_of::<PathObservationEpoch>()
+                + 128)
+    };
+    let prior_without_maps = previous(ROOTS, MATCHED) + duplicate_table;
     let producer_maps = PRIOR_RESERVATION.checked_sub(prior_without_maps).unwrap();
-    let required = physical_observation_storage_bytes(ROOTS, MATCHED, producer_maps).unwrap();
+    let storage = physical_observation_storage(ROOTS, MATCHED, producer_maps).unwrap();
+    let required = storage.peak;
+    // Even the smallest physical batch retires enough staging storage to
+    // clear the observed difference before considering its producer map.
+    let smallest = physical_observation_storage(1, 1, 0).unwrap();
+    assert!(previous(1, 1) - smallest.peak >= OBSERVED_SHORTFALL);
     let resources =
         RepositoryRootResources::new(RepositoryRootResourceLimits::new(LIMIT, 8, 1).unwrap())
             .unwrap();
@@ -1559,7 +1580,7 @@ fn physical_observation_storage_fits_live_frontier_without_duplicate_table() {
     // verify that admission debits no second entire demand table.
     let parked = resources.reserve(LIVE - baseline, 0, 0).unwrap();
     assert!(required <= LIMIT - LIVE);
-    assert_eq!(required + duplicate_table, PRIOR_RESERVATION);
+    assert!(required + duplicate_table < PRIOR_RESERVATION);
     assert!(resources.reserve(PRIOR_RESERVATION, 0, 0).is_err());
 
     let one_short = resources
@@ -1570,12 +1591,10 @@ fn physical_observation_storage_fits_live_frontier_without_duplicate_table() {
     let exact = resources.reserve(LIMIT - LIVE - required, 0, 0).unwrap();
     let mut admitted = resources.reserve(required, 0, 0).unwrap();
     assert_eq!(resources.snapshot().retained_bytes, LIMIT);
-    let selection_bytes = ROOTS * std::mem::size_of::<PhysicalObservationSelection>();
-    let selection = admitted.split_retained_bytes(selection_bytes).unwrap();
-    assert_eq!(resources.snapshot().retained_bytes, LIMIT);
-    drop(selection);
-    assert_eq!(resources.snapshot().retained_bytes, LIMIT - selection_bytes);
-    assert!(resources.reserve(selection_bytes + 1, 0, 0).is_err());
+    admitted.shrink_retained_to(storage.retained).unwrap();
+    let returned = required - storage.retained;
+    assert_eq!(resources.snapshot().retained_bytes, LIMIT - returned);
+    assert!(resources.reserve(returned + 1, 0, 0).is_err());
     drop((admitted, exact, parked));
     assert_eq!(resources.snapshot().retained_bytes, baseline);
 }
@@ -1619,7 +1638,11 @@ fn rooted_output_credit_keeps_local_meter_and_refuses_foreign_or_short_bank() {
         let other_scope = make_scope(bank.clone());
         let maps = PhysicalObservationMap::storage_bytes_for_capacity(demands.len()).unwrap();
         let outer = bank
-            .reserve(physical_observation_storage_bytes(1, demands.len(), maps).unwrap(), 0, 0)
+            .reserve(
+                physical_observation_storage(1, demands.len(), maps).unwrap().retained,
+                0,
+                0,
+            )
             .unwrap();
         let make_output = |credit| PhysicalObservationOutput {
             credit,
