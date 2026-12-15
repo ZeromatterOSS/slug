@@ -1,8 +1,11 @@
 //! Complete value and declaration-schema facts for the supported configured owner.
 use slug_build_api_v2::analysis_value::owner_witness::WitnessError;
 use slug_build_api_v2::analysis_value::owner_witness::WitnessWriter;
+use slug_configuration_v2::ConfigurationFieldIdentity;
 
 use super::*;
+use crate::subrule::LiftedSubruleAttribute;
+use crate::subrule::SubruleAttributeDefault;
 
 type Written = Result<(), WitnessError>;
 
@@ -173,6 +176,37 @@ pub(crate) fn write_schema(writer: &mut WitnessWriter<'_>, schema: &AttributeSch
         *allow_empty as u8,
         *executable as u8,
     ])?;
+    write_dependency_properties(
+        writer,
+        file_admissibility,
+        *flags,
+        rule_class_admissibility,
+        allowed_values,
+        required_providers,
+    )?;
+    writer.tag(u8::from(default.is_some()))?;
+    if let Some(default) = default {
+        write_coerced_attribute(writer, default)?;
+    }
+    match dependency_configuration {
+        AttributeDependencyConfiguration::Target => writer.tag(0),
+        AttributeDependencyConfiguration::Exec => writer.tag(1),
+        AttributeDependencyConfiguration::ExecGroup(name) => {
+            writer.tag(2)?;
+            writer.text(name)
+        }
+        AttributeDependencyConfiguration::Starlark(_) => Err(WitnessError::Unsupported),
+    }
+}
+
+fn write_dependency_properties(
+    writer: &mut WitnessWriter<'_>,
+    file_admissibility: &FileAdmissibility,
+    flags: AttributePropertyFlags,
+    rule_class_admissibility: &RuleClassAdmissibility,
+    allowed_values: &AllowedAttributeValues,
+    required_providers: &[Arc<[ProviderIdentity]>],
+) -> Written {
     let FileAdmissibility {
         file_types,
         single_artifact,
@@ -209,18 +243,63 @@ pub(crate) fn write_schema(writer: &mut WitnessWriter<'_>, schema: &AttributeSch
     };
     rows(writer, required_providers, |writer, row| {
         rows(writer, row, write_provider_id)
-    })?;
-    writer.tag(u8::from(default.is_some()))?;
-    if let Some(default) = default {
-        write_coerced_attribute(writer, default)?;
-    }
-    match dependency_configuration {
-        AttributeDependencyConfiguration::Target => writer.tag(0),
-        AttributeDependencyConfiguration::Exec => writer.tag(1),
-        AttributeDependencyConfiguration::ExecGroup(name) => {
-            writer.tag(2)?;
-            writer.text(name)
+    })
+}
+
+pub(crate) fn write_configuration_field(
+    writer: &mut WitnessWriter<'_>,
+    identity: &ConfigurationFieldIdentity,
+) -> Written {
+    writer.text(identity.field().fragment_name())?;
+    writer.text(identity.field().field_name())?;
+    writer.text(identity.tools_repository().as_str())
+}
+
+/// The declaration writer authenticates the exact owner before writing this
+/// row. The configured dependency projection omits raw schema properties.
+pub(crate) fn write_lifted_subrule_attribute(
+    writer: &mut WitnessWriter<'_>,
+    attribute: &LiftedSubruleAttribute,
+) -> Written {
+    let LiftedSubruleAttribute {
+        owner: _,
+        user_name,
+        rule_name,
+        kind,
+        configurable,
+        default,
+        file_admissibility,
+        flags,
+        rule_class_admissibility,
+        allowed_values,
+        executable,
+        exec_configuration,
+        required_providers,
+    } = attribute;
+    writer.text(user_name)?;
+    writer.text(rule_name)?;
+    write_attribute_kind(writer, *kind)?;
+    writer.bytes(&[
+        *configurable as u8,
+        *executable as u8,
+        *exec_configuration as u8,
+    ])?;
+    match default {
+        SubruleAttributeDefault::Literal(value) => {
+            writer.tag(0)?;
+            write_coerced_attribute(writer, value)?;
         }
-        AttributeDependencyConfiguration::Starlark(_) => Err(WitnessError::Unsupported),
+        SubruleAttributeDefault::ConfigurationField(identity) => {
+            writer.tag(1)?;
+            write_configuration_field(writer, identity)?;
+        }
     }
+    write_dependency_properties(
+        writer,
+        file_admissibility,
+        *flags,
+        rule_class_admissibility,
+        allowed_values,
+        required_providers,
+    )
 }

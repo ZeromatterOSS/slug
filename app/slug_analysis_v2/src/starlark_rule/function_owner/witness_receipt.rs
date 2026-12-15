@@ -34,15 +34,17 @@ pub fn configured_rule_owner_witness(
 ) -> Result<[u8; 32], WitnessError> {
     budget.charge(1, 0)?;
     let (key, inputs) = configured_rule_parts(owner)?;
-    let domain: &[u8] = if inputs
+    let late_bound = inputs
         .implementation
         .late_bound_rule_attributes()
         .next()
-        .is_some()
-    {
-        b"slug-configured-rule-owner-late-bound-v1"
-    } else {
-        b"slug-configured-rule-owner-v1"
+        .is_some();
+    let has_subrule = inputs.implementation.attached_subrule_count() != 0;
+    let domain: &[u8] = match (late_bound, has_subrule) {
+        (false, false) => b"slug-configured-rule-owner-v1",
+        (true, false) => b"slug-configured-rule-owner-late-bound-v1",
+        (false, true) => b"slug-configured-rule-owner-direct-subrule-v1",
+        (true, true) => b"slug-configured-rule-owner-direct-subrule-late-bound-v1",
     };
     let mut writer = WitnessWriter::new(budget, domain)?;
     write_key(&mut writer, &key.key)?;
@@ -179,21 +181,33 @@ fn write_inputs(writer: &mut WitnessWriter<'_>, input: &InputValidity) -> Writte
         _original_heaps: _,
     } = input;
     write_configured_rule_implementation(writer, implementation)?;
-    let [callable] = callables.as_slice() else {
-        return Err(WitnessError::Unsupported);
-    };
-    write_configured_bzl_owner(writer, callable.symbol.owner())?;
-    match callable.symbol.name() {
-        FunctionSymbolName::Local(ordinal) => {
-            writer.tag(0)?;
-            writer.bytes(&ordinal.to_be_bytes())?;
-        }
-        FunctionSymbolName::Exported(name) => {
-            writer.tag(1)?;
-            writer.text(name)?;
-        }
+    let subrules = implementation.attached_subrule_count();
+    if callables.len() != subrules.checked_add(1).ok_or(WitnessError::Limit)? {
+        return Err(if subrules == 0 {
+            WitnessError::Unsupported
+        } else {
+            WitnessError::Invalid
+        });
     }
-    writer.bytes(&callable.creation_ordinal.to_be_bytes())?;
+    if subrules != 0 {
+        writer.count(callables.len())?;
+    }
+    // Loading pairs definition/callable rows in owner order. Analysis
+    // records the original rule Def first, followed by those same Defs.
+    for callable in callables {
+        write_configured_bzl_owner(writer, callable.symbol.owner())?;
+        match callable.symbol.name() {
+            FunctionSymbolName::Local(ordinal) => {
+                writer.tag(0)?;
+                writer.bytes(&ordinal.to_be_bytes())?;
+            }
+            FunctionSymbolName::Exported(name) => {
+                writer.tag(1)?;
+                writer.text(name)?;
+            }
+        }
+        writer.bytes(&callable.creation_ordinal.to_be_bytes())?;
+    }
 
     writer.count(configured_attributes.len())?;
     for attribute in configured_attributes {

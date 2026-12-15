@@ -11,27 +11,26 @@ and action topology, RepoMappingManifest, literal writes and the Rustc crate
 root have matching historical receipts. Current complete typed coverage and
 the independently repeated REAPI fixed point remain open.
 
-The aligned O3 Aquery fixture proved the action 519 Cargo child operand
-and its pinned callback in the standalone witness. The supplement uses
-1,536 visits and 145,405 bytes for the operand. The complete standalone callback trial uses
-40,836 visits and 2,651,011 bytes including the operand. Production
-prerequisite verification advances to FilesToRun provider work before
-exhausting its shared visits. Eight C++ recipes remain open. The first
-open callback is owned by the selected configured toolchain rule.
+The installed O3 Aquery fixture proved action 519's Cargo child and standalone
+callback in 40,836 visits and 2,651,011 bytes. The prerequisite walk used
+79,529 structural visits and preserved 89,217 shared visits. Its 1,259 direct
+singleton checks and one general walk used 3,788 visits and 144 bytes.
+The runfiles-tree proof stopped at action 2606 with 146 visits. Eight C++
+recipes remain open. The first owner passed implementation with its direct
+subrule and reached the callable witness budget.
 
-The aligned Cquery fixture leaves 965 CrateInfo omissions and proves 124
-SourceTarget fields on each side. All 76 inherited definition misses are
-sealed `cfgs` lists. Prove that the original list matches the required body
-and carries an exact frozen alias before reusing that receipt. Keep the
-established source and provider order.
+The paired Cquery fixture proves 125 SourceTarget fields and leaves 965
+CrateInfo omissions in both variants. A `cfgs` root follow-up needed another
+committed definition before it could emit a row. After Source, 3,155 alias
+slots and 13,445 writer visits remained, with zero resolver visits.
 
-On installed O3 image `bd1a046e…/98634304`, the first Build reached the
-expected worker Action in 1,211.08 s. The retained request passed
-`PhysicalObservation` and refused `RootedObservationBatch` in 220.09 s
-after Execute 1 returned 903 entries. It requested 708 bytes with 29 free.
-The small probe matched, both observers closed and the scope retired.
-After replay authorization, the writer pays decoder credit only during
-each comparison. Repeat the installed pair before full warm verification.
+On installed O3 image `ee983334…/98655280`, the first Build reached the
+expected worker Action in 1,212.40 s. The retained request refused
+`PhysicalObservation` in 220.38 s after Execute 1 returned 903 entries.
+It requested 17,056 bytes with 16,250 free. The preceding image reached
+`RootedObservationBatch` and requested 708 bytes with 29 free. Both
+observers closed and the scope retired. Trace bank ownership and the decoder
+credit across replay before repeating the installed pair.
 
 For full warm verification, require one hit for every cold action, zero
 direct-local actions, identical order, producers, output and publication
