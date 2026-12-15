@@ -277,11 +277,16 @@ impl SealedArchiveLower {
         domain
             .check_clone(&base.root.mount, scope, active)
             .map_err(PhysicalRootError::mount)?;
-        let descriptors = Arc::get_mut(&mut base.credit)
-            .ok_or(PhysicalRootError::Resource)?
-            .take_descriptor_credit()?;
         let usage = base.archive_lower_usage.ok_or(PhysicalRootError::Backing)?;
         check(scope, active)?;
+        let credit = Arc::get_mut(&mut base.credit).ok_or(PhysicalRootError::Resource)?;
+        let descriptors = credit.take_descriptor_credit()?;
+        // Both setup helpers have reaped. The detachable lower and its shared
+        // backing keep their own control; the launch shape and display are gone.
+        credit.shrink_retained_to(add(
+            arc_bytes::<ResourceCredit>()?,
+            std::mem::size_of::<SealedLower>(),
+        )?)?;
         let lower = Self {
             projection: projection.ok_or(PhysicalRootError::Snapshot)?.finish(),
             mount: SealedLower {

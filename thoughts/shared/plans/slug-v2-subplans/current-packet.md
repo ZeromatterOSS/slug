@@ -23,13 +23,14 @@ fields in the same evaluation. The `compile_data` follow-up found the exact
 artifact definition and seven direct members. Its frozen root alias and the
 earlier `cfgs` alias remain open.
 
-On installed O3 image `c49fff54…/98633232`, the fresh Build reached the expected
-worker Action in 1,235.75 s. At 278.42 s the retained request had 68,025 bytes
-free for the 73,728-byte inline decoder, before rooted I/O. Both observers
-closed and the scope retired. Exact finalized body leases now pay for file
-controls without a separate debit in the root. Exact fit, one-byte-short,
-last-owner, and installed Archive publication controls passed at O3. Repeat
-the paired Action before the full warm verification.
+On installed O3 image `8e67a48a…/98636944`, the fresh Build reached the expected
+worker Action in 1,234.92 s. The retained run passed sealed-tree verification
+and reached a later Archive initializer at 368.45 s, with 437,077 bytes free
+for a 440,320-byte reservation. Both observers closed and the scope retired.
+Seals now share paid state and entry allocations, including bounded heap
+names. Reaped projected lowers release launch controls and retain backing
+and descriptor ownership. Seven O3 controls passed. Repeat the paired Action
+before the full warm verification.
 
 For full warm verification, require one hit for every cold action, zero
 direct-local actions, identical order, producers, output and publication

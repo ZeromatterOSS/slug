@@ -174,6 +174,16 @@ fn installed_archive_overlay_hands_off_and_seals_both_backings() {
     )
     .unwrap();
     drop(domain);
+    let retained_control = arc_bytes::<ResourceCredit>().unwrap()
+        + std::mem::size_of::<SealedLower>();
+    assert!(retained_control < super::super::runtime_control_bytes().unwrap());
+    assert_eq!(lower.mount._credit.bytes.charged_bytes(), retained_control);
+    let shared = lower.mount._credit.replay_slots();
+    assert_eq!(shared.fds, 0);
+    assert_eq!(shared.backing, lower.usage.bytes);
+    let descriptors = lower.mount._root_credit.as_ref().unwrap().replay_slots();
+    assert_eq!(descriptors.fds, 1);
+    assert_eq!(descriptors.backing, 0);
     let after_projection = scope.snapshot();
     assert_eq!(first.reservation, *request.reservation());
     assert_eq!(first.outcome.unwrap().sha256, digest);

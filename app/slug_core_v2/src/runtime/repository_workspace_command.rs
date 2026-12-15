@@ -2534,10 +2534,7 @@ impl MaterializationSealAdmission {
         let (final_state_storage, progress_credit) = if let Some(bytes) = exact_retained {
             // Split the shared cells before verification. Keep them charged
             // under the request while the root's independent coverage is armed.
-            let storage = seal::FinalizedStateStorage::from_history(
-                expected.final_state(),
-                &mut retained.credit,
-            )?;
+            let storage = seal::FinalizedStateStorage::from_history(expected, &mut retained.credit)?;
             let shared = storage
                 .as_ref()
                 .map_or(0, seal::FinalizedStateStorage::shared_bytes);

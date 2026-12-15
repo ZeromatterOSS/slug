@@ -41,9 +41,9 @@ impl ArchiveFileFrame {
     }
 }
 
-/// Covers only the inline payloads of the final state and its entry slice.
-/// Names, Arc headers, body payload/controls, source bindings, and the anchor
-/// keep their own existing coverage. The block owns no native authority.
+/// Covers the final state and entry slice allocations and their paid heap names.
+/// Body allocations, Source bindings, the reservation, and the anchor keep
+/// their own coverage. The block owns no native authority.
 #[derive(Clone, Debug)]
 pub(super) struct FinalizedStateStorage {
     storage: slug_workspace_v2::BudgetedImageBlock<Arc<RepositoryWorkspaceState>>,
@@ -55,17 +55,13 @@ impl FinalizedStateStorage {
     /// either the final recorded state or the separately paid default marker
     /// state. Split those existing bytes before any root can reuse them.
     pub(super) fn from_history(
-        state: &Arc<RepositoryWorkspaceState>,
+        realization: &RepositoryWorkspaceRealization,
         history: &mut ResourceCredit,
     ) -> Result<Option<Self>, PhysicalRootError> {
-        let bytes = add(
-            std::mem::size_of::<RepositoryWorkspaceState>(),
-            state
-                .entries()
-                .len()
-                .checked_mul(std::mem::size_of::<slug_bzlmod_v2::RepositoryWorkspaceEntry>())
-                .ok_or(PhysicalRootError::Resource)?,
-        )?;
+        let state = realization.final_state();
+        let bytes = realization
+            .final_state_shared_storage_bytes()
+            .map_err(PhysicalRootError::Protocol)?;
         let portion = history
             .bytes
             .try_split_off(bytes)
@@ -737,18 +733,50 @@ fn final_state_rows_follow_both_owners_and_refuse_equal_foreign_state() {
         Path::new("/final-state-storage"),
         989,
     );
-    let transcript =
-        slug_bzlmod_v2::RepositoryWorkspaceTranscript::new(workspace.clone(), 0o755).unwrap();
-    let foreign = slug_bzlmod_v2::RepositoryWorkspaceTranscript::new(workspace, 0o755).unwrap();
+    use compact_str::CompactString;
+    use slug_bzlmod_v2::RepositoryWorkspaceEntry;
+    use slug_bzlmod_v2::RepositoryWorkspaceResult;
+    use slug_bzlmod_v2::RepositoryWorkspaceTranscript;
+    use slug_workspace_v2::NormalizedAbsolutePath;
+
+    const LINK: &str = "a-longer-than-inline-repository-symlink-name";
+    const TARGET: &str = "/final-state-storage/a-longer-than-inline-symlink-target";
+    let logical_names = LINK.len() + TARGET.len();
+    let build = |workspace| {
+        let mut name = CompactString::new(LINK);
+        name.reserve(128);
+        let mut target = CompactString::new(TARGET);
+        target.reserve(128);
+        assert!(name.capacity() > LINK.len() && target.capacity() > TARGET.len());
+        let empty = RepositoryWorkspaceTranscript::new(workspace, 0o755).unwrap();
+        let request = empty
+            .request(RepositoryWorkspaceOperation::Symlink {
+                path: LINK.into(),
+                target: NormalizedAbsolutePath::new(TARGET).unwrap(),
+                source: None,
+            })
+            .unwrap();
+        let root = empty.current().entries()[0].clone();
+        let link = RepositoryWorkspaceEntry::new(
+            name, 0o777, RepositoryWorkspaceNode::Link(target),
+        ).unwrap();
+        empty.complete(
+            request, RepositoryWorkspaceResult::Unit, RepositoryWorkspaceMode::Archive,
+            vec![root, link],
+        ).unwrap()
+    };
+    let transcript = build(workspace.clone());
+    let foreign = build(workspace);
     let bank = super::tests::resources();
+    let other_bank = super::tests::resources();
     let baseline = bank.snapshot().retained_bytes;
 
     for marker in [false, true] {
         let realize = |transcript: &slug_bzlmod_v2::RepositoryWorkspaceTranscript| {
             if marker {
-                transcript.realize_successful_repository_for_seal(0)
+                transcript.realize_successful_repository_for_seal(1)
             } else {
-                transcript.realize_for_seal(0)
+                transcript.realize_for_seal(1)
             }
             .unwrap()
         };
@@ -762,10 +790,23 @@ fn final_state_rows_follow_both_owners_and_refuse_equal_foreign_state() {
             .unwrap()
             .owned_bytes();
         let mut history = bank.reserve(admitted, 0, 0).unwrap();
-        let storage = FinalizedStateStorage::from_history(state, &mut history)
+        let storage = FinalizedStateStorage::from_history(&exact, &mut history)
             .unwrap()
             .unwrap();
         let rows = storage.covered_bytes(state, &bank).unwrap();
+        let cells = std::mem::size_of::<RepositoryWorkspaceState>()
+            + state.entries().len() * std::mem::size_of::<RepositoryWorkspaceEntry>();
+        let headers = 4 * std::mem::size_of::<usize>();
+        let names = rows - cells - headers;
+        if marker {
+            assert_eq!(names, logical_names);
+        } else {
+            assert!(names > logical_names);
+        }
+        assert!(matches!(
+            storage.covered_bytes(state, &other_bank),
+            Err(PhysicalRootError::Reservation)
+        ));
         assert_eq!(history.bytes.charged_bytes(), admitted - rows);
         assert!(matches!(
             storage.covered_bytes(equal_foreign.final_state(), &bank),

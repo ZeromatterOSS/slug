@@ -1530,6 +1530,26 @@ impl RepositoryWorkspaceRealization {
     pub fn transcript(&self) -> &RepositoryWorkspaceTranscript {
         &self.transcript
     }
+    /// The state allocation, its entry slice, and its own paid heap names.
+    /// Independent body, Source and reservation storage is excluded.
+    #[doc(hidden)]
+    pub fn final_state_shared_storage_bytes(&self) -> Result<usize, RepositoryWorkspaceError> {
+        let bytes = self
+            .final_state()
+            .shareable_entry_storage_bytes(self.created_boundary.is_some())?;
+        let paid = match &self.created_boundary {
+            Some(boundary) => boundary
+                .retained_bytes
+                .checked_sub(array_bytes::<u8>(0)?)
+                .ok_or(RepositoryWorkspaceError::RetentionLimit)?,
+            None => self.transcript.retention.metadata_bytes,
+        };
+        if bytes > paid {
+            return Err(RepositoryWorkspaceError::RetentionLimit);
+        }
+        Ok(bytes)
+    }
+
     pub fn final_state(&self) -> &Arc<RepositoryWorkspaceState> {
         self.created_boundary.as_ref().map_or_else(
             || self.transcript.current(),

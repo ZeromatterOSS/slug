@@ -113,13 +113,46 @@ impl RepositoryWorkspaceState {
     /// This is also the history-count floor; no separate version policy exists.
     pub(super) fn minimum_metadata_bytes() -> Result<usize, RepositoryWorkspaceError> {
         add(
-            add(
-                std::mem::size_of::<Self>(),
-                2 * std::mem::size_of::<usize>(),
-            )?,
+            Self::state_arc_storage_bytes()?,
             array_bytes::<RepositoryWorkspaceEntry>(1)?,
         )
     }
+
+    fn state_arc_storage_bytes() -> Result<usize, RepositoryWorkspaceError> {
+        add(
+            std::mem::size_of::<Self>(),
+            2 * std::mem::size_of::<usize>(),
+        )
+    }
+
+    /// The same state and entry allocations are shared by the native owners.
+    /// A generated boundary's existing quote pays only logical name lengths.
+    pub(super) fn shareable_entry_storage_bytes(
+        &self,
+        generated_boundary: bool,
+    ) -> Result<usize, RepositoryWorkspaceError> {
+        let mut bytes = add(
+            Self::state_arc_storage_bytes()?,
+            array_bytes::<RepositoryWorkspaceEntry>(self.entries.len())?,
+        )?;
+        let paid_string = |value: &CompactString| {
+            if !value.is_heap_allocated() {
+                0
+            } else if generated_boundary {
+                value.len().min(value.capacity())
+            } else {
+                value.capacity()
+            }
+        };
+        for entry in self.entries.iter() {
+            bytes = add(bytes, paid_string(&entry.path))?;
+            if let RepositoryWorkspaceNode::Link(target) = entry.node() {
+                bytes = add(bytes, paid_string(target))?;
+            }
+        }
+        Ok(bytes)
+    }
+
     pub fn reservation(&self) -> &Arc<RepositoryWorkspaceReservation> {
         &self.reservation
     }
