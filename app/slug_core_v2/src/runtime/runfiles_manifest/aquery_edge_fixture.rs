@@ -12,6 +12,7 @@ use slug_bzlmod_v2::LockfileMode;
 use slug_bzlmod_v2::RepositoryEnvironmentEntry;
 use slug_bzlmod_v2::RepositoryEnvironmentSnapshot;
 use slug_configuration_v2::CommandConfigurationOccurrence;
+use slug_configuration_v2::CommandConfigurationOverlay;
 use slug_configuration_v2::NativeCommandOption;
 use slug_identity_v2::TargetPattern;
 use slug_query_v2::AqueryScope;
@@ -184,12 +185,23 @@ pub(super) fn prepared_aquery_from_manifest(
     target: &str,
 ) -> AcceptedCommand<PreparedAqueryText<'static>> {
     let registry = string(fixture, "registry").to_owned();
-    prepare(fixture, target, vec![registry], false)
+    fixture_inputs(fixture, vec![registry], false).prepare_aquery(target, false)
 }
 
 pub(super) fn prepared_bootstrap_aquery(
     fixture: &Value,
 ) -> AcceptedCommand<PreparedAqueryText<'static>> {
+    prepared_bootstrap_aquery_with_terminal_receipt(fixture, false)
+}
+
+pub(super) fn prepared_bootstrap_aquery_with_terminal_receipt(
+    fixture: &Value,
+    graph_receipt: bool,
+) -> AcceptedCommand<PreparedAqueryText<'static>> {
+    bootstrap_inputs(fixture).prepare_aquery("//app/slug_cli_v2:slug", graph_receipt)
+}
+
+pub(super) fn bootstrap_inputs(fixture: &Value) -> FixtureInputs {
     let registries = fixture["registries"]
         .as_array()
         .expect("bootstrap registries must be the ordered Stage 0 registry pair");
@@ -204,16 +216,18 @@ pub(super) fn prepared_bootstrap_aquery(
         })
         .collect::<Vec<_>>();
     assert_ne!(registries[0], registries[1], "registry roles must differ");
-    prepare(fixture, "//app/slug_cli_v2:slug", registries, true)
+    fixture_inputs(fixture, registries, true)
 }
 
-fn prepare(
-    fixture: &Value,
-    target: &str,
-    registries: Vec<String>,
-    bootstrap: bool,
-) -> AcceptedCommand<PreparedAqueryText<'static>> {
-    let target = TargetPattern::parse(target).expect("invalid qualification aquery target");
+pub(super) struct FixtureInputs {
+    pub(super) runtime: WorkspaceRuntime,
+    pub(super) registries: Vec<String>,
+    pub(super) environment: RepositoryEnvironmentSnapshot,
+    pub(super) configuration: CommandConfigurationOverlay,
+    pub(super) archive_policy: ArchiveDistdirPolicy,
+}
+
+fn fixture_inputs(fixture: &Value, registries: Vec<String>, bootstrap: bool) -> FixtureInputs {
     let workspace = Path::new(string(fixture, "workspace"));
     assert!(
         workspace.is_absolute(),
@@ -316,20 +330,41 @@ fn prepare(
             false,
         )]
     };
-    runtime
-        .prepare_aquery_text_with_repository_environment_and_distdirs(
-            &target,
-            AqueryScope::Deps,
-            AqueryTextOptions::default(),
-            BzlmodCommandPolicyKey::from_flags(None, false)
-                .expect("invalid default command policy"),
-            BzlmodEnvironmentPolicyKey::from_bzlmod_allow_yanked_versions(None)
-                .expect("invalid default environment policy"),
-            LockfileMode::Off,
-            &registries,
-            environment,
-            configuration.into(),
-            archive_policy,
-        )
-        .expect("protected aquery preparation failed")
+    FixtureInputs {
+        runtime,
+        registries,
+        environment,
+        configuration: configuration.into(),
+        archive_policy,
+    }
+}
+
+impl FixtureInputs {
+    fn prepare_aquery(
+        self,
+        target: &str,
+        graph_receipt: bool,
+    ) -> AcceptedCommand<PreparedAqueryText<'static>> {
+        let target = TargetPattern::parse(target).expect("invalid qualification aquery target");
+        self.runtime
+            .prepare_aquery_terminal(
+                &target,
+                AqueryScope::Deps,
+                AqueryTextOptions {
+                    include_file_write_contents: graph_receipt,
+                    ..Default::default()
+                },
+                BzlmodCommandPolicyKey::from_flags(None, false)
+                    .expect("invalid default command policy"),
+                BzlmodEnvironmentPolicyKey::from_bzlmod_allow_yanked_versions(None)
+                    .expect("invalid default environment policy"),
+                LockfileMode::Off,
+                &self.registries,
+                self.environment,
+                self.configuration,
+                self.archive_policy,
+                graph_receipt,
+            )
+            .expect("protected aquery preparation failed")
+    }
 }

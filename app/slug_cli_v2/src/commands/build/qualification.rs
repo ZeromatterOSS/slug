@@ -525,7 +525,13 @@ fn replay_selected_producer(exclude_probe: bool) {
             assert_eq!(outcomes.len(), steps.len());
             let selected_ordinal = steps.len() - 1;
             let step = &steps[selected_ordinal];
-            let selected_digest = step.bootstrap_producer_sha256().unwrap();
+            let current_digest = step.bootstrap_producer_sha256().unwrap();
+            let legacy_format = expected_digest.is_some_and(|expected| expected != current_digest);
+            let selected_digest = if legacy_format {
+                step.bootstrap_producer_sha256_for_diagnostic(true).unwrap()
+            } else {
+                current_digest
+            };
             if let Some(expected) = expected_digest {
                 assert_eq!(selected_digest, expected);
             }
@@ -565,7 +571,9 @@ fn replay_selected_producer(exclude_probe: bool) {
                         .count();
                 }
                 action_digests.push(remote.action_digest.to_string());
-                producer_digests.push(producer_hex(step.bootstrap_producer_sha256().unwrap()));
+                producer_digests.push(producer_hex(
+                    step.bootstrap_producer_sha256_for_diagnostic(legacy_format).unwrap(),
+                ));
             }
             assert_eq!(worker_uploads, usize::from(worker_actions != 0));
 

@@ -436,9 +436,31 @@ def decode_omission_samples(stderr, verb):
                 phase = record["prerequisite_capture_phase"]
                 if (not isinstance(phase, str) or phase not in {
                     "capture", "residual", "seeds", "settlement", "walk",
-                    "fingerprint", "provider", "sort", "envelope",
+                    "fingerprint", "family", "provider", "sort", "envelope",
                 } or (phase == "residual") != (reason == "residual_unavailable")):
                     raise ValueError("invalid prerequisite capture phase")
+        if verb == "aquery" and isinstance(record, dict) and "prerequisite_capture_settlement" in record:
+            keys.add("prerequisite_capture_settlement")
+            settlement = record["prerequisite_capture_settlement"]
+            phase = record.get("prerequisite_capture_phase")
+            reason = record.get("prerequisite_capture_refusal")
+            # Two million receipt visits plus the 128 seed words on the quote.
+            limits = (2_000_000, 64 << 20, 2_000_128, (56 << 20) + 1024)
+            if (type(settlement) is not list or len(settlement) != len(limits)
+                    or any(type(value) is not int or not 0 <= value <= limit
+                           for value, limit in zip(settlement, limits))
+                    or phase in (None, "capture", "residual", "seeds")):
+                raise ValueError("invalid prerequisite settlement budget")
+            offered_visits, offered_bytes, required_visits, required_bytes = settlement
+            if phase == "settlement":
+                consistent = (reason == "unsupported_field"
+                              or reason == "visit_limit" and required_visits > offered_visits
+                              or reason == "byte_limit" and required_visits <= offered_visits
+                              and required_bytes > offered_bytes)
+            else:
+                consistent = required_visits <= offered_visits and required_bytes <= offered_bytes
+            if not consistent:
+                raise ValueError("inconsistent prerequisite settlement budget")
         if verb == "cquery":
             keys.add("oversize_identity_skipped")
             if isinstance(record, dict):

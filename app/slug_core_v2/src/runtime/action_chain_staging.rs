@@ -376,7 +376,7 @@ impl ActionSelection {
                 target_pointer_width = "64"
             ))]
             Self::BootstrapProducer(selector) => {
-                let (owner, ordinal, expected) = {
+                let (owner, ordinal, expected, legacy_format) = {
                     let requested = build.requested_action_prerequisites()?;
                     selector.resolve(requested.actions())?
                 };
@@ -387,7 +387,7 @@ impl ActionSelection {
                     .ok_or("bootstrap producer plan is empty")?;
                 if step.action().context().owner() != &owner
                     || step.bootstrap_owner_ordinal() != ordinal
-                    || step.bootstrap_producer_sha256()? != expected
+                    || step.bootstrap_producer_sha256_for_diagnostic(legacy_format)? != expected
                 {
                     return Err(
                         "selected execution representative changed the bootstrap producer".into(),

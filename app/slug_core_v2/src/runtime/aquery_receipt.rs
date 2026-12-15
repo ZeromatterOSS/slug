@@ -95,6 +95,29 @@ pub(in crate::runtime) fn check_cargo_provider_file_join(
         |artifact: &AnalysisArtifact| declared_artifact_coordinate(&producers, artifact);
     cargo_manifest_inputs::installed::check_provider_file_join(action, ordinal, &coordinate)
 }
+
+#[cfg(all(
+    test,
+    feature = "installed-cquery-diagnostic",
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+pub(in crate::runtime) fn check_cargo_callback_for_test(
+    evaluation: &BuildCommandEvaluation,
+    action: &ConfiguredAction,
+    ordinal: u32,
+) -> Result<([usize; 4], Result<[u8; 32], &'static str>), &'static str> {
+    let (producers, _, _) =
+        declaration_producers(evaluation).map_err(|_| "cargo_producer_table")?;
+    let coordinate =
+        |artifact: &AnalysisArtifact| declared_artifact_coordinate(&producers, artifact);
+    let operand =
+        cargo_manifest_inputs::installed::check_provider_file_join(action, ordinal, &coordinate)?;
+    let callback = cargo_manifest_inputs::installed::check_callback(action, ordinal, &producers);
+    Ok((operand, callback))
+}
+
 #[path = "aquery_cpp_features.rs"]
 mod cpp_features;
 #[path = "aquery_cpp_values.rs"]
@@ -227,6 +250,13 @@ impl<'a> PrerequisiteCapture<'a> {
         })
     }
 
+    fn settlement_cost(&self, seeds: &PendingActions) -> (usize, usize) {
+        (
+            Self::BUDGET.0 - self.allowance.0 + seeds.0.len(),
+            Self::BUDGET.1 - self.allowance.1 + std::mem::size_of::<PendingActions>(),
+        )
+    }
+
     fn close(
         &self,
         evaluation: &BuildCommandEvaluation,
@@ -242,12 +272,8 @@ impl<'a> PrerequisiteCapture<'a> {
         if !std::ptr::eq(self.evaluation, evaluation) {
             return Err(("settlement", SCOPE));
         }
-        charge(
-            budget,
-            Self::BUDGET.0 - self.allowance.0 + seeds.0.len(),
-            Self::BUDGET.1 - self.allowance.1 + std::mem::size_of::<PendingActions>(),
-        )
-        .map_err(|error| ("settlement", error))?;
+        let (visits, bytes) = self.settlement_cost(&seeds);
+        charge(budget, visits, bytes).map_err(|error| ("settlement", error))?;
         let membership = self.graph.select(seeds.ordinals(), budget)
             .map_err(|error| ("walk", error))?;
         let mut owners = self.evaluation.analyses();
@@ -266,6 +292,8 @@ impl<'a> PrerequisiteCapture<'a> {
             let action = owner.actions().get(ordinal).ok_or(SCOPE)?;
             let owner = owner.configured_target_key().ok_or(SCOPE)?;
             charge(budget, 1 + action.outputs().len(), 0)?;
+            validate_prerequisite_execution_family(action, producers, budget)
+                .inspect_err(|_| phase = "family")?;
             if let Some(spawn) = action.spawn_spec() {
                 super::action_prerequisites::runfiles::validate_providers_charged(
                     spawn,
@@ -579,7 +607,7 @@ impl<'a> AqueryDeclarationReceipt<'a> {
                         if let Some((reason, group)) = blocker {
                             blocked[reason as usize] += 1;
                             blocker_groups[group] += 1;
-                            if group == authored_args::BlockedRecipe::MappedDepset as usize {
+                            if group == MAPPED_DEPSET_BLOCKER {
                                 let family = text_mnemonic(action);
                                 let in_census = samples.note_single_mapped_depset(family);
                                 if family == cargo_manifest_inputs::FAMILY {
@@ -591,6 +619,8 @@ impl<'a> AqueryDeclarationReceipt<'a> {
                                             &coordinate,
                                         );
                                     }
+                                    // Select the first surviving Cargo omission after the proof pass.
+                                    return;
                                 }
                             }
                             if group == file_blocker {
@@ -766,21 +796,30 @@ impl<'a> AqueryDeclarationReceipt<'a> {
                             "requested prerequisite seeds",
                         )));
                     }
-                    capture.close(
-                        evaluation,
-                        &self.producers,
-                        seeds.expect("capture owns seed table"),
-                        &mut remaining,
-                    )
+                    let seeds = seeds.expect("capture owns seed table");
+                    let offered = remaining;
+                    let required = capture.settlement_cost(&seeds);
+                    let result = capture.close(evaluation, &self.producers, seeds, &mut remaining);
+                    if result.is_err() {
+                        samples.prerequisite_capture_settlement =
+                            Some([offered.0, offered.1, required.0, required.1]);
+                    }
+                    result
                 });
-                // This partial operand evidence spends only the allowance left
+                // Cargo operand and closure proofs spend only the allowance left
                 // by existing receipts and the two requested topology proofs.
                 if roots.is_ok() && !matches!(&prerequisites, Some(Err(_))) {
                     write_cargo_operands(
-                        evaluation, &cargo_operands, &coordinate, &mut authored,
-                        &mut remaining, &mut samples.cargo_manifest_inputs,
+                        evaluation,
+                        &mut cargo_operands,
+                        &self.producers,
+                        &mut authored,
+                        &mut remaining,
+                        &mut coverage.spawn_recipe,
+                        &mut samples,
                     )?;
                 }
+                samples.note_remaining_cargo(&cargo_operands);
                 output.push_str(&authored.finish()?.terminal_json(GraphReceiptVerb::Aquery, authored_args::SECTION)?);
             }
         }
@@ -989,6 +1028,7 @@ impl std::fmt::Display for OmissionReason {
 }
 
 const MAPPED_DEPSET_FAMILY_SLOTS: usize = 4;
+const MAPPED_DEPSET_BLOCKER: usize = authored_args::BlockedRecipe::MappedDepset as usize;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum CppOwnerPhase {
@@ -1075,6 +1115,7 @@ struct OmissionSamples {
     cargo_manifest_inputs: cargo_manifest_inputs::Census,
     cpp_owner: CppOwnerProgress,
     prerequisite_capture_refusal: Option<(&'static str, &'static str)>,
+    prerequisite_capture_settlement: Option<[usize; 4]>,
 }
 
 impl OmissionSamples {
@@ -1088,6 +1129,52 @@ impl OmissionSamples {
         } else {
             self.mapped_depset_other += 1;
             false
+        }
+    }
+
+    fn account_cargo_proof(
+        &mut self,
+        candidates: &mut PendingActions,
+        spawn_recipe: &mut usize,
+        ordinal: u32,
+        outcome: cargo_manifest_inputs::CargoProofOutcome,
+    ) {
+        use cargo_manifest_inputs::CargoProofOutcome;
+
+        let tracked = self
+            .mapped_depset_families
+            .iter_mut()
+            .flatten()
+            .find_map(|(name, count)| (name.as_str() == cargo_manifest_inputs::FAMILY).then_some(count));
+        match outcome {
+            CargoProofOutcome::Closed(disposition) => {
+                if let Some(count) = tracked {
+                    *count -= 1;
+                    self.cargo_manifest_inputs.retire_closed(disposition);
+                } else {
+                    self.mapped_depset_other -= 1;
+                }
+                candidates.remove(ordinal);
+                *spawn_recipe -= 1;
+                self.authored_counts[MAPPED_DEPSET_BLOCKER] -= 1;
+                self.authored_blocker_groups[MAPPED_DEPSET_BLOCKER] -= 1;
+            }
+            CargoProofOutcome::Refused | CargoProofOutcome::Operand => {
+                if tracked.is_some() {
+                    self.cargo_manifest_inputs
+                        .note_operand_proof(matches!(outcome, CargoProofOutcome::Operand));
+                }
+            }
+        }
+    }
+
+    fn note_remaining_cargo(&mut self, candidates: &PendingActions) {
+        if let Some(ordinal) = candidates.first() {
+            self.note(
+                Omission::SpawnRecipe,
+                Some(ordinal),
+                authored_args::BlockedRecipe::MappedDepset.reason(),
+            );
         }
     }
 
@@ -1197,10 +1284,16 @@ impl OmissionSamples {
             // A full original sidecar keeps its existing samples and counts.
             if output.len() - start + "}}\n".len() > 2_048 {
                 output.truncate(before_groups);
-            } else if self.authored_blocker_groups[authored_args::BlockedRecipe::MappedDepset as usize] != 0 {
+            } else if self.authored_blocker_groups[MAPPED_DEPSET_BLOCKER] != 0 {
                 let before_families = output.len();
                 output.push_str(r#","map_each_depset_only":{"by_family":{"#);
-                for (index, (name, count)) in self.mapped_depset_families.into_iter().flatten().enumerate() {
+                for (index, (name, count)) in self
+                    .mapped_depset_families
+                    .into_iter()
+                    .flatten()
+                    .filter(|(_, count)| *count != 0)
+                    .enumerate()
+                {
                     if index != 0 {
                         output.push(',');
                     }
@@ -1228,6 +1321,16 @@ impl OmissionSamples {
             }
         }
         self.cpp_owner.append(output);
+        // Keep this bounded scalar suffix outside the existing sample limit.
+        if let Some([offered_visits, offered_bytes, required_visits, required_bytes]) =
+            self.prerequisite_capture_settlement
+        {
+            write!(
+                output,
+                r#","prerequisite_capture_settlement":[{offered_visits},{offered_bytes},{required_visits},{required_bytes}]"#,
+            )
+            .unwrap();
+        }
         output.push_str("}}\n");
     }
 }
@@ -1563,11 +1666,12 @@ impl PendingActions {
 
 fn write_cargo_operands(
     evaluation: &BuildCommandEvaluation,
-    candidates: &PendingActions,
-    coordinate: &impl Fn(&AnalysisArtifact) -> Option<(u32, u32)>,
+    candidates: &mut PendingActions,
+    producers: &Producers<'_>,
     authored: &mut GraphReceiptWriter,
     remaining: &mut (usize, usize),
-    census: &mut cargo_manifest_inputs::Census,
+    spawn_recipe: &mut usize,
+    samples: &mut OmissionSamples,
 ) -> Result<(), GraphReceiptError> {
     if candidates.first().is_none() {
         return Ok(());
@@ -1586,15 +1690,14 @@ fn write_cargo_operands(
                 return Ok(());
             }
             remaining.0 -= 1;
-            let committed = cargo_manifest_inputs::try_write_operand(
+            let outcome = cargo_manifest_inputs::try_write_closed_operand(
                 authored,
                 remaining,
                 &actions[(action - start) as usize],
                 action,
-                coordinate,
-            )?
-            .is_ok();
-            census.note_operand_proof(committed);
+                producers,
+            )?;
+            samples.account_cargo_proof(candidates, spawn_recipe, action, outcome);
             ordinal = candidates.next_charged(action + 1, &mut remaining.0);
         }
         start = end;
@@ -2280,9 +2383,39 @@ fn prerequisite_admission(
         return Ok(Admission::Execute { deferred: None });
     }
     if let Some(spec) = action.runfiles_support_spec() {
+        return Ok(match spec {
+            RunfilesSupportActionSpec::SymlinkTree { support, .. } => declared_artifact_coordinate(
+                producers,
+                &support.tree,
+            )
+            .map_or(Admission::Unsupported, |(deferred, _)| Admission::Execute {
+                deferred: Some(deferred as usize),
+            }),
+            _ => Admission::Execute { deferred: None },
+        });
+    }
+    if action.symlink_spec().is_some()
+        || super::configured_action_closure::scalar_file_write(action)
+    {
+        return Ok(Admission::Execute { deferred: None });
+    }
+    Ok(Admission::Unsupported)
+}
+
+// Validate path and quartet bindings only for selected execution
+// representatives, before adding their fingerprints to the commitment.
+fn validate_prerequisite_execution_family(
+    action: &ConfiguredAction,
+    producers: &Producers<'_>,
+    allowance: &mut (usize, usize),
+) -> Result<(), GraphReceiptError> {
+    const FAMILY: GraphReceiptError =
+        GraphReceiptError::Unsupported("prerequisite execution family");
+
+    if let Some(spec) = action.runfiles_support_spec() {
         use super::action_prerequisites::runfiles;
         if runfiles::require_support_output(action, spec).is_err() {
-            return Ok(Admission::Unsupported);
+            return Err(FAMILY);
         }
         let support = spec.support();
         if matches!(
@@ -2296,7 +2429,7 @@ fn prerequisite_admission(
                 .chain(support.repo_mapping_manifest.iter())
             {
                 let AnalysisArtifact::Derived { output, .. } = artifact else {
-                    return Ok(Admission::Unsupported);
+                    return Err(FAMILY);
                 };
                 prerequisite_membership::charge(allowance, output.path().len() + 2, 0)?;
             }
@@ -2316,21 +2449,10 @@ fn prerequisite_admission(
             )
             .is_err()
             {
-                return Ok(Admission::Unsupported);
+                return Err(FAMILY);
             }
         }
-        return Ok(match spec {
-            RunfilesSupportActionSpec::SymlinkTree { support, .. } => declared_artifact_coordinate(
-                producers,
-                &support.tree,
-            )
-            .map_or(Admission::Unsupported, |(deferred, _)| Admission::Execute {
-                deferred: Some(deferred as usize),
-            }),
-            _ => Admission::Execute { deferred: None },
-        });
-    }
-    if let Some(spec) = action.symlink_spec() {
+    } else if let Some(spec) = action.symlink_spec() {
         let target = match spec.target() {
             SymlinkTarget::Artifact {
                 input: AnalysisArtifact::Derived { output, .. },
@@ -2346,14 +2468,9 @@ fn prerequisite_admission(
             .and_then(|bytes| bytes.checked_mul(3))
             .ok_or(GraphReceiptError::Limit(GraphReceiptLimit::Visits))?;
         prerequisite_membership::charge(allowance, work, 0)?;
-        if super::action_prerequisites::symlink::target(action, spec).is_ok() {
-            return Ok(Admission::Execute { deferred: None });
-        }
+        super::action_prerequisites::symlink::target(action, spec).map_err(|_| FAMILY)?;
     }
-    if super::configured_action_closure::scalar_file_write(action) {
-        return Ok(Admission::Execute { deferred: None });
-    }
-    Ok(Admission::Unsupported)
+    Ok(())
 }
 
 fn cpp_fragment_configuration(fragment: &RetainedCppFragment) -> &Arc<[u8]> {
@@ -3453,11 +3570,16 @@ fn aquery_omission_examples_keep_first_and_encode_whole_writer_refusal() {
 
     let mut prerequisite = OmissionSamples::default();
     prerequisite.prerequisite_capture_refusal = Some(("settlement", "visit_limit"));
+    prerequisite.prerequisite_capture_settlement = Some([42, 5_000, 43, 4_000]);
     output.clear();
     prerequisite.append(&mut output, std::iter::empty());
     let json: serde_json::Value = serde_json::from_str(&output).unwrap();
     let omissions = &json["slug_graph_omissions"];
     assert_eq!(omissions["prerequisite_capture_phase"], "settlement");
     assert_eq!(omissions["prerequisite_capture_refusal"], "visit_limit");
+    assert_eq!(
+        omissions["prerequisite_capture_settlement"],
+        serde_json::json!([42, 5_000, 43, 4_000]),
+    );
     assert_eq!(omissions["samples"], serde_json::json!([]));
 }

@@ -1,6 +1,8 @@
 //! Exact, bounded witness for admitted configured callable inputs.
 use std::any::TypeId;
 
+use slug_build_api_v2::ActionOutputKind;
+use slug_build_api_v2::AnalysisArtifact;
 use slug_build_api_v2::AnalysisDepset;
 use slug_build_api_v2::AnalysisTargetReprKind;
 use slug_build_api_v2::DepsetSuccessor;
@@ -11,6 +13,7 @@ use slug_build_api_v2::analysis_value::owner_witness::WitnessWriter;
 use slug_build_api_v2::analysis_value::owner_witness::write_mixed_source_dependency_values;
 use slug_build_api_v2::analysis_value::owner_witness::write_source_dependency_values;
 use slug_build_api_v2::published_value::FunctionSymbolName;
+use slug_loading_v2::attrs::AttributeKind;
 use slug_loading_v2::attrs::write_attribute_kind;
 use slug_loading_v2::attrs::write_coerced_attribute;
 use slug_loading_v2::function_owner::write_configured_bzl_owner;
@@ -50,6 +53,61 @@ pub fn configured_rule_owner_witness(
     Ok(writer.finish())
 }
 
+#[derive(Clone, Copy)]
+pub struct ConfiguredRunfilesDependency<'a> {
+    target: &'a ConfiguredTargetKey,
+    files: &'a AnalysisDepset,
+    dependency: &'a DependencyValidity,
+    implementation: &'a StarlarkRuleImplementation,
+}
+
+impl<'a> ConfiguredRunfilesDependency<'a> {
+    pub fn target(self) -> &'a ConfiguredTargetKey {
+        self.target
+    }
+
+    pub fn files(self) -> &'a AnalysisDepset {
+        self.files
+    }
+
+    /// Authenticate the exact artifact exposed by ctx.executable for this
+    /// already selected dependency. This does not inspect its producer.
+    pub fn executable_for(
+        self,
+        attribute: &str,
+        budget: &mut WitnessBudget,
+    ) -> Result<&'a AnalysisArtifact, WitnessError> {
+        budget.charge(1, self.dependency.attribute.len())?;
+        if self.dependency.attribute != attribute {
+            return Err(WitnessError::Unsupported);
+        }
+        let mut selected = false;
+        for schema in self.implementation.schema() {
+            budget.charge(1, schema.declaration_name().len())?;
+            if schema.declaration_name() == attribute {
+                if selected || schema.kind() != AttributeKind::Label || !schema.executable() {
+                    return Err(WitnessError::Unsupported);
+                }
+                selected = true;
+            }
+        }
+        if !selected {
+            return Err(WitnessError::Unsupported);
+        }
+        let executable = self.dependency.executable.as_ref()
+            .and_then(|provider| provider.executable())
+            .ok_or(WitnessError::Unsupported)?;
+        let AnalysisArtifact::Derived { owner, output } = executable else {
+            return Err(WitnessError::Unsupported);
+        };
+        budget.charge(1, owner.configuration().len())?;
+        if output.kind() != ActionOutputKind::File || owner != &self.target.artifact_owner() {
+            return Err(WitnessError::Unsupported);
+        }
+        Ok(executable)
+    }
+}
+
 /// Borrow two ordered DefaultInfo.default_runfiles.files roots and their exact
 /// configured dependency keys from the providers supplied to the evaluator.
 #[doc(hidden)]
@@ -58,7 +116,7 @@ pub fn configured_rule_default_runfiles_pair<'a>(
     expected_owner: &ConfiguredTargetKey,
     attributes: [&str; 2],
     budget: &mut WitnessBudget,
-) -> Result<[(&'a ConfiguredTargetKey, &'a AnalysisDepset); 2], WitnessError> {
+) -> Result<[ConfiguredRunfilesDependency<'a>; 2], WitnessError> {
     budget.charge(1, 0)?;
     let (key, inputs) = configured_rule_parts(owner)?;
     if &key.key != expected_owner || attributes[0] == attributes[1] {
@@ -84,7 +142,13 @@ pub fn configured_rule_default_runfiles_pair<'a>(
             .providers
             .default_runfiles_files_for_witness()
             .ok_or(WitnessError::Unsupported)?;
-        if selected[slot].replace((target, files)).is_some() {
+        let admitted = ConfiguredRunfilesDependency {
+            target,
+            files,
+            dependency,
+            implementation: &inputs.implementation,
+        };
+        if selected[slot].replace(admitted).is_some() {
             return Err(WitnessError::Unsupported);
         }
     }

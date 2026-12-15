@@ -45,6 +45,18 @@ class PublicBootstrapTest(unittest.TestCase):
         phased = envelope("aquery", [], **refusal, prerequisite_capture_phase="settlement")
         self.assertEqual(typed.decode_omission_samples(phased, "aquery")["prerequisite_capture_phase"],
                          "settlement")
+        for reason in ("visit_limit", "unsupported_field"):
+            family = envelope("aquery", [], prerequisite_capture_refusal=reason,
+                              prerequisite_capture_phase="family")
+            diagnostic = typed.decode_omission_samples(family, "aquery")
+            self.assertEqual(diagnostic["prerequisite_capture_phase"], "family")
+            self.assertEqual(diagnostic["prerequisite_capture_refusal"], reason)
+            self.assertEqual(typed.decode_sections(family, "aquery"), ({}, {}))
+        with self.assertRaises(ValueError):
+            typed.decode_omission_samples(
+                envelope("aquery", [], prerequisite_capture_refusal="residual_unavailable",
+                         prerequisite_capture_phase="family"), "aquery",
+            )
         legacy = envelope("aquery", [], **refusal)
         self.assertEqual(typed.decode_omission_samples(legacy, "aquery")["prerequisite_capture_refusal"],
                          "visit_limit")
@@ -52,6 +64,20 @@ class PublicBootstrapTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 typed.decode_omission_samples(
                     envelope("aquery", [], **refusal, prerequisite_capture_phase=phase), "aquery",
+                )
+
+        for budget in ([42, 5_000, 43, 4_000], [2_000_000, 64 << 20, 2_000_128, (56 << 20) + 1024]):
+            settled = envelope("aquery", [], **refusal, prerequisite_capture_phase="settlement",
+                               prerequisite_capture_settlement=budget)
+            self.assertEqual(typed.decode_omission_samples(settled, "aquery")[
+                "prerequisite_capture_settlement"], budget)
+            self.assertEqual(typed.decode_sections(settled, "aquery"), ({}, {}))
+        for budget in ([True, 5_000, 43, 4_000], [42, 5_000, 42, 4_000], [42, 5_000, 43],
+                       [2_000_000, 64 << 20, 2_000_128, (56 << 20) + 1025]):
+            with self.assertRaises(ValueError):
+                typed.decode_omission_samples(
+                    envelope("aquery", [], **refusal, prerequisite_capture_phase="settlement",
+                             prerequisite_capture_settlement=budget), "aquery",
                 )
 
         provider = {"node": 2, "slot": 40_000, "kind": "user", "name": "DepInfo",
