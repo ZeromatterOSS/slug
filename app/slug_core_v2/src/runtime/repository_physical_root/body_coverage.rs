@@ -6,7 +6,7 @@ use std::sync::Mutex;
 
 use slug_workspace_v2::BudgetedImageBlock;
 use slug_workspace_v2::ImageDescriptorReservation;
-use starlark_map::StarlarkHashValue;
+use starlark_map::small_map::BoundedMapError;
 use starlark_map::small_map::SmallMap;
 
 use super::*;
@@ -112,29 +112,43 @@ impl BodyMap {
                 .checked_mul(2)
                 .ok_or(PhysicalRootError::Resource)?,
         );
-        let bound = map_bound(next)?;
-        // Both allocations may coexist during Vec2/index growth.
-        self.credit
-            .try_grow_reported(bound)
-            .map_err(PhysicalRootError::retained_budget_error)?;
-        self.bodies.reserve(next - self.bodies.len());
-        let capacity = self.bodies.capacity();
-        if capacity > next {
+        let bytes = map_bound(next)?;
+        let retained = add(std::mem::size_of::<Self>(), bytes)?;
+        // The fresh ticket covers the replacement while the old rows and
+        // index remain live. Allocation failure releases only this ticket.
+        let mut replacement_credit = self
+            .credit
+            .try_split_off(0)
+            .map_err(|_| PhysicalRootError::Resource)?;
+        let mut grown = SmallMap::try_with_capacity_bounded(next, &mut |_, requested| {
+            if requested != bytes {
+                return Err(PhysicalRootError::Resource);
+            }
+            replacement_credit
+                .try_grow_reported(requested)
+                .map_err(PhysicalRootError::retained_budget_error)
+        })
+        .map_err(|error| match error {
+            BoundedMapError::Operation(error) => error,
+            _ => PhysicalRootError::Resource,
+        })?;
+        if grown.capacity() != next {
             return Err(PhysicalRootError::Resource);
         }
-        let current = map_bound(capacity)?;
-        if self
-            .bodies
-            .retained_storage_bytes_upper_bound()
-            .ok_or(PhysicalRootError::Resource)?
-            > current
-        {
+        if let Err((_, credit)) = self.credit.try_absorb(replacement_credit) {
+            drop(grown);
+            drop(credit);
             return Err(PhysicalRootError::Resource);
         }
-        // The predecessor no longer has an allocation. Keep the complete
-        // capacity bound, including an index that an append may allocate.
+
+        // The append-only map has no tombstones. Its fresh index and entries
+        // were both reserved for next rows, including the upcoming additions.
+        for (key, value) in std::mem::take(&mut self.bodies).into_iter_hashed() {
+            grown.insert_hashed_unique_unchecked(key, value);
+        }
+        self.bodies = grown;
         self.credit
-            .shrink_to(add(std::mem::size_of::<Self>(), current)?)
+            .shrink_to(retained)
             .map_err(|_| PhysicalRootError::Resource)
     }
     fn insert(&mut self, lease: NativeBodyLease) -> Result<(), PhysicalRootError> {
@@ -148,30 +162,8 @@ impl BodyMap {
 }
 
 fn map_bound(capacity: usize) -> Result<usize, PhysicalRootError> {
-    // Pinned Vec2 reserves max(required,2*old,4) exactly. Its two columns
-    // share one allocation. Pinned hashbrown 0.14 capacity rounding is <2*(n+1);
-    // Index's own bound uses <=2*(full_capacity+1) buckets. Four*(n+1)
-    // therefore covers controls+usize buckets. Sixteen words cover Index's
-    // HashTable/allocator/high-water header; 31 bytes cover alignment/replicas.
-    let entries = Layout::array::<(BodyKey, NativeBodyLease)>(capacity)
-        .map_err(|_| PhysicalRootError::Resource)?;
-    let hashes =
-        Layout::array::<StarlarkHashValue>(capacity).map_err(|_| PhysicalRootError::Resource)?;
-    let entries = entries
-        .extend(hashes)
-        .map_err(|_| PhysicalRootError::Resource)?
-        .0
-        .size();
-    let buckets = add(capacity, 1)?
-        .checked_mul(4)
-        .ok_or(PhysicalRootError::Resource)?;
-    let index = buckets
-        .checked_mul(add(std::mem::size_of::<usize>(), 1)?)
-        .ok_or(PhysicalRootError::Resource)?;
-    add(
-        add(entries, index)?,
-        add(16 * std::mem::size_of::<usize>(), 31)?,
-    )
+    SmallMap::<BodyKey, NativeBodyLease>::storage_bytes_for_capacity(capacity)
+        .ok_or(PhysicalRootError::Resource)
 }
 fn body_bytes(length: usize) -> Result<usize, PhysicalRootError> {
     let payload = Layout::array::<u8>(length).map_err(|_| PhysicalRootError::Resource)?;

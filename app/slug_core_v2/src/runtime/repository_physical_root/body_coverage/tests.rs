@@ -304,13 +304,19 @@ fn map_growth_is_prepaid_across_index_threshold_and_bank_refuses_before_growth()
                 .unwrap(),
         );
         map.insert(lease).unwrap();
-        assert!(
-            map.bodies.retained_storage_bytes_upper_bound().unwrap()
-                <= map_bound(map.bodies.capacity()).unwrap()
+        let reserved = map_bound(map.bodies.capacity()).unwrap();
+        assert_eq!(
+            map.credit.charged_bytes(),
+            std::mem::size_of::<BodyMap>() + reserved
         );
-        assert!(
-            map.credit.charged_bytes() >= map.bodies.retained_storage_bytes_upper_bound().unwrap()
-        );
+        // Both stable and nightly SmallMap keep the capacity-four map unindexed.
+        if map.bodies.capacity() == 4 {
+            assert_eq!(
+                reserved,
+                4 * (std::mem::size_of::<(BodyKey, NativeBodyLease)>()
+                    + std::mem::size_of::<starlark_map::StarlarkHashValue>())
+            );
+        }
     }
     assert!(map.bodies.capacity() >= 130);
     drop(map);
@@ -691,6 +697,10 @@ fn body_map_retires_predecessor_credit_after_each_paid_growth() {
             ));
             assert_eq!(map.bodies.capacity(), capacity);
             assert_eq!(map.bodies.len(), len);
+            assert!(!map.bodies.contains_key(&key(lease.body())));
+            for prior in &leases[..len] {
+                assert!(map.bodies.get(&key(prior.body())).is_some());
+            }
             assert_eq!(bank.snapshot().retained_bytes, LIMIT - requested + 1);
 
             held.shrink_to(held.charged_bytes() - 1).unwrap();
@@ -711,6 +721,11 @@ fn body_map_retires_predecessor_credit_after_each_paid_growth() {
     assert_eq!(map.bodies.len(), leases.len());
     for ((_, stored), expected) in map.bodies.iter().zip(&leases) {
         assert!(stored.body().ptr_eq(expected.body()));
+        assert!(
+            map.bodies
+                .get(&key(expected.body()))
+                .is_some_and(|found| found.body().ptr_eq(expected.body()))
+        );
     }
 
     drop(map);
