@@ -133,6 +133,9 @@ mod prerequisite_membership;
 mod requested_roots;
 #[cfg(test)]
 pub(super) use requested_roots::publication_coordinate as requested_publication_coordinate_for_test;
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+#[path = "aquery_rustc_contributors.rs"]
+mod rustc_contributors;
 #[path = "aquery_rust_dirname_owner.rs"]
 mod rust_dirname_owner;
 #[cfg(all(
@@ -1487,16 +1490,23 @@ pub(in crate::runtime) struct RustcCallRangeRequest<'a> {
 }
 
 #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+pub(in crate::runtime) struct RustcCallRangeObservation {
+    pub(in crate::runtime) report: serde_json::Value,
+    pub(in crate::runtime) contributors: Result<Vec<u8>, &'static str>,
+}
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
 pub(super) struct RustcCallRangeProbe<'a> {
     request: RustcCallRangeRequest<'a>,
     declarations_sha256: [u8; 32],
-    result: Option<Result<serde_json::Value, &'static str>>,
+    mapped_batch: Option<Result<rustc_contributors::Projection, &'static str>>,
+    result: Option<Result<RustcCallRangeObservation, &'static str>>,
 }
 
 #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
 impl<'a> RustcCallRangeProbe<'a> {
     pub(super) fn new(request: RustcCallRangeRequest<'a>, declarations_sha256: [u8; 32]) -> Self {
-        Self { request, declarations_sha256, result: None }
+        Self { request, declarations_sha256, mapped_batch: None, result: None }
     }
 
     pub(super) fn coordinate(&self, action: &ConfiguredAction) -> Option<[usize; 2]> {
@@ -1535,9 +1545,21 @@ impl<'a> RustcCallRangeProbe<'a> {
                 self.request.call[0],
                 range.clone(),
             )?;
-            Ok(serde_json::json!({
+            let batch = self.mapped_batch.take().unwrap_or(Err("rustc_mapped_batch_missing"));
+            let (projection_report, contributors) = match batch.and_then(|batch| {
+                let report = batch.report(lines.len(), bytes, digest)?;
+                Ok((report, batch.into_group_stream()))
+            }) {
+                Ok((report, stream)) => (report, Ok(stream)),
+                Err(reason) => (
+                    serde_json::json!({"status": "refused", "reason": reason}),
+                    Err(reason),
+                ),
+            };
+            let report = serde_json::json!({
                 "status": "observed",
                 "action": ordinal,
+                "contributor_projection": projection_report,
                 "output": 0,
                 "coordinate": self.request.call,
                 "argv_range": [range.start, range.end],
@@ -1547,11 +1569,12 @@ impl<'a> RustcCallRangeProbe<'a> {
                 "argv_sha256": parameter.argv_sha256,
                 "declarations_sha256": hex::encode(self.declarations_sha256),
                 "range_digest": format!("{}/{bytes}", hex::encode(digest)),
-            }))
+            });
+            Ok(RustcCallRangeObservation { report, contributors })
         })());
     }
 
-    pub(super) fn finish(self) -> Result<serde_json::Value, &'static str> {
+    pub(super) fn finish(self) -> Result<RustcCallRangeObservation, &'static str> {
         self.result.unwrap_or(Err("rustc_call_unrendered"))
     }
 }
@@ -2042,6 +2065,21 @@ impl ActionFields<'_> {
         let mut ends = Vec::new();
         ends.try_reserve_exact(count).ok()?;
         Some(ends)
+    }
+
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    pub(super) fn rustc_mapped_batch(
+        &mut self,
+        inputs: &[slug_build_api_v2::AnalysisValue],
+        mapped: &[CompactString],
+    ) {
+        if let Some(probe) = &mut self.rustc_call_range {
+            probe.mapped_batch = Some(if probe.mapped_batch.is_none() {
+                rustc_contributors::observe(inputs, mapped, &self.producers)
+            } else {
+                Err("duplicate_rustc_mapped_batch")
+            });
+        }
     }
 
     pub(super) fn spawn(

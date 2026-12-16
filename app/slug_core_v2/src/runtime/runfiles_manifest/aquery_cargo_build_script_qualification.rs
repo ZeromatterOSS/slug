@@ -208,7 +208,9 @@ fn installed_bootstrap_cache_build_script_mapped_operand() {
         };
         if inspect_rustc_range {
             report["rustc_dirname_range"] = if render_succeeded {
-                rustc_range.unwrap_or_else(|reason| json!({"status": "refused", "reason": reason}))
+                rustc_range
+                    .map(|observation| observation.report)
+                    .unwrap_or_else(|reason| json!({"status": "refused", "reason": reason}))
             } else {
                 json!({"status": "refused", "reason": "terminal_render_refused"})
             };

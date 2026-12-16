@@ -32,6 +32,9 @@ mod repo_mapping;
 #[path = "aquery_rustc_crate_root.rs"]
 mod rustc_crate_root;
 #[cfg(feature = "installed-cquery-diagnostic")]
+#[path = "aquery_rustc_dirname_pair.rs"]
+mod rustc_dirname_pair;
+#[cfg(feature = "installed-cquery-diagnostic")]
 #[path = "aquery_slug_edges.rs"]
 mod slug_edges;
 
@@ -510,18 +513,25 @@ fn installed_production_generated_edges() {
             witness: &fixture.bazel,
             coordinates: None,
         });
+    let dirname_stream = fixture::bazel_rustc_dirname_stream(&fixture);
+    let mut bazel_dirnames = match &dirname_stream {
+        Ok(Some((primary, bytes))) => Some(rustc_dirname_pair::BazelCapture::new(primary, bytes)),
+        Ok(None) => None,
+        Err(reason) => Some(Err(*reason)),
+    };
     let mut bazel_tokens = edges::ConfigurationTokens::default();
     let file_write_text = fixture::bazel_file_write_text(&fixture);
     let file_write_text = file_write_text
         .as_ref()
         .map(|bytes| bytes.as_ref().map(Vec::as_slice).map_err(String::as_str));
-    let (bazel_graph, manifest, file_writes) = bazel::collect_bazel_file_fields(
+    let (bazel_graph, manifest, file_writes) = bazel::collect_bazel_file_fields_with_dirnames(
         &fixture::bazel_graph(&fixture),
         bootstrap.then_some(&mut bazel_tokens),
         compare_manifest,
         compare_file_write,
         bazel_crate_root.as_mut(),
         file_write_text,
+        bazel_dirnames.as_mut().and_then(|capture| capture.as_mut().ok()),
     )
     .unwrap();
     assert!(
@@ -529,14 +539,24 @@ fn installed_production_generated_edges() {
         "Bazel graph omits the production root"
     );
     let accepted = if bootstrap {
-        fixture::prepared_bootstrap_aquery(&fixture)
+        fixture::prepared_bootstrap_aquery_with_terminal_receipt(
+            &fixture, bazel_dirnames.as_ref().is_some_and(Result::is_ok),
+        )
     } else {
         fixture::prepared_aquery_from_manifest(&fixture, TARGET)
     };
     let evaluation = accepted.terminal().evaluation.as_ref().as_ref().unwrap();
     let mut slug_tokens = edges::ConfigurationTokens::default();
-    let slug_graph =
-        slug_edges::collect_slug_edges(evaluation, bootstrap.then_some(&mut slug_tokens)).unwrap();
+    let request = if bazel_dirnames.as_ref().is_some_and(Result::is_ok) {
+        rustc_crate_root::pinned_dirname_request(evaluation)
+    } else {
+        Err("rustc_dirname_not_requested")
+    };
+    let mut rustc_inputs = None;
+    let slug_graph = slug_edges::collect_slug_edges_with_roles(
+        evaluation, bootstrap.then_some(&mut slug_tokens),
+        request.as_ref().ok().map(|request| (request.ordinal, &mut rustc_inputs)),
+    ).unwrap();
     assert!(
         slug_graph.has_owner(ROOT_OWNER),
         "Slug graph omits the production root"
@@ -600,6 +620,29 @@ fn installed_production_generated_edges() {
         } else {
             serde_json::json!({"matched": false, "error": "complete edge pairing unavailable"})
         };
+    }
+    if let Some(capture) = bazel_dirnames {
+        let proof = (|| {
+            let bazel = capture?.finish()?;
+            if error.is_some() || report["edges_equal"].as_bool() != Some(true)
+                || report["source_exec_paths"]["edges_equal"].as_bool() != Some(true)
+            {
+                return Err("rustc_dirname_edge_pairing");
+            }
+            let request = request?;
+            let input_roles = rustc_inputs.as_deref().ok_or("rustc_dirname_slug_input_role")?;
+            let mut slug = Err("rustc_dirname_render_unavailable");
+            drop(accepted.terminal().render_terminal_inner(None, Some((request, &mut slug)))
+                .map_err(|_| "rustc_dirname_render_unavailable")?);
+            let slug = slug?;
+            report["rustc_dirname_slug_local"] = slug.report;
+            rustc_dirname_pair::compare(
+                evaluation, &bazel_graph, &slug_graph, &counterparts,
+                &bazel, request.ordinal, input_roles, &slug.contributors?,
+            )
+        })();
+        report["rustc_dirname_pair"] = proof.unwrap_or_else(|reason|
+            serde_json::json!({"matched": false, "reason": reason}));
     }
     if inspect_pinned_mapper {
         report["pinned_rust_file_mapper_inventory"] =

@@ -18,14 +18,19 @@ general walk, with 119 coupled Runfiles reuses. Cargo action 519 committed its
 callback witness `e05c031c…` in 40,836 visits and 2,651,011 bytes under the
 ordinary authored receipt. The overlay used V2 producer fingerprints. Full Cargo
 recipes and eight C++ recipes remain open. The O3 overlay `b5795e68…` advanced
-the first C++ owner to original-carrier replay. It reached row 85 of 179 with
-108 populated slots and zero visits left. The Cargo callback left 23,791 visits.
-Later Cargo candidates exhausted them before the canonical owner check.
+the first C++ owner to original-carrier replay. At `03be6a750` with overlay
+`1cdebccf…`, lazy arena guards lifted its original-body offer to 2,984 visits.
+Replay exhausted that offer. Cargo action 519 committed and its canonical
+owner check spent the exact 24,767-visit offer in the callable phase.
 
-The O3 Rustc fixture at `390b18e77` with overlay `47e59867…` observed 284
-formatted dirname lines. The full parameter and argv digests matched the earlier
-CAS witness. The same-image and Bazel range joins remain open. Three O3 controls
-passed for the separate action-owner execution-platform comparison.
+The protected O3 Rustc comparison at `03be6a750` with overlay `1cdebccf…`
+matched all 284 ordered contributors, exact paired producer output slots and
+selected input memberships in Bazel and Slug. The dirname grouping digest was
+`9c5a5024…`. The edge verifier exited zero and scratch retired. The outer
+runner's cleanup-event name was corrected and checked against the run's events.
+Ordinary Slug retained Cquery and Aquery exited zero from the Bazel-built image.
+The Slug parameter and argv digests matched the earlier CAS witness. Ordinary
+coverage still omitted 1,073 spawn recipes and eight other action fields.
 
 The installed O3 Cquery run at `07275cfc0` with source overlay `ef4b2b88…`
 cleared all 64 `cfgs` root-alias refusals with real frozen list anchors.
@@ -37,9 +42,12 @@ raw keys unassigned for the wrapper and its members. At `94d4b1acc` with overlay
 `001e4182…`, the installed Cquery committed the field and its eight ordinals
 with all 147 SourceTarget proofs. Overlay `b5795e68…` reused the committed
 artifact definition ID and committed the field again with 6,046 more early visits.
-Its unconditional packed cursor reduced SourceTarget coverage to 125. The next
-check requires 147 with legacy admission preserved. Whole-provider coverage
-remains at 965 omissions in both variants.
+Its unconditional packed cursor reduced SourceTarget coverage to 125. With
+legacy admission restored for shared receipts, `e18ab8ad…` committed the field
+with 146 SourceTarget proofs. The read-only alias index cleared the observed
+alias-work refusals and exposed 160 `compile_data` definition misses. Compare
+the exact Source cutoff against the same-evaluation reference. Whole-provider
+coverage remains at 965 omissions.
 
 Installed O3 qualification at `7e4edac6e` used Stage 0 image
 `a3a27e3b…/98651392` and the verified 39-file source overlay `b4226769…`.

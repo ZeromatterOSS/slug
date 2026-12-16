@@ -1,4 +1,6 @@
 //! Consumer-local expansion of actual retained callback inputs.
+use compact_str::CompactString;
+
 use crate::AnalysisValue;
 use crate::AnalysisValueKind;
 use crate::args_mapper::ArgsDirectoryContext;
@@ -9,12 +11,15 @@ use crate::args_mapper::RetainedArgsMapper;
 use crate::callable_graph::CALLABLE_GRAPH_BYTE_LIMIT;
 use crate::callable_graph::CALLABLE_GRAPH_NODE_LIMIT;
 
+pub(super) type MappedBatchObserver<'a> = &'a mut dyn FnMut(&[AnalysisValue], &[CompactString]);
+
 pub(super) fn expand_mapped(
     inputs: &RetainedArgsInputs,
     mapper: &RetainedArgsMapper,
     registration_location: Option<&str>,
     context: &dyn ArgsDirectoryContext,
     expand_directories: bool,
+    observe: Option<MappedBatchObserver<'_>>,
 ) -> Result<Vec<String>, ArgsExpansionError> {
     let expand = || {
         if context.is_cancelled() {
@@ -67,6 +72,9 @@ pub(super) fn expand_mapped(
             if bytes > CALLABLE_GRAPH_BYTE_LIMIT {
                 return Err(ArgsExpansionError::Limit("callback output bytes".into()));
             }
+        }
+        if let Some(observe) = observe {
+            observe(&values, &mapped);
         }
         Ok(mapped.into_iter().map(|value| value.to_string()).collect())
     };

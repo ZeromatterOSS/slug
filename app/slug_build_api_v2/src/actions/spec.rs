@@ -33,6 +33,7 @@ use slug_configuration_v2::RetainedActionEnvironment;
 use super::args_expansion::ExpansionBudget;
 use super::args_expansion::FormatSize;
 use super::args_expansion::GroupSize;
+use super::args_expansion::MappedBatchObserver;
 use super::args_expansion::check_size;
 use super::args_expansion::checked_add;
 use super::args_expansion::checked_mul;
@@ -709,6 +710,7 @@ impl RetainedVectorSource {
         &self,
         context: &dyn ArgsDirectoryContext,
         expand_directories: bool,
+        observe: Option<MappedBatchObserver<'_>>,
     ) -> Result<Vec<String>, ArgsExpansionError> {
         match self {
             Self::Sequence(values) => Ok(values.iter().map(RetainedScalarValue::render).collect()),
@@ -724,6 +726,7 @@ impl RetainedVectorSource {
                 registration_location.as_deref(),
                 context,
                 expand_directories,
+                observe,
             ),
         }
     }
@@ -791,10 +794,11 @@ impl RetainedVectorArg {
     fn render_values(
         &self,
         context: &dyn ArgsDirectoryContext,
+        observe: Option<MappedBatchObserver<'_>>,
     ) -> Result<Vec<String>, ArgsExpansionError> {
         let mut values = self
             .source
-            .render(context, self.options.expand_directories)?;
+            .render(context, self.options.expand_directories, observe)?;
         if self.options.uniquify {
             let mut seen = FxHashSet::default();
             values.retain(|value| seen.insert(value.clone()));
@@ -835,8 +839,9 @@ impl RetainedVectorArg {
         context: &dyn ArgsDirectoryContext,
         budget: &mut ExpansionBudget,
         flag_per_line: bool,
+        observe: Option<MappedBatchObserver<'_>>,
     ) -> Result<Vec<String>, ArgsExpansionError> {
-        let mut values = self.render_values(context)?;
+        let mut values = self.render_values(context, observe)?;
         if values.is_empty() && self.options.omit_if_empty {
             return Ok(Vec::new());
         }
@@ -877,8 +882,9 @@ impl RetainedVectorArg {
         context: &dyn ArgsDirectoryContext,
         budget: &mut ExpansionBudget,
         flag_per_line: bool,
+        observe: Option<MappedBatchObserver<'_>>,
     ) -> Result<Vec<String>, ArgsExpansionError> {
-        let mut values = self.render_values(context)?;
+        let mut values = self.render_values(context, observe)?;
         if values.is_empty() && self.options.omit_if_empty {
             return Ok(Vec::new());
         }
@@ -936,11 +942,12 @@ impl RetainedArgCall {
         context: &dyn ArgsDirectoryContext,
         budget: &mut ExpansionBudget,
         flag_per_line: bool,
+        observe: Option<MappedBatchObserver<'_>>,
     ) -> Result<Vec<String>, ArgsExpansionError> {
         match self {
             Self::Scalar(value) => value.render_group(budget, flag_per_line),
-            Self::AddAll(value) => value.render_add_all(context, budget, flag_per_line),
-            Self::AddJoined(value) => value.render_add_joined(context, budget, flag_per_line),
+            Self::AddAll(value) => value.render_add_all(context, budget, flag_per_line, observe),
+            Self::AddJoined(value) => value.render_add_joined(context, budget, flag_per_line, observe),
         }
     }
 
@@ -1004,7 +1011,7 @@ impl RetainedArgsRecipe {
         context: &dyn ArgsDirectoryContext,
         budget: &mut ExpansionBudget,
     ) -> Result<Vec<String>, ArgsExpansionError> {
-        self.render_with_call_ranges(context, budget, |_, _| {})
+        self.render_with_call_ranges(context, budget, |_, _| {}, None)
     }
 
     fn render_with_call_ranges(
@@ -1012,12 +1019,18 @@ impl RetainedArgsRecipe {
         context: &dyn ArgsDirectoryContext,
         budget: &mut ExpansionBudget,
         mut call_range: impl FnMut(usize, Range<usize>),
+        mut mapped_call: Option<(usize, MappedBatchObserver<'_>)>,
     ) -> Result<Vec<String>, ArgsExpansionError> {
         let mut argv = Vec::new();
         let flag_per_line = self.write_format == RetainedParamFileFormat::FlagPerLine;
         for (index, call) in self.calls.iter().enumerate() {
             let start = argv.len();
-            let group = call.render_group(context, budget, flag_per_line)?;
+            let observe = if mapped_call.as_ref().is_some_and(|(selected, _)| *selected == index) {
+                mapped_call.take().map(|(_, observe)| observe)
+            } else {
+                None
+            };
+            let group = call.render_group(context, budget, flag_per_line, observe)?;
             if flag_per_line {
                 argv.extend(flag_per_line_group(group));
             } else {
@@ -1177,7 +1190,7 @@ impl RetainedCommandLine {
         &self,
         context: &dyn ArgsDirectoryContext,
     ) -> Result<Vec<String>, ArgsExpansionError> {
-        self.render_with_budget(context, &mut ExpansionBudget::default(), |_| {}, |_, _| {})
+        self.render_with_budget(context, &mut ExpansionBudget::default(), |_| {}, |_, _| {}, None)
     }
     fn render_with_budget(
         &self,
@@ -1185,6 +1198,7 @@ impl RetainedCommandLine {
         budget: &mut ExpansionBudget,
         mut segment_end: impl FnMut(usize),
         mut call_range: impl FnMut([usize; 2], Range<usize>),
+        mut mapped_call: Option<([usize; 2], MappedBatchObserver<'_>)>,
     ) -> Result<Vec<String>, ArgsExpansionError> {
         let mut argv = Vec::new();
         for (index, segment) in self.0.iter().enumerate() {
@@ -1196,9 +1210,17 @@ impl RetainedCommandLine {
                 }
                 RetainedCommandLineSegment::ArgsSnapshot(snapshot) => {
                     let start = argv.len();
-                    argv.extend(snapshot.recipe.render_with_call_ranges(context, budget, |call, range| {
-                        call_range([index, call], start + range.start..start + range.end);
-                    })?);
+                    let observe = if mapped_call.as_ref().is_some_and(|([segment, _], _)| *segment == index) {
+                        mapped_call.take().map(|([_, call], observe)| (call, observe))
+                    } else {
+                        None
+                    };
+                    argv.extend(snapshot.recipe.render_with_call_ranges(
+                        context,
+                        budget,
+                        |call, range| call_range([index, call], start + range.start..start + range.end),
+                        observe,
+                    )?);
                 }
             }
             segment_end(argv.len());
@@ -1529,7 +1551,7 @@ impl SpawnSpec {
         context: &dyn ArgsDirectoryContext,
         segment_end: impl FnMut(usize),
     ) -> Result<Vec<String>, ArgsExpansionError> {
-        self.render_argv_with_offsets(context, segment_end, |_, _| {})
+        self.render_argv_with_offsets(context, segment_end, |_, _| {}, None)
     }
 
     pub(super) fn render_argv_with_offsets(
@@ -1537,6 +1559,7 @@ impl SpawnSpec {
         context: &dyn ArgsDirectoryContext,
         mut segment_end: impl FnMut(usize),
         mut call_range: impl FnMut([usize; 2], Range<usize>),
+        mapped_call: Option<([usize; 2], MappedBatchObserver<'_>)>,
     ) -> Result<Vec<String>, ArgsExpansionError> {
         let mut budget = ExpansionBudget::default();
         let mut argv = self.invocation.render_prefix_with_budget(&mut budget)?;
@@ -1547,6 +1570,7 @@ impl SpawnSpec {
             &mut budget,
             |end| segment_end(prefix + end),
             |coordinate, range| call_range(coordinate, prefix + range.start..prefix + range.end),
+            mapped_call,
         )?);
         Ok(argv)
     }

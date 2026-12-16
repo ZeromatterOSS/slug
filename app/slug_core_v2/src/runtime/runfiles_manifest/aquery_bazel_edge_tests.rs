@@ -572,7 +572,7 @@ pub(super) fn collect_bazel_edges_with_configurations(
     bytes: &[u8],
     configuration_tokens: Option<&mut ConfigurationTokens>,
 ) -> Result<EdgeGraph, String> {
-    collect_bazel_projection(bytes, false, configuration_tokens, None, None, None)
+    collect_bazel_projection(bytes, false, configuration_tokens, None, None, None, None)
         .map(|(graph, _)| graph)
 }
 
@@ -580,7 +580,7 @@ pub(super) fn collect_bazel_edges_with_configurations(
 pub(super) fn collect_bazel_cargo_fields(
     bytes: &[u8],
 ) -> Result<(EdgeGraph, Result<cargo_fields::CapturedSpawnFields, String>), String> {
-    let (graph, capture) = collect_bazel_projection(bytes, true, None, None, None, None)?;
+    let (graph, capture) = collect_bazel_projection(bytes, true, None, None, None, None, None)?;
     Ok((
         graph,
         capture.unwrap_or_else(|| Err("Bazel cache-leaf target action is absent".into())),
@@ -668,6 +668,21 @@ pub(super) fn collect_bazel_file_fields(
     ),
     String,
 > {
+    collect_bazel_file_fields_with_dirnames(
+        bytes, configuration_tokens, compare_manifest, compare_file_write, crate_root, file_write_text, None,
+    )
+}
+
+#[cfg(feature = "installed-cquery-diagnostic")]
+pub(super) fn collect_bazel_file_fields_with_dirnames(
+    bytes: &[u8],
+    configuration_tokens: Option<&mut ConfigurationTokens>,
+    compare_manifest: bool,
+    compare_file_write: bool,
+    crate_root: Option<&mut rustc_crate_root::BazelCapture<'_>>,
+    file_write_text: Option<Result<&[u8], &str>>,
+    dirnames: Option<&mut super::rustc_dirname_pair::BazelCapture<'_>>,
+) -> Result<(EdgeGraph, Option<RepoMappingCapture>, Option<FileWriteCapture>), String> {
     let mut manifest = None;
     let mut file_write = (compare_file_write || file_write_text.is_some()).then(|| {
         let text = file_write_text
@@ -699,6 +714,7 @@ pub(super) fn collect_bazel_file_fields(
         compare_manifest.then_some(&mut manifest),
         file_write.as_mut(),
         crate_root,
+        dirnames,
     )?;
     let manifest = compare_manifest
         .then(|| manifest.unwrap_or_else(|| Err("Bazel root repository mapping is absent".into())));
@@ -882,6 +898,7 @@ fn collect_bazel_projection(
     mut manifest: Option<&mut Option<RepoMappingCapture>>,
     mut file_write: Option<&mut FileWriteObservation<'_>>,
     mut crate_root: Option<&mut rustc_crate_root::BazelCapture<'_>>,
+    mut dirnames: Option<&mut super::rustc_dirname_pair::BazelCapture<'_>>,
 ) -> Result<
     (
         EdgeGraph,
@@ -1067,6 +1084,13 @@ fn collect_bazel_projection(
         {
             return Err("ambiguous Bazel Rustc crate-root action".into());
         }
+        if let Some(capture) = dirnames.as_deref_mut()
+            && action.owner == rustc_crate_root::OWNER
+            && action.family == "Rustc"
+            && action.role == inventory::ConfigurationRole::Target
+        {
+            capture_bazel_rustc_dirnames(capture, raw, ordinal, &index, &raw_inputs, &originals, &producers);
+        }
         let mut inputs = Vec::new();
         let mut source_inputs = Vec::new();
         let mut only_input_source = None;
@@ -1221,6 +1245,57 @@ fn collect_bazel_projection(
         },
         capture,
     ))
+}
+
+#[cfg(feature = "installed-cquery-diagnostic")]
+fn capture_bazel_rustc_dirnames(
+    capture: &mut super::rustc_dirname_pair::BazelCapture<'_>,
+    rustc: &Value,
+    action: usize,
+    index: &BazelGraph<'_>,
+    inputs: &HashSet<u32>,
+    originals: &[&Value],
+    producers: &HashMap<u32, (usize, usize)>,
+) {
+    let primary = (|| {
+        let primary = optional_id(rustc, "primaryOutputId")?.ok_or("Bazel Rustc primary absent")?;
+        let artifact = lookup(&index.artifacts, primary, "artifact")?;
+        if flag(artifact, "isTreeArtifact")? {
+            return Err("selected Bazel Rustc declares a tree primary".to_string());
+        }
+        let path = artifact_components(
+            &index.fragments, id(&artifact["pathFragmentId"])?, inventory::MAX_PATH_BYTES,
+        )?;
+        Ok::<_, String>((primary, path.join("/")))
+    })();
+    let Ok((primary, path)) = primary else {
+        capture.refuse("rustc_dirname_bazel_primary");
+        return;
+    };
+    if path != capture.primary() {
+        return;
+    }
+    let Some(&primary_slot) = producers.get(&primary) else {
+        capture.refuse("rustc_dirname_bazel_primary");
+        return;
+    };
+    if primary_slot.0 != action {
+        capture.refuse("rustc_dirname_bazel_primary");
+        return;
+    }
+    capture.observe(action, primary_slot.1, |id| {
+        let &(producer, output) = producers.get(&id).ok_or("rustc_dirname_bazel_producer")?;
+        let raw = originals.get(producer).ok_or("rustc_dirname_bazel_producer")?;
+        let artifact = index.artifacts.get(&id).ok_or("rustc_dirname_bazel_artifact")?;
+        if !inputs.contains(&id)
+            || text(raw, "mnemonic").ok() != Some("Rustc")
+            || raw.get("unresolvedSymlinkTarget").is_some()
+            || flag(artifact, "isTreeArtifact").ok() != Some(false)
+        {
+            return Err("rustc_dirname_bazel_input");
+        }
+        InputRef::Produced { action: producer, output }.pack()
+    });
 }
 
 #[cfg(feature = "installed-cquery-diagnostic")]

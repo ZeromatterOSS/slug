@@ -59,7 +59,7 @@ impl PreparedAqueryText<'_> {
         >,
         #[cfg(all(test, feature = "installed-cquery-diagnostic"))] rustc_probe: Option<(
             aquery_receipt::RustcCallRangeRequest<'evaluation>,
-            &mut Result<serde_json::Value, &'static str>,
+            &mut Result<aquery_receipt::RustcCallRangeObservation, &'static str>,
         )>,
     ) -> Result<(String, String), BuildCommandError> {
         if !self.graph_receipt {

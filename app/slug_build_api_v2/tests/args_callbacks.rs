@@ -451,16 +451,27 @@ fn observed_args_call_handles_lookalikes_and_postprocessing_in_one_render() {
     for (coordinate, expected_range) in [([1, 2], Some(3..5)), ([1, 1], Some(3..3)), ([0, 0], None)]
     {
         let before = calls.load(Ordering::SeqCst);
+        let mut batches = 0;
         let (observed, range) = spawn
-            .observe_unspilled_argv_call(
+            .observe_unspilled_argv_mapped_call(
                 &NoopArgsDirectoryContext,
                 Vec::with_capacity(4),
                 coordinate,
+                |inputs, mapped| {
+                    batches += 1;
+                    assert_eq!(inputs.len(), 3);
+                    assert_eq!(mapped.len(), 3);
+                    for ((input, mapped), expected) in inputs.iter().zip(mapped).zip(["a", "b", "a"]) {
+                        assert!(matches!(input.kind(), AnalysisValueKind::String(word) if word == expected));
+                        assert_eq!(mapped.as_str(), expected);
+                    }
+                },
             )
             .unwrap();
         assert_eq!(observed.argv(), expected);
         assert_eq!(observed.segment_ends(), &[1, 2, 5, 6]);
         assert_eq!(range, expected_range);
+        assert_eq!(batches, usize::from(coordinate == [1, 2]));
         assert_eq!(calls.load(Ordering::SeqCst), before + 1);
     }
 }

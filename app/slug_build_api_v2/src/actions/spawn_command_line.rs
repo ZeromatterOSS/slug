@@ -14,11 +14,13 @@ use std::ops::Range;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 
+use compact_str::CompactString;
 use sha2::Digest;
 use sha2::Sha256;
 
 use super::args_expansion::ExpansionBudget;
 use super::args_expansion::FormatSize;
+use super::args_expansion::MappedBatchObserver;
 use super::args_expansion::checked_add;
 use super::args_expansion::param_lines_size;
 use super::args_expansion::strings_size;
@@ -30,6 +32,7 @@ use super::spec::SpawnSpec;
 use super::spec::apply_validated_format_sized;
 use super::spec::visit_plain_param_line;
 use crate::AnalysisArtifact;
+use crate::AnalysisValue;
 use crate::args_mapper::ArgsDirectoryContext;
 use crate::args_mapper::ArgsExpansionError;
 use crate::args_mapper::UnsupportedTreeArgsDirectoryContext;
@@ -270,7 +273,7 @@ impl SpawnSpec {
         context: &dyn ArgsDirectoryContext,
         ends: Vec<usize>,
     ) -> Result<ObservedSpawnArguments<'_>, ArgsExpansionError> {
-        self.observe_unspilled_argv_with_ranges(context, ends, |_, _| {})
+        self.observe_unspilled_argv_with_ranges(context, ends, |_, _| {}, None)
     }
 
     /// Observe one Args call's half-open range in the same successful render.
@@ -282,13 +285,41 @@ impl SpawnSpec {
         ends: Vec<usize>,
         call: [usize; 2],
     ) -> Result<(ObservedSpawnArguments<'_>, Option<Range<usize>>), ArgsExpansionError> {
+        self.observe_unspilled_argv_call_inner(context, ends, call, None)
+    }
+
+    /// Lend the selected mapped call's batch after ordinary output admission
+    /// and before Args uniquifies or formats it. Discard any observation when
+    /// the enclosing render fails. An unmapped or absent call has no batch.
+    #[doc(hidden)]
+    pub fn observe_unspilled_argv_mapped_call(
+        &self,
+        context: &dyn ArgsDirectoryContext,
+        ends: Vec<usize>,
+        call: [usize; 2],
+        mut observe: impl FnMut(&[AnalysisValue], &[CompactString]),
+    ) -> Result<(ObservedSpawnArguments<'_>, Option<Range<usize>>), ArgsExpansionError> {
+        self.observe_unspilled_argv_call_inner(context, ends, call, Some(&mut observe))
+    }
+
+    fn observe_unspilled_argv_call_inner(
+        &self,
+        context: &dyn ArgsDirectoryContext,
+        ends: Vec<usize>,
+        call: [usize; 2],
+        observe: Option<MappedBatchObserver<'_>>,
+    ) -> Result<(ObservedSpawnArguments<'_>, Option<Range<usize>>), ArgsExpansionError> {
         let mut selected = None;
-        let observed =
-            self.observe_unspilled_argv_with_ranges(context, ends, |coordinate, range| {
+        let observed = self.observe_unspilled_argv_with_ranges(
+            context,
+            ends,
+            |coordinate, range| {
                 if coordinate == call {
                     selected = Some(range);
                 }
-            })?;
+            },
+            observe.map(|observe| (call, observe)),
+        )?;
         Ok((observed, selected))
     }
 
@@ -297,6 +328,7 @@ impl SpawnSpec {
         context: &dyn ArgsDirectoryContext,
         mut ends: Vec<usize>,
         call_range: impl FnMut([usize; 2], Range<usize>),
+        mapped_call: Option<([usize; 2], MappedBatchObserver<'_>)>,
     ) -> Result<ObservedSpawnArguments<'_>, ArgsExpansionError> {
         let count = checked_add(self.command_line().segments().len(), 1)?;
         if !ends.is_empty() || ends.capacity() < count || count > 4096 {
@@ -308,7 +340,12 @@ impl SpawnSpec {
             inner: context,
             equivalent: AtomicBool::new(true),
         };
-        let argv = self.render_argv_with_offsets(&context, |end| ends.push(end), call_range)?;
+        let argv = self.render_argv_with_offsets(
+            &context,
+            |end| ends.push(end),
+            call_range,
+            mapped_call,
+        )?;
         Ok(ObservedSpawnArguments {
             spawn: self,
             argv,

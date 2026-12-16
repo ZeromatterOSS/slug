@@ -92,6 +92,30 @@ pub(super) fn is_installed_bootstrap(fixture: &Value) -> bool {
         })
 }
 
+pub(super) fn bazel_rustc_dirname_stream(fixture: &Value) -> Result<Option<(&str, Vec<u8>)>, &'static str> {
+    let Some(row) = fixture.get("rustc_dirname") else {
+        return Ok(None);
+    };
+    if !is_installed_bootstrap(fixture) || row["scope"].as_str() != Some("bazel_only")
+        || row["graph_sha256"].as_str().is_none()
+        || row["graph_sha256"] != fixture["bazel_graph_sha256"]
+    {
+        return Err("rustc_dirname_bazel_scope");
+    }
+    let primary = row["primary"].as_str().ok_or("rustc_dirname_bazel_primary")?;
+    let path = Path::new(row["path"].as_str().ok_or("rustc_dirname_bazel_sidecar")?);
+    let graph = Path::new(fixture["bazel_graph"].as_str().ok_or("rustc_dirname_bazel_scope")?);
+    if path.parent() != graph.parent() || path.file_name() != Some(std::ffi::OsStr::new("rustc-dirname-groups.bin")) {
+        return Err("rustc_dirname_bazel_sidecar");
+    }
+    let bytes = try_read_bounded(path, "Bazel Rustc dirname groups", 12 + 4096 * 6)
+        .map_err(|_| "rustc_dirname_bazel_sidecar")?;
+    if row["sha256"].as_str() != Some(hex::encode(Sha256::digest(&bytes)).as_str()) {
+        return Err("rustc_dirname_bazel_digest");
+    }
+    Ok(Some((primary, bytes)))
+}
+
 pub(super) fn bazel_graph(fixture: &Value) -> Vec<u8> {
     if is_installed_bootstrap(fixture) {
         return read_pinned(

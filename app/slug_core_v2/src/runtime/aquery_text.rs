@@ -432,6 +432,8 @@ fn append_spawn(
 
     append_environment(output, spawn.environment());
 
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    let mut fields = fields;
     let selected_rustc = fields.is_some() && selected_bootstrap_rustc(owner, spawn);
     // allArguments query expansion, not execution's spilled argv/virtual files.
     // Drop the complete rendered argv at the end of this action, not command.
@@ -449,9 +451,14 @@ fn append_spawn(
         let observed = offset_storage
             .map(|ends| {
                 #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
-                if let Some(call) = selected_call {
-                    let (observed, range) =
-                        spawn.observe_unspilled_argv_call(args_context, ends, call)?;
+                if let Some(call) = selected_call
+                    && let Some(fields) = fields.as_deref_mut()
+                {
+                    let (observed, range) = spawn.observe_unspilled_argv_mapped_call(
+                        args_context, ends, call, |inputs, outputs| {
+                            fields.rustc_mapped_batch(inputs, outputs);
+                        },
+                    )?;
                     call_range = range;
                     return Ok(observed);
                 }

@@ -25,6 +25,7 @@ use super::edges::InputRef;
 use super::edges::MAX_ACTION_INPUT_MEMBERSHIPS;
 use super::edges::MAX_INPUT_WORK;
 use super::edges::MembershipStorage;
+use super::edges::PackedInputRef;
 use super::edges::SourcePaths;
 use super::edges::SourceSymlink;
 use super::inventory::ConfigurationRole;
@@ -36,20 +37,30 @@ use super::inventory::MAX_PATH_BYTES;
 use super::inventory::OutputPath;
 use crate::runtime::BuildCommandEvaluation;
 use crate::runtime::aquery_text::text_mnemonic;
+use crate::runtime::spawn_query_inputs::DeclaredSpawnRole;
 use crate::runtime::spawn_query_inputs::visit_declared_artifacts;
+use crate::runtime::spawn_query_inputs::visit_declared_spawn_inputs;
 use crate::runtime::symlink_action_equivalence::admitted_artifact_symlink;
 
 pub(super) fn collect_slug_edges(
     evaluation: &BuildCommandEvaluation,
     configuration_tokens: Option<&mut ConfigurationTokens>,
 ) -> Result<EdgeGraph, String> {
-    collect_slug_projection(evaluation, false, configuration_tokens).map(|(graph, _)| graph)
+    collect_slug_edges_with_roles(evaluation, configuration_tokens, None)
+}
+
+pub(super) fn collect_slug_edges_with_roles(
+    evaluation: &BuildCommandEvaluation,
+    configuration_tokens: Option<&mut ConfigurationTokens>,
+    rustc_inputs: Option<(usize, &mut Option<Vec<PackedInputRef>>)>,
+) -> Result<EdgeGraph, String> {
+    collect_slug_projection(evaluation, false, configuration_tokens, rustc_inputs).map(|(graph, _)| graph)
 }
 
 pub(super) fn collect_slug_cargo_fields(
     evaluation: &BuildCommandEvaluation,
 ) -> Result<(EdgeGraph, Result<cargo_fields::CapturedSpawnFields, String>), String> {
-    let (graph, capture) = collect_slug_projection(evaluation, true, None)?;
+    let (graph, capture) = collect_slug_projection(evaluation, true, None, None)?;
     Ok((graph, capture.expect("capture requested")))
 }
 
@@ -57,6 +68,7 @@ fn collect_slug_projection(
     evaluation: &BuildCommandEvaluation,
     capture_cargo: bool,
     configuration_tokens: Option<&mut ConfigurationTokens>,
+    mut rustc_inputs: Option<(usize, &mut Option<Vec<PackedInputRef>>)>,
 ) -> Result<
     (
         EdgeGraph,
@@ -167,16 +179,26 @@ fn collect_slug_projection(
     let mut input_work = 0;
     let mut membership_storage = MembershipStorage::default();
     let mut sources = SlugSources::default();
-    for (projected, action) in graph
+    for (ordinal, (projected, action)) in graph
         .actions
         .iter_mut()
         .zip(evaluation.analyses().flat_map(|node| node.actions()))
+        .enumerate()
     {
+        // Optional selected Spawn input-role proof, prepaid as one compact vector.
+        // A full vector leaves the ordinary union projection and work unchanged.
+        const MAX_RUSTC_INPUT_ROLES: usize = 8192;
+        let role_capture = rustc_inputs.as_mut().filter(|(selected, _)| *selected == ordinal);
+        let mut role_inputs = role_capture.as_ref().and_then(|_| {
+            let mut rows = Vec::new();
+            rows.try_reserve_exact(MAX_RUSTC_INPUT_ROLES).ok()?;
+            Some(rows)
+        });
         let mut memberships = 0;
         let mut inputs = BTreeSet::new();
         let mut source_inputs = BTreeSet::new();
         let mut refusal = None;
-        let complete = visit_action_inputs(action, |artifact| {
+        let complete = visit_action_inputs(action, |artifact, is_spawn_input| {
             if refusal.is_some() {
                 return;
             }
@@ -216,6 +238,16 @@ fn collect_slug_projection(
                     }
                 };
                 let input = input.pack()?;
+                if is_spawn_input
+                    && matches!(artifact, AnalysisArtifact::Derived { .. })
+                    && let Some(rows) = role_inputs.as_mut()
+                {
+                    if rows.len() == MAX_RUSTC_INPUT_ROLES {
+                        role_inputs = None;
+                    } else {
+                        rows.push(input);
+                    }
+                }
                 if !inputs.contains(&input) {
                     charge(
                         &mut memberships,
@@ -235,6 +267,13 @@ fn collect_slug_projection(
             return Err(format!("{} {}: {error}", projected.owner, projected.family));
         }
         if complete? {
+            if let Some((_, destination)) = role_capture {
+                **destination = role_inputs.map(|mut rows| {
+                    rows.sort_unstable();
+                    rows.dedup();
+                    rows
+                });
+            }
             membership_storage
                 .admit(inputs.len(), source_inputs.len())
                 .map_err(|error| format!("{} {}: {error}", projected.owner, projected.family))?;
@@ -449,11 +488,18 @@ fn produced_input(
 
 fn visit_action_inputs(
     action: &ConfiguredAction,
-    mut visit: impl FnMut(&AnalysisArtifact),
+    mut visit: impl FnMut(&AnalysisArtifact, bool),
 ) -> Result<bool, String> {
     if let Some(spawn) = action.spawn_spec() {
-        visit_declared_artifacts(spawn, visit).map_err(|error| error.to_string())?;
-    } else if let Some(spec) = action.runfiles_support_spec() {
+        visit_declared_spawn_inputs(spawn, |role, input| {
+            if let Some(artifact) = input.artifact {
+                visit(artifact, role == DeclaredSpawnRole::Input);
+            }
+        }).map_err(|error| error.to_string())?;
+        return Ok(true);
+    }
+    let mut visit = |artifact: &AnalysisArtifact| visit(artifact, false);
+    if let Some(spec) = action.runfiles_support_spec() {
         spec.visit_declared_inputs(visit);
     } else if let Some(spec) = action.symlink_spec() {
         if let SymlinkTarget::Artifact { input, .. } = spec.target() {
