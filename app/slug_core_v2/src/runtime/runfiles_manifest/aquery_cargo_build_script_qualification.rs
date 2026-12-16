@@ -127,6 +127,9 @@ fn installed_bootstrap_cache_build_script_mapped_operand() {
                 .as_bool()
                 .expect("require_aquery_terminal_proof must be a boolean")
         });
+    let inspect_rustc_range = manifest
+        .get("inspect_rustc_args_slots")
+        .is_some_and(|value| value.as_bool().expect("inspect_rustc_args_slots must be a boolean"));
     let inspect_terminal = manifest
         .get("inspect_aquery_terminal")
         .is_some_and(|value| {
@@ -134,7 +137,8 @@ fn installed_bootstrap_cache_build_script_mapped_operand() {
                 .as_bool()
                 .expect("inspect_aquery_terminal must be a boolean")
         })
-        || require_terminal;
+        || require_terminal
+        || inspect_rustc_range;
     let accepted =
         fixture::prepared_bootstrap_aquery_with_terminal_receipt(&manifest, inspect_terminal);
     let evaluation = accepted.terminal().evaluation.as_ref().as_ref().unwrap();
@@ -180,10 +184,20 @@ fn installed_bootstrap_cache_build_script_mapped_operand() {
     if inspect_terminal {
         let terminal = accepted.terminal();
         let mut probe = cargo_ordinal.map(CargoCallbackProbe::new);
-        let rendered = match probe.as_mut() {
-            Some(probe) => terminal.render_terminal_with_cargo_probe(probe),
-            None => terminal.render_terminal(),
+        let mut rustc_range = Err("rustc_call_unbound");
+        let rustc_probe = if inspect_rustc_range {
+            match super::rustc_crate_root::pinned_dirname_request(evaluation) {
+                Ok(request) => Some((request, &mut rustc_range)),
+                Err(reason) => {
+                    rustc_range = Err(reason);
+                    None
+                }
+            }
+        } else {
+            None
         };
+        let rendered = terminal.render_terminal_inner(probe.as_mut(), rustc_probe);
+        let render_succeeded = rendered.is_ok();
         report["aquery_terminal"] = match rendered {
             Ok((stdout, stderr)) => {
                 drop(stdout);
@@ -192,6 +206,13 @@ fn installed_bootstrap_cache_build_script_mapped_operand() {
             }
             Err(_) => json!({"status": "unavailable", "reason": "terminal_render_refused"}),
         };
+        if inspect_rustc_range {
+            report["rustc_dirname_range"] = if render_succeeded {
+                rustc_range.unwrap_or_else(|reason| json!({"status": "refused", "reason": reason}))
+            } else {
+                json!({"status": "refused", "reason": "terminal_render_refused"})
+            };
+        }
         if let Some(probe) = probe {
             report["aquery_terminal"]["cargo_callback_probe"] = json!({
                 "pass_entered": probe.pass_entered,
@@ -204,6 +225,12 @@ fn installed_bootstrap_cache_build_script_mapped_operand() {
     }
     println!("\nSLUG_CARGO_MAPPED_OPERAND {report}");
     assert!(matched, "pinned installed Cargo callback proof refused");
+    if inspect_rustc_range {
+        assert_eq!(
+            report["rustc_dirname_range"]["status"], "observed",
+            "pinned Rustc dirname range proof refused",
+        );
+    }
     if require_terminal {
         assert!(
             terminal_proof_matches(&report["aquery_terminal"]),

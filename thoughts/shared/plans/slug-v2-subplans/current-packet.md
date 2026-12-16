@@ -17,10 +17,10 @@ closed all 2,571 Aquery prerequisites and matched the Build producer digest
 general walk, with 119 coupled Runfiles reuses. Cargo action 519 committed its
 callback witness `e05c031c…` in 40,836 visits and 2,651,011 bytes under the
 ordinary authored receipt. The overlay used V2 producer fingerprints. Full Cargo
-recipes and eight C++ recipes remain open. The first C++ owner still reaches the
-mixed-value limit after the closed-graph storage accounting correction.
+recipes and eight C++ recipes remain open. The first C++ owner refused in the
+native dependency rows with 51,854 bytes remaining, before original decoding.
 
-The O3 Rustc fixture at `4f8eb5a57` with overlay `4981d9ff…` observed 284
+The O3 Rustc fixture at `390b18e77` with overlay `47e59867…` observed 284
 formatted dirname lines. The full parameter and argv digests matched the earlier
 CAS witness. The same-image and Bazel range joins remain open. Three O3 controls
 passed for the separate action-owner execution-platform comparison.
@@ -30,7 +30,8 @@ cleared all 64 `cfgs` root-alias refusals with real frozen list anchors.
 SourceTarget proofs rose from 124 to 147. Both variants still had 965 CrateInfo
 omissions. The first row advanced to `compile_data`. The exact provider anchor
 exposed seven distinct direct Source Files with matching raw anchors and typed
-storage. The wrapper definition and shared receipt alias remain open.
+storage. The wrapper definition and shared receipt alias remain open. The alias
+scan refused before reading its 15,851 rows with 13,604 visits available.
 
 Installed O3 qualification at `7e4edac6e` used Stage 0 image
 `a3a27e3b…/98651392` and the verified 39-file source overlay `b4226769…`.

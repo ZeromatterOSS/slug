@@ -157,7 +157,9 @@ mod rustc_mapper;
     target_arch = "x86_64",
     target_pointer_width = "64"
 ))]
-pub(in crate::runtime) use rustc_mapper::{PinnedFileMapper, pinned_file_mapper};
+pub(in crate::runtime) use rustc_mapper::{
+    PinnedFileMapper, pinned_crate_dirname_mapper, pinned_file_mapper,
+};
 #[path = "aquery_spawn_resource_witness.rs"]
 mod resource_witness;
 
@@ -470,6 +472,8 @@ impl<'a> AqueryDeclarationReceipt<'a> {
             ordinal: 0,
             coverage,
             rustc_parameter: RustcParameterProjection::default(),
+            #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+            rustc_call_range: None,
             manifest_layout: ManifestLayoutReceipt::default(),
             cpp_values: None,
         }
@@ -1453,6 +1457,8 @@ pub(super) struct ActionFields<'a> {
     ordinal: u32,
     coverage: FieldCoverage,
     rustc_parameter: RustcParameterProjection,
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    pub(super) rustc_call_range: Option<RustcCallRangeProbe<'a>>,
     manifest_layout: ManifestLayoutReceipt,
     cpp_values: Option<cpp_values::CppValues>,
 }
@@ -1470,6 +1476,160 @@ struct FieldCoverage {
     callbacks: usize,
     other: usize,
     samples: OmissionSamples,
+}
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+#[derive(Clone, Copy)]
+pub(in crate::runtime) struct RustcCallRangeRequest<'a> {
+    pub(in crate::runtime) action: &'a ConfiguredAction,
+    pub(in crate::runtime) ordinal: usize,
+    pub(in crate::runtime) call: [usize; 2],
+}
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+pub(super) struct RustcCallRangeProbe<'a> {
+    request: RustcCallRangeRequest<'a>,
+    declarations_sha256: [u8; 32],
+    result: Option<Result<serde_json::Value, &'static str>>,
+}
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+impl<'a> RustcCallRangeProbe<'a> {
+    pub(super) fn new(request: RustcCallRangeRequest<'a>, declarations_sha256: [u8; 32]) -> Self {
+        Self { request, declarations_sha256, result: None }
+    }
+
+    pub(super) fn coordinate(&self, action: &ConfiguredAction) -> Option<[usize; 2]> {
+        std::ptr::eq(action, self.request.action).then_some(self.request.call)
+    }
+
+    fn capture(
+        &mut self,
+        action: &ConfiguredAction,
+        ordinal: u32,
+        declared: bool,
+        observed: Option<&ObservedSpawnArguments<'_>>,
+        range: Option<std::ops::Range<usize>>,
+        parameter: &RustcParameterProjection,
+    ) {
+        if self.result.is_some() {
+            self.result = Some(Err("duplicate_rustc_call_render"));
+            return;
+        }
+        self.result = Some((|| {
+            if !declared
+                || ordinal as usize != self.request.ordinal
+                || !std::ptr::eq(action, self.request.action)
+            {
+                return Err("rustc_call_declaration");
+            }
+            let RustcParameterProjection::Observed(parameter, _) = parameter else {
+                return Err("rustc_call_parameter_unavailable");
+            };
+            let observed = observed.ok_or("rustc_call_render_unavailable")?;
+            let range = range.ok_or("rustc_call_range_unavailable")?;
+            let (lines, bytes, digest) = rustc_dirname_parameter_range(
+                observed.argv(),
+                observed.segment_ends(),
+                parameter,
+                self.request.call[0],
+                range.clone(),
+            )?;
+            Ok(serde_json::json!({
+                "status": "observed",
+                "action": ordinal,
+                "output": 0,
+                "coordinate": self.request.call,
+                "argv_range": [range.start, range.end],
+                "parameter_lines": [lines.start, lines.end],
+                "parameter_path": parameter.path,
+                "parameter_digest": parameter.digest,
+                "argv_sha256": parameter.argv_sha256,
+                "declarations_sha256": hex::encode(self.declarations_sha256),
+                "range_digest": format!("{}/{bytes}", hex::encode(digest)),
+            }))
+        })());
+    }
+
+    pub(super) fn finish(self) -> Result<serde_json::Value, &'static str> {
+        self.result.unwrap_or(Err("rustc_call_unrendered"))
+    }
+}
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+fn rustc_dirname_parameter_range(
+    argv: &[String],
+    ends: &[usize],
+    parameter: &ForcedMultilineParamCommitment,
+    segment: usize,
+    range: std::ops::Range<usize>,
+) -> Result<(std::ops::Range<usize>, usize, [u8; 32]), &'static str> {
+    const MAX_WORDS: usize = 4_096;
+    const MAX_BYTES: usize = 1 << 20;
+    let begin = *ends.get(segment).ok_or("rustc_call_segment_bounds")?;
+    let end = *ends
+        .get(segment.checked_add(1).ok_or("rustc_call_segment_bounds")?)
+        .ok_or("rustc_call_segment_bounds")?;
+    if begin != parameter.argument
+        || end.checked_sub(begin) != Some(parameter.lines)
+        || range.start < begin
+        || range.end > end
+    {
+        return Err("rustc_call_parameter_segment");
+    }
+    let words = argv.get(range.clone()).ok_or("rustc_call_argv_bounds")?;
+    if words.is_empty() || words.len() > MAX_WORDS {
+        return Err("rustc_call_word_bound");
+    }
+    let mut bytes = 0usize;
+    let mut hash = Sha256::new();
+    for word in words {
+        bytes = bytes.checked_add(word.len() + 1)
+            .filter(|&bytes| bytes <= MAX_BYTES)
+            .ok_or("rustc_call_byte_bound")?;
+        if !word.strip_prefix("-Ldependency=").is_some_and(|path| !path.is_empty())
+            || word.bytes().any(|byte| matches!(byte, 0 | b'\r' | b'\n'))
+        {
+            return Err("rustc_call_dirname_format");
+        }
+        hash.update(word.as_bytes());
+        hash.update(b"\n");
+    }
+    Ok((range.start - begin..range.end - begin, bytes, hash.finalize().into()))
+}
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+#[test]
+fn rustc_dirname_range_requires_the_observed_parameter_segment() {
+    let words = [
+        "wrapper", "-Ldependency=a", "--cfg=x", "-Ldependency=a", "-Ldependency=b", "-Ldependency=b",
+    ].map(str::to_owned);
+    let ends = [1, 2, 5, 6];
+    let parameter = ForcedMultilineParamCommitment {
+        primary: "rustc".into(),
+        path: "rustc-0.params".into(),
+        argument: 2,
+        digest: String::new(),
+        lines: 3,
+        argv_sha256: String::new(),
+    };
+    let expected = b"-Ldependency=a\n-Ldependency=b\n";
+    let digest: [u8; 32] = Sha256::digest(expected).into();
+    assert_eq!(
+        rustc_dirname_parameter_range(&words, &ends, &parameter, 1, 3..5),
+        Ok((1..3, expected.len(), digest)),
+    );
+    for (segment, range, reason) in [
+        (0, 1..2, "rustc_call_parameter_segment"),
+        (1, 4..6, "rustc_call_parameter_segment"),
+        (1, 3..3, "rustc_call_word_bound"),
+        (1, 2..3, "rustc_call_dirname_format"),
+    ] {
+        assert_eq!(
+            rustc_dirname_parameter_range(&words, &ends, &parameter, segment, range),
+            Err(reason),
+        );
+    }
 }
 
 #[derive(Default)]
@@ -1891,12 +2051,39 @@ impl ActionFields<'_> {
         observed: Option<&ObservedSpawnArguments<'_>>,
         min_param_file_size: Option<i32>,
         selected_rustc: bool,
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))] call_range: Option<(
+            &ConfiguredAction,
+            Option<std::ops::Range<usize>>,
+        )>,
     ) {
         let argv = observed.map_or(argv, ObservedSpawnArguments::argv);
         let segment_ends = observed.map(ObservedSpawnArguments::segment_ends);
         if selected_rustc {
             self.rustc_parameter
                 .observe(spec, argv, segment_ends, &self.producers);
+        }
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+        if let Some((action, range)) = call_range
+            && let Some(probe) = &mut self.rustc_call_range
+        {
+            let declared = action.outputs().first().is_some_and(|output| {
+                output.kind() == ActionOutputKind::File
+                    && self.producers
+                        .get(&(action.context().owner().artifact_owner(), output))
+                        .is_some_and(|producer| {
+                            producer.ordinal == self.ordinal
+                                && producer.slot == 0
+                                && std::ptr::eq(producer.declaration, action)
+                        })
+            });
+            probe.capture(
+                action,
+                self.ordinal,
+                declared,
+                observed.filter(|value| value.execution_directories_for(spec)),
+                range,
+                &self.rustc_parameter,
+            );
         }
         self.record(|writer, ordinal, coverage| {
             let resource = spec.resource_set().map(|set| coverage.resource_witnesses.capture(set));
@@ -3591,6 +3778,8 @@ fn aquery_rustc_parameter_survives_field_writer_refusal() {
         ordinal: 0,
         coverage: FieldCoverage::default(),
         rustc_parameter: RustcParameterProjection::default(),
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+        rustc_call_range: None,
         manifest_layout: ManifestLayoutReceipt::default(),
         cpp_values: None,
     };
@@ -3631,7 +3820,11 @@ fn aquery_rustc_parameter_survives_field_writer_refusal() {
     assert_eq!(placement.encoded_bytes, ordinary.encoded_bytes + 32);
     assert_ne!(placement.sha256, ordinary.sha256);
 
-    fields.spawn(&spec, argv, Some(&observed), None, true);
+    fields.spawn(
+        &spec, argv, Some(&observed), None, true,
+        #[cfg(feature = "installed-cquery-diagnostic")]
+        None,
+    );
     let (digest, coverage, projection) = fields.finish(2);
     assert!(digest.is_none());
     assert_eq!(coverage.other, 2);

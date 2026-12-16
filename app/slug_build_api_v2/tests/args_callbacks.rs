@@ -390,6 +390,82 @@ fn conditional_param_file_invokes_deferred_callbacks_once_per_expansion() {
 }
 
 #[test]
+fn observed_args_call_handles_lookalikes_and_postprocessing_in_one_render() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let callback = mapper(
+        AnalysisValue::none(),
+        Behavior::Echo,
+        calls.clone(),
+        Arc::default(),
+    );
+    let formatted = RetainedArgCall::AddAll(RetainedVectorArg::new(
+        source(
+            RetainedArgsInputs::Sequence(
+                vec![
+                    AnalysisValue::string("a"),
+                    AnalysisValue::string("b"),
+                    AnalysisValue::string("a"),
+                ]
+                .into(),
+            ),
+            callback,
+        ),
+        RetainedVectorOptions {
+            format_each: Some("-Ldependency=%s".into()),
+            uniquify: true,
+            ..options()
+        },
+    ));
+    let empty = RetainedArgCall::AddAll(RetainedVectorArg::new(
+        RetainedVectorSource::Sequence(Arc::from([])),
+        RetainedVectorOptions {
+            omit_if_empty: true,
+            ..options()
+        },
+    ));
+    let same_spelling = RetainedArgCall::Scalar(RetainedScalarArg::new(
+        None::<&str>,
+        RetainedScalarValue::String("-Ldependency=a".into()),
+        None::<&str>,
+    ));
+    let spawn = quota_spawn(vec![
+        RetainedCommandLineSegment::LiteralRun(vec!["-Ldependency=a".into()].into()),
+        RetainedCommandLineSegment::ArgsSnapshot(RetainedSpawnArgsSnapshot::new(
+            RetainedArgsRecipe::new(
+                vec![same_spelling, empty, formatted],
+                RetainedParamFileFormat::Multiline,
+            ),
+            None,
+        )),
+        RetainedCommandLineSegment::LiteralRun(vec!["-Ldependency=b".into()].into()),
+    ]);
+    let expected = [
+        "tool",
+        "-Ldependency=a",
+        "-Ldependency=a",
+        "-Ldependency=a",
+        "-Ldependency=b",
+        "-Ldependency=b",
+    ];
+    assert_eq!(spawn.render_argv().unwrap(), expected);
+    for (coordinate, expected_range) in [([1, 2], Some(3..5)), ([1, 1], Some(3..3)), ([0, 0], None)]
+    {
+        let before = calls.load(Ordering::SeqCst);
+        let (observed, range) = spawn
+            .observe_unspilled_argv_call(
+                &NoopArgsDirectoryContext,
+                Vec::with_capacity(4),
+                coordinate,
+            )
+            .unwrap();
+        assert_eq!(observed.argv(), expected);
+        assert_eq!(observed.segment_ends(), &[1, 2, 5, 6]);
+        assert_eq!(range, expected_range);
+        assert_eq!(calls.load(Ordering::SeqCst), before + 1);
+    }
+}
+
+#[test]
 fn forced_spill_observation_uses_the_single_render_and_its_directory_context() {
     let calls = Arc::new(AtomicUsize::new(0));
     let tree = AnalysisArtifact::Derived {

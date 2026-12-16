@@ -16,6 +16,7 @@ use std::fmt;
 use std::hash::Hash;
 use std::hash::Hasher;
 use std::num::NonZeroU32;
+use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU32;
 use std::sync::atomic::Ordering::Relaxed;
@@ -1003,15 +1004,26 @@ impl RetainedArgsRecipe {
         context: &dyn ArgsDirectoryContext,
         budget: &mut ExpansionBudget,
     ) -> Result<Vec<String>, ArgsExpansionError> {
+        self.render_with_call_ranges(context, budget, |_, _| {})
+    }
+
+    fn render_with_call_ranges(
+        &self,
+        context: &dyn ArgsDirectoryContext,
+        budget: &mut ExpansionBudget,
+        mut call_range: impl FnMut(usize, Range<usize>),
+    ) -> Result<Vec<String>, ArgsExpansionError> {
         let mut argv = Vec::new();
         let flag_per_line = self.write_format == RetainedParamFileFormat::FlagPerLine;
-        for call in self.calls.iter() {
+        for (index, call) in self.calls.iter().enumerate() {
+            let start = argv.len();
             let group = call.render_group(context, budget, flag_per_line)?;
             if flag_per_line {
                 argv.extend(flag_per_line_group(group));
             } else {
                 argv.extend(group);
             }
+            call_range(index, start..argv.len());
         }
         Ok(argv)
     }
@@ -1165,16 +1177,17 @@ impl RetainedCommandLine {
         &self,
         context: &dyn ArgsDirectoryContext,
     ) -> Result<Vec<String>, ArgsExpansionError> {
-        self.render_with_budget(context, &mut ExpansionBudget::default(), |_| {})
+        self.render_with_budget(context, &mut ExpansionBudget::default(), |_| {}, |_, _| {})
     }
     fn render_with_budget(
         &self,
         context: &dyn ArgsDirectoryContext,
         budget: &mut ExpansionBudget,
         mut segment_end: impl FnMut(usize),
+        mut call_range: impl FnMut([usize; 2], Range<usize>),
     ) -> Result<Vec<String>, ArgsExpansionError> {
         let mut argv = Vec::new();
-        for segment in self.0.iter() {
+        for (index, segment) in self.0.iter().enumerate() {
             match segment {
                 RetainedCommandLineSegment::LiteralRun(values) => {
                     let (words, bytes) = strings_size(values.iter().map(|value| value.as_str()))?;
@@ -1182,7 +1195,10 @@ impl RetainedCommandLine {
                     argv.extend(values.iter().map(ToString::to_string));
                 }
                 RetainedCommandLineSegment::ArgsSnapshot(snapshot) => {
-                    argv.extend(snapshot.recipe.render_with_budget(context, budget)?);
+                    let start = argv.len();
+                    argv.extend(snapshot.recipe.render_with_call_ranges(context, budget, |call, range| {
+                        call_range([index, call], start + range.start..start + range.end);
+                    })?);
                 }
             }
             segment_end(argv.len());
@@ -1511,16 +1527,27 @@ impl SpawnSpec {
     pub fn render_argv_with_context_and_segment_ends(
         &self,
         context: &dyn ArgsDirectoryContext,
+        segment_end: impl FnMut(usize),
+    ) -> Result<Vec<String>, ArgsExpansionError> {
+        self.render_argv_with_offsets(context, segment_end, |_, _| {})
+    }
+
+    pub(super) fn render_argv_with_offsets(
+        &self,
+        context: &dyn ArgsDirectoryContext,
         mut segment_end: impl FnMut(usize),
+        mut call_range: impl FnMut([usize; 2], Range<usize>),
     ) -> Result<Vec<String>, ArgsExpansionError> {
         let mut budget = ExpansionBudget::default();
         let mut argv = self.invocation.render_prefix_with_budget(&mut budget)?;
         let prefix = argv.len();
         segment_end(prefix);
-        argv.extend(
-            self.command_line
-                .render_with_budget(context, &mut budget, |end| segment_end(prefix + end))?,
-        );
+        argv.extend(self.command_line.render_with_budget(
+            context,
+            &mut budget,
+            |end| segment_end(prefix + end),
+            |coordinate, range| call_range(coordinate, prefix + range.start..prefix + range.end),
+        )?);
         Ok(argv)
     }
 

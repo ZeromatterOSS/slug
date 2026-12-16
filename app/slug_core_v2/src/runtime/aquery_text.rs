@@ -440,8 +440,23 @@ fn append_spawn(
             .as_ref()
             .and_then(|fields| fields.spawn_segment_ends(spawn, selected_rustc));
         let render_error = |error| format!("{} {target}: {error}", spawn.mnemonic());
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+        let selected_call = fields.as_ref().and_then(|fields| {
+            fields.rustc_call_range.as_ref()?.coordinate(action)
+        });
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+        let mut call_range = None;
         let observed = offset_storage
-            .map(|ends| spawn.observe_unspilled_argv(args_context, ends))
+            .map(|ends| {
+                #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+                if let Some(call) = selected_call {
+                    let (observed, range) =
+                        spawn.observe_unspilled_argv_call(args_context, ends, call)?;
+                    call_range = range;
+                    return Ok(observed);
+                }
+                spawn.observe_unspilled_argv(args_context, ends)
+            })
             .transpose()
             .map_err(render_error)?;
         let ordinary;
@@ -466,6 +481,8 @@ fn append_spawn(
                 observed.as_ref(),
                 configuration.min_param_file_size().ok(),
                 selected_rustc,
+                #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+                selected_call.map(|_| (action, call_range)),
             );
         }
     }

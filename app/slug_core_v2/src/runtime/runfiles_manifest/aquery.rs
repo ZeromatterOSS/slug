@@ -47,22 +47,20 @@ impl PreparedAqueryText<'_> {
         self.render_terminal_inner(
             #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
             None,
+            #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+            None,
         )
     }
 
-    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
-    fn render_terminal_with_cargo_probe(
-        &self,
-        probe: &mut aquery_receipt::CargoCallbackProbe,
-    ) -> Result<(String, String), BuildCommandError> {
-        self.render_terminal_inner(Some(probe))
-    }
-
-    fn render_terminal_inner(
-        &self,
+    fn render_terminal_inner<'evaluation>(
+        &'evaluation self,
         #[cfg(all(test, feature = "installed-cquery-diagnostic"))] cargo_probe: Option<
-            &mut aquery_receipt::CargoCallbackProbe,
+            &'evaluation mut aquery_receipt::CargoCallbackProbe,
         >,
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))] rustc_probe: Option<(
+            aquery_receipt::RustcCallRangeRequest<'evaluation>,
+            &mut Result<serde_json::Value, &'static str>,
+        )>,
     ) -> Result<(String, String), BuildCommandError> {
         if !self.graph_receipt {
             return self.render().map(|stdout| (stdout, String::new()));
@@ -77,11 +75,29 @@ impl PreparedAqueryText<'_> {
             receipt
         });
         let mut fields = receipt.as_ref().ok().map(|receipt| receipt.action_fields());
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+        if let Some((request, _)) = &rustc_probe
+            && let Some(fields) = fields.as_mut()
+            && let Ok(receipt) = &receipt
+        {
+            fields.rustc_call_range = Some(aquery_receipt::RustcCallRangeProbe::new(
+                *request,
+                *receipt.identity().0,
+            ));
+        }
         let stdout = self.render_with_fields(fields.as_mut())?;
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+        let observed = fields.as_mut().and_then(|fields| fields.rustc_call_range.take());
         let stderr = receipt
             .map_err(BuildCommandError::infrastructure)?
             .terminal_json(fields.expect("admitted declaration receipt"), evaluation)
             .map_err(BuildCommandError::infrastructure)?;
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+        if let Some((_, result)) = rustc_probe
+            && let Some(observed) = observed
+        {
+            *result = observed.finish();
+        }
         Ok((stdout, stderr))
     }
 

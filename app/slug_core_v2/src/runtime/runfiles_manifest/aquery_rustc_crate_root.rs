@@ -4,17 +4,165 @@ use serde_json::Value;
 use serde_json::json;
 use sha2::Digest;
 use sha2::Sha256;
+use slug_analysis_v2::ConfigurationKind;
+use slug_analysis_v2::ConfiguredNodeKind;
+use slug_analysis_v2::ConfiguredSpawnActionView;
+use slug_build_api_v2::AnalysisValue;
+use slug_build_api_v2::AnalysisValueKind;
+use slug_build_api_v2::PublishedNode;
+use slug_build_api_v2::RetainedArgCall;
+use slug_build_api_v2::RetainedArgsInputs;
+use slug_build_api_v2::RetainedCommandLineSegment;
+use slug_build_api_v2::RetainedVectorSource;
+use slug_identity_v2::CanonicalLabel;
 
 use super::BuildCommandEvaluation;
 use super::edges::EdgeGraph;
 use super::edges::InputRef;
 use crate::runtime::aquery_receipt;
+use crate::runtime::aquery_receipt::RustcCallRangeRequest;
 
 pub(super) const OWNER: &str = "@@//app/slug_cli_v2:slug";
 const SOURCE: &str = "app/slug_cli_v2/bootstrap_main.rs";
 const PARAM_LIMIT: usize = 4 << 20;
 const WORD_LIMIT: usize = 4096;
 const ACTION_LIMIT: usize = 8192;
+
+/// Find the sole selected dirname call without rendering or walking the
+/// CrateInfo members. The fixture only attests the range of this callback.
+pub(super) fn pinned_dirname_request(
+    evaluation: &BuildCommandEvaluation,
+) -> Result<RustcCallRangeRequest<'_>, &'static str> {
+    let requested = evaluation.sole_requested_analysis()?;
+    let requested_key = requested
+        .configured_target_key()
+        .ok_or("rustc_requested_owner")?;
+    let label = CanonicalLabel::parse(OWNER).expect("fixed Bootstrap Rustc label");
+    if requested_key.label() != &label {
+        return Err("rustc_requested_owner");
+    }
+    let mut selected = None;
+    let mut ordinal = 0;
+    for (owner, node) in evaluation.analyses().enumerate() {
+        if owner == ACTION_LIMIT {
+            return Err("rustc_owner_bound");
+        }
+        for action in node.actions() {
+            if ordinal == ACTION_LIMIT {
+                return Err("rustc_action_bound");
+            }
+            let index = ordinal;
+            ordinal += 1;
+            let key = action.context().owner();
+            if key.label() != &label
+                || key.configuration().kind() != ConfigurationKind::Target
+                || !action
+                    .spawn_spec()
+                    .is_some_and(|spawn| spawn.mnemonic() == "Rustc")
+            {
+                continue;
+            }
+            if node.kind() != &ConfiguredNodeKind::Rule
+                || node.configured_target_key() != Some(key)
+                || node.actual_configured_target() != Some(key)
+                || selected.replace((index, action, node)).is_some()
+            {
+                return Err("rustc_selected_declaration");
+            }
+        }
+    }
+    let (ordinal, action, node) = selected.ok_or("rustc_selected_declaration")?;
+    let spawn = ConfiguredSpawnActionView::from_configured_action(action)?;
+    if spawn.owner() != requested_key
+        || !aquery_receipt::selected_bootstrap_rustc(spawn.owner(), spawn.spec())
+    {
+        return Err("rustc_selected_declaration");
+    }
+
+    let providers = node.providers();
+    if providers.len() > 64 {
+        return Err("rustc_provider_bound");
+    }
+    let mut dep_info = providers.occurrences().filter(|provider| {
+        provider.identity().user_id().is_some_and(|id| {
+            id.source_label() == "@@rules_rust+//rust/private:providers.bzl"
+                && id.exported_name() == "DepInfo"
+        })
+    });
+    let provider = dep_info.next().ok_or("rustc_dep_info")?;
+    if dep_info.next().is_some() || provider.field("direct_crates").is_none() {
+        return Err("rustc_dep_info");
+    }
+    let transitive = provider
+        .field("transitive_crates")
+        .ok_or("rustc_dep_info")?;
+    let segments = spawn.spec().command_line().segments();
+    let mut remaining = 4096usize
+        .checked_sub(segments.len())
+        .ok_or("rustc_recipe_bound")?;
+    let mut selected = None;
+    for (segment, part) in segments.iter().enumerate() {
+        let RetainedCommandLineSegment::ArgsSnapshot(snapshot) = part else {
+            continue;
+        };
+        let calls = snapshot.recipe().calls();
+        remaining = remaining
+            .checked_sub(calls.len())
+            .ok_or("rustc_recipe_bound")?;
+        for (call, arg) in calls.iter().enumerate() {
+            let vector = match arg {
+                RetainedArgCall::AddAll(vector) | RetainedArgCall::AddJoined(vector) => vector,
+                RetainedArgCall::Scalar(_) => continue,
+            };
+            let RetainedVectorSource::Mapped { inputs, mapper, .. } = vector.source() else {
+                continue;
+            };
+            let callable = mapper.published_callable();
+            if !matches!(callable.node(), PublishedNode::Function(function)
+                if function.code.name == "_get_crate_dirname")
+            {
+                continue;
+            }
+            let options = vector.options();
+            if !matches!(arg, RetainedArgCall::AddAll(_))
+                || !options.uniquify
+                || options.format_each.as_deref() != Some("-Ldependency=%s")
+                || !options.omit_if_empty
+                || !options.expand_directories
+                || options.arg_name.is_some()
+                || options.before_each.is_some()
+                || options.join_with.is_some()
+                || options.format_joined.is_some()
+                || options.terminate_with.is_some()
+                || aquery_receipt::pinned_crate_dirname_mapper(callable) != Some(true)
+                || !same_dirname_operand(inputs, transitive)
+                || selected.replace([segment, call]).is_some()
+            {
+                return Err("rustc_dirname_call");
+            }
+        }
+    }
+    let call = selected.ok_or("rustc_dirname_call")?;
+    Ok(RustcCallRangeRequest {
+        action,
+        ordinal,
+        call,
+    })
+}
+
+fn same_dirname_operand(input: &RetainedArgsInputs, provider: &AnalysisValue) -> bool {
+    let (RetainedArgsInputs::PublishedDepset(operand), AnalysisValueKind::Depset(projected)) =
+        (input, provider.kind())
+    else {
+        return false;
+    };
+    let original = operand.original();
+    matches!(original.node(), PublishedNode::Depset(_))
+        && operand.depset().shares_occurrence_with(projected)
+        && provider
+            .original_origin()
+            .is_some_and(|root| original.same_original(root))
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct Coordinates {

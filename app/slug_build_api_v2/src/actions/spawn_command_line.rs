@@ -10,6 +10,7 @@
 
 use std::error::Error;
 use std::fmt;
+use std::ops::Range;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 
@@ -196,13 +197,16 @@ impl ObservedSpawnArguments<'_> {
         &self.ends
     }
 
+    /// Authenticate this exact render and its execution-equivalent directory reads.
+    #[doc(hidden)]
+    pub fn execution_directories_for(&self, spawn: &SpawnSpec) -> bool {
+        std::ptr::eq(self.spawn, spawn) && self.execution_directories
+    }
+
     /// Project only a single forced policy. The successful unspilled render
     /// already paid the temporary render ledger's subset of words.
     pub fn forced_param_placement(&self, spawn: &SpawnSpec) -> Option<ForcedParamPlacement> {
-        if !std::ptr::eq(self.spawn, spawn)
-            || !self.execution_directories
-            || self.spawn.outputs().len() > 32_768
-        {
+        if !self.execution_directories_for(spawn) || self.spawn.outputs().len() > 32_768 {
             return None;
         }
         let mut policies = self
@@ -264,7 +268,35 @@ impl SpawnSpec {
     pub fn observe_unspilled_argv(
         &self,
         context: &dyn ArgsDirectoryContext,
+        ends: Vec<usize>,
+    ) -> Result<ObservedSpawnArguments<'_>, ArgsExpansionError> {
+        self.observe_unspilled_argv_with_ranges(context, ends, |_, _| {})
+    }
+
+    /// Observe one Args call's half-open range in the same successful render.
+    /// An empty range is distinct from a coordinate that names no Args call.
+    #[doc(hidden)]
+    pub fn observe_unspilled_argv_call(
+        &self,
+        context: &dyn ArgsDirectoryContext,
+        ends: Vec<usize>,
+        call: [usize; 2],
+    ) -> Result<(ObservedSpawnArguments<'_>, Option<Range<usize>>), ArgsExpansionError> {
+        let mut selected = None;
+        let observed =
+            self.observe_unspilled_argv_with_ranges(context, ends, |coordinate, range| {
+                if coordinate == call {
+                    selected = Some(range);
+                }
+            })?;
+        Ok((observed, selected))
+    }
+
+    fn observe_unspilled_argv_with_ranges(
+        &self,
+        context: &dyn ArgsDirectoryContext,
         mut ends: Vec<usize>,
+        call_range: impl FnMut([usize; 2], Range<usize>),
     ) -> Result<ObservedSpawnArguments<'_>, ArgsExpansionError> {
         let count = checked_add(self.command_line().segments().len(), 1)?;
         if !ends.is_empty() || ends.capacity() < count || count > 4096 {
@@ -276,8 +308,7 @@ impl SpawnSpec {
             inner: context,
             equivalent: AtomicBool::new(true),
         };
-        let argv =
-            self.render_argv_with_context_and_segment_ends(&context, |end| ends.push(end))?;
+        let argv = self.render_argv_with_offsets(&context, |end| ends.push(end), call_range)?;
         Ok(ObservedSpawnArguments {
             spawn: self,
             argv,

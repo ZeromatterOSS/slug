@@ -39,6 +39,39 @@ pub(super) fn pinned_rustc_source(authority: &CallableSourceAuthority) -> bool {
             .any(|row| row.identity == root.root && row.source_digest == SOURCE_SHA256)
 }
 
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+pub(in crate::runtime) fn pinned_crate_dirname_mapper(root: &PublishedValueRef) -> Option<bool> {
+    let PublishedNode::Function(function) = root.node() else {
+        return None;
+    };
+    let code = &function.code;
+    if code.name != "_get_crate_dirname"
+        || (code.definition.start, code.definition.end) != (118_379, 118_403)
+        || code.source.data().reachable.len() > MAX_MAPPER_SOURCE_ROWS
+        || !pinned_rustc_source(&code.source)
+    {
+        return None;
+    }
+    // Preserve the source-only inventory even when the closed-body guard fails.
+    let [parameter] = function.parameters.as_ref() else {
+        return Some(false);
+    };
+    let arena = root.arena();
+    Some(
+        root.original_slot().is_some()
+            && function.symbol.owner().domain() == FunctionOwnerDomain::BzlLoad
+            && parameter.name == "crate"
+            && parameter.mode == CallableParameterMode::PositionalOrNamed
+            && parameter.requirement == PublishedParameterRequirement::Required
+            && parameter.annotation.is_none()
+            && function.return_annotation.is_none()
+            && function.capture_names.is_empty()
+            && arena.edges(function.captures).is_ok_and(|edges| edges.is_empty())
+            && code.globals.is_empty()
+            && arena.edges(code.dependencies).is_ok_and(|edges| edges.is_empty()),
+    )
+}
+
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub(in crate::runtime) enum PinnedFileMapper {
     Dirname,
@@ -296,6 +329,37 @@ mod tests {
                 assert!(dependencies.is_empty());
             }
         }
+    }
+
+    #[test]
+    fn pinned_crate_dirname_has_no_compiled_value_dependencies() {
+        let start = SOURCE.find("def _get_crate_dirname(crate):").unwrap();
+        let end = start + SOURCE[start..].find("\ndef portable_link_flags(").unwrap();
+        assert_eq!((start + 4, start + SOURCE[start..].find(')').unwrap()), (118_379, 118_403));
+        let module = Module::new();
+        Evaluator::new(&module)
+            .eval_module(
+                AstModule::parse(
+                    SOURCE_MEMBER,
+                    format!("{}\nmapper_probe = _get_crate_dirname\n", &SOURCE[start..end]),
+                    &Dialect::Bazel,
+                )
+                .unwrap(),
+                &Globals::standard(),
+            )
+            .unwrap();
+        let definition = inspect_def(module.get("mapper_probe").unwrap(), Some(&module)).unwrap();
+        assert_eq!(definition.parameter_count(), 1);
+        definition
+            .code()
+            .visit_dependencies(
+                &mut InspectionBudget { remaining_nodes: 128, maximum_depth: 16 },
+                &mut |dependency| {
+                    assert!(matches!(dependency, DefDependency::Source(_)));
+                    Ok(())
+                },
+            )
+            .unwrap();
     }
 
     #[derive(Debug, allocative::Allocative)]
