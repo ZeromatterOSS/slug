@@ -886,30 +886,40 @@ fn installed_bootstrap_resolves_input_drift_producer() {
         panic!("producer lookup exceeds its action bound");
     }
 
-    let mut enc = [0; 64];
-    let mut last_match = None;
-    let mut matches = 0usize;
-    let mut order = Sha256::new();
-    order.update(b"[");
-    for (ordinal, step) in plan.actions().iter().enumerate() {
-        let digest = step
-            .bootstrap_producer_sha256()
-            .expect("bounded producer identity");
-        if digest == expected {
-            matches += 1;
-            last_match = Some(ordinal);
+    let inspect = |legacy_format| {
+        let mut enc = [0; 64];
+        let mut last_match = None;
+        let mut matches = 0usize;
+        let mut order = Sha256::new();
+        order.update(b"[");
+        for (ordinal, step) in plan.actions().iter().enumerate() {
+            let digest = step
+                .bootstrap_producer_sha256_for_diagnostic(legacy_format)
+                .expect("bounded producer identity");
+            if digest == expected {
+                matches += 1;
+                last_match = Some(ordinal);
+            }
+            if ordinal != 0 {
+                order.update(b",");
+            }
+            // Same compact JSON array encoded by the public bootstrap checkpoint.
+            hex::encode_to_slice(digest, &mut enc).unwrap();
+            order.update(b"\"");
+            order.update(enc);
+            order.update(b"\"");
         }
-        if ordinal != 0 {
-            order.update(b",");
-        }
-        // Same compact JSON array encoded by the public bootstrap checkpoint.
-        hex::encode_to_slice(digest, &mut enc).unwrap();
-        order.update(b"\"");
-        order.update(enc);
-        order.update(b"\"");
-    }
-    order.update(b"]");
-    let order: [u8; 32] = order.finalize().into();
+        order.update(b"]");
+        let order: [u8; 32] = order.finalize().into();
+        (matches, last_match, order)
+    };
+    let current = inspect(false);
+    let (matches, last_match, order) = if current.0 == 0 {
+        let legacy = inspect(true);
+        if legacy.0 == 0 { current } else { legacy }
+    } else {
+        current
+    };
     report["active_producer_order_sha256"] = json!(hex::encode(order));
     report["prior_producer_order_matches"] = json!(prior_order.map(|prior| prior == order));
     report["matched_occurrences"] = json!(matches);

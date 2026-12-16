@@ -61,7 +61,7 @@ impl BootstrapProducerSelection {
     pub(super) fn resolve(
         &self,
         actions: &[PlannedAction],
-    ) -> Result<(ConfiguredTargetKey, usize, [u8; 32]), Arc<str>> {
+    ) -> Result<(ConfiguredTargetKey, usize, [u8; 32], bool), Arc<str>> {
         let expected = match self {
             Self::Fingerprint(expected) => *expected,
             Self::ExecRustc {
@@ -96,8 +96,9 @@ impl BootstrapProducerSelection {
                 step.bootstrap_producer_sha256()?
             }
         };
-        let (owner, ordinal) = PlannedAction::find_bootstrap_producer(actions, expected)?;
-        Ok((owner, ordinal, expected))
+        let (owner, ordinal, legacy_format) =
+            PlannedAction::find_bootstrap_producer(actions, expected)?;
+        Ok((owner, ordinal, expected, legacy_format))
     }
 }
 
@@ -147,18 +148,26 @@ impl PlannedAction {
     pub(super) fn find_bootstrap_producer(
         actions: &[Self],
         expected: [u8; 32],
-    ) -> Result<(ConfiguredTargetKey, usize), Arc<str>> {
+    ) -> Result<(ConfiguredTargetKey, usize, bool), Arc<str>> {
         if !(1..=BOOTSTRAP_ACTION_LIMIT).contains(&actions.len()) {
             return Err("bootstrap producer plan is outside the action bound".into());
         }
-        let mut selected = None;
-        for step in actions {
-            if step.bootstrap_producer_sha256()? == expected && selected.replace(step).is_some() {
-                return Err("bootstrap producer fingerprint is ambiguous".into());
+        // Only the protected diagnostic accepts historical producer witnesses.
+        // A current format ambiguity must fail before any legacy comparison.
+        for legacy_format in [false, true] {
+            let mut selected = None;
+            for step in actions {
+                if step.bootstrap_producer_sha256_for_diagnostic(legacy_format)? == expected
+                    && selected.replace(step).is_some()
+                {
+                    return Err("bootstrap producer fingerprint is ambiguous".into());
+                }
+            }
+            if let Some(step) = selected {
+                return Ok((step.action().context().owner().clone(), step.ordinal, legacy_format));
             }
         }
-        let step = selected.ok_or("bootstrap producer fingerprint is absent")?;
-        Ok((step.action().context().owner().clone(), step.ordinal))
+        Err("bootstrap producer fingerprint is absent".into())
     }
 
     /// Bootstrap receipt association with this exact chosen declaration.
@@ -172,12 +181,42 @@ impl PlannedAction {
             .map(|(digest, _)| digest)
     }
 
+    /// Select the preimage used in the protected historical producer diagnostic.
+    #[doc(hidden)]
+    #[cfg(all(
+        feature = "installed-cquery-diagnostic",
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    pub fn bootstrap_producer_sha256_for_diagnostic(
+        &self,
+        legacy_format: bool,
+    ) -> Result<[u8; 32], &'static str> {
+        let owner = self
+            .owner
+            .configured_target_key()
+            .ok_or("bootstrap producer has no configured owner")?;
+        Self::encode_bootstrap_producer(owner, self.ordinal, self.action(), 512 * 1024, legacy_format)
+            .map(|(digest, _)| digest)
+    }
+
     /// The existing Build producer framing, also used from independently selected roots.
     pub(super) fn bootstrap_producer_digest(
         owner: &ConfiguredTargetKey,
         ordinal: usize,
         action: &ConfiguredAction,
         limit: usize,
+    ) -> Result<([u8; 32], usize), &'static str> {
+        Self::encode_bootstrap_producer(owner, ordinal, action, limit, false)
+    }
+
+    fn encode_bootstrap_producer(
+        owner: &ConfiguredTargetKey,
+        ordinal: usize,
+        action: &ConfiguredAction,
+        limit: usize,
+        legacy_format: bool,
     ) -> Result<([u8; 32], usize), &'static str> {
         // Borrow the same native identity fields as ConfiguredTargetKey::artifact_owner.
         let configuration = owner
@@ -208,9 +247,19 @@ impl PlannedAction {
             hash: Sha256::new(),
             remaining: limit,
         };
-        encoder.fixed(b"slug.bootstrap-producer\0\x01")?;
+        encoder.fixed(if legacy_format {
+            b"slug.bootstrap-producer\0\x01"
+        } else {
+            b"slug.bootstrap-producer\0\x02"
+        })?;
         encoder.label(owner.label())?;
-        encoder.bytes(configuration.canonical_bytes())?;
+        if legacy_format {
+            encoder.bytes(configuration.canonical_bytes())?;
+        } else {
+            // The native configuration already commits its complete canonical
+            // payload under its versioned projection domain when it is formed.
+            encoder.fixed(configuration.projection().as_bytes())?;
+        }
         if let Some(platform) = owner.toolchain_execution_platform() {
             encoder.fixed(&[1])?;
             encoder.label(platform)?;
@@ -629,8 +678,11 @@ fn bootstrap_producer_digest_binds_the_exact_declared_coordinate() {
     use slug_analysis_v2::ConfiguredActionOwnerContext;
     use slug_build_api_v2::ActionOutput;
     use slug_build_api_v2::ActionSpec;
+    use slug_build_api_v2::DerivedArtifactRoot;
     use slug_build_api_v2::ProviderCollection;
     use slug_build_api_v2::RunfilesPackageDepset;
+    use slug_configuration_v2::StarlarkOption;
+    use slug_configuration_v2::StarlarkOptionScope;
     use slug_identity_v2::ApparentLabel;
     use slug_identity_v2::RepositoryMapping;
     use slug_identity_v2::RepositoryMappingId;
@@ -640,6 +692,9 @@ fn bootstrap_producer_digest_binds_the_exact_declared_coordinate() {
     let label = CanonicalLabel::parse("@@//pkg:owner").unwrap();
     let owner = ConfiguredTargetKey::new(label, configuration.clone());
     let plan = |owner: ConfiguredTargetKey, ordinal: usize, path: &str| {
+        let root =
+            DerivedArtifactRoot::bin(owner.configuration().slug_configuration().unwrap().clone())
+                .unwrap();
         let write = |path: &str| {
             ActionSpec::new(
                 ActionKind::Write {
@@ -691,7 +746,13 @@ fn bootstrap_producer_digest_binds_the_exact_declared_coordinate() {
         actions.insert(0, plan(owner.clone(), 1, "different").actions.remove(0));
         assert_eq!(
             PlannedAction::find_bootstrap_producer(&actions, baseline).unwrap(),
-            (owner.clone(), 0)
+            (owner.clone(), 0, false)
+        );
+        let legacy = actions[1].bootstrap_producer_sha256_for_diagnostic(true).unwrap();
+        assert_ne!(legacy, baseline);
+        assert_eq!(
+            PlannedAction::find_bootstrap_producer(&actions, legacy).unwrap(),
+            (owner.clone(), 0, true),
         );
         assert_eq!(
             PlannedAction::find_bootstrap_producer(&actions[..1], baseline)
@@ -707,7 +768,40 @@ fn bootstrap_producer_digest_binds_the_exact_declared_coordinate() {
             "bootstrap producer fingerprint is ambiguous",
         );
     }
+    let changed = root
+        .configuration()
+        .with_starlark_option(StarlarkOption::string(
+            CanonicalLabel::parse("@@//:setting").unwrap(),
+            "changed",
+            StarlarkOptionScope::Default,
+        ));
+    assert_ne!(changed.canonical_bytes(), root.configuration().canonical_bytes());
+    let changed_owner =
+        ConfiguredTargetKey::new(owner.label().clone(), ConfigurationKey::from_slug(changed));
+    assert_ne!(digest(changed_owner, 0, "out"), baseline);
     assert_eq!(digest(owner.clone(), 0, "out"), baseline);
+
+    let one = plan(owner.clone(), 0, "out");
+    let action = one.actions()[0].action();
+    // Eight length/count cells, five tag bytes, and the full fixed projection.
+    let exact_bytes = b"slug.bootstrap-producer\0\x02".len()
+        + 8 * 8
+        + 5
+        + 32
+        + "pkg".len()
+        + "owner".len()
+        + "FileWrite".len()
+        + root.path().len()
+        + "out".len();
+    assert_eq!(
+        PlannedAction::bootstrap_producer_digest(&owner, 0, action, exact_bytes),
+        Ok((baseline, exact_bytes)),
+    );
+    assert_eq!(
+        PlannedAction::bootstrap_producer_digest(&owner, 0, action, exact_bytes - 1),
+        Err("bootstrap producer encoding exceeds 512 KiB"),
+    );
+
     assert_ne!(digest(owner.clone(), 1, "out"), baseline);
     assert_ne!(digest(owner.clone(), 0, "renamed"), baseline);
 

@@ -329,7 +329,7 @@ fn bootstrap_exec_rustc_selector_refuses_wrong_coordinates_and_ambiguity() {
     }
     assert_eq!(
         selector.resolve(&expected).unwrap(),
-        (owner.clone(), 0, digest)
+        (owner.clone(), 0, digest, false)
     );
     expected.extend(actions(&owner, path, "Rustc", 0));
     assert_eq!(
