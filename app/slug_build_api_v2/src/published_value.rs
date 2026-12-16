@@ -11,6 +11,7 @@ use crate::AnalysisValueType;
 use crate::CallableSourceAuthority;
 use crate::analysis_value::PublicationEqState;
 mod builder;
+mod callable_witness;
 mod capture_regions;
 mod closed_original;
 mod depset_backing;
@@ -71,6 +72,8 @@ pub use edge_backing::PackedEdgeStorage;
 pub use edge_backing::PublishedEdges;
 #[doc(hidden)]
 pub use closed_original::closed_original_graph_witness;
+#[doc(hidden)]
+pub use closed_original::closed_original_graph_with_bzl_callables;
 pub(crate) use equality::OriginalComparison;
 #[doc(hidden)]
 pub use equality::PreparedFrozenOrdinals;

@@ -73,7 +73,7 @@ fn debit(work: &mut usize, required: usize) -> Result<(), GraphReceiptError> {
     Ok(())
 }
 
-fn matches_pinned_source(
+pub(super) fn matches_pinned_source(
     authority: &CallableSourceAuthority,
     work: &mut usize,
 ) -> Result<bool, GraphReceiptError> {
@@ -194,11 +194,10 @@ fn bind_crate_dirname_operand<'a>(
     })
 }
 
-pub(in crate::runtime) fn bind_crate_dirname<'a>(
-    spawn: &'a SpawnSpec,
-    providers: &ProviderCollection,
+pub(super) fn pinned_dep_crates<'a>(
+    providers: &'a ProviderCollection,
     work: &mut usize,
-) -> Result<CrateDirnameBinding<'a>, GraphReceiptError> {
+) -> Result<[&'a AnalysisValue; 2], GraphReceiptError> {
     if providers.len() > 64 {
         return Err(CRATE_DIRNAME_BINDING);
     }
@@ -214,17 +213,24 @@ pub(in crate::runtime) fn bind_crate_dirname<'a>(
         return Err(CRATE_DIRNAME_BINDING);
     }
     debit(work, provider.fields().len())?;
-    let mut direct = false;
+    let mut direct = None;
     let mut transitive = None;
     for (name, value) in provider.fields() {
         match name.as_str() {
-            "direct_crates" => direct = true,
+            "direct_crates" => direct = Some(value),
             "transitive_crates" => transitive = Some(value),
             _ => {}
         }
     }
-    let transitive = transitive.filter(|_| direct).ok_or(CRATE_DIRNAME_BINDING)?;
+    Ok([direct.ok_or(CRATE_DIRNAME_BINDING)?, transitive.ok_or(CRATE_DIRNAME_BINDING)?])
+}
 
+pub(in crate::runtime) fn bind_crate_dirname<'a>(
+    spawn: &'a SpawnSpec,
+    providers: &ProviderCollection,
+    work: &mut usize,
+) -> Result<CrateDirnameBinding<'a>, GraphReceiptError> {
+    let [_, transitive] = pinned_dep_crates(providers, work)?;
     let segments = spawn.command_line().segments();
     let mut recipe_rows = MAX_RECIPE_ROWS;
     debit(&mut recipe_rows, segments.len())?;

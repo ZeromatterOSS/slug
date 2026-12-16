@@ -39,10 +39,11 @@ At `d712b0db7` with O3 overlay `8b1602e1…`, the cache Rustc mapper matched
 106 ordered declared input slots and parameter lines `[27,133)`. At
 `514e9fcae` with O3 overlay `17b50b98…`, seven cache `--extern` words matched
 seven declared Spawn inputs and parameter lines `[20,27)`. The Rustc and
-symlink owner roster still needs invocation and toolchain payload proofs.
-C++ reused the ordinary primary proof and spent 96,328 visits before
-refusing in the configured callback. Cargo, tag 7 and all 2,571
-prerequisites still matched.
+symlink owner roster verified the runfiles invocation at `a6b486696` with O3
+overlay `0f0ce31f…`. Both toolchain contexts remain open. C++ reused its
+primary proof and refused in the configured callback's original registry with
+365 visits left. Cargo, tag 7 and all 2,571 prerequisites matched. The clean
+O3 slice `7c8a6390…` repeated the seven exact extern input and parameter matches.
 
 The installed O3 Cquery run at `07275cfc0` with overlay `ef4b2b88…` cleared
 64 `cfgs` root-alias refusals and raised SourceTarget proofs from 124 to 147.
@@ -53,7 +54,10 @@ At `822e496dd` with O3 overlay `d69a502c…`, all three installed passes proved
 147 SourceTargets at the same intrinsic cutoff. Tag 24 and three tag 26
 `compile_data` pairs committed. Whole CrateInfo coverage has 965 omissions.
 Seven O3 controls passed for the clean tag 26 slice plus the preserved user
-probe at `822e496dd` with overlay `1d76149d…`.
+probe at `822e496dd` with overlay `1d76149d…`. The retained run with overlay
+`0f0ce31f…` committed four pairs and proved 146 SourceTargets across all
+three paths. The Source floor of 147 and whole-provider coverage remain open.
+The clean delayed insertion in `7c8a6390…` passed both ordinal rollback checks.
 
 Installed O3 qualification at `7e4edac6e` used Stage 0 image
 `a3a27e3b…/98651392` and the verified 39-file source overlay `b4226769…`.

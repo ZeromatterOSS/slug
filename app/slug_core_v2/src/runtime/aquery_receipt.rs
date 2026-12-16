@@ -136,6 +136,9 @@ pub(super) use requested_roots::publication_coordinate as requested_publication_
 #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
 #[path = "aquery_rustc_contributors.rs"]
 mod rustc_contributors;
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+#[path = "aquery_rustc_extern.rs"]
+mod rustc_extern;
 #[path = "aquery_rust_dirname_owner.rs"]
 mod rust_dirname_owner;
 #[cfg(all(
@@ -1530,9 +1533,42 @@ struct FieldCoverage {
 #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
 #[derive(Clone, Copy)]
 pub(in crate::runtime) struct RustcCallRangeRequest<'a> {
-    pub(in crate::runtime) action: &'a ConfiguredAction,
+    action: &'a ConfiguredAction,
     pub(in crate::runtime) ordinal: usize,
-    pub(in crate::runtime) call: [usize; 2],
+    call: [usize; 2],
+    cache_extern: Option<(rustc_extern::Branch, [u8; 32])>,
+}
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+pub(in crate::runtime) const CACHE_RUSTC_OWNER: &str = "@@//app/slug_reapi_cache_v2:slug_reapi_cache_v2";
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+impl<'a> RustcCallRangeRequest<'a> {
+    pub(in crate::runtime) fn bootstrap(action: &'a ConfiguredAction, ordinal: usize, call: [usize; 2]) -> Self {
+        Self { action, ordinal, call, cache_extern: None }
+    }
+
+    pub(in crate::runtime) fn cache_extern(
+        action: &'a ConfiguredAction,
+        ordinal: usize,
+        binding: &rustc_mapper::CrateDirnameBinding<'_>,
+        providers: &slug_build_api_v2::ProviderCollection,
+    ) -> Result<Self, &'static str> {
+        let spawn = action.spawn_spec().ok_or("rustc_cache_action")?;
+        let owner = action.context().owner();
+        let expected = CanonicalLabel::parse(CACHE_RUSTC_OWNER).expect("fixed cache Rustc label");
+        if owner.label() != &expected
+            || owner.configuration().kind() != slug_analysis_v2::ConfigurationKind::Target
+            || spawn.mnemonic() != "Rustc"
+        {
+            return Err("rustc_cache_action");
+        }
+        let bound = rustc_extern::bind(spawn, providers, binding)?;
+        Ok(Self {
+            action, ordinal, call: bound.call,
+            cache_extern: Some((bound.branch, bound.authority)),
+        })
+    }
 }
 
 #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
@@ -1542,17 +1578,32 @@ pub(in crate::runtime) struct RustcCallRangeObservation {
 }
 
 #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+enum RustcMappedProjection {
+    Dirname(rustc_contributors::Projection),
+    Extern(rustc_extern::Projection),
+}
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
 pub(super) struct RustcCallRangeProbe<'a> {
     request: RustcCallRangeRequest<'a>,
     declarations_sha256: [u8; 32],
-    mapped_batch: Option<Result<rustc_contributors::Projection, &'static str>>,
+    mapped_batch: Option<Result<RustcMappedProjection, &'static str>>,
+    cache_inputs: Option<Result<rustc_contributors::InputRoles, &'static str>>,
     result: Option<Result<RustcCallRangeObservation, &'static str>>,
 }
 
 #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
 impl<'a> RustcCallRangeProbe<'a> {
     pub(super) fn new(request: RustcCallRangeRequest<'a>, declarations_sha256: [u8; 32]) -> Self {
-        Self { request, declarations_sha256, mapped_batch: None, result: None }
+        Self {
+            request, declarations_sha256, mapped_batch: None, result: None,
+            cache_inputs: request.cache_extern.map(|_| rustc_contributors::InputRoles::new()),
+        }
+    }
+
+    pub(super) fn wants_input_roles(&self, action: &ConfiguredAction) -> bool {
+        self.cache_inputs.as_ref().is_some_and(Result::is_ok)
+            && std::ptr::eq(action, self.request.action)
     }
 
     pub(super) fn coordinate(&self, action: &ConfiguredAction) -> Option<[usize; 2]> {
@@ -1579,30 +1630,82 @@ impl<'a> RustcCallRangeProbe<'a> {
             {
                 return Err("rustc_call_declaration");
             }
-            let RustcParameterProjection::Observed(parameter, _) = parameter else {
-                return Err("rustc_call_parameter_unavailable");
-            };
             let observed = observed.ok_or("rustc_call_render_unavailable")?;
+            let cache_parameter;
+            let parameter = if self.request.cache_extern.is_some() {
+                cache_parameter = action.spawn_spec()
+                    .and_then(|spec| spec.observe_forced_multiline_param(
+                        observed.argv(), observed.segment_ends(),
+                    ))
+                    .ok_or("rustc_cache_forced_multiline_unavailable")?;
+                &cache_parameter
+            } else {
+                let RustcParameterProjection::Observed(parameter, _) = parameter else {
+                    return Err("rustc_call_parameter_unavailable");
+                };
+                parameter
+            };
             let range = range.ok_or("rustc_call_range_unavailable")?;
-            let (lines, bytes, digest) = rustc_dirname_parameter_range(
+            let (lines, bytes, digest) = rustc_mapped_parameter_range(
                 observed.argv(),
                 observed.segment_ends(),
                 parameter,
                 self.request.call[0],
                 range.clone(),
+                self.request.cache_extern.is_some(),
             )?;
             let batch = self.mapped_batch.take().unwrap_or(Err("rustc_mapped_batch_missing"));
-            let (projection_report, contributors) = match batch.and_then(|batch| {
-                let report = batch.report(lines.len(), bytes, digest)?;
-                Ok((report, batch.into_group_stream()))
-            }) {
-                Ok((report, stream)) => (report, Ok(stream)),
-                Err(reason) => (
+            let (projection_report, contributors, cache_role) = match (batch, self.request.cache_extern) {
+                (Ok(RustcMappedProjection::Dirname(batch)), None) => {
+                    match batch.report(lines.len(), bytes, digest) {
+                        Ok(report) => (report, Ok(batch.into_group_stream()), None),
+                        Err(reason) => (serde_json::json!({"status": "refused", "reason": reason}), Err(reason), None),
+                    }
+                }
+                (Ok(RustcMappedProjection::Extern(batch)), Some((branch, authority))) => {
+                    let providers = batch.check(lines.len(), bytes, digest)?;
+                    let operand_digest = hex::encode(providers);
+                    let members = batch.roles.counts.iter().copied().map(u64::from).sum::<u64>();
+                    let commitment = VerifiedCacheExternRole {
+                        declarations: &self.declarations_sha256,
+                        authority: &authority,
+                        action: ordinal,
+                        call: self.request.call,
+                        range: &range,
+                        lines: &lines,
+                        parameter,
+                        range_digest: &digest,
+                        range_bytes: bytes,
+                        operand_digest: &operand_digest,
+                        roles: &batch.roles,
+                        branch,
+                    }.finish().map_err(|_| "rustc_cache_frame_limit")?;
+                    let projection = serde_json::json!({
+                        "status": "observed",
+                        "scope": "slug_local_declared_extern_inputs",
+                        "branch": branch.label(),
+                        "contributors": members,
+                        "words": lines.len(),
+                        "provider_use_sha256": operand_digest,
+                    });
+                    let role = serde_json::json!({
+                        "input_role": "spawn_input",
+                        "owner_source_registration_sha256": hex::encode(authority),
+                        "sha256": hex::encode(commitment),
+                        "input_role_counts": batch.roles.counts,
+                        "input_role_sha256": hex::encode(batch.roles.sha256),
+                    });
+                    (projection, Err("rustc_extern_has_no_dirname_stream"), Some(role))
+                }
+                (Err(reason), Some(_)) => return Err(reason),
+                (Err(reason), None) => (
                     serde_json::json!({"status": "refused", "reason": reason}),
                     Err(reason),
+                    None,
                 ),
+                _ => return Err("rustc_call_projection_mode"),
             };
-            let report = serde_json::json!({
+            let mut report = serde_json::json!({
                 "status": "observed",
                 "action": ordinal,
                 "contributor_projection": projection_report,
@@ -1616,6 +1719,9 @@ impl<'a> RustcCallRangeProbe<'a> {
                 "declarations_sha256": hex::encode(self.declarations_sha256),
                 "range_digest": format!("{}/{bytes}", hex::encode(digest)),
             });
+            if let Some(role) = cache_role {
+                report["retained_cache_mapper"] = role;
+            }
             Ok(RustcCallRangeObservation { report, contributors })
         })());
     }
@@ -1626,12 +1732,63 @@ impl<'a> RustcCallRangeProbe<'a> {
 }
 
 #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
-fn rustc_dirname_parameter_range(
+struct VerifiedCacheExternRole<'a> {
+    declarations: &'a [u8; 32],
+    authority: &'a [u8; 32],
+    action: u32,
+    call: [usize; 2],
+    range: &'a std::ops::Range<usize>,
+    lines: &'a std::ops::Range<usize>,
+    parameter: &'a ForcedMultilineParamCommitment,
+    range_digest: &'a [u8; 32],
+    range_bytes: usize,
+    operand_digest: &'a str,
+    roles: &'a rustc_contributors::InputRoleEvidence,
+    branch: rustc_extern::Branch,
+}
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+impl VerifiedCacheExternRole<'_> {
+    fn finish(&self) -> Result<[u8; 32], WitnessError> {
+        let mut budget = WitnessBudget::new(24, 8192);
+        let mut writer = WitnessWriter::new(&mut budget, b"slug-rustc-cache-extern-spawn-input-v1")?;
+        writer.tag(self.branch as u8)?;
+        writer.bytes(self.declarations)?;
+        writer.bytes(self.authority)?;
+        for position in [
+            self.action as usize,
+            0, // The admitted primary output producer slot.
+            self.call[0],
+            self.call[1],
+            self.range.start,
+            self.range.end,
+            self.lines.start,
+            self.lines.end,
+            self.range_bytes,
+        ] {
+            writer.count(position)?;
+        }
+        writer.text(&self.parameter.path)?;
+        writer.text(&self.parameter.digest)?;
+        writer.text(&self.parameter.argv_sha256)?;
+        writer.bytes(self.range_digest)?;
+        writer.text(self.operand_digest)?;
+        writer.bytes(&self.roles.sha256)?;
+        for count in self.roles.counts {
+            writer.count(count as usize)?;
+        }
+        Ok(writer.finish())
+    }
+}
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+fn rustc_mapped_parameter_range(
     argv: &[String],
     ends: &[usize],
     parameter: &ForcedMultilineParamCommitment,
     segment: usize,
     range: std::ops::Range<usize>,
+    extern_word: bool,
 ) -> Result<(std::ops::Range<usize>, usize, [u8; 32]), &'static str> {
     const MAX_WORDS: usize = 4_096;
     const MAX_BYTES: usize = 1 << 20;
@@ -1652,14 +1809,15 @@ fn rustc_dirname_parameter_range(
     }
     let mut bytes = 0usize;
     let mut hash = Sha256::new();
+    let prefix = if extern_word { "--extern=" } else { "-Ldependency=" };
     for word in words {
         bytes = bytes.checked_add(word.len() + 1)
             .filter(|&bytes| bytes <= MAX_BYTES)
             .ok_or("rustc_call_byte_bound")?;
-        if !word.strip_prefix("-Ldependency=").is_some_and(|path| !path.is_empty())
+        if !word.strip_prefix(prefix).is_some_and(|path| !path.is_empty())
             || word.bytes().any(|byte| matches!(byte, 0 | b'\r' | b'\n'))
         {
-            return Err("rustc_call_dirname_format");
+            return Err(if extern_word { "rustc_extern_word_format" } else { "rustc_call_dirname_format" });
         }
         hash.update(word.as_bytes());
         hash.update(b"\n");
@@ -1685,8 +1843,21 @@ fn rustc_dirname_range_requires_the_observed_parameter_segment() {
     let expected = b"-Ldependency=a\n-Ldependency=b\n";
     let digest: [u8; 32] = Sha256::digest(expected).into();
     assert_eq!(
-        rustc_dirname_parameter_range(&words, &ends, &parameter, 1, 3..5),
+        rustc_mapped_parameter_range(&words, &ends, &parameter, 1, 3..5, false),
         Ok((1..3, expected.len(), digest)),
+    );
+    let mut extern_words = words.clone();
+    extern_words[3] = "--extern=a=k/liba.rlib".into();
+    extern_words[4] = "--extern=b=k/libb.rmeta".into();
+    let extern_bytes = b"--extern=a=k/liba.rlib\n--extern=b=k/libb.rmeta\n";
+    let extern_digest: [u8; 32] = Sha256::digest(extern_bytes).into();
+    assert_eq!(
+        rustc_mapped_parameter_range(&extern_words, &ends, &parameter, 1, 3..5, true),
+        Ok((1..3, extern_bytes.len(), extern_digest)),
+    );
+    assert_eq!(
+        rustc_mapped_parameter_range(&words, &ends, &parameter, 1, 3..5, true),
+        Err("rustc_extern_word_format"),
     );
     for (segment, range, reason) in [
         (0, 1..2, "rustc_call_parameter_segment"),
@@ -1695,7 +1866,7 @@ fn rustc_dirname_range_requires_the_observed_parameter_segment() {
         (1, 2..3, "rustc_call_dirname_format"),
     ] {
         assert_eq!(
-            rustc_dirname_parameter_range(&words, &ends, &parameter, segment, range),
+            rustc_mapped_parameter_range(&words, &ends, &parameter, segment, range, false),
             Err(reason),
         );
     }
@@ -2097,9 +2268,13 @@ impl ActionFields<'_> {
         &self,
         spec: &SpawnSpec,
         selected_rustc: bool,
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))] observe_call: bool,
     ) -> Option<Vec<usize>> {
         const MAX_OFFSETS: usize = 4096;
+        #[cfg(not(all(test, feature = "installed-cquery-diagnostic")))]
+        let observe_call = false;
         if self.writer.is_none()
+            && !observe_call
             && !(selected_rustc && matches!(self.rustc_parameter, RustcParameterProjection::Unseen))
         {
             return None;
@@ -2114,6 +2289,27 @@ impl ActionFields<'_> {
     }
 
     #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    pub(super) fn rustc_declared_input(&mut self, action: &ConfiguredAction, artifact: &AnalysisArtifact) {
+        let Some(probe) = &mut self.rustc_call_range else { return; };
+        if !std::ptr::eq(action, probe.request.action) {
+            return;
+        }
+        let Some(Ok(inputs)) = &mut probe.cache_inputs else { return; };
+        let AnalysisArtifact::Derived { output, .. } = artifact else { return; };
+        if output.kind() != ActionOutputKind::File {
+            return;
+        }
+        let recorded = inputs.record(|| {
+            declared_artifact_coordinate(&self.producers, artifact)
+                .and_then(|(action, slot)| Some([u16::try_from(action).ok()?, u16::try_from(slot).ok()?]))
+                .ok_or("rustc_cache_input_declaration")
+        });
+        if let Err(reason) = recorded {
+            probe.cache_inputs = Some(Err(reason));
+        }
+    }
+
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
     pub(super) fn rustc_mapped_batch(
         &mut self,
         inputs: &[slug_build_api_v2::AnalysisValue],
@@ -2121,7 +2317,16 @@ impl ActionFields<'_> {
     ) {
         if let Some(probe) = &mut self.rustc_call_range {
             probe.mapped_batch = Some(if probe.mapped_batch.is_none() {
-                rustc_contributors::observe(inputs, mapped, &self.producers)
+                match (&mut probe.cache_inputs, probe.request.cache_extern) {
+                    (Some(Err(reason)), _) => Err(*reason),
+                    (Some(Ok(roles)), Some((branch, _))) => {
+                        rustc_extern::observe(branch, inputs, mapped, &self.producers, roles)
+                            .map(RustcMappedProjection::Extern)
+                    }
+                    (None, None) => rustc_contributors::observe(inputs, mapped, &self.producers)
+                        .map(RustcMappedProjection::Dirname),
+                    _ => Err("rustc_extern_missing_input_roles"),
+                }
             } else {
                 Err("duplicate_rustc_mapped_batch")
             });
@@ -3871,9 +4076,17 @@ fn aquery_rustc_parameter_survives_field_writer_refusal() {
         writer.record(5, |row| row.field(1, |value| value.bytes(&[0; 256])))
     });
     assert!(fields.writer.is_none());
-    assert!(fields.spawn_segment_ends(&spec, false).is_none());
+    assert!(fields.spawn_segment_ends(
+        &spec, false,
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+        false,
+    ).is_none());
 
-    let ends = fields.spawn_segment_ends(&spec, true).unwrap();
+    let ends = fields.spawn_segment_ends(
+        &spec, true,
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+        false,
+    ).unwrap();
     let observed = spec
         .observe_unspilled_argv(&NoopArgsDirectoryContext, ends)
         .unwrap();

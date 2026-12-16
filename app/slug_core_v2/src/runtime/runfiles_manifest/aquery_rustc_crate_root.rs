@@ -26,14 +26,32 @@ const ACTION_LIMIT: usize = 8192;
 pub(super) fn pinned_dirname_request(
     evaluation: &BuildCommandEvaluation,
 ) -> Result<RustcCallRangeRequest<'_>, &'static str> {
+    pinned_rustc_range_request(evaluation, false)
+}
+
+pub(super) fn pinned_cache_extern_request(
+    evaluation: &BuildCommandEvaluation,
+) -> Result<RustcCallRangeRequest<'_>, &'static str> {
+    pinned_rustc_range_request(evaluation, true)
+}
+
+fn pinned_rustc_range_request(
+    evaluation: &BuildCommandEvaluation,
+    cache_extern: bool,
+) -> Result<RustcCallRangeRequest<'_>, &'static str> {
     let requested = evaluation.sole_requested_analysis()?;
     let requested_key = requested
         .configured_target_key()
         .ok_or("rustc_requested_owner")?;
-    let label = CanonicalLabel::parse(OWNER).expect("fixed Bootstrap Rustc label");
-    if requested_key.label() != &label {
+    let bootstrap = CanonicalLabel::parse(OWNER).expect("fixed Bootstrap Rustc label");
+    if requested_key.label() != &bootstrap {
         return Err("rustc_requested_owner");
     }
+    let label = if cache_extern {
+        CanonicalLabel::parse(aquery_receipt::CACHE_RUSTC_OWNER).expect("fixed cache Rustc label")
+    } else {
+        bootstrap
+    };
     let mut selected = None;
     let mut ordinal = 0;
     for (owner, node) in evaluation.analyses().enumerate() {
@@ -66,16 +84,48 @@ pub(super) fn pinned_dirname_request(
     }
     let (ordinal, action, node) = selected.ok_or("rustc_selected_declaration")?;
     let spawn = ConfiguredSpawnActionView::from_configured_action(action)?;
-    if spawn.owner() != requested_key
-        || !aquery_receipt::selected_bootstrap_rustc(spawn.owner(), spawn.spec())
-    {
+    let output_bound = if cache_extern {
+        cache_primary(node.providers(), spawn.owner(), spawn.spec())
+    } else {
+        spawn.owner() == requested_key
+            && aquery_receipt::selected_bootstrap_rustc(spawn.owner(), spawn.spec())
+    };
+    if !output_bound {
         return Err("rustc_selected_declaration");
     }
 
-    let mut work = usize::MAX;
+    let mut work = if cache_extern { 65_536 } else { usize::MAX };
     let binding = aquery_receipt::bind_crate_dirname(spawn.spec(), node.providers(), &mut work)
         .map_err(|_| "rustc_dirname_call")?;
-    Ok(RustcCallRangeRequest { action, ordinal, call: binding.call })
+    if cache_extern {
+        RustcCallRangeRequest::cache_extern(action, ordinal, &binding, node.providers())
+    } else {
+        Ok(RustcCallRangeRequest::bootstrap(action, ordinal, binding.call))
+    }
+}
+
+fn cache_primary(
+    providers: &slug_build_api_v2::ProviderCollection,
+    owner: &slug_analysis_v2::ConfiguredTargetKey,
+    spawn: &slug_build_api_v2::SpawnSpec,
+) -> bool {
+    use slug_build_api_v2::ActionOutputKind;
+    use slug_build_api_v2::AnalysisArtifact;
+    use slug_build_api_v2::AnalysisValueKind;
+    use slug_build_api_v2::ProviderId;
+
+    let id = ProviderId::new("@@rules_rust+//rust/private:providers.bzl", "CrateInfo")
+        .expect("fixed rules_rust CrateInfo identity");
+    let Some(provider) = providers.user(&id) else { return false; };
+    let Some(primary) = spawn.outputs().first() else { return false; };
+    let artifact_owner = owner.artifact_owner();
+    // A pinned release library can keep the compiler output behind its public
+    // output's alias. Either admitted field must name the actual output object.
+    ["rustc_output", "output"].into_iter().any(|field| {
+        matches!(provider.field(field).map(|value| value.kind()),
+            Some(AnalysisValueKind::Artifact(AnalysisArtifact::Derived { owner, output }))
+                if owner == &artifact_owner && output == primary && output.kind() == ActionOutputKind::File)
+    })
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

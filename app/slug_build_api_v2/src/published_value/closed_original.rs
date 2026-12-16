@@ -10,11 +10,13 @@ use starlark_map::small_map::SmallMap;
 use crate::AnalysisArtifact;
 use crate::AnalysisValue;
 use crate::AnalysisValueKind;
+use crate::CallableSourceAuthority;
 use crate::ProviderIdentity;
 use crate::analysis_value::owner_witness::WitnessBudget;
 use crate::analysis_value::owner_witness::WitnessError;
 use crate::analysis_value::owner_witness::WitnessWriter;
 use crate::analysis_value::owner_witness::write_file_artifact;
+use crate::published_value::FunctionEvaluationOwner;
 use crate::published_value::NODE_LIMIT;
 use crate::published_value::PublishedEdges;
 use crate::published_value::PublishedNode;
@@ -24,8 +26,68 @@ use crate::published_value::PublishedValueError;
 use crate::published_value::PublishedValueIdentity;
 use crate::published_value::PublishedValueRef;
 use crate::published_value::SealedOccurrenceResolver;
+use crate::published_value::callable_witness::write_bzl_callable_definition;
 
 type Result<T = ()> = std::result::Result<T, WitnessError>;
+type AuthorityWitness<'a, T> = dyn FnMut(&T, &mut WitnessBudget) -> Result<[u8; 32]> + 'a;
+
+struct CallableAuthorities<'a> {
+    owner: &'a mut AuthorityWitness<'a, FunctionEvaluationOwner>,
+    source: &'a mut AuthorityWitness<'a, CallableSourceAuthority>,
+}
+
+struct CallableGraph<'a> {
+    authorities: CallableAuthorities<'a>,
+    // The frozen resolver and the synthetic descriptor table keep distinct
+    // physical keys. Both name positions in this one definition stream.
+    frozen_definitions: Vec<u16>,
+}
+
+impl<'a> CallableGraph<'a> {
+    fn reserve(
+        authorities: CallableAuthorities<'a>,
+        count: usize,
+        budget: &mut WitnessBudget,
+        scratch: &mut usize,
+    ) -> Result<Self> {
+        let quote = count
+            .checked_mul(size_of::<u16>())
+            .and_then(|bytes| bytes.checked_add(size_of::<Self>()))
+            .and_then(|bytes| bytes.checked_add(size_of::<WitnessWriter<'_>>()))
+            .ok_or(WitnessError::Limit)?;
+        let available = scratch.checked_sub(quote).ok_or(WitnessError::Limit)?;
+        budget.charge(1, quote)?;
+        let mut frozen_definitions = Vec::new();
+        frozen_definitions.try_reserve_exact(count).map_err(|_| WitnessError::Limit)?;
+        if frozen_definitions.capacity() != count {
+            return Err(WitnessError::Limit);
+        }
+        *scratch = available;
+        Ok(Self { authorities, frozen_definitions })
+    }
+
+    fn definition(
+        frozen_definitions: &mut Vec<u16>,
+        frozen: u32,
+        next: usize,
+        budget: &mut WitnessBudget,
+    ) -> Result<u32> {
+        budget.charge(1, 0)?;
+        let frozen = frozen as usize;
+        if let Some(&definition) = frozen_definitions.get(frozen) {
+            return Ok(u32::from(definition));
+        }
+        if frozen != frozen_definitions.len() {
+            return Err(WitnessError::Invalid);
+        }
+        if frozen == frozen_definitions.capacity() {
+            return Err(WitnessError::Limit);
+        }
+        let definition = u16::try_from(next).map_err(|_| WitnessError::Limit)?;
+        frozen_definitions.push(definition);
+        Ok(u32::from(definition))
+    }
+}
 type WideDescriptors = SmallMap<PublishedValueIdentity, u32>;
 type PackedIndex = ReversibleIndex<PublishedValueIdentity, 2, 4>;
 
@@ -66,6 +128,35 @@ pub fn closed_original_graph_witness(
     descriptors: usize,
     scratch_bytes: usize,
 ) -> Result<[u8; 32]> {
+    closed_original_graph(roots, budget, descriptors, scratch_bytes, None)
+}
+
+/// Project an ordered sealed BzlLoad graph with an authenticated owner and
+/// source for every callable. Frozen and synthetic values share definition
+/// ordinals. The caller separately proves operand and execution roles.
+#[doc(hidden)]
+pub fn closed_original_graph_with_bzl_callables(
+    roots: &[&PublishedValueRef],
+    budget: &mut WitnessBudget,
+    descriptors: usize,
+    scratch_bytes: usize,
+    mut owner_witness: impl FnMut(&FunctionEvaluationOwner, &mut WitnessBudget) -> Result<[u8; 32]>,
+    mut source_witness: impl FnMut(&CallableSourceAuthority, &mut WitnessBudget) -> Result<[u8; 32]>,
+) -> Result<[u8; 32]> {
+    let authorities = CallableAuthorities {
+        owner: &mut owner_witness,
+        source: &mut source_witness,
+    };
+    closed_original_graph(roots, budget, descriptors, scratch_bytes, Some(authorities))
+}
+
+fn closed_original_graph(
+    roots: &[&PublishedValueRef],
+    budget: &mut WitnessBudget,
+    descriptors: usize,
+    scratch_bytes: usize,
+    callables: Option<CallableAuthorities<'_>>,
+) -> Result<[u8; 32]> {
     if descriptors > NODE_LIMIT {
         return Err(WitnessError::Limit);
     }
@@ -78,9 +169,9 @@ pub fn closed_original_graph_witness(
     }
     let descriptors = descriptors.min(reachable);
     if prefer_packed_descriptors(descriptors) {
-        write_graph::<PackedDescriptors>(roots, budget, descriptors, scratch_bytes)
+        write_graph::<PackedDescriptors>(roots, budget, descriptors, scratch_bytes, callables)
     } else {
-        write_graph::<WideDescriptors>(roots, budget, descriptors, scratch_bytes)
+        write_graph::<WideDescriptors>(roots, budget, descriptors, scratch_bytes, callables)
     }
 }
 
@@ -100,13 +191,22 @@ fn write_graph<D: DescriptorIndex>(
     roots: &[&PublishedValueRef],
     budget: &mut WitnessBudget,
     descriptors: usize,
-    scratch_bytes: usize,
+    mut scratch_bytes: usize,
+    callables: Option<CallableAuthorities<'_>>,
 ) -> Result<[u8; 32]> {
+    let mut callables = callables
+        .map(|authorities| CallableGraph::reserve(authorities, descriptors, budget, &mut scratch_bytes))
+        .transpose()?;
     let mut registry = Registry::<D>::new(budget, descriptors, scratch_bytes)?;
-    let mut wire = WitnessWriter::new(budget, b"slug-closed-original-graph-v1")?;
+    let domain: &[u8] = if callables.is_some() {
+        b"slug-closed-original-bzl-callables-v1"
+    } else {
+        b"slug-closed-original-graph-v1"
+    };
+    let mut wire = WitnessWriter::new(budget, domain)?;
     wire.count(roots.len())?;
     for &root in roots {
-        let ordinal = registry.ordinal(wire.budget(), root)?;
+        let ordinal = registry.ordinal(wire.budget(), root, callables.as_mut())?;
         wire.count(ordinal as usize)?;
     }
     let mut next = 0;
@@ -115,11 +215,11 @@ fn write_graph<D: DescriptorIndex>(
         // becomes call-stack depth or writer nesting depth.
         let root = registry.primary(next)?.clone();
         wire.tag(0)?;
-        registry.write_body(&mut wire, &root)?;
+        registry.write_body(&mut wire, &root, callables.as_mut())?;
         next += 1;
     }
     wire.tag(1)?;
-    registry.validate_alternates(wire.budget())?;
+    registry.validate_alternates(wire.budget(), callables.as_mut())?;
     Ok(wire.finish())
 }
 
@@ -274,7 +374,22 @@ impl<D: DescriptorIndex> Registry<D> {
         })
     }
 
-    fn ordinal(&mut self, budget: &mut WitnessBudget, original: &PublishedValueRef) -> Result<u32> {
+    fn ordinal(
+        &mut self,
+        budget: &mut WitnessBudget,
+        original: &PublishedValueRef,
+        callables: Option<&mut CallableGraph<'_>>,
+    ) -> Result<u32> {
+        let frozen_definitions = callables.map(|graph| &mut graph.frozen_definitions);
+        self.ordinal_with_frozen_definitions(budget, original, frozen_definitions)
+    }
+
+    fn ordinal_with_frozen_definitions(
+        &mut self,
+        budget: &mut WitnessBudget,
+        original: &PublishedValueRef,
+        frozen_definitions: Option<&mut Vec<u16>>,
+    ) -> Result<u32> {
         budget.charge(1, 0)?;
         let primary = &mut self.primary;
         let resolver = &mut self.resolver;
@@ -283,6 +398,9 @@ impl<D: DescriptorIndex> Registry<D> {
             primary.capacity(),
             budget,
             |budget| {
+                if frozen_definitions.is_some() && original.original_slot().is_none() {
+                    return u32::try_from(primary.len()).map_err(|_| WitnessError::Limit);
+                }
                 let (work, bytes) = budget.remaining();
                 let (occurrence, [work, bytes]) =
                     resolver.identify_bounded_for_closed_witness(original, work, bytes);
@@ -291,6 +409,9 @@ impl<D: DescriptorIndex> Registry<D> {
                     .map_err(original_error)?
                     .ok_or(WitnessError::Unsupported)?
                     .ordinal();
+                if let Some(frozen_definitions) = frozen_definitions {
+                    return CallableGraph::definition(frozen_definitions, alias, primary.len(), budget);
+                }
                 if alias as usize > primary.len() {
                     return Err(WitnessError::Invalid);
                 }
@@ -313,7 +434,15 @@ impl<D: DescriptorIndex> Registry<D> {
             .ok_or(WitnessError::Invalid)
     }
 
-    fn write_body(&mut self, wire: &mut WitnessWriter<'_>, original: &PublishedValueRef) -> Result {
+    fn write_body(
+        &mut self,
+        wire: &mut WitnessWriter<'_>,
+        original: &PublishedValueRef,
+        mut callables: Option<&mut CallableGraph<'_>>,
+    ) -> Result {
+        if callable_body(original) && let Some(callables) = &mut callables {
+            return self.write_callable(wire, original, callables, None);
+        }
         match body(original)? {
             Body::Scalar(tag, text) => {
                 wire.tag(tag)?;
@@ -346,7 +475,7 @@ impl<D: DescriptorIndex> Registry<D> {
                 wire.count(edges.len())?;
                 for edge in edges.iter() {
                     let child = original.arena().resolve(edge).map_err(original_error)?;
-                    let alias = self.ordinal(wire.budget(), &child)?;
+                    let alias = self.ordinal(wire.budget(), &child, callables.as_deref_mut())?;
                     wire.count(alias as usize)?;
                 }
                 Ok(())
@@ -354,7 +483,47 @@ impl<D: DescriptorIndex> Registry<D> {
         }
     }
 
-    fn validate_alternates(&mut self, budget: &mut WitnessBudget) -> Result {
+    fn write_callable(
+        &mut self,
+        wire: &mut WitnessWriter<'_>,
+        original: &PublishedValueRef,
+        callables: &mut CallableGraph<'_>,
+        sealed_definitions: Option<usize>,
+    ) -> Result {
+        let CallableGraph { authorities, frozen_definitions } = callables;
+        // Temporarily borrow disjoint authority and ordinal stores. The
+        // authority callbacks can charge the budget but cannot insert rows.
+        let ordinals = &mut *frozen_definitions;
+        write_bzl_callable_definition(
+            wire,
+            original,
+            &mut *authorities.owner,
+            &mut *authorities.source,
+            &mut |child, budget| {
+                let alias = self.ordinal_with_frozen_definitions(budget, child, Some(ordinals))?;
+                require(sealed_definitions.is_none_or(|count| count == self.primary.len()))?;
+                Ok(alias)
+            },
+        )
+    }
+
+    fn callable_digest(
+        &mut self,
+        budget: &mut WitnessBudget,
+        original: &PublishedValueRef,
+        callables: &mut CallableGraph<'_>,
+        definitions: usize,
+    ) -> Result<[u8; 32]> {
+        let mut wire = WitnessWriter::new(budget, b"slug-bzl-callable-alternate-body-v1")?;
+        self.write_callable(&mut wire, original, callables, Some(definitions))?;
+        Ok(wire.finish())
+    }
+
+    fn validate_alternates(
+        &mut self,
+        budget: &mut WitnessBudget,
+        mut callables: Option<&mut CallableGraph<'_>>,
+    ) -> Result {
         let definitions = self.primary.len();
         let mut next = 0;
         while let Some((candidate, alias)) = self.descriptors.row(next) {
@@ -362,6 +531,16 @@ impl<D: DescriptorIndex> Registry<D> {
             let first = self.primary(alias as usize)?;
             if !first.same_original(candidate.value()) {
                 let (first, candidate) = (first.clone(), candidate.value().clone());
+                if (callable_body(&first) || callable_body(&candidate))
+                    && let Some(callables) = &mut callables
+                {
+                    require(callable_body(&first) && callable_body(&candidate))?;
+                    let left = self.callable_digest(budget, &first, callables, definitions)?;
+                    let right = self.callable_digest(budget, &candidate, callables, definitions)?;
+                    require(left == right)?;
+                    next += 1;
+                    continue;
+                }
                 match (body(&first)?, body(&candidate)?) {
                     (Body::Scalar(left, left_text), Body::Scalar(right, right_text)) => {
                         require(left == right)?;
@@ -385,8 +564,8 @@ impl<D: DescriptorIndex> Registry<D> {
                         for (left, right) in left_edges.iter().zip(right_edges.iter()) {
                             let left = first.arena().resolve(left).map_err(original_error)?;
                             let right = candidate.arena().resolve(right).map_err(original_error)?;
-                            let expected = self.ordinal(budget, &left)?;
-                            let actual = self.ordinal(budget, &right)?;
+                            let expected = self.ordinal(budget, &left, callables.as_deref_mut())?;
+                            let actual = self.ordinal(budget, &right, callables.as_deref_mut())?;
                             require(expected == actual && self.primary.len() == definitions)?;
                         }
                     }
@@ -397,6 +576,14 @@ impl<D: DescriptorIndex> Registry<D> {
         }
         Ok(())
     }
+}
+
+fn callable_body(value: &PublishedValueRef) -> bool {
+    matches!(
+        value.node(),
+        PublishedNode::Function(_) | PublishedNode::Intrinsic(_) | PublishedNode::Code(_)
+            | PublishedNode::Struct { .. } | PublishedNode::Cell { .. } | PublishedNode::Tuple(_)
+    )
 }
 
 enum Body<'a> {
@@ -557,8 +744,8 @@ pub(super) fn witness_in_both_descriptor_layouts(
     let roots = &[root];
     let budget = || WitnessBudget::new(4096, 64 << 10);
     (
-        write_graph::<WideDescriptors>(roots, &mut budget(), 128, 24 << 10),
-        write_graph::<PackedDescriptors>(roots, &mut budget(), 128, 24 << 10),
+        write_graph::<WideDescriptors>(roots, &mut budget(), 128, 24 << 10, None),
+        write_graph::<PackedDescriptors>(roots, &mut budget(), 128, 24 << 10, None),
     )
 }
 

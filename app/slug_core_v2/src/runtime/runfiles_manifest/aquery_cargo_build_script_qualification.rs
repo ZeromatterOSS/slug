@@ -130,6 +130,11 @@ fn installed_bootstrap_cache_build_script_mapped_operand() {
     let inspect_rustc_range = manifest
         .get("inspect_rustc_args_slots")
         .is_some_and(|value| value.as_bool().expect("inspect_rustc_args_slots must be a boolean"));
+    let require_cache_extern = manifest.get("require_cache_rustc_extern")
+        .is_some_and(|value| value.as_bool().expect("require_cache_rustc_extern must be a boolean"));
+    let inspect_cache_extern = require_cache_extern || manifest.get("inspect_cache_rustc_extern")
+        .is_some_and(|value| value.as_bool().expect("inspect_cache_rustc_extern must be a boolean"));
+    assert!(!inspect_rustc_range || !inspect_cache_extern, "one selected Rustc call per Aquery render");
     let inspect_terminal = manifest
         .get("inspect_aquery_terminal")
         .is_some_and(|value| {
@@ -138,7 +143,7 @@ fn installed_bootstrap_cache_build_script_mapped_operand() {
                 .expect("inspect_aquery_terminal must be a boolean")
         })
         || require_terminal
-        || inspect_rustc_range;
+        || inspect_rustc_range || inspect_cache_extern;
     let accepted =
         fixture::prepared_bootstrap_aquery_with_terminal_receipt(&manifest, inspect_terminal);
     let evaluation = accepted.terminal().evaluation.as_ref().as_ref().unwrap();
@@ -185,8 +190,13 @@ fn installed_bootstrap_cache_build_script_mapped_operand() {
         let terminal = accepted.terminal();
         let mut probe = cargo_ordinal.map(CargoCallbackProbe::new);
         let mut rustc_range = Err("rustc_call_unbound");
-        let rustc_probe = if inspect_rustc_range {
-            match super::rustc_crate_root::pinned_dirname_request(evaluation) {
+        let rustc_probe = if inspect_rustc_range || inspect_cache_extern {
+            let request = if inspect_cache_extern {
+                super::rustc_crate_root::pinned_cache_extern_request(evaluation)
+            } else {
+                super::rustc_crate_root::pinned_dirname_request(evaluation)
+            };
+            match request {
                 Ok(request) => Some((request, &mut rustc_range)),
                 Err(reason) => {
                     rustc_range = Err(reason);
@@ -206,8 +216,9 @@ fn installed_bootstrap_cache_build_script_mapped_operand() {
             }
             Err(_) => json!({"status": "unavailable", "reason": "terminal_render_refused"}),
         };
-        if inspect_rustc_range {
-            report["rustc_dirname_range"] = if render_succeeded {
+        if inspect_rustc_range || inspect_cache_extern {
+            let field = if inspect_cache_extern { "cache_rustc_extern" } else { "rustc_dirname_range" };
+            report[field] = if render_succeeded {
                 rustc_range
                     .map(|observation| observation.report)
                     .unwrap_or_else(|reason| json!({"status": "refused", "reason": reason}))
@@ -232,6 +243,15 @@ fn installed_bootstrap_cache_build_script_mapped_operand() {
             report["rustc_dirname_range"]["status"], "observed",
             "pinned Rustc dirname range proof refused",
         );
+    }
+    if require_cache_extern {
+        let observed = &report["cache_rustc_extern"];
+        assert_eq!(observed["status"], "observed");
+        assert_eq!(observed["retained_cache_mapper"]["input_role"], "spawn_input");
+        assert!(matches!(
+            observed["contributor_projection"]["branch"].as_str(),
+            Some("metadata" | "objects"),
+        ));
     }
     if require_terminal {
         assert!(

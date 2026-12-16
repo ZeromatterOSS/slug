@@ -40,7 +40,8 @@ use super::file_write_aquery_text::aquery_label;
 use super::file_write_aquery_text::validate_file_write_query_context;
 use super::runfiles_support_aquery_text::append_runfiles_support_with_fields;
 use super::solib_aquery_text::append_solib;
-use super::spawn_query_inputs::visit_declared_artifacts;
+use super::spawn_query_inputs::DeclaredSpawnRole;
+use super::spawn_query_inputs::visit_declared_spawn_inputs;
 use super::symlink_aquery_text::append_symlink;
 
 #[derive(Clone, Copy, Default)]
@@ -426,26 +427,36 @@ fn append_spawn(
         output.push_str(" [for tool]");
     }
     writeln!(output, "'\n  Mnemonic: {}\n  Target: {target}\n  Configuration: {}\n  Execution platform: {platform}", spawn.mnemonic(), configuration_token).unwrap();
-    append_inputs(output, spawn)?;
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    let mut fields = fields;
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    let observe_inputs = fields.as_ref().and_then(|fields| fields.rustc_call_range.as_ref())
+        .is_some_and(|probe| probe.wants_input_roles(action));
+    append_inputs(output, spawn, |_artifact| {
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+        if observe_inputs && let Some(fields) = fields.as_deref_mut() {
+            fields.rustc_declared_input(action, _artifact);
+        }
+    })?;
     append_list(output, "Outputs", &outputs);
     drop(outputs);
 
     append_environment(output, spawn.environment());
 
-    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
-    let mut fields = fields;
     let selected_rustc = fields.is_some() && selected_bootstrap_rustc(owner, spawn);
     // allArguments query expansion, not execution's spilled argv/virtual files.
     // Drop the complete rendered argv at the end of this action, not command.
     {
-        let offset_storage = fields
-            .as_ref()
-            .and_then(|fields| fields.spawn_segment_ends(spawn, selected_rustc));
-        let render_error = |error| format!("{} {target}: {error}", spawn.mnemonic());
         #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
         let selected_call = fields.as_ref().and_then(|fields| {
             fields.rustc_call_range.as_ref()?.coordinate(action)
         });
+        let offset_storage = fields.as_ref().and_then(|fields| fields.spawn_segment_ends(
+            spawn, selected_rustc,
+            #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+            selected_call.is_some(),
+        ));
+        let render_error = |error| format!("{} {target}: {error}", spawn.mnemonic());
         #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
         let mut call_range = None;
         let observed = offset_storage
@@ -565,9 +576,14 @@ pub(super) fn append_execution_info<'a>(
 fn append_inputs(
     output: &mut String,
     spawn: &slug_build_api_v2::SpawnSpec,
+    mut observe_input: impl FnMut(&slug_build_api_v2::AnalysisArtifact),
 ) -> Result<(), &'static str> {
     let mut inputs = SmallSet::new();
-    visit_declared_artifacts(spawn, |artifact| {
+    visit_declared_spawn_inputs(spawn, |role, input| {
+        let Some(artifact) = input.artifact else { return; };
+        if matches!(role, DeclaredSpawnRole::Input) {
+            observe_input(artifact);
+        }
         // Preserve artifact identity before display projection. Source keys
         // own labels; copy only distinct keys, and release all after this field.
         // Derived/workspace-status keys share their existing retained storage.
@@ -669,10 +685,9 @@ mod tests {
             RetainedCommandLine::new(Vec::new()),
             ArtifactInputs::new(vec![
                 ArtifactInputSource::Direct(first.clone()),
-                ArtifactInputSource::Direct(second),
-                ArtifactInputSource::Direct(first),
+                ArtifactInputSource::Direct(first.clone()),
             ]),
-            ArtifactInputs::new(Vec::new()),
+            ArtifactInputs::new(vec![ArtifactInputSource::Direct(second)]),
             Vec::new(),
             None,
             RetainedActionEnvironment::default(),
@@ -681,7 +696,9 @@ mod tests {
             None::<String>,
         );
         let mut text = String::new();
-        append_inputs(&mut text, &spawn).unwrap();
+        let mut observed = Vec::new();
+        append_inputs(&mut text, &spawn, |artifact| observed.push(artifact.clone())).unwrap();
+        assert_eq!(observed, [first.clone(), first]);
         assert_eq!(text, "  Inputs: [pkg/a/b, pkg/a/b]\n");
     }
 
