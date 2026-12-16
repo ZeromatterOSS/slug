@@ -18,6 +18,7 @@ use slug_query_v2::receipt::GraphReceiptError;
 use slug_query_v2::receipt::GraphReceiptLimit;
 use slug_query_v2::receipt::GraphReceiptLimits;
 use slug_query_v2::receipt::GraphReceiptValue;
+use slug_query_v2::receipt::WrittenGraphValue;
 use starlark_map::small_map::BoundedMapError;
 use starlark_map::small_map::SmallMap;
 
@@ -75,6 +76,10 @@ type Nodes = SmallMap<AnalysisDepsetNodeIdentity, Proof>;
 pub(super) struct SealedArtifactWork(usize);
 
 impl SealedArtifactWork {
+    pub(super) fn remaining(&self) -> usize {
+        self.0
+    }
+
     pub(super) fn into_remaining(self) -> usize {
         self.0
     }
@@ -84,6 +89,12 @@ impl SealedArtifactWork {
 pub(super) struct SealedSourceArtifacts(Nodes);
 
 impl SealedSourceArtifacts {
+    /// The caller prepays one row access and exact retained-node identity check.
+    pub(super) fn committed_root_at(&self, id: u32, root: &AnalysisDepset) -> Option<[u32; 2]> {
+        let (key, proof) = self.0.get_index(id as usize)?;
+        (proof.height != 0 && key == &root.node_identity()).then_some([id, proof.occurrence])
+    }
+
     /// Reuse a sealed definition with proved native File provenance.
     pub(super) fn native_id(&self, root: &AnalysisDepset) -> Option<u32> {
         self.native_definition(root).map(|(id, _)| id)
@@ -511,8 +522,52 @@ impl ArtifactDepsets {
         value: GraphReceiptValue<'_>,
         root: &AnalysisDepset,
     ) -> Written {
-        value.u32(self.register(root)?)
+        self.write_root_with_id(value, root).map(|(written, _)| written)
     }
+
+    /// Return the same registered ID that the required value emits.
+    pub(super) fn write_root_with_id(
+        &mut self,
+        value: GraphReceiptValue<'_>,
+        root: &AnalysisDepset,
+    ) -> Result<(WrittenGraphValue, u32), GraphReceiptError> {
+        let id = self.register(root)?;
+        Ok((value.u32(id)?, id))
+    }
+}
+
+#[test]
+fn required_compile_data_root_reuses_only_the_emitted_exact_node() {
+    use slug_query_v2::receipt::GraphReceiptVerb;
+    use slug_query_v2::receipt::GraphReceiptWriter;
+
+    let source = slug_build_api_v2::AnalysisValue::artifact(AnalysisArtifact::Source(
+        CanonicalLabel::parse("@@//pkg:input").unwrap(),
+    ));
+    let root = AnalysisDepset::new(DepsetOrder::Default, vec![source.clone()], vec![]).unwrap();
+    let replacement = AnalysisDepset::new_with_occurrence(
+        root.occurrence(), root.order(), vec![source], vec![],
+    ).unwrap();
+    assert_eq!(root, replacement);
+    let mut artifacts = ArtifactDepsets::with_limit(8).unwrap();
+    let make_writer = || GraphReceiptWriter::new(
+        GraphReceiptVerb::Cquery, SECTION, GraphReceiptLimits::new(1, 32, 4096, 12),
+    ).unwrap();
+    let mut writer = make_writer();
+    let mut id = None;
+    writer.record(1, |row| row.field(1, |value| {
+        let (written, captured) = artifacts.write_root_with_id(value, &root)?;
+        id = Some(captured);
+        Ok(written)
+    })).unwrap();
+    let mut baseline = make_writer();
+    baseline.record(1, |row| row.field(1, |value| artifacts.write_root(value, &root))).unwrap();
+    assert_eq!(writer.finish().unwrap(), baseline.finish().unwrap());
+    let (_, sealed, _) = artifacts.seal(&mut ReceiptConfigurations::default()).unwrap();
+    let id = id.unwrap();
+    assert_eq!(sealed.committed_root_at(id, &root), Some([0, 0]));
+    assert_eq!(sealed.committed_root_at(id, &replacement), None);
+    assert_eq!(sealed.committed_root_at(id + 1, &root), None);
 }
 
 // Within a structural successor list, a u32 is a transitive node ordinal.

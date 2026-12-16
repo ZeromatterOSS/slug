@@ -1110,6 +1110,341 @@ impl PublishedOriginalBinding for StarlarkPublishedOriginals {
     }
 }
 
+/// Ordered File occurrences joined to their exact retained native storage.
+pub struct ReceiptDirectFileOccurrences {
+    pub work: usize,
+    pub count: usize,
+    pub descriptor_leaders: [u8; 8],
+    frozen_keys: [NonZeroUsize; 9],
+    native_leaders: [u8; 8],
+}
+
+impl ReceiptDirectFileOccurrences {
+    /// Wrapper, then ordered raw File occurrences. The caller keeps the same
+    /// provider and wrapper arenas alive and never serializes these keys.
+    pub fn frozen_keys(&self) -> &[NonZeroUsize] {
+        &self.frozen_keys[..=self.count]
+    }
+
+    pub fn native_leaders(&self) -> &[u8] {
+        &self.native_leaders[..self.count]
+    }
+
+    pub const WORK_LIMIT: usize = 1024;
+}
+
+/// Join an authenticated frozen provider field to the exact ordered native
+/// direct File row already admitted from that provider's projection.
+pub fn verified_direct_file_occurrences(
+    provider: &PublishedValueRef,
+    field: &str,
+    wrapper: &PublishedValueRef,
+    projected: &slug_build_api_v2::AnalysisDepset,
+) -> Result<Option<ReceiptDirectFileOccurrences>, PublishedValueError> {
+    use original_roots::visit_children;
+    use slug_build_api_v2::ActionOutputKind;
+    use slug_build_api_v2::AnalysisArtifact;
+    use slug_build_api_v2::AnalysisDepsetSuccessor;
+    use slug_build_api_v2::AnalysisValue;
+    use slug_loading_v2::subrule_invocation::AnalysisArtifactValue;
+    use starlark::eval::ExecutionLimit;
+
+    const INVALID: PublishedValueError =
+        PublishedValueError::Invalid("direct File occurrence probe");
+    const WORK: usize = ReceiptDirectFileOccurrences::WORK_LIMIT;
+    const MAX: usize = 8;
+
+    fn anchor(value: &PublishedValueRef) -> Option<OwnedFrozenValue> {
+        let binding = value
+            .arena()
+            .originals()
+            .as_any()
+            .downcast_ref::<StarlarkPublishedOriginals>()?;
+        let anchor = binding
+            .layout
+            .anchor_index(value.original_slot()?.index())?;
+        Some(binding.owned_anchor(anchor))
+    }
+
+    fn map_replay(error: ReplayError) -> PublishedValueError {
+        match error {
+            ReplayError::Limit(_) => PublishedValueError::Limit("direct File occurrence probe"),
+            ReplayError::Invalid(_) => INVALID,
+        }
+    }
+
+    let PublishedNode::Provider(provider_row) = provider.node() else {
+        return Err(INVALID);
+    };
+    let arena = provider.arena();
+    let index = provider_row.names.field_index(field).ok_or(INVALID)?;
+    let edge = arena
+        .edges(provider_row.values)?
+        .get(index)
+        .ok_or(INVALID)?;
+    if provider_row.names.len() > 32 || !arena.resolve(edge)?.same_original(wrapper) {
+        return Err(INVALID);
+    }
+    let PublishedNode::Depset(set) = wrapper.node() else {
+        return Err(INVALID);
+    };
+    let inputs = wrapper.arena().depset_inputs(set)?;
+    let count = inputs.len();
+    if set.element_type != AnalysisValueType::Artifact
+        || count == 0
+        || count > MAX
+        || inputs.iter().any(|input| input.is_transitive())
+    {
+        return Err(PublishedValueError::Unsupported(
+            "direct File occurrence shape",
+        ));
+    }
+    if projected.element_type() != set.element_type
+        || projected.order() != set.order
+        || projected.depth() != set.depth
+        || !projected.occurrence().shares_with(&set.occurrence)
+        || projected.successors().len() != count
+    {
+        return Err(INVALID);
+    }
+    // Ordered native association and local File identity comparisons.
+    let mut remaining = WORK - (3 * count * count + 2 * count);
+    let mut projected = projected.successors();
+    let mut charge = |work: usize, _bytes| {
+        remaining = remaining.checked_sub(work).ok_or(ExecutionLimit::Work)?;
+        Ok(())
+    };
+    let Some(provider_anchor) = anchor(provider) else {
+        return Ok(None);
+    };
+    let wrapper_anchor = anchor(wrapper);
+    let mut raw = wrapper_anchor
+        .as_ref()
+        .map(|anchor| anchor.value().unpack_frozen().expect("owned frozen anchor"));
+    {
+        let mut found = false;
+        visit_children(
+            arena,
+            provider.node(),
+            provider_anchor.value(),
+            &mut charge,
+            |actual, value, _| {
+                if actual == edge {
+                    let value = value.unpack_frozen().ok_or("non-frozen provider child")?;
+                    if raw.is_some_and(|raw| raw.occurrence_key() != value.occurrence_key()) {
+                        return Err("conflicting frozen provider child".into());
+                    }
+                    raw = Some(value);
+                    found = true;
+                }
+                Ok(())
+            },
+        )
+        .map_err(map_replay)?;
+        if !found {
+            return Err(INVALID);
+        }
+    }
+    let Some(raw) = raw else { return Ok(None) };
+
+    let mut descriptors: [Option<PublishedValueRef>; MAX] = std::array::from_fn(|_| None);
+    let mut frozen_keys = [raw.occurrence_key(); MAX + 1];
+    let mut descriptor_leaders = [0; MAX];
+    let mut native_leaders = [0; MAX];
+    let mut native_members: [Option<&AnalysisValue>; MAX] = [None; MAX];
+    let mut i = 0;
+    visit_children(
+        wrapper.arena(),
+        wrapper.node(),
+        raw.to_value(),
+        &mut charge,
+        |edge, value, _| {
+            let descriptor = wrapper.arena().resolve(edge).map_err(|e| e.to_string())?;
+            let file =
+                AnalysisArtifactValue::from_starlark(value).ok_or("non-File depset child")?;
+            let key = value
+                .unpack_frozen()
+                .ok_or("non-frozen File child")?
+                .occurrence_key();
+            let native = match descriptor.node() {
+                PublishedNode::SourceArtifact(file) => descriptor
+                    .arena()
+                    .source_artifact(file)
+                    .map_err(|e| e.to_string())?,
+                PublishedNode::Native(atom)
+                    if atom.value().value_type() == AnalysisValueType::Artifact =>
+                {
+                    atom.value()
+                }
+                _ => return Err("non-File descriptor child".into()),
+            };
+            let class = match file.artifact() {
+                AnalysisArtifact::Source(_) => 0,
+                AnalysisArtifact::Derived { output, .. } => match output.kind() {
+                    ActionOutputKind::File => 1,
+                    ActionOutputKind::Directory => 2,
+                    _ => 3,
+                },
+                AnalysisArtifact::WorkspaceStatus(_) => 3,
+            };
+            {
+                let Some(AnalysisDepsetSuccessor::Direct(member)) = projected.next() else {
+                    return Err("projected File depset has a non-direct member".into());
+                };
+                if class > 1
+                    || !native.shares_storage_with(file.analysis_value())
+                    || !native.shares_storage_with(member)
+                {
+                    return Err("projected File has different frozen descriptor storage".into());
+                }
+                native_leaders[i] = native_members[..i]
+                    .iter()
+                    .position(|prior| prior.is_some_and(|prior| prior.shares_storage_with(member)))
+                    .unwrap_or(i) as u8;
+                native_members[i] = Some(member);
+            }
+            let original_slot = descriptor
+                .original_slot()
+                .ok_or("File descriptor lacks original slot")?;
+            let anchored = descriptor
+                .arena()
+                .originals()
+                .anchored_occurrence(original_slot);
+            if anchored.is_some_and(|anchored| anchored != key) {
+                return Err("conflicting frozen File child".into());
+            }
+            let descriptor_first = descriptors[..i]
+                .iter()
+                .position(|prior| {
+                    prior
+                        .as_ref()
+                        .is_some_and(|prior| prior.same_original(&descriptor))
+                })
+                .unwrap_or(i);
+            if descriptor_first != i && frozen_keys[1 + descriptor_first] != key {
+                return Err("conflicting frozen File descriptor".into());
+            }
+            descriptor_leaders[i] = descriptor_first as u8;
+            descriptors[i] = Some(descriptor);
+            frozen_keys[1 + i] = key;
+            i += 1;
+            Ok(())
+        },
+    )
+    .map_err(map_replay)?;
+    if i != count {
+        return Err(INVALID);
+    }
+    Ok(Some(ReceiptDirectFileOccurrences {
+        work: WORK - remaining,
+        count,
+        descriptor_leaders,
+        frozen_keys,
+        native_leaders,
+    }))
+}
+
+#[cfg(test)]
+#[test]
+fn verified_direct_file_occurrences_refuse_equal_replacement_storage() {
+    use slug_build_api_v2::AnalysisArtifact;
+    use slug_build_api_v2::AnalysisDepset;
+    use slug_build_api_v2::AnalysisValue;
+    use slug_build_api_v2::DepsetOrder;
+    use slug_build_api_v2::ProviderId;
+    use slug_build_api_v2::ProviderIdentity;
+    use slug_build_api_v2::published_value::PublishedDepsetInput;
+    use slug_build_api_v2::published_value::PublishedProvider;
+    use slug_identity_v2::CanonicalLabel;
+    use slug_loading_v2::provider::alloc_starlark_depset;
+    use slug_loading_v2::provider::alloc_starlark_user_provider;
+    use slug_loading_v2::subrule_invocation::AnalysisArtifactValue;
+    use starlark::environment::Module;
+    use starlark::values::tuple::AllocTuple;
+
+    let module = Module::new();
+    let heap = module.frozen_heap();
+    let id = ProviderId::new("@@//pkg:defs.bzl", "CrateInfo").unwrap();
+    let artifact = AnalysisArtifact::Source(CanonicalLabel::parse("@@//pkg:compile_data").unwrap());
+    let native = AnalysisValue::artifact(artifact.clone());
+    let raw_file = heap.alloc(AnalysisArtifactValue::from_analysis_value(&native).unwrap());
+    let projected =
+        AnalysisDepset::new(DepsetOrder::Default, vec![native.clone()], vec![]).unwrap();
+    let raw_set = alloc_starlark_depset(
+        heap,
+        projected.clone(),
+        vec![StarlarkDepsetSuccessorGen::Direct(raw_file)],
+    );
+    let raw_owner =
+        alloc_starlark_user_provider(heap, id.clone(), true, [("compile_data".into(), raw_set)]);
+    module.set_extra_value(module.heap().alloc(AllocTuple([
+        raw_owner.to_value(),
+        raw_set.to_value(),
+        raw_file.to_value(),
+    ])));
+    let frozen = module.freeze().unwrap();
+
+    let mut draft = PublishedValueArenaBuilder::new();
+    let provider = draft.reserve().unwrap();
+    let set = draft.reserve().unwrap();
+    let file = draft.reserve().unwrap();
+    draft.set_source_artifact(file, &native).unwrap();
+    draft
+        .set_depset(
+            set,
+            projected.order(),
+            AnalysisValueType::Artifact,
+            projected.depth(),
+            projected.occurrence(),
+            &[PublishedDepsetInput::direct(PublishedEdge::Local(file))],
+        )
+        .unwrap();
+    let values = draft.compact_edges(&[PublishedEdge::Local(set)]).unwrap();
+    draft
+        .set_node(
+            provider,
+            PublishedNode::Provider(PublishedProvider {
+                identity: PublishedProviderIdentity::Dynamic(ProviderIdentity::user(id)),
+                has_schema: true,
+                names: ["compile_data".into()].into(),
+                values,
+                files_to_run: None,
+            }),
+        )
+        .unwrap();
+    for (slot, node) in [provider, set, file].into_iter().enumerate() {
+        draft
+            .set_original_slot(node, PublishedRootSlot::new(slot).unwrap())
+            .unwrap();
+    }
+    let originals =
+        StarlarkPublishedOriginals::new(frozen.owned_extra_value().unwrap(), Arc::new([])).unwrap();
+    let arena = draft.seal(Arc::new(originals)).unwrap();
+    let provider = arena.value(provider).unwrap();
+    let set = arena.value(set).unwrap();
+    let raw = verified_direct_file_occurrences(&provider, "compile_data", &set, &projected)
+        .unwrap()
+        .unwrap();
+    assert_eq!((raw.count, raw.native_leaders()), (1, &[0][..]));
+    assert_eq!(
+        raw.frozen_keys(),
+        &[raw_set.occurrence_key(), raw_file.occurrence_key()]
+    );
+
+    let replacement = AnalysisDepset::new_with_occurrence(
+        projected.occurrence(),
+        projected.order(),
+        vec![AnalysisValue::artifact(artifact)],
+        vec![],
+    )
+    .unwrap();
+    assert_eq!(projected, replacement);
+    assert!(
+        verified_direct_file_occurrences(&provider, "compile_data", &set, &replacement).is_err()
+    );
+    assert!(verified_direct_file_occurrences(&provider, "other_field", &set, &projected).is_err());
+}
+
 #[cfg(test)]
 pub(crate) fn materialize_original(
     original: &PublishedValueRef,

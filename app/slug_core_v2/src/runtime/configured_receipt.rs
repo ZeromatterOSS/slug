@@ -1923,10 +1923,34 @@ impl CrateOverlayLinks {
     }
 }
 
+// One ordered field coordinate and one plus its typed artifact definition ID.
+// Zero is reserved for a row that did not write compile_data.
+#[derive(Clone, Copy, Default)]
+#[repr(transparent)]
+struct RequiredCompileDataRoot(u32);
+
+impl RequiredCompileDataRoot {
+    const FIELD_SHIFT: u32 = 26;
+    const ROOT_MASK: u32 = (1 << Self::FIELD_SHIFT) - 1;
+
+    fn new(field: usize, root: u32) -> Self {
+        assert!(field < u64::BITS as usize && root < Self::ROOT_MASK);
+        Self(((field as u32) << Self::FIELD_SHIFT) | (root + 1))
+    }
+
+    fn coordinate(self) -> Option<(usize, u32)> {
+        let root = (self.0 & Self::ROOT_MASK).checked_sub(1)?;
+        Some(((self.0 >> Self::FIELD_SHIFT) as usize, root))
+    }
+}
+
+const _: () = assert!(artifact_depsets::MAX_WORK / 2 + 1 <= RequiredCompileDataRoot::ROOT_MASK as usize);
+
 #[derive(Default)]
 struct RequiredCrateProof {
     pending_source_targets: bool,
     links: CrateOverlayLinks,
+    compile_data: RequiredCompileDataRoot,
 }
 
 // The captured byte belongs to the exact selected coordinate and immutable
@@ -1961,6 +1985,26 @@ fn reserve_crate_overlay_links(count: usize) -> Option<Vec<CrateOverlayLinks>> {
     let mut links = Vec::new();
     links.try_reserve_exact(count).ok()?;
     (links.capacity() == count).then_some(links)
+}
+
+fn reserve_compile_data_roots(
+    count: usize,
+    link_capacity: usize,
+) -> Option<Vec<RequiredCompileDataRoot>> {
+    if count > TOPOLOGY_NODES || link_capacity > TOPOLOGY_NODES {
+        return None;
+    }
+    let bytes = crate_receipt_memo_bytes()?
+        .checked_add(std::mem::size_of::<Option<Vec<CrateOverlayLinks>>>())?
+        .checked_add(link_capacity.checked_mul(std::mem::size_of::<CrateOverlayLinks>())?)?
+        .checked_add(std::mem::size_of::<Option<Vec<RequiredCompileDataRoot>>>())?
+        .checked_add(count.checked_mul(std::mem::size_of::<RequiredCompileDataRoot>())?)?;
+    if bytes > MAX_CRATE_MEMO_BYTES {
+        return None;
+    }
+    let mut roots = Vec::new();
+    roots.try_reserve_exact(count).ok()?;
+    (roots.capacity() == count).then_some(roots)
 }
 
 #[derive(PartialEq)]
@@ -2056,6 +2100,7 @@ fn write_crate_info_fields<'a>(
     let pending_source_targets = fields
         .get_index_of("compile_data_targets")
         .is_some_and(|slot| schema.remaining & (1 << slot) != 0);
+    let mut compile_data = RequiredCompileDataRoot::default();
     let written = value.record(2, |row| {
         row.field(1, |value| write_crate_field_schema(value, schema, schemas))?;
         let covered = fields.len() - remaining.count_ones() as usize;
@@ -2078,7 +2123,12 @@ fn write_crate_info_fields<'a>(
                             };
                         }
                         match (name.as_str(), field.kind()) {
-                            ("data" | "compile_data" | "srcs", AnalysisValueKind::Depset(data)) => {
+                            ("compile_data", AnalysisValueKind::Depset(data)) => {
+                                let (written, root) = artifact_depsets.write_root_with_id(value, data)?;
+                                compile_data = RequiredCompileDataRoot::new(slot, root);
+                                Ok(written)
+                            }
+                            ("data" | "srcs", AnalysisValueKind::Depset(data)) => {
                                 artifact_depsets.write_root(value, data)
                             }
                             (name @ ("cfgs" | "rustc_env" | "rustc_env_files"), _) => {
@@ -2104,6 +2154,7 @@ fn write_crate_info_fields<'a>(
     })?;
     proof.pending_source_targets = pending_source_targets;
     proof.links = exact_originals.overlay_links(provider);
+    proof.compile_data = compile_data;
     Ok(written)
 }
 
@@ -3450,7 +3501,13 @@ fn cquery_receipt(
     let crate_info_identity = rust_crate_info_identity();
     let (mut crate_collections, mut crate_schemas) = crate_receipt_memos()
         .map_err(|cause| CqueryReceiptFailure::section(CRATE_INFO_FIELD_SECTION, cause))?;
-    let mut crate_overlay_links = reserve_crate_overlay_links(evaluation.analyses().len());
+    let selected_nodes = evaluation.analyses().len();
+    let mut crate_overlay_links = reserve_crate_overlay_links(selected_nodes);
+    // Optional coordinates cannot reduce the existing required link table.
+    let mut compile_data_roots = reserve_compile_data_roots(
+        selected_nodes,
+        crate_overlay_links.as_ref().map_or(0, Vec::capacity),
+    );
     let mut crate_info_shapes = CrateInfoShapes::default();
     let mut provider_payloads_unprojected = 0usize;
     let mut sealed_crate_fields = sealed_crate_fields::SealedCrateFields::default();
@@ -3475,6 +3532,9 @@ fn cquery_receipt(
         // One byte appended alongside each paid selected-node record.
         if let Some(links) = &mut crate_overlay_links {
             links.push(CrateOverlayLinks::default());
+        }
+        if let Some(roots) = &mut compile_data_roots {
+            roots.push(RequiredCompileDataRoot::default());
         }
         let index = u32::try_from(index).map_err(|_| {
             CqueryReceiptFailure::section(
@@ -3685,6 +3745,9 @@ fn cquery_receipt(
             if let Some(links) = &mut crate_overlay_links {
                 links[index as usize] = proof.links;
             }
+            if let Some(roots) = &mut compile_data_roots {
+                roots[index as usize] = proof.compile_data;
+            }
             if proof.pending_source_targets {
                 let node = index as usize;
                 crate_pending[node / 64] |= 1 << (node % 64);
@@ -3701,6 +3764,8 @@ fn cquery_receipt(
                 )
             })?;
     }
+    // Terminal proof controls may use the retired required-row memo space.
+    drop((crate_collections, crate_schemas));
     let topology = topology.finish()?;
     let filtered_topology = selected_filtered_topology(
         evaluation,
@@ -4221,6 +4286,44 @@ fn cquery_receipt(
         &mut provider_omissions,
         &mut provider_payloads_unprojected,
     )?;
+    let source_candidates = if source_artifacts.is_some() {
+        source_retries.as_ref().map_or(0, |_| {
+            usize::from(source_target_fields.origins[SourceOriginalGate::FrozenEntries as usize])
+        }) + native_target_retries.rows.len()
+    } else {
+        0
+    };
+    let source_reserve =
+        sealed_crate_fields.terminal_source_wire_reserve(source_candidates, &artifact_work);
+    let mut compile_data = None;
+    if source_candidates != 0
+        && !source_writer_exhausted
+        && link_payload_budget.1 != 0
+        && let Some(sources) = source_artifacts.as_ref()
+        && let Some(required) = crate_overlay_links.as_deref()
+        && let Some(roots) = compile_data_roots.take()
+        && crate_receipt_memo_bytes().is_some_and(|retired| {
+            retired >= sealed_crate_fields::PreparedCompileData::CONTROL_BYTES
+        })
+    {
+        let (visits, _) = provider_identities.write(|writer| writer.finished_usage())?;
+        let limit = provider_identities.writer.visit_usage().1;
+        let available = link_payload_budget
+            .0
+            .min(limit - visits)
+            .saturating_sub(source_reserve.0);
+        let mut work = available;
+        compile_data = sealed_crate_fields.prepare_compile_data_supplement(
+            evaluation,
+            required,
+            &roots,
+            &crate_info_identity,
+            sources,
+            &mut work,
+        );
+        link_payload_budget.0 -= available - work;
+    }
+    drop(compile_data_roots);
     if let Some(sources) = source_artifacts
         && (source_retries.is_some() || !native_target_retries.rows.is_empty())
         && !source_writer_exhausted
@@ -4245,6 +4348,19 @@ fn cquery_receipt(
             &mut source_target_fields,
         )?;
     }
+    if let Some(compile_data) = compile_data
+        && source_target_fields.terminal_retry.is_some()
+    {
+        provider_identities.write(|writer| {
+            sealed_crate_fields.write_compile_data_supplement(
+                evaluation,
+                writer,
+                &mut link_payload_budget,
+                [&crate_info_fields.sha256, &artifact_depsets.sha256],
+                compile_data,
+            )
+        })?;
+    }
     let provider_identities = provider_identities.finish()?;
     provider_omissions.proof_work = Some(proof_work);
     Ok(CqueryGraphReceipt {
@@ -4260,6 +4376,18 @@ fn cquery_receipt(
         native_default,
         source_target_fields,
     })
+}
+
+#[test]
+fn required_compile_data_root_coordinate_fits_the_paid_row_bound() {
+    assert_eq!(std::mem::size_of::<RequiredCompileDataRoot>(), 4);
+    let links = reserve_crate_overlay_links(TOPOLOGY_NODES).unwrap();
+    assert!(reserve_compile_data_roots(TOPOLOGY_NODES, links.capacity()).is_some());
+    assert!(reserve_compile_data_roots(TOPOLOGY_NODES + 1, links.capacity()).is_none());
+    assert_eq!(RequiredCompileDataRoot::default().coordinate(), None);
+    assert_eq!(RequiredCompileDataRoot::new(0, 0).coordinate(), Some((0, 0)));
+    let maximum = artifact_depsets::MAX_WORK as u32 / 2;
+    assert_eq!(RequiredCompileDataRoot::new(63, maximum).coordinate(), Some((63, maximum)));
 }
 
 #[test]

@@ -44,10 +44,12 @@ with all 147 SourceTarget proofs. Overlay `b5795e68…` reused the committed
 artifact definition ID and committed the field again with 6,046 more early visits.
 Its unconditional packed cursor reduced SourceTarget coverage to 125. With
 legacy admission restored for shared receipts, `e18ab8ad…` committed the field
-with 146 SourceTarget proofs. The read-only alias index cleared the observed
-alias-work refusals and exposed 160 `compile_data` definition misses. Compare
-the exact Source cutoff against the same-evaluation reference. Whole-provider
-coverage remains at 965 omissions.
+with 146 SourceTarget proofs. At `d54a54f37` with overlay `e9355cef…`, the field
+committed and all three same-evaluation passes proved 148 SourceTargets with
+the same cutoff. The read-only alias index reached 211 `compile_data` definition
+misses with zero alias-work refusals. The first exact continuation reached an
+unproved `compile_data_targets` depset in 352 visits. Whole-provider coverage
+remains at 965 omissions.
 
 Installed O3 qualification at `7e4edac6e` used Stage 0 image
 `a3a27e3b…/98651392` and the verified 39-file source overlay `b4226769…`.

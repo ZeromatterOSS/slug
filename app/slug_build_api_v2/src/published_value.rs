@@ -73,6 +73,8 @@ pub use edge_backing::PublishedEdges;
 pub use closed_original::closed_original_graph_witness;
 pub(crate) use equality::OriginalComparison;
 #[doc(hidden)]
+pub use equality::PreparedFrozenOrdinals;
+#[doc(hidden)]
 pub use equality::SealedOccurrenceOrdinal;
 #[doc(hidden)]
 pub use equality::SealedOccurrenceResolver;

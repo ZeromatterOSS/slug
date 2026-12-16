@@ -1,6 +1,9 @@
 //! Compare actual frozen aliases independently of descriptor traversal.
 use std::num::NonZeroUsize;
 
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
+
 use fxhash::FxHashMap;
 use fxhash::FxHashSet;
 use starlark_map::Hashed;
@@ -13,6 +16,32 @@ use super::*;
 
 type NodeKey = (usize, u32);
 type TerminalOrdinals = ReversibleIndex<NonZeroUsize, 2, 4>;
+const FROZEN_BATCH_BUCKETS: usize = 256;
+static NEXT_FROZEN_PREFIX_PROOF: AtomicUsize = AtomicUsize::new(1);
+
+fn frozen_batch_bucket(hash: starlark_map::StarlarkHashValue) -> usize {
+    // Actual frozen addresses have aligned low bits.
+    (hash.get() >> 24) as usize
+}
+fn issue_frozen_prefix_proof(work: &mut usize) -> Result<NonZeroUsize, PublishedValueError> {
+    const REFUSED: PublishedValueError =
+        PublishedValueError::Limit("receipt frozen prefix identity");
+    // Issuance is optional and spends a finite number of attempts even if
+    // other receipts race to acquire their own unique identity.
+    for _ in 0..8 {
+        spend_receipt_work(work, 1)?;
+        let issuance = NEXT_FROZEN_PREFIX_PROOF.load(Ordering::Relaxed);
+        let next = issuance.checked_add(1).ok_or(REFUSED)?;
+        if NEXT_FROZEN_PREFIX_PROOF
+            .compare_exchange(issuance, next, Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok()
+        {
+            return NonZeroUsize::new(issuance).ok_or(REFUSED);
+        }
+    }
+    Err(REFUSED)
+}
+
 // A new terminal original needs a slot read, the packed suffix lookup, one
 // terminal probe group, and two units for its append and possible rollback.
 const MIN_SOURCE_ORDINAL_WORK: usize = 5;
@@ -82,6 +111,37 @@ impl SealedOccurrenceOrdinal {
     }
 }
 
+/// A complete lookup of ordered frozen keys in one resolver's committed prefix.
+/// Keep the actual original owners live until the terminal transaction completes.
+#[doc(hidden)]
+pub struct PreparedFrozenOrdinals {
+    issuance: NonZeroUsize,
+    counts: [usize; 2],
+    keys: [NonZeroUsize; SealedOccurrenceResolver::MAX_FROZEN_BATCH],
+    hits: [Option<SealedOccurrenceOrdinal>; SealedOccurrenceResolver::MAX_FROZEN_BATCH],
+    len: usize,
+}
+
+impl PreparedFrozenOrdinals {
+    /// The caller prepays this storage for as long as the proof is staged.
+    pub const CONTROL_BYTES: usize = std::mem::size_of::<Self>();
+    /// Additional fixed controls live only during the reversible trial.
+    pub const TRIAL_CONTROL_BYTES: usize = std::mem::size_of::<FrozenOrdinalTrial<'static>>()
+        + std::mem::size_of::<[SealedOccurrenceOrdinal; SealedOccurrenceResolver::MAX_FROZEN_BATCH]>(
+        );
+}
+
+struct FrozenOrdinalTrial<'a> {
+    tail: &'a mut TerminalOrdinals,
+    checkpoint: usize,
+}
+
+impl Drop for FrozenOrdinalTrial<'_> {
+    fn drop(&mut self) {
+        self.tail.truncate(self.checkpoint);
+    }
+}
+
 /// Resolves frozen alias identity independently from descriptor body proof.
 /// Keep one instance for all covered roots of an accepted command receipt.
 /// Only first-encounter ordinals leave this table.
@@ -92,6 +152,7 @@ pub struct SealedOccurrenceResolver {
     terminal_ordinals: Option<TerminalOrdinals>,
     suffix_limit: usize,
     suffix_growth: Option<NonZeroUsize>,
+    prepared_frozen_prefix: Option<NonZeroUsize>,
     slots: usize,
     arena_limit: usize,
     ordinal_limit: usize,
@@ -109,6 +170,153 @@ fn spend_receipt_work(remaining: &mut usize, work: usize) -> Result<(), Publishe
 }
 
 impl SealedOccurrenceResolver {
+    pub const MAX_FROZEN_BATCH: usize = u16::BITS as usize;
+
+    /// Current committed counts in the base, suffix and reversible table.
+    fn committed_frozen_counts(&self) -> [usize; 3] {
+        [
+            self.ordinals.len(),
+            self.ordinal_suffix.as_ref().map_or(0, SmallMap::len),
+            self.terminal_ordinals
+                .as_ref()
+                .map_or(0, TerminalOrdinals::len),
+        ]
+    }
+
+    /// Resolve the complete paid base and suffix before Source opens the tail.
+    fn probe_committed_frozen_prefix(
+        &self,
+        keys: &[NonZeroUsize],
+        work: &mut usize,
+    ) -> Result<[Option<SealedOccurrenceOrdinal>; Self::MAX_FROZEN_BATCH], PublishedValueError> {
+        if keys.len() > Self::MAX_FROZEN_BATCH {
+            return Err(PublishedValueError::Limit("receipt frozen batch keys"));
+        }
+        // This closed walk uses the remaining scratch without allocations or
+        // callbacks. It spends caller proof work without changing resolver credit.
+        let scratch = std::mem::size_of::<[u16; FROZEN_BATCH_BUCKETS]>()
+            + std::mem::size_of::<[Option<SealedOccurrenceOrdinal>; Self::MAX_FROZEN_BATCH]>();
+        if scratch > self.remaining_bytes {
+            return Err(PublishedValueError::Limit("receipt frozen batch scratch"));
+        }
+        let [base, suffix, _] = self.committed_frozen_counts();
+        spend_receipt_work(work, FROZEN_BATCH_BUCKETS + keys.len() + base + suffix)?;
+        let mut buckets = [0u16; FROZEN_BATCH_BUCKETS];
+        let mut result = [None; Self::MAX_FROZEN_BATCH];
+        for (index, &key) in keys.iter().enumerate() {
+            buckets[frozen_batch_bucket(Hashed::new(key).hash())] |= 1 << index;
+        }
+        let tables = std::iter::once((&self.ordinals, 0)).chain(
+            self.ordinal_suffix
+                .iter()
+                .map(|rows| (rows, self.ordinal_limit)),
+        );
+        for (rows, start) in tables {
+            for (index, (key, _)) in rows.iter_hashed().enumerate() {
+                let mut candidates = buckets[frozen_batch_bucket(key.hash())];
+                while candidates != 0 {
+                    spend_receipt_work(work, 1)?;
+                    let candidate = candidates.trailing_zeros() as usize;
+                    candidates &= candidates - 1;
+                    if *key.key() == &keys[candidate]
+                        && result[candidate]
+                            .replace(SealedOccurrenceOrdinal((start + index) as u32))
+                            .is_some()
+                    {
+                        return Err(PublishedValueError::Invalid(
+                            "duplicate receipt frozen batch key",
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(result)
+    }
+
+    /// Pay for a complete ordered prefix lookup before opening the terminal tail.
+    /// Only the newest proof issued by this resolver can enter its terminal trial.
+    #[doc(hidden)]
+    pub fn prepare_frozen_ordinals(
+        &mut self,
+        keys: &[NonZeroUsize],
+        work: &mut usize,
+    ) -> Result<PreparedFrozenOrdinals, PublishedValueError> {
+        let [base, suffix, terminal] = self.committed_frozen_counts();
+        if base != self.ordinal_limit || terminal != 0 || keys.is_empty() {
+            return Err(PublishedValueError::Invalid("receipt frozen prefix shape"));
+        }
+        let hits = self.probe_committed_frozen_prefix(keys, work)?;
+        let issuance = issue_frozen_prefix_proof(work)?;
+        let mut owned_keys = [keys[0]; Self::MAX_FROZEN_BATCH];
+        owned_keys[..keys.len()].copy_from_slice(keys);
+        self.prepared_frozen_prefix = Some(issuance);
+        Ok(PreparedFrozenOrdinals {
+            issuance,
+            counts: [base, suffix],
+            keys: owned_keys,
+            hits,
+            len: keys.len(),
+        })
+    }
+
+    /// Resolve the same ordered keys and append new ordinals in the paid tail.
+    /// Prefix hits keep their IDs. Every other key is looked up on the current
+    /// tail, including Source rows and earlier occurrences in this trial.
+    /// The caller must publish provisionally until `commit` returns success.
+    #[doc(hidden)]
+    pub fn with_prepared_frozen_ordinal_trial<T, E>(
+        &mut self,
+        proof: PreparedFrozenOrdinals,
+        keys: &[NonZeroUsize],
+        work: &mut usize,
+        commit: impl FnOnce(&[SealedOccurrenceOrdinal]) -> Result<T, E>,
+    ) -> Result<Result<T, E>, PublishedValueError> {
+        const INVALID: PublishedValueError =
+            PublishedValueError::Invalid("receipt frozen prefix changed");
+        const FULL: PublishedValueError =
+            PublishedValueError::Limit("receipt original occurrence entries");
+        let [base, suffix, _] = self.committed_frozen_counts();
+        if self.prepared_frozen_prefix != Some(proof.issuance)
+            || [base, suffix] != proof.counts
+            || base != self.ordinal_limit
+            || suffix != self.suffix_limit
+            || keys.len() != proof.len
+        {
+            return Err(INVALID);
+        }
+        spend_receipt_work(work, keys.len())?;
+        if keys != &proof.keys[..proof.len] {
+            return Err(INVALID);
+        }
+        let tail = self.terminal_ordinals.as_mut().ok_or(FULL)?;
+        self.prepared_frozen_prefix = None;
+        let checkpoint = tail.len();
+        let mut trial = FrozenOrdinalTrial { tail, checkpoint };
+        let mut result = [SealedOccurrenceOrdinal(0); Self::MAX_FROZEN_BATCH];
+        for ((&key, prior), assigned) in keys.iter().zip(proof.hits).zip(&mut result) {
+            spend_receipt_work(work, 1)?;
+            *assigned = if let Some(prior) = prior {
+                prior
+            } else {
+                let index = match trial
+                    .tail
+                    .entry(Hashed::new(key), || spend_receipt_work(work, 1))?
+                {
+                    TerminalEntry::Found(index) => index,
+                    TerminalEntry::Vacant(entry) => {
+                        entry.insert(|| spend_receipt_work(work, 2))?.ok_or(FULL)?
+                    }
+                };
+                SealedOccurrenceOrdinal((base + suffix + index) as u32)
+            };
+        }
+        let outcome = commit(&result[..keys.len()]);
+        if outcome.is_ok() {
+            trial.checkpoint = trial.tail.len();
+        }
+        Ok(outcome)
+    }
+
     // Allowed ordinal maxima are bounded by RETAINED_FACT_LIMIT.
     const SPENT_SUFFIX_GROWTH: NonZeroUsize = NonZeroUsize::MAX;
 
@@ -116,6 +324,11 @@ impl SealedOccurrenceResolver {
     /// for this independently of the resolver's index and decoder byte limit.
     #[doc(hidden)]
     pub const SUFFIX_GROWTH_CONTROL_BYTES: usize =
+        std::mem::size_of::<Option<NonZeroUsize>>();
+
+    /// Inline control held with the original occurrence resolver.
+    #[doc(hidden)]
+    pub const PREPARED_FROZEN_PREFIX_CONTROL_BYTES: usize =
         std::mem::size_of::<Option<NonZeroUsize>>();
 
     #[doc(hidden)]
@@ -162,6 +375,7 @@ impl SealedOccurrenceResolver {
             terminal_ordinals: None,
             suffix_limit: 0,
             suffix_growth: None,
+            prepared_frozen_prefix: None,
             slots: 0,
             arena_limit: arenas,
             ordinal_limit: arenas,
@@ -400,9 +614,13 @@ impl SealedOccurrenceResolver {
     /// all work already spent on validating them stays charged.
     #[doc(hidden)]
     pub fn discard_ordinals_after(&mut self, checkpoint: usize) {
+        let prefix = self.ordinals.len() + self.ordinal_suffix.as_ref().map_or(0, SmallMap::len);
+        if checkpoint < prefix {
+            // Count equality cannot distinguish rollback and refill.
+            self.prepared_frozen_prefix = None;
+        }
         if let Some(terminal) = &mut self.terminal_ordinals {
-            let before = self.ordinals.len() + self.ordinal_suffix.as_ref().map_or(0, SmallMap::len);
-            terminal.truncate(checkpoint.saturating_sub(before));
+            terminal.truncate(checkpoint.saturating_sub(prefix));
         }
         if let Some(suffix) = &mut self.ordinal_suffix {
             let keep = checkpoint.saturating_sub(self.ordinals.len());
@@ -812,6 +1030,180 @@ impl SealedOccurrenceResolver {
         table.insert_hashed_unique_unchecked(key, ());
         Ok(index)
     }
+}
+
+#[test]
+fn prepared_frozen_trial_preserves_real_hits_and_rolls_back_partial_append() {
+    // The shared and distinct keys come from live borrowed storage. The
+    // resolver's paid prefix probe supplies all positive and negative facts.
+    let owners = [0u8; 7];
+    let key = |index: usize| NonZeroUsize::new(std::ptr::from_ref(&owners[index]).addr()).unwrap();
+    let keys = [key(1), key(3), key(3), key(2), key(4), key(0)];
+    let setup = || {
+        let mut resolver = SealedOccurrenceResolver::new(1, 256, 16_384).unwrap();
+        resolver.allow_late_ordinal_suffix(4).unwrap();
+        assert_eq!(resolver.frozen_ordinal(key(0)).unwrap().ordinal(), 0);
+        assert_eq!(resolver.frozen_ordinal(key(1)).unwrap().ordinal(), 1);
+        let proof = resolver.prepare_frozen_ordinals(&keys, &mut 1024).unwrap();
+        resolver.extend_final_ordinals(16, 0, 0).unwrap();
+        assert_eq!(resolver.frozen_ordinal(key(2)).unwrap().ordinal(), 2);
+        (resolver, proof)
+    };
+    let verify = |assigned: &[SealedOccurrenceOrdinal]| {
+        assert_eq!(assigned.len(), 6);
+        assert!(
+            assigned
+                .iter()
+                .map(|value| value.ordinal())
+                .eq([1, 3, 3, 2, 4, 0])
+        );
+    };
+    let (mut resolver, proof) = setup();
+    let frontier = resolver.terminal_frontier();
+    let mut work = 128;
+    assert_eq!(
+        resolver.with_prepared_frozen_ordinal_trial(proof, &keys, &mut work, |assigned| {
+            verify(assigned);
+            Err::<(), _>("writer refused")
+        }),
+        Ok(Err("writer refused")),
+    );
+    assert_eq!(resolver.terminal_frontier(), frontier);
+    let exact = 128 - work;
+
+    let (mut resolver, proof) = setup();
+    let mut short = exact - 1;
+    assert!(matches!(
+        resolver.with_prepared_frozen_ordinal_trial(
+            proof,
+            &keys,
+            &mut short,
+            |_| -> Result<(), ()> { unreachable!("underfunded trial reached writer") }
+        ),
+        Err(PublishedValueError::Limit(
+            "receipt original occurrence work"
+        )),
+    ));
+    assert_eq!(resolver.terminal_frontier(), frontier);
+
+    let (mut resolver, proof) = setup();
+    let mut work = exact;
+    assert_eq!(
+        resolver.with_prepared_frozen_ordinal_trial(proof, &keys, &mut work, |assigned| {
+            verify(assigned);
+            Ok::<_, ()>(())
+        }),
+        Ok(Ok(())),
+    );
+    assert_eq!(work, 0);
+    assert_eq!(resolver.terminal_frontier()[0], frontier[0] + 2);
+    assert_eq!(resolver.terminal_frontier()[1..], frontier[1..]);
+    assert_eq!(resolver.frozen_ordinal(key(3)).unwrap().ordinal(), 3);
+    assert_eq!(resolver.frozen_ordinal(key(4)).unwrap().ordinal(), 4);
+
+    let mut resolver = SealedOccurrenceResolver::new(1, 256, 16_384).unwrap();
+    resolver.allow_late_ordinal_suffix(4).unwrap();
+    resolver.frozen_ordinal(key(0)).unwrap();
+    resolver.frozen_ordinal(key(1)).unwrap();
+    let proof = resolver.prepare_frozen_ordinals(&keys, &mut 1024).unwrap();
+    resolver.extend_final_ordinals(3, 0, 0).unwrap();
+    let frontier = resolver.terminal_frontier();
+    assert_eq!(frontier[..2], [2, 3]);
+    assert!(matches!(
+        resolver.with_prepared_frozen_ordinal_trial(
+            proof,
+            &keys,
+            &mut 128,
+            |_| -> Result<(), ()> { unreachable!("full tail trial reached writer") }
+        ),
+        Err(PublishedValueError::Limit(
+            "receipt original occurrence entries"
+        )),
+    ));
+    assert_eq!(resolver.terminal_frontier(), frontier);
+
+    let (mut resolver, proof) = setup();
+    let frontier = resolver.terminal_frontier();
+    assert!(
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = resolver.with_prepared_frozen_ordinal_trial(
+                proof,
+                &keys,
+                &mut 128,
+                |_| -> Result<(), ()> { panic!("writer unwound") },
+            );
+        }))
+        .is_err()
+    );
+    assert_eq!(resolver.terminal_frontier(), frontier);
+}
+
+#[test]
+fn prepared_frozen_trial_commits_eight_actual_absences_in_order() {
+    let owners = [0u8; 10];
+    let key = |index: usize| NonZeroUsize::new(std::ptr::from_ref(&owners[index]).addr()).unwrap();
+    let keys: [_; 8] = std::array::from_fn(|index| key(index + 2));
+    let mut resolver = SealedOccurrenceResolver::new(1, 256, 16_384).unwrap();
+    resolver.allow_late_ordinal_suffix(4).unwrap();
+    resolver.frozen_ordinal(key(0)).unwrap();
+    resolver.frozen_ordinal(key(1)).unwrap();
+    let proof = resolver.prepare_frozen_ordinals(&keys, &mut 1024).unwrap();
+    resolver.extend_final_ordinals(16, 0, 0).unwrap();
+    resolver
+        .charge_terminal_work(resolver.remaining_work())
+        .unwrap();
+    let frontier = resolver.terminal_frontier();
+    assert_eq!(
+        resolver.with_prepared_frozen_ordinal_trial(proof, &keys, &mut 128, |assigned| {
+            assert!(assigned.iter().map(|value| value.ordinal()).eq(2..10));
+            Ok::<_, ()>(())
+        }),
+        Ok(Ok(())),
+    );
+    assert_eq!(resolver.committed_frozen_counts(), [1, 1, 8]);
+    assert_eq!(resolver.terminal_frontier()[1..], frontier[1..]);
+}
+
+#[test]
+fn prepared_frozen_trial_rejects_foreign_order_and_same_length_prefix_replacement() {
+    let key = |value| NonZeroUsize::new(value).unwrap();
+    let keys = [key(1), key(3)];
+    let prefix = || {
+        let mut resolver = SealedOccurrenceResolver::new(1, 256, 16_384).unwrap();
+        resolver.allow_late_ordinal_suffix(4).unwrap();
+        resolver.frozen_ordinal(key(1)).unwrap();
+        resolver.frozen_ordinal(key(2)).unwrap();
+        let proof = resolver.prepare_frozen_ordinals(&keys, &mut 1024).unwrap();
+        resolver.extend_final_ordinals(16, 0, 0).unwrap();
+        (resolver, proof)
+    };
+    let (_, foreign) = prefix();
+    let (mut resolver, proof) = prefix();
+    let mut work = 64;
+    let refused = |_: &[SealedOccurrenceOrdinal]| -> Result<(), ()> {
+        panic!("invalid proof reached writer")
+    };
+    assert!(matches!(
+        resolver.with_prepared_frozen_ordinal_trial(foreign, &keys, &mut work, refused),
+        Err(PublishedValueError::Invalid(_)),
+    ));
+    assert_eq!(work, 64);
+    assert!(matches!(
+        resolver.with_prepared_frozen_ordinal_trial(proof, &[key(3), key(1)], &mut work, refused),
+        Err(PublishedValueError::Invalid(_)),
+    ));
+    assert_eq!(work, 62);
+
+    let (mut resolver, proof) = prefix();
+    let counts = resolver.committed_frozen_counts();
+    resolver.discard_ordinals_after(1);
+    assert_eq!(resolver.frozen_ordinal(key(3)).unwrap().ordinal(), 1);
+    assert_eq!(resolver.committed_frozen_counts(), counts);
+    assert!(matches!(
+        resolver.with_prepared_frozen_ordinal_trial(proof, &keys, &mut work, refused),
+        Err(PublishedValueError::Invalid(_)),
+    ));
+    assert_eq!(work, 62);
 }
 
 #[test]

@@ -35,6 +35,9 @@ pub(super) const BUILD_INFO_TERMINAL_WORK_LIMIT: &str = "build_info_terminal_wor
 mod cc_info;
 pub(super) use cc_info::DEFINITION_LIMIT;
 pub(super) use cc_info::WALK_WORK as SHAPE_WORK_LIMIT;
+#[path = "sealed_crate_compile_data.rs"]
+mod compile_data;
+pub(super) use compile_data::PreparedCompileData;
 #[path = "sealed_crate_source_targets.rs"]
 mod source_targets;
 pub(super) use source_targets::NativeTargetContext;
@@ -349,6 +352,18 @@ impl SealedCrateFields {
         self.0.as_mut().expect("early BuildInfo has original proof state")
             .resolver.allow_late_ordinal_suffix_growth(cc_info::PACKED_FROZEN_ORIGINALS - CC_ORIGINALS)
             .map_err(descriptor_error)
+    }
+
+    pub(super) fn terminal_source_wire_reserve(
+        &self,
+        candidates: usize,
+        artifact_work: &super::artifact_depsets::SealedArtifactWork,
+    ) -> (usize, usize) {
+        if candidates == 0 {
+            return (0, 0);
+        }
+        let original = self.0.as_ref().map_or(0, |state| state.resolver.remaining_work());
+        source_targets::terminal_wire_reserve(candidates, original + artifact_work.remaining())
     }
 
     pub(super) fn begin_terminal_source_targets(
@@ -936,6 +951,7 @@ impl Originals {
                     .checked_sub(file_nodes)?
                     .checked_sub(std::mem::size_of::<DepsetOrdinalSuffix>())?
                     .checked_sub(SealedOccurrenceResolver::SUFFIX_GROWTH_CONTROL_BYTES)?
+                    .checked_sub(SealedOccurrenceResolver::PREPARED_FROZEN_PREFIX_CONTROL_BYTES)?
                     .checked_sub(MAX_SOURCE_FRAME_BYTES)?
                     .checked_sub(build_info::Budget::scratch_bytes()?)
             })

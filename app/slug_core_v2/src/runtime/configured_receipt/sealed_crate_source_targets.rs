@@ -58,6 +58,15 @@ const UNPROVED_SELECTED_FILE: GraphReceiptError =
 const WORDS: usize = 5;
 const CHUNK: usize = 64;
 const SOURCE_CHUNK_BYTES: usize = std::mem::size_of::<[[[u8; 4]; WORDS]; CHUNK]>();
+// A legacy supplement uses 10 visits / 112 bytes before its chunks,
+// which each contain up to CHUNK paid members at 20 bytes/member plus
+// a 9-byte header. A native frame uses 10 visits / at most 176 bytes
+// before members at one visit and at most 97 bytes each, after prepaying
+// eight shape visits/member. These bound mixed successful and partial
+// attempts even if the entire remaining original-work allowance is used.
+pub(super) fn terminal_wire_reserve(candidates: usize, work: usize) -> (usize, usize) {
+    (11 * candidates + work / 8, 185 * candidates + 21 * work)
+}
 pub(super) const TERMINAL_FRAME_BYTES: usize = SOURCE_CHUNK_BYTES
         + std::mem::size_of::<[[u32; 6]; 2]>()
         + std::mem::size_of::<[[u32; WORDS]; 2]>()
