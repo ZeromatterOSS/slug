@@ -19,11 +19,12 @@ callback witness `e05c031c…` in 40,836 visits and 2,651,011 bytes under the
 ordinary authored receipt. Full Cargo recipes, eight C++ recipes and the
 Rustc dirname projection remain open. The overlay used V2 producer fingerprints.
 
-Both Cquery variants showed 965 CrateInfo omissions and 124 matching SourceTarget
-fields in the same evaluation. The first `cfgs` list was empty with an unresolved
-original slot, though the shared empty singleton already had an ordinal. The
-`compile_data` probe found the exact native definition and seven direct Files.
-Their frozen aliases remain open.
+The installed O3 Cquery run at `07275cfc0` with source overlay `ef4b2b88…`
+cleared all 64 `cfgs` root-alias refusals with real frozen list anchors.
+SourceTarget proofs rose from 124 to 147. Both variants still had 965 CrateInfo
+omissions. The first row advanced to `compile_data`. The exact provider anchor
+exposed seven distinct direct Source Files with matching raw anchors and typed
+storage. The wrapper definition and shared receipt alias remain open.
 
 Installed O3 qualification at `7e4edac6e` used Stage 0 image
 `a3a27e3b…/98651392` and the verified 39-file source overlay `b4226769…`.

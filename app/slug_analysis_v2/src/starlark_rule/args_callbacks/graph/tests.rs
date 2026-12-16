@@ -224,6 +224,82 @@ fn restored_depset_member_import_preserves_a_child_also_captured_locally() {
 }
 
 #[test]
+fn regional_empty_list_anchors_preserve_exact_frozen_occurrences() {
+    use slug_build_api_v2::published_value::PublishedValueRef;
+    use slug_build_api_v2::published_value::SealedOccurrenceResolver;
+    use starlark::values::FrozenValue;
+    use starlark::values::list::AllocImmutableList;
+    use starlark::values::list::AllocList;
+    use starlark::values::tuple::AllocTuple;
+
+    let singleton = FrozenValue::new_empty_list();
+    let capture = || {
+        let module = Module::new();
+        let heap = module.heap();
+        let mutable = heap.alloc(AllocList::EMPTY);
+        let independent = module
+            .frozen_heap()
+            .alloc(AllocImmutableList(Vec::<FrozenValue>::new()));
+        assert!(mutable.unpack_frozen().is_none());
+        let tuple = heap.alloc(AllocTuple([
+            singleton.to_value(),
+            mutable,
+            independent.to_value(),
+            heap.alloc(AllocList([true])),
+        ]));
+
+        let mut lowerer = AnalysisValueLowerer::default();
+        let mut publisher = super::super::Publisher::new(&module);
+        publisher.track_retention_regions().unwrap();
+        let id = publisher.capture_provider(tuple, &mut lowerer, 0).unwrap();
+        let draft = publisher.seal_regions(&mut lowerer, &[&[id]]).unwrap();
+        drop(lowerer);
+        let module = module.freeze().unwrap();
+        let frozen =
+            super::super::FrozenPublisher::from_draft(draft, module.owned_extra_value().unwrap())
+                .unwrap();
+        let tuple = frozen.published(id).unwrap();
+        let PublishedNode::Tuple(range) = tuple.node() else {
+            panic!("expected tuple carrier");
+        };
+        let arena = tuple.arena();
+        let children = arena.edges(*range).unwrap();
+        [0, 1, 2, 3].map(|index| {
+            let child = arena.resolve(children.get(index).unwrap()).unwrap();
+            assert!(matches!(child.node(), PublishedNode::List(_)));
+            assert_eq!(arena.identity(), child.arena().identity());
+            child
+        })
+    };
+
+    let [frozen, mutable, independent, nonempty] = capture();
+    let [second, _, _, _] = capture();
+    let anchor = |value: &PublishedValueRef| {
+        value
+            .arena()
+            .originals()
+            .anchored_occurrence(value.original_slot().unwrap())
+    };
+    assert_eq!(anchor(&frozen), Some(singleton.occurrence_key()));
+    assert_eq!(anchor(&mutable), anchor(&frozen));
+    assert_eq!(anchor(&second), anchor(&frozen));
+    assert_ne!(anchor(&independent).unwrap(), singleton.occurrence_key());
+    assert_eq!(anchor(&nonempty), None);
+
+    let mut resolver = SealedOccurrenceResolver::new(4, 128, 16 << 10).unwrap();
+    let ordinal = resolver.identify(&frozen).unwrap().unwrap();
+    let checkpoint = resolver.ordinal_checkpoint();
+    let work = resolver.remaining_work();
+    for value in [&mutable, &second] {
+        assert_eq!(resolver.existing_resolved_ordinal(value), Some(ordinal));
+    }
+    assert_eq!(resolver.existing_resolved_ordinal(&independent), None);
+    assert_eq!(resolver.ordinal_checkpoint(), checkpoint);
+    assert_eq!(resolver.remaining_work(), work);
+    assert_ne!(resolver.identify(&independent).unwrap(), Some(ordinal));
+}
+
+#[test]
 fn regional_source_members_keep_exact_frozen_anchors() {
     use slug_build_api_v2::AnalysisDepsetOccurrence;
     use slug_build_api_v2::AnalysisTargetIdentity;

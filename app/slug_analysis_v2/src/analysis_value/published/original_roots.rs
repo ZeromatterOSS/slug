@@ -1,5 +1,5 @@
-//! Keep a frozen anchor for each root that cannot be recovered from an earlier
-//! root's exact children. Logical slots and executable roots stay stable.
+//! Keep frozen anchors for roots that need independent identity or cannot be
+//! recovered from an earlier root's exact children.
 use std::cell::Cell;
 use std::mem::size_of;
 use std::num::NonZeroU16;
@@ -626,8 +626,12 @@ pub(crate) fn place_region_originals<'v>(
                 if parent.index() >= local.index() {
                     return Err("invalid original carrier order in region".into());
                 }
-                RootBlock::omit_sparse(blocks, slot.index());
-                continue;
+                // Keep the actual empty list in the frozen tuple. Only its
+                // post-freeze occurrence can prove a shared receipt ordinal.
+                if ListRef::from_value(value).is_none_or(|list| !list.is_empty()) {
+                    RootBlock::omit_sparse(blocks, slot.index());
+                    continue;
+                }
             }
         }
         dest.anchors.push(value);
