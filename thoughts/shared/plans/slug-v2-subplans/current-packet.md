@@ -41,11 +41,11 @@ The installed O3 Cquery run at `07275cfc0` with overlay `ef4b2b88…` cleared
 The exact `compile_data` field and eight frozen ordinals committed at
 `94d4b1acc` with overlay `001e4182…`. A packed cursor later reduced Source
 coverage to 125, so ordinary shared receipts use the established cursor.
-At `7001cb862` with overlay `7fa29396…`, the field committed and all three
-passes over one evaluation proved 147 SourceTargets at the same intrinsic
-cutoff. The watched row `17923/2` resolved seven Files and seven Source
-Targets before File definition lookup exhausted its work. Tag 24 committed
-on another row, and whole-provider coverage remains at 965 omissions.
+At `ec562411f` with overlay `55bc7059…`, nine O3 controls passed and all
+three installed passes proved 147 SourceTargets at the same intrinsic cutoff.
+Tag 24 committed. An independent row resolved seven Files and seven Source
+Targets, then exhausted its File lookup work. No pair committed and whole
+CrateInfo coverage still has 965 omissions.
 
 Installed O3 qualification at `7e4edac6e` used Stage 0 image
 `a3a27e3b…/98651392` and the verified 39-file source overlay `b4226769…`.

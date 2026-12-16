@@ -128,7 +128,7 @@ const RUST_CRATE: u16 = 45;
 const COMMITTED_CRATE_FRAME: u16 = 17;
 const DIRECT_CRATE_FRAME: u16 = 18;
 const REQUIRED_CRATE_OVERLAY: u16 = 21;
-const INHERITED_CRATE_OVERLAY: u16 = 22;
+const PACKED_INHERITED_CRATE_OVERLAY: u16 = 25;
 const UNPROVED_CRATE_OVERLAY: GraphReceiptError =
     GraphReceiptError::Unsupported("unproved CrateInfo overlay field");
 const RUST_BUILD_INFO: u16 = 46;
@@ -389,15 +389,18 @@ impl<'a> Scalar<'a> {
     }
 }
 
-#[derive(Clone, Copy)]
-enum CrateFieldReference {
-    RequiredLeaf,
-    InheritedLeaf(u32),
-    Committed(u32),
-    Prior(CratePriorField),
-}
+// Store each ordered field reference in its wire format as it is proved.
+type CrateFieldReference = [u8; 5];
+const REQUIRED_LEAF: u8 = 0;
+const INHERITED_LEAF: u8 = 1;
+const COMMITTED_DEFINITION: u8 = 2;
+const REQUIRED_ORIGINAL: u8 = 3;
+const SELECTED_SOURCE: u8 = 4;
 
-const _: () = assert!(size_of::<CrateFieldReference>() == size_of::<Option<u32>>());
+fn crate_field_reference(tag: u8, ordinal: u32) -> CrateFieldReference {
+    let [a, b, c, d] = ordinal.to_be_bytes();
+    [tag, a, b, c, d]
+}
 
 enum Form<'a> {
     Plain(Scalar<'a>),
@@ -1043,7 +1046,10 @@ fn phase_scratch(
                 .checked_add(size_of::<[Option<LateDefinitions>; 2]>())?
                 .checked_add(size_of::<[u32; 2]>())?
                 .checked_add(late)?
-                .checked_add(groups.max(files))?
+                .checked_add(groups.max(files).max(
+                    size_of::<[CrateFieldReference; RUST_CRATE_FIELDS.len()]>()
+                        + size_of::<[u32; 3]>(),
+                ))?
                 .checked_add(controls)
         })
 }
@@ -1593,16 +1599,20 @@ impl CcInfos {
         if selected_links.is_some() && !links.has_evidence() {
             return Ok(Err(DEFINITION_LIMIT));
         }
-        let mut references = [CrateFieldReference::RequiredLeaf; RUST_CRATE_FIELDS.len()];
+        let mut references = [[REQUIRED_LEAF; 5]; RUST_CRATE_FIELDS.len()];
         let mut inherited = links.shell();
-        for (((name, field), edge), reference) in
-            fields.iter().zip(edges.iter()).zip(&mut references)
+        for (position, (((name, field), edge), reference)) in
+            fields.iter().zip(edges.iter()).zip(&mut references).enumerate()
         {
             if take_work(&self.work, 1).is_err() {
                 return Ok(Err(DEFINITION_LIMIT));
             }
             if let Some(prior) = links.field(name) {
-                *reference = CrateFieldReference::Prior(prior);
+                let tag = match prior {
+                    CratePriorField::RequiredOriginal => REQUIRED_ORIGINAL,
+                    CratePriorField::SelectedSource => SELECTED_SOURCE,
+                };
+                *reference = crate_field_reference(tag, position as u32);
                 inherited = true;
                 continue;
             }
@@ -1623,7 +1633,7 @@ impl CcInfos {
                 let Ok(Some(index)) = self.definition_index(Node::Sealed(child.identity())) else {
                     return Ok(Err(DEFINITION_LIMIT));
                 };
-                *reference = CrateFieldReference::Committed(index as u32);
+                *reference = crate_field_reference(COMMITTED_DEFINITION, index as u32);
             }
         }
         if selected_links.is_some() && !inherited {
@@ -1651,7 +1661,7 @@ impl CcInfos {
                 return Ok(Err(DEFINITION_LIMIT));
             };
             for (edge, reference) in edges.iter().zip(&mut references) {
-                if !matches!(reference, CrateFieldReference::RequiredLeaf) {
+                if reference[0] != REQUIRED_LEAF {
                     continue;
                 }
                 if take_work(&self.work, 1).is_err() {
@@ -1661,28 +1671,36 @@ impl CcInfos {
                 let Some(alias) = existing(&child)? else {
                     return Ok(Err(DEFINITION_LIMIT));
                 };
-                *reference = CrateFieldReference::InheritedLeaf(alias);
+                *reference = crate_field_reference(INHERITED_LEAF, alias);
             }
             Some(alias)
         } else {
             None
         };
         let slot = u32::try_from(slot).map_err(|_| INVALID)?;
-        let checkpoint = (!inherited).then(|| originals.ordinal_checkpoint());
-        let tag = if inherited {
-            INHERITED_CRATE_OVERLAY
-        } else {
-            REQUIRED_CRATE_OVERLAY
-        };
-        let result = writer.try_supplement_within(tag, budget, |row| {
+        if let Some(alias) = inherited_shell {
+            let fields = &references[..edges.len()];
+            let header = [alias, populated, fields.len() as u32].map(u32::to_be_bytes);
+            let result = writer.try_supplement_within(PACKED_INHERITED_CRATE_OVERLAY, budget, |row| {
+                write_slot_fields(row, node, slot, |value| {
+                    value.bytes_parts([
+                        required_body_digest,
+                        header.as_flattened(),
+                        fields.as_flattened(),
+                    ])
+                })
+            })?;
+            return match result {
+                Ok(()) => Ok(Ok(())),
+                Err(GraphReceiptError::Limit(_)) => Ok(Err(DEFINITION_LIMIT)),
+                Err(error) => Err(error),
+            };
+        }
+        let checkpoint = originals.ordinal_checkpoint();
+        let result = writer.try_supplement_within(REQUIRED_CRATE_OVERLAY, budget, |row| {
             write_slot_fields(row, node, slot, |value| {
-                // The required section already encodes the ordered fields for
-                // this selected node and provider slot. Raw alias ordinals
-                // never choose the field body or a committed definition.
-                let alias = match inherited_shell {
-                    Some(alias) => alias,
-                    None => resolve_alias(originals, root)?.map_err(|_| UNPROVED_CRATE_OVERLAY)?,
-                };
+                let alias = resolve_alias(originals, root)?
+                    .map_err(|_| UNPROVED_CRATE_OVERLAY)?;
                 let shell = [alias, populated].map(u32::to_be_bytes);
                 value.record(1, |row| {
                     row.field(1, |value| {
@@ -1690,32 +1708,16 @@ impl CcInfos {
                     })?;
                     row.field(2, |value| {
                         value.sequence(edges.len(), |items| {
-                            for (slot, (edge, reference)) in
-                                edges.iter().zip(references).enumerate()
-                            {
-                                let reference = match reference {
-                                    CrateFieldReference::RequiredLeaf => {
-                                        take_work(&self.work, 1)
-                                            .map_err(|_| UNPROVED_CRATE_OVERLAY)?;
-                                        let child = arena.resolve(edge).map_err(|_| INVALID)?;
-                                        let alias = resolve_alias(originals, &child)?
-                                            .map_err(|_| UNPROVED_CRATE_OVERLAY)?;
-                                        (1u8, alias)
-                                    }
-                                    CrateFieldReference::InheritedLeaf(alias) => (1, alias),
-                                    CrateFieldReference::Committed(index) => (2, index),
-                                    CrateFieldReference::Prior(
-                                        CratePriorField::RequiredOriginal,
-                                    ) => (3, slot as u32),
-                                    CrateFieldReference::Prior(CratePriorField::SelectedSource) => {
-                                        // The earlier selected Source supplement uses the
-                                        // same outer node/provider slot and this field slot.
-                                        (4, slot as u32)
-                                    }
-                                };
-                                items.item(|value| {
-                                    value.bytes_parts([&[reference.0], &reference.1.to_be_bytes()])
-                                })?;
+                            for (edge, mut reference) in edges.iter().zip(references) {
+                                if reference[0] == REQUIRED_LEAF {
+                                    take_work(&self.work, 1)
+                                        .map_err(|_| UNPROVED_CRATE_OVERLAY)?;
+                                    let child = arena.resolve(edge).map_err(|_| INVALID)?;
+                                    let alias = resolve_alias(originals, &child)?
+                                        .map_err(|_| UNPROVED_CRATE_OVERLAY)?;
+                                    reference = crate_field_reference(INHERITED_LEAF, alias);
+                                }
+                                items.item(|value| value.bytes(&reference))?;
                             }
                             Ok(())
                         })
@@ -1723,9 +1725,7 @@ impl CcInfos {
                 })
             })
         });
-        if !matches!(result, Ok(Ok(())))
-            && let Some(checkpoint) = checkpoint
-        {
+        if !matches!(result, Ok(Ok(()))) {
             originals.discard_ordinals_after(checkpoint);
         }
         match result? {
@@ -2915,6 +2915,83 @@ fn terminal_crate_overlay_reuses_required_bodies_and_exact_committed_definitions
     assert_eq!(originals.resolver.ordinal_checkpoint(), source_ordinals);
     assert!(writer.finished_usage().unwrap().0 > before.0);
     assert_eq!(joint.definition_count(), committed);
+    let fresh_packed = || {
+        GraphReceiptWriter::new(
+            GraphReceiptVerb::Cquery,
+            "crate_overlay_exact_wire",
+            GraphReceiptLimits::new(1, 8192, 65_536, 12),
+        )
+        .unwrap()
+    };
+    let packed_quote = (6, 81 + 5 * exact.fields().len());
+    let balance = joint.work.get();
+    for (visits, bytes) in [
+        (packed_quote.0 - 1, packed_quote.1),
+        (packed_quote.0, packed_quote.1 - 1),
+    ] {
+        let mut refused = fresh_packed();
+        joint.work.set(MAX_WORK);
+        assert_eq!(
+            capture(&joint, &mut originals, &mut refused, &mut (visits, bytes)),
+            Err(DEFINITION_LIMIT),
+        );
+        assert_eq!(refused.finish().unwrap(), fresh_packed().finish().unwrap());
+    }
+
+    let mut packed = fresh_packed();
+    let mut exact_wire = packed_quote;
+    joint.work.set(MAX_WORK);
+    assert_eq!(
+        capture(&joint, &mut originals, &mut packed, &mut exact_wire),
+        Ok(()),
+    );
+    assert_eq!(exact_wire, (0, 0));
+
+    // Independently assemble the legacy field semantics in the new wire
+    // order. The versioned frame intentionally has its own digest.
+    let mut body = required.sha256.to_vec();
+    let Some(Form::Edges(_, _, Some(populated))) = form(crate_root).unwrap() else {
+        unreachable!();
+    };
+    for word in [u32::MAX, populated, exact.fields().len() as u32] {
+        body.extend(word.to_be_bytes());
+    }
+    for (position, ((name, field), edge)) in exact.fields().iter().zip(edges.iter()).enumerate() {
+        let child = crate_root.arena().resolve(edge).unwrap();
+        let (tag, word) = match links.links.field(name) {
+            Some(CratePriorField::RequiredOriginal) => (3, position as u32),
+            Some(CratePriorField::SelectedSource) => (4, position as u32),
+            None if required_crate_leaf(name, field).is_some() => {
+                let alias = originals
+                    .resolver
+                    .existing_resolved_ordinal(&child)
+                    .unwrap();
+                (1, alias.ordinal())
+            }
+            None => (
+                2,
+                joint
+                    .definition_index(Node::Sealed(child.identity()))
+                    .unwrap()
+                    .unwrap() as u32,
+            ),
+        };
+        body.push(tag);
+        body.extend(word.to_be_bytes());
+    }
+    let mut expected = fresh_packed();
+    let mut expected_wire = packed_quote;
+    expected
+        .try_supplement_within(25, &mut expected_wire, |row| {
+            write_slot_fields(row, 3, 0, |value| value.bytes(&body))
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(packed.finish().unwrap(), expected.finish().unwrap());
+    assert_eq!(originals.resolver.remaining_work(), source_balance);
+    assert_eq!(originals.resolver.ordinal_checkpoint(), source_ordinals);
+    assert_eq!(joint.definition_count(), committed);
+    joint.work.set(balance);
     joint.finish_terminal_shape_work(1024, work);
 }
 
