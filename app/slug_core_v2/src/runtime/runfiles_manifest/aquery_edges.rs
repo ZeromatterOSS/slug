@@ -17,6 +17,9 @@ use super::inventory::MAX_OUTPUT_NAMES;
 use super::inventory::MAX_PATH_BYTES;
 use super::inventory::OutputPath;
 
+#[path = "aquery_owner_platforms.rs"]
+mod owner_platforms;
+
 pub(super) const MAX_ACTION_INPUT_MEMBERSHIPS: usize = 262_144;
 const MAX_SOURCE_PATHS: usize = 262_144;
 // One side may hold the previous all-source row bank in packed storage.
@@ -768,19 +771,33 @@ fn family_examples(families: &BTreeMap<&str, FamilyReport>) -> Vec<Value> {
 const MAX_REPORTED_CONFIGURATIONS: usize = 256;
 
 #[derive(Default)]
-pub(super) struct ConfigurationTokens(BTreeMap<usize, [u8; 32]>);
+pub(super) struct ConfigurationTokens {
+    tokens: BTreeMap<usize, [u8; 32]>,
+    platforms: owner_platforms::Platforms,
+}
 
 impl ConfigurationTokens {
     pub(super) fn contains(&self, id: usize) -> bool {
-        self.0.contains_key(&id)
+        self.tokens.contains_key(&id)
     }
 
     pub(super) fn record(&mut self, id: usize, token: [u8; 32]) -> Result<(), String> {
-        if id == 0 || self.0.len() == MAX_REPORTED_CONFIGURATIONS || self.contains(id) {
+        if id == 0 || self.tokens.len() == MAX_REPORTED_CONFIGURATIONS || self.contains(id) {
             return Err("invalid action configuration token registration".into());
         }
-        self.0.insert(id, token);
+        self.tokens.insert(id, token);
         Ok(())
+    }
+
+    pub(super) fn capture_bazel_owner_platforms(&mut self, actions: &[&Value]) {
+        self.platforms = owner_platforms::Platforms::bazel(actions);
+    }
+
+    pub(super) fn capture_slug_owner_platforms<'a>(
+        &mut self,
+        actions: impl Iterator<Item = &'a slug_analysis_v2::ConfiguredAction>,
+    ) {
+        self.platforms = owner_platforms::Platforms::slug(actions);
     }
 }
 
@@ -806,18 +823,20 @@ pub(super) fn compare_generated_edges_with_configurations(
             _ => return Err("non-bijective action configuration tokens".into()),
         }
     }
-    if ids.forward.len() != bazel_tokens.0.len() || ids.reverse.len() != slug_tokens.0.len() {
+    if ids.forward.len() != bazel_tokens.tokens.len()
+        || ids.reverse.len() != slug_tokens.tokens.len()
+    {
         return Err("action configuration tokens lack exact coverage".into());
     }
     let mut pairs = BTreeMap::new();
     let mut slug_seen = std::collections::BTreeSet::new();
     for (left, right) in ids.forward {
         let left = bazel_tokens
-            .0
+            .tokens
             .get(&left)
             .ok_or("missing Bazel configuration token")?;
         let right = slug_tokens
-            .0
+            .tokens
             .get(&right)
             .ok_or("missing Slug configuration token")?;
         if !slug_seen.insert(right) || pairs.insert(left, right).is_some() {
@@ -835,6 +854,8 @@ pub(super) fn compare_generated_edges_with_configurations(
             })
             .collect(),
     );
+    report["owner_execution_platforms"] =
+        bazel_tokens.platforms.compare(&slug_tokens.platforms, &counterparts);
     Ok((report, counterparts))
 }
 

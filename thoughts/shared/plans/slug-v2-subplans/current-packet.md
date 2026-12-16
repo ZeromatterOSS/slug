@@ -16,8 +16,14 @@ closed all 2,571 Aquery prerequisites and matched the Build producer digest
 `c80ccc2c…`. Provider validation completed 1,883 singleton checks and one
 general walk, with 119 coupled Runfiles reuses. Cargo action 519 committed its
 callback witness `e05c031c…` in 40,836 visits and 2,651,011 bytes under the
-ordinary authored receipt. Full Cargo recipes, eight C++ recipes and the
-Rustc dirname projection remain open. The overlay used V2 producer fingerprints.
+ordinary authored receipt. The overlay used V2 producer fingerprints. Full Cargo
+recipes and eight C++ recipes remain open. The first C++ owner still reaches the
+mixed-value limit after the closed-graph storage accounting correction.
+
+The O3 Rustc fixture at `4f8eb5a57` with overlay `4981d9ff…` observed 284
+formatted dirname lines. The full parameter and argv digests matched the earlier
+CAS witness. The same-image and Bazel range joins remain open. Three O3 controls
+passed for the separate action-owner execution-platform comparison.
 
 The installed O3 Cquery run at `07275cfc0` with source overlay `ef4b2b88…`
 cleared all 64 `cfgs` root-alias refusals with real frozen list anchors.

@@ -155,6 +155,8 @@ fn collect_slug_projection(
     }
 
     if let Some(tokens) = configuration_tokens {
+        // Same declaration order as the edge rows above.
+        tokens.capture_slug_owner_platforms(evaluation.analyses().flat_map(|node| node.actions()));
         for (key, id) in configs {
             let configuration = key
                 .slug_configuration()

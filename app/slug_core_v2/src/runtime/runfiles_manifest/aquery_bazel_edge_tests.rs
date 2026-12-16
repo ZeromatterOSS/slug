@@ -1014,6 +1014,7 @@ fn collect_bazel_projection(
     }
 
     if let Some(tokens) = configuration_tokens {
+        tokens.capture_bazel_owner_platforms(&originals);
         for action in &actions {
             if action.config_id == 0 || tokens.contains(action.config_id) {
                 continue;
