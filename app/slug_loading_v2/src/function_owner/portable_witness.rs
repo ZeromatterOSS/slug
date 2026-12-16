@@ -29,6 +29,18 @@ struct MappingWitness {
     digest: [u8; 32],
 }
 
+const SCOPED_MAPPING_MEMO_BYTES: usize =
+    std::mem::size_of::<[Option<MappingWitness>; MAPPING_MEMO_ENTRIES]>()
+        + std::mem::size_of::<usize>();
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum MappingMemo {
+    Disabled,
+    Bounded,
+    Scoped,
+    ScopedPaid,
+}
+
 /// A caller shares this meter across its optional witnesses. Failed frames
 /// consume work and bytes. The fixed memo has no strong mapping or closure
 /// owner and bounds retained weak slice backing to 64 KiB.
@@ -37,7 +49,7 @@ pub struct BzlWitnessBudget {
     bytes: usize,
     mapping_memo: [Option<MappingWitness>; MAPPING_MEMO_ENTRIES],
     next_mapping: usize,
-    memoize_mappings: bool,
+    mapping_memo_mode: MappingMemo,
 }
 
 impl BzlWitnessBudget {
@@ -47,25 +59,56 @@ impl BzlWitnessBudget {
             bytes: bytes.min(slug_build_api_v2::callable_graph::CALLABLE_GRAPH_BYTE_LIMIT),
             mapping_memo: std::array::from_fn(|_| None),
             next_mapping: 0,
-            memoize_mappings: true,
+            mapping_memo_mode: MappingMemo::Bounded,
         }
     }
 
     /// The caller pays each mapping traversal and retains no weak backing.
     pub fn without_mapping_memo(fields: usize, bytes: usize) -> Self {
         Self {
-            memoize_mappings: false,
+            mapping_memo_mode: MappingMemo::Disabled,
             ..Self::new(fields, bytes)
         }
     }
 
-    fn mapping_witness(&mut self, mapping: &Arc<OrderedRepositoryMapping>) -> Result<[u8; 32]> {
-        let memoizable = self.memoize_mappings
-            && std::mem::size_of_val(mapping.as_ref())
+    fn admit_mapping_memo(&mut self, mapping: &OrderedRepositoryMapping) -> bool {
+        if self.mapping_memo_mode == MappingMemo::Disabled
+            || std::mem::size_of_val(mapping)
                 .saturating_add(2 * std::mem::size_of::<usize>())
-                <= MAX_MEMO_MAPPING_BACKING;
+                > MAX_MEMO_MAPPING_BACKING
+        {
+            return false;
+        }
+        if matches!(
+            self.mapping_memo_mode,
+            MappingMemo::Scoped | MappingMemo::ScopedPaid
+        ) && mapping.len() < MAPPING_MEMO_ENTRIES / 2
+        {
+            // The raw subdigest visits a domain, count, and two names per
+            // row. Skip short mappings whose full scan costs no more than
+            // the worst successful memo lookup plus one insertion.
+            return false;
+        }
+        if self.mapping_memo_mode == MappingMemo::Scoped {
+            // All mapping slices in this mode are borrowed from one live
+            // immutable owner. That owner keeps their strong guards through
+            // the call, so only the inline memo needs a scratch debit.
+            let Some(bytes) = self.bytes.checked_sub(SCOPED_MAPPING_MEMO_BYTES) else {
+                self.mapping_memo_mode = MappingMemo::Disabled;
+                return false;
+            };
+            self.bytes = bytes;
+            self.mapping_memo_mode = MappingMemo::ScopedPaid;
+        }
+        true
+    }
+
+    fn mapping_witness(&mut self, mapping: &Arc<OrderedRepositoryMapping>) -> Result<[u8; 32]> {
+        let memoizable = self.admit_mapping_memo(mapping);
         if memoizable {
-            for row in self.mapping_memo.iter().flatten() {
+            // Entries fill one contiguous prefix before the replacement ring
+            // wraps. Charge each occupied probe through the first exact hit.
+            for row in self.mapping_memo.iter().map_while(Option::as_ref) {
                 self.fields = self.fields.checked_sub(1).ok_or(BzlWitnessError::Limit)?;
                 // Weak custody prevents allocation reuse, including after
                 // the last strong owner drops. This is a memo lookup only.
@@ -82,6 +125,14 @@ impl BzlWitnessBudget {
         }
         let digest = writer.finish();
         if memoizable {
+            if self.mapping_memo_mode == MappingMemo::ScopedPaid {
+                // Keep one visit for the caller's digest frame. A completed
+                // digest is usable even when there is no work to cache it.
+                if self.fields < 2 {
+                    return Ok(digest);
+                }
+                self.fields -= 1;
+            }
             self.mapping_memo[self.next_mapping] = Some(MappingWitness {
                 mapping: Arc::downgrade(mapping),
                 digest,
@@ -222,10 +273,12 @@ impl<'a> BzlWitnessWriter<'a> {
 
 fn metered_bzl_witness(
     budget: &mut WitnessBudget,
+    mapping_memo: MappingMemo,
     prove: impl FnOnce(&mut BzlWitnessBudget) -> Result<[u8; 32]>,
 ) -> std::result::Result<[u8; 32], WitnessError> {
     let (work, bytes) = budget.remaining();
-    let mut bzl = BzlWitnessBudget::without_mapping_memo(work, bytes);
+    let mut bzl = BzlWitnessBudget::new(work, bytes);
+    bzl.mapping_memo_mode = mapping_memo;
     let before = (bzl.fields, bzl.bytes);
     let result = prove(&mut bzl);
     budget.charge(before.0 - bzl.fields, before.1 - bzl.bytes)?;
@@ -238,9 +291,10 @@ fn metered_bzl_witness(
 
 fn write_bzl_subdigest(
     writer: &mut WitnessWriter<'_>,
+    mapping_memo: MappingMemo,
     prove: impl FnOnce(&mut BzlWitnessBudget) -> Result<[u8; 32]>,
 ) -> std::result::Result<(), WitnessError> {
-    writer.child(|budget| metered_bzl_witness(budget, prove))
+    writer.child(|budget| metered_bzl_witness(budget, mapping_memo, prove))
 }
 
 /// The existing portable callable source proof under the shared owner meter.
@@ -249,7 +303,9 @@ pub fn configured_callable_source_witness(
     authority: &CallableSourceAuthority,
     budget: &mut WitnessBudget,
 ) -> std::result::Result<[u8; 32], WitnessError> {
-    metered_bzl_witness(budget, |budget| portable_bzl_source_witness(authority, budget))
+    metered_bzl_witness(budget, MappingMemo::Disabled, |budget| {
+        portable_bzl_source_witness(authority, budget)
+    })
 }
 
 /// Feed the existing exact BzlLoad owner receipt into a configured-owner meter.
@@ -258,7 +314,10 @@ pub fn write_configured_bzl_owner(
     writer: &mut WitnessWriter<'_>,
     owner: &FunctionEvaluationOwner,
 ) -> std::result::Result<(), WitnessError> {
-    write_bzl_subdigest(writer, |budget| portable_bzl_owner_witness(owner, budget))
+    // The memo dies before this borrowed owner and every mapping it supplied.
+    write_bzl_subdigest(writer, MappingMemo::Scoped, |budget| {
+        portable_bzl_owner_witness(owner, budget)
+    })
 }
 
 pub(crate) fn write_configured_sources(
@@ -266,7 +325,7 @@ pub(crate) fn write_configured_sources(
     definition: &BzlModuleIdentity,
     rows: &crate::SourceTableRows,
 ) -> std::result::Result<(), WitnessError> {
-    write_bzl_subdigest(writer, |budget| {
+    write_bzl_subdigest(writer, MappingMemo::Disabled, |budget| {
         let mut source = BzlWitnessWriter::new(budget, b"slug-configured-implementation-sources-v1")?;
         source.identity(definition)?;
         source.count(rows.len())?;
@@ -442,6 +501,83 @@ fn generated_file_witness_and_source_table_keep_a_distinct_stable_origin() {
         witness(&mut manifest, workspace),
         Err(BzlWitnessError::UnsupportedOrigin)
     );
+}
+
+#[test]
+fn canonical_configured_bzl_owner_reuses_exact_mapping_without_reencoding() {
+    use slug_build_api_v2::ModuleSourceOrigin;
+
+    let mut manifest = super::tests::manifest();
+    manifest.root.source = ModuleSourceOrigin::builtin("proof", "api.bzl").unwrap();
+    manifest.root.repository_mapping = (0..16)
+        .map(|index| {
+            let apparent = format!("dep_{index:02}");
+            let canonical = format!("{apparent}+");
+            (
+                ApparentRepoName::new(&apparent).unwrap(),
+                CanonicalRepoName::new(&canonical).unwrap(),
+            )
+        })
+        .collect::<Vec<_>>()
+        .into();
+    manifest.reachable = Arc::from([crate::BzlModuleSourceProvenance::new(
+        manifest.root.clone(),
+        [0; 32],
+    )]);
+    let owner = super::tests::owner(&manifest, "def f(): return 1", false, []).unwrap();
+    let mapping = &manifest.root.repository_mapping;
+    let raw_mapping_cost = {
+        let mut budget = BzlWitnessBudget::without_mapping_memo(2048, 16 << 10);
+        budget.mapping_witness(mapping).unwrap();
+        (2048 - budget.fields, (16 << 10) - budget.bytes)
+    };
+    let strong = Arc::strong_count(mapping);
+    let weak = Arc::weak_count(mapping);
+    let proof = |(work, bytes), scoped| {
+        let mut budget = WitnessBudget::new(work, bytes);
+        let mut writer = WitnessWriter::new(&mut budget, b"configured").unwrap();
+        let result = if scoped {
+            write_configured_bzl_owner(&mut writer, &owner)
+        } else {
+            write_bzl_subdigest(&mut writer, MappingMemo::Disabled, |budget| {
+                portable_bzl_owner_witness(&owner, budget)
+            })
+        };
+        let digest = writer.finish();
+        let (left_work, left_bytes) = budget.remaining();
+        (result.map(|()| digest), (work - left_work, bytes - left_bytes))
+    };
+    let quoted = (2048, 16 << 10);
+    let (plain, raw) = proof(quoted, false);
+    let (memoized, paid) = proof(quoted, true);
+    assert!(plain.is_ok());
+    assert_eq!(memoized, plain);
+    assert_eq!(paid.0, raw.0 - raw_mapping_cost.0 + 2);
+    assert_eq!(
+        paid.1,
+        raw.1 - raw_mapping_cost.1 + SCOPED_MAPPING_MEMO_BYTES
+    );
+    assert_eq!(Arc::strong_count(mapping), strong);
+    assert_eq!(Arc::weak_count(mapping), weak);
+    assert_eq!(proof(paid, true), (plain, paid));
+    assert_eq!(
+        proof((paid.0 - 1, paid.1), true).0,
+        Err(WitnessError::Limit)
+    );
+    assert_eq!(
+        proof((paid.0, paid.1 - 1), true).0,
+        Err(WitnessError::Limit)
+    );
+    assert_eq!(proof(paid, false).0, Err(WitnessError::Limit));
+
+    let short: Arc<OrderedRepositoryMapping> = Arc::from(&mapping[..4]);
+    let mut tight = BzlWitnessBudget::new(2048, SCOPED_MAPPING_MEMO_BYTES - 1);
+    tight.mapping_memo_mode = MappingMemo::Scoped;
+    let mut raw = BzlWitnessBudget::without_mapping_memo(2048, SCOPED_MAPPING_MEMO_BYTES - 1);
+    let digest = raw.mapping_witness(&short).unwrap();
+    assert_eq!(tight.mapping_witness(&short), Ok(digest));
+    assert_eq!((tight.fields, tight.bytes), (raw.fields, raw.bytes));
+    assert_eq!(Arc::weak_count(&short), 0);
 }
 
 #[test]
