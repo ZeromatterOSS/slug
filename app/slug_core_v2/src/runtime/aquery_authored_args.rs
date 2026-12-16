@@ -54,8 +54,27 @@ pub(super) const BLOCKER_GROUPS: usize = BLOCKED_RECIPE_KEYS.len() + 1;
 const _: () = assert!(BLOCKED_RECIPE_KEYS.len() <= u8::BITS as usize);
 
 #[derive(Clone, Copy, Default)]
+pub(super) struct AuthoredSavings {
+    pub(super) mapped: (usize, usize),
+    pub(super) literals: (usize, usize),
+}
+
+impl AuthoredSavings {
+    pub(super) fn total(self) -> (usize, usize) {
+        (self.mapped.0 + self.literals.0, self.mapped.1 + self.literals.1)
+    }
+
+    fn add(&mut self, row: Self) {
+        self.mapped.0 += row.mapped.0;
+        self.mapped.1 += row.mapped.1;
+        self.literals.0 += row.literals.0;
+        self.literals.1 += row.literals.1;
+    }
+}
+
+#[derive(Clone, Copy, Default)]
 pub(super) struct RecipeBlockers {
-    mapped_source_saved: (usize, usize),
+    savings: AuthoredSavings,
     first: Option<BlockedRecipe>,
     seen: u8,
 }
@@ -64,8 +83,8 @@ impl RecipeBlockers {
     fn note_mapped_source(&mut self, sequence: bool) {
         // The removed nested record, field and trailer are seven bytes.
         // The old sequence case also had one redundant present marker.
-        self.mapped_source_saved.0 += 2 + usize::from(sequence);
-        self.mapped_source_saved.1 += 7 + usize::from(sequence);
+        self.savings.mapped.0 += 2 + usize::from(sequence);
+        self.savings.mapped.1 += 7 + usize::from(sequence);
     }
 
     fn note(&mut self, reason: BlockedRecipe) {
@@ -106,14 +125,14 @@ pub(super) fn capture<'a>(
     bytes: usize,
     coordinate: &impl Fn(&AnalysisArtifact) -> Option<(u32, u32)>,
     mut observe: impl FnMut(u32, &'a ConfiguredAction, RecipeBlockers),
-) -> Result<(GraphReceiptWriter, (usize, usize)), (Option<u32>, GraphReceiptError)> {
+) -> Result<(GraphReceiptWriter, AuthoredSavings), (Option<u32>, GraphReceiptError)> {
     let mut writer = GraphReceiptWriter::new(
         GraphReceiptVerb::Aquery,
         SECTION,
         GraphReceiptLimits::new(MAX_ACTIONS, visits, bytes, 16),
     )
     .map_err(|error| (None, error))?;
-    let mut saved = (0, 0);
+    let mut saved = AuthoredSavings::default();
     for (ordinal, action) in evaluation
         .analyses()
         .flat_map(|node| node.actions())
@@ -158,16 +177,16 @@ pub(super) fn capture<'a>(
             })
         });
         result.map_err(|error| (Some(ordinal as u32), error))?;
-        saved.0 += omission.mapped_source_saved.0;
-        saved.1 += omission.mapped_source_saved.1;
+        saved.add(omission.savings);
         let (used_visits, _) = writer.visit_usage();
         let (used_bytes, _) = writer.encoded_byte_usage();
-        within_legacy_usage((used_visits, used_bytes), saved, (visits, bytes))
+        within_legacy_usage((used_visits, used_bytes), saved.total(), (visits, bytes))
             .map_err(|error| (Some(ordinal as u32), error))?;
         observe(ordinal as u32, action, omission);
     }
     let finished = writer.finished_usage().map_err(|error| (None, error))?;
-    within_legacy_usage(finished, saved, (visits, bytes)).map_err(|error| (None, error))?;
+    within_legacy_usage(finished, saved.total(), (visits, bytes))
+        .map_err(|error| (None, error))?;
     Ok((writer, saved))
 }
 
@@ -192,12 +211,25 @@ fn write_call(
     omission: &mut RecipeBlockers,
 ) -> Written {
     match call {
-        RetainedArgCall::Scalar(arg) => value.record(1, |row| {
+        RetainedArgCall::Scalar(arg) => {
             let (name, atom, format) = arg.authored_parts();
-            row.field(1, |value| optional_text(value, name))?;
-            row.field(2, |value| write_scalar(value, atom, coordinate, omission))?;
-            row.field(3, |value| optional_text(value, format))
-        }),
+            if name.is_none() && format.is_none()
+                && matches!(atom, RetainedScalarValue::String(_) | RetainedScalarValue::Integer(_))
+            {
+                // Text and Bytes at call position denote a literal add with
+                // both options absent. Records retain every other call shape.
+                let written = write_scalar(value, atom, coordinate, omission)?;
+                // Outer record, three fields, and two absent scalars.
+                omission.savings.literals.0 += 6;
+                omission.savings.literals.1 += 15;
+                return Ok(written);
+            }
+            value.record(1, |row| {
+                row.field(1, |value| optional_text(value, name))?;
+                row.field(2, |value| write_scalar(value, atom, coordinate, omission))?;
+                row.field(3, |value| optional_text(value, format))
+            })
+        }
         RetainedArgCall::AddAll(arg) => write_vector(value, 4, arg, coordinate, omission),
         RetainedArgCall::AddJoined(arg) => write_vector(value, 5, arg, coordinate, omission),
     }
@@ -309,17 +341,21 @@ fn write_scalar(
     coordinate: &impl Fn(&AnalysisArtifact) -> Option<(u32, u32)>,
     omission: &mut RecipeBlockers,
 ) -> Written {
-    match atom {
-        RetainedScalarValue::String(text) => {
-            value.record(1, |row| row.field(1, |value| value.text(text)))
+    let written = match atom {
+        // Distinct scalar tags preserve equal-looking strings and integers.
+        // Keep the entire retained integer spelling, including wide values.
+        RetainedScalarValue::String(text) => value.text(text),
+        RetainedScalarValue::Integer(text) => value.bytes(text.as_bytes()),
+        RetainedScalarValue::Artifact(artifact) => {
+            return value.record(3, |row| {
+                row.field(1, |value| write_artifact(value, artifact, coordinate, omission))
+            });
         }
-        RetainedScalarValue::Integer(text) => {
-            value.record(2, |row| row.field(1, |value| value.text(text)))
-        }
-        RetainedScalarValue::Artifact(artifact) => value.record(3, |row| {
-            row.field(1, |value| write_artifact(value, artifact, coordinate, omission))
-        }),
-    }
+    }?;
+    // The old inner record and field took two visits and seven bytes.
+    omission.savings.literals.0 += 2;
+    omission.savings.literals.1 += 7;
+    Ok(written)
 }
 
 fn write_artifact(
@@ -502,11 +538,140 @@ fn authored_args_differ_when_equal_rendered_words_hide_options_or_types() {
 }
 
 #[test]
+fn compact_authored_literals_preserve_exact_legacy_and_independent_pools() {
+    use slug_build_api_v2::RetainedScalarArg;
+
+    let receipt = |limits: (usize, usize)| {
+        GraphReceiptWriter::new(
+            GraphReceiptVerb::Aquery,
+            SECTION,
+            GraphReceiptLimits::new(1, limits.0, limits.1, 16),
+        )
+        .unwrap()
+    };
+    let ample = (128, 4_096);
+    let mut encodings = std::collections::BTreeSet::new();
+    for (tag, text) in [
+        (1, ""),
+        (1, "42"),
+        (2, "42"),
+        (2, "-123456789012345678901234567890"),
+    ] {
+        let atom = if tag == 1 {
+            RetainedScalarValue::String(text.into())
+        } else {
+            RetainedScalarValue::Integer(text.into())
+        };
+        for (name, format, saved) in [
+            (None, None, (8, 22)),
+            (Some(""), None, (2, 7)),
+            (None, Some("%s"), (2, 7)),
+        ] {
+            let call = RetainedArgCall::Scalar(RetainedScalarArg::new(name, atom.clone(), format));
+            let mut old = receipt(ample);
+            old.record(1, |row| {
+                row.field(1, |value| {
+                    value.record(1, |row| {
+                        row.field(1, |value| optional_text(value, name))?;
+                        row.field(2, |value| {
+                            value.record(tag, |row| row.field(1, |value| value.text(text)))
+                        })?;
+                        row.field(3, |value| optional_text(value, format))
+                    })
+                })
+            })
+            .unwrap();
+            let legacy = old.finished_usage().unwrap();
+            let mut compact = receipt(ample);
+            let mut blockers = RecipeBlockers::default();
+            compact
+                .record(1, |row| {
+                    row.field(1, |value| {
+                        write_call(value, &call, &|_| None, &mut blockers)
+                    })
+                })
+                .unwrap();
+            let usage = compact.finished_usage().unwrap();
+            assert_eq!((legacy.0 - usage.0, legacy.1 - usage.1), saved);
+            assert_eq!(blockers.savings.literals, saved);
+            assert_eq!(blockers.savings.mapped, (0, 0));
+            assert_eq!(blockers.blocked(), None);
+            assert_eq!(
+                within_legacy_usage(usage, blockers.savings.total(), legacy),
+                Ok(())
+            );
+            for (limit, reason) in [
+                ((legacy.0 - 1, legacy.1), GraphReceiptLimit::Visits),
+                ((legacy.0, legacy.1 - 1), GraphReceiptLimit::Bytes),
+            ] {
+                assert_eq!(
+                    within_legacy_usage(usage, blockers.savings.total(), limit),
+                    Err(GraphReceiptError::Limit(reason))
+                );
+            }
+            assert!(encodings.insert(compact.finish().unwrap().sha256));
+        }
+    }
+    // Exercise both saving sources in one mixed scalar/mapped/vector frame.
+    let mixed = |compact| {
+        let mut writer = receipt(ample);
+        let mut blockers = RecipeBlockers::default();
+        writer
+            .record(1, |row| {
+                row.field(1, |value| {
+                    value.sequence(2, |items| {
+                        for (tag, text) in [(1, "42"), (2, "42")] {
+                            let atom = if tag == 1 {
+                                RetainedScalarValue::String(text.into())
+                            } else {
+                                RetainedScalarValue::Integer(text.into())
+                            };
+                            items.item(|value| {
+                                if compact {
+                                    write_scalar(value, &atom, &|_| None, &mut blockers)
+                                } else {
+                                    value.record(tag, |row| row.field(1, |value| value.text(text)))
+                                }
+                            })?;
+                        }
+                        Ok(())
+                    })
+                })?;
+                row.field(2, |value| {
+                    if compact {
+                        blockers.note_mapped_source(true);
+                        write_mapped_source(value, Some(2))
+                    } else {
+                        value.record(3, |row| {
+                            row.field(1, |value| value.present(|value| value.u64(2)))
+                        })
+                    }
+                })
+            })
+            .unwrap();
+        (writer, blockers.savings)
+    };
+    let (old, _) = mixed(false);
+    let (compact, savings) = mixed(true);
+    assert_eq!(savings.mapped, (3, 8));
+    assert_eq!(savings.literals, (4, 14));
+    let remainder = |writer: GraphReceiptWriter, savings: AuthoredSavings| {
+        let used = writer.finished_usage().unwrap();
+        let saved = savings.total();
+        (ample.0 - used.0 - saved.0, ample.1 - used.1 - saved.1)
+    };
+    assert_eq!(
+        remainder(old, AuthoredSavings::default()),
+        remainder(compact, savings)
+    );
+}
+
+#[test]
 fn compact_mapped_source_conserves_legacy_limits_and_supplement_balance() {
     for count in [None, Some(0), Some(17)] {
         let mut costs = RecipeBlockers::default();
         costs.note_mapped_source(count.is_some());
-        let saved = costs.mapped_source_saved;
+        let saved = costs.savings.mapped;
         let primary = |compact| {
             let mut writer = GraphReceiptWriter::new(
                 GraphReceiptVerb::Aquery,

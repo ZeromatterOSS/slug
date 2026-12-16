@@ -17,7 +17,9 @@ with 119 coupled Runfiles reuses. The mapping memo in `5a8bd44ce` preserved
 the exact Cargo action 519 witness `e05c031c…` and reduced its work from
 40,836 to 21,903 visits in the O3 overlay `b3f1848b…`. The canonical owner
 proof reached `topology_toolchain` with 18,785 visits left. C++ replay
-reached row 464 of 1,039. Complete Cargo and C++ fields remain open.
+reached row 464 of 1,039. The O3 overlay `dd714550…` located the exact
+supplier at local row 1,039, one Provider edge from the root. Complete
+Cargo and C++ fields remain open.
 
 The protected O3 Rustc comparison at `03be6a750` with overlay `1cdebccf…`
 matched all 284 ordered contributors, exact paired producer output slots and
@@ -30,7 +32,9 @@ coverage still omitted 1,073 spawn recipes and eight other action fields.
 The compact mapped-source encoding saved 12,916 visits and 38,101 bytes in
 the O3 overlay `b3f1848b…`. The exact Rustc action 1 binding committed for
 120 visits and 96 bytes after the earlier proofs. The mixed Rustc census found
-406 certified File-operand rows among 943 mixed recipes.
+406 certified File-operand rows among 943 mixed recipes. The literal encoding
+in `dd714550…` freed a separate 81,286 visits and 254,003 bytes, preserving
+the exact Cargo and dirname proofs and all 2,571 matched prerequisites.
 
 The installed O3 Cquery run at `07275cfc0` with overlay `ef4b2b88…` cleared
 64 `cfgs` root-alias refusals and raised SourceTarget proofs from 124 to 147.

@@ -715,7 +715,7 @@ impl<'a> AqueryDeclarationReceipt<'a> {
                     }
                 },
             );
-            let mut saved_authored = (0, 0);
+            let mut saved_authored = authored_args::AuthoredSavings::default();
             let authored = match authored {
                 Ok((authored, saved)) => {
                     saved_authored = saved;
@@ -740,9 +740,10 @@ impl<'a> AqueryDeclarationReceipt<'a> {
                 }
             };
             let authored_usage = authored.as_ref().map(GraphReceiptWriter::finished_usage).transpose()?;
+            let old_authored_cost = saved_authored.total();
             let mut remaining = authored_usage.map(|(authored_visits, authored_bytes)| (
-                visits - authored_visits - saved_authored.0,
-                bytes - authored_bytes - saved_authored.1,
+                visits - authored_visits - old_authored_cost.0,
+                bytes - authored_bytes - old_authored_cost.1,
             ));
             let fields = self.finish_fields(fields, remaining.as_mut(), evaluation, &mut coverage, &mut samples)?;
             output.push_str(&fields.terminal_json(GraphReceiptVerb::Aquery, FIELD_SECTION)?);
@@ -910,18 +911,27 @@ impl<'a> AqueryDeclarationReceipt<'a> {
                     && let Some((ordinal, action)) = selected_mapper_owner
                 {
                     // All preceding proofs saw the former authored usage.
-                    let mut dirname_allowance = saved_authored;
+                    let mut dirname_allowance = saved_authored.mapped;
                     let committed = rustc_mapper::try_write_selected_crate_dirname_binding(
                         evaluation, action, ordinal, &mut authored, &mut dirname_allowance,
                     )?;
                     dirname_binding = Some((ordinal, committed, [
-                        saved_authored.0 - dirname_allowance.0, saved_authored.1 - dirname_allowance.1,
+                        saved_authored.mapped.0 - dirname_allowance.0, saved_authored.mapped.1 - dirname_allowance.1,
                     ]));
                 }
                 let authored = authored.finish()?;
                 output.push_str(
                     &authored.terminal_json(GraphReceiptVerb::Aquery, authored_args::SECTION)?,
                 );
+                // Literal savings are a separate future whole-recipe pool.
+                // They were withheld from legacy proof admission and tag 7.
+                let (visits, bytes) = saved_authored.literals;
+                if visits != 0 {
+                    writeln!(output, concat!(
+                        r#"{{"slug_aquery_rustc_authored_pool":{{"version":1,"escrow":[{},{}],"#,
+                        r#""authored_sha256":"{}"}}}}"#,
+                    ), visits, bytes, hex::encode(authored.sha256)).unwrap();
+                }
                 if let Some((ordinal, committed, [visits, bytes])) = dirname_binding {
                     writeln!(
                         output,
@@ -929,7 +939,7 @@ impl<'a> AqueryDeclarationReceipt<'a> {
                             r#"{{"slug_aquery_rustc_dirname_binding":{{"version":1,"action":{},"committed":{}"#,
                             r#","escrow":[{},{}],"spent":[{},{}],"authored_sha256":"{}"}}}}"#,
                         ),
-                        ordinal, committed, saved_authored.0, saved_authored.1, visits, bytes,
+                        ordinal, committed, saved_authored.mapped.0, saved_authored.mapped.1, visits, bytes,
                         hex::encode(authored.sha256),
                     ).unwrap();
                 }
