@@ -23,22 +23,27 @@ fields in the same evaluation. The `compile_data` follow-up found the exact
 artifact definition and seven direct members. Its frozen root alias and the
 earlier `cfgs` alias remain open.
 
-On installed O3 image `969989d2…/98481896`, the fresh Build reached the expected
-worker Action in 1,209.52 s. The retained run passed source selection and
-reached certificate precheck at 1,228.78 s. The physical batch requested
-7,565,168 bytes with 1,547,163 free. Both observers closed and scratch retired.
-The compact layout reduces ordinary demands from 144 to 56 bytes and results
-from 88 to 56 bytes. Five Workspace and nine Core O3 layout checks passed.
-Eight O3 comparison checks passed, including exact mixed-root revalidation
-with 256 KiB free. Repeat the paired Action before full warm verification.
+Installed O3 qualification at `7e4edac6e` used Stage 0 image
+`a3a27e3b…/98651392` and the verified 39-file source overlay `b4226769…`.
+The fresh and retained probes reached the same Rust toolchain Action on one
+daemon with zero invalidations. The full cold build took 3,864.70 s with
+2,571 REAPI misses. After clearing outputs, the retained daemon replay took
+1,988.25 s with 2,571 hits. Both had zero direct-local actions. Action order,
+producer outputs, publication and Action Cache contents matched. The binary
+was `18d64474…/98650808` in both builds. The independent witness verified all
+2,571 Action blobs and the selected Rustc Command, input Directory and
+46,015-byte parameter file. Both observers closed, source pins reverified
+and the single scratch slot retired with the original output root restored.
 
-For full warm verification, require one hit for every cold action, zero
-direct-local actions, identical order, producers, output and publication
-records, and matching Action Cache contents. Check the Action CAS and
-selected Rustc parameter independently, require both observers to close,
-and restore the original output root. Use one supervised scratch slot with
-the 8 GiB growth cap. Finish correctness before O3 performance comparisons.
-The acceptance threshold is 10× Bazel in each matched cold and retained lane.
+Ordinary demands shrank from 144 to 56 bytes and results from 88 to 56 bytes.
+Five Workspace layout, nine Core layout and eight O3 comparison checks passed,
+including exact mixed-root revalidation with 256 KiB free.
+
+Complete the installed typed comparisons for Stage 10.3, then run the
+independent cold Stage 1 and Stage 2 fixed point with Stage 2 warm replay.
+Use one supervised scratch slot with the 8 GiB growth cap. Finish correctness
+before O3 performance comparisons. The threshold is 10× Bazel in each
+matched cold and retained lane.
 
 [Configured query][configured-frontier] [Protected checks][installed-sweep]
 [Earlier measurements][recent-qualification-history]
