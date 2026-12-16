@@ -18,6 +18,15 @@ type NodeKey = (usize, u32);
 type TerminalOrdinals = ReversibleIndex<NonZeroUsize, 2, 4>;
 const FROZEN_BATCH_BUCKETS: usize = 256;
 static NEXT_FROZEN_PREFIX_PROOF: AtomicUsize = AtomicUsize::new(1);
+const FROZEN_PROOF_PHASE_BITS: u32 = 2;
+const FROZEN_PRIMARY: usize = 0;
+const FROZEN_PAIRED: usize = 1;
+const FROZEN_PRIMARY_ACCEPTED: usize = 2;
+const FROZEN_INDEXED_COMPANION: usize = 3;
+
+fn frozen_prefix_phase(issuance: NonZeroUsize, phase: usize) -> Option<NonZeroUsize> {
+    NonZeroUsize::new((issuance.get() << FROZEN_PROOF_PHASE_BITS) | phase)
+}
 
 fn frozen_batch_bucket(hash: starlark_map::StarlarkHashValue) -> usize {
     // Actual frozen addresses have aligned low bits.
@@ -31,7 +40,10 @@ fn issue_frozen_prefix_proof(work: &mut usize) -> Result<NonZeroUsize, Published
     for _ in 0..8 {
         spend_receipt_work(work, 1)?;
         let issuance = NEXT_FROZEN_PREFIX_PROOF.load(Ordering::Relaxed);
-        let next = issuance.checked_add(1).ok_or(REFUSED)?;
+        let next = issuance
+            .checked_add(1)
+            .filter(|&next| next <= (usize::MAX >> FROZEN_PROOF_PHASE_BITS))
+            .ok_or(REFUSED)?;
         if NEXT_FROZEN_PREFIX_PROOF
             .compare_exchange(issuance, next, Ordering::Relaxed, Ordering::Relaxed)
             .is_ok()
@@ -116,6 +128,7 @@ impl SealedOccurrenceOrdinal {
 #[doc(hidden)]
 pub struct PreparedFrozenOrdinals {
     issuance: NonZeroUsize,
+    kind: FrozenProofKind,
     counts: [usize; 2],
     keys: [NonZeroUsize; SealedOccurrenceResolver::MAX_FROZEN_BATCH],
     hits: [Option<SealedOccurrenceOrdinal>; SealedOccurrenceResolver::MAX_FROZEN_BATCH],
@@ -129,6 +142,31 @@ impl PreparedFrozenOrdinals {
     pub const TRIAL_CONTROL_BYTES: usize = std::mem::size_of::<FrozenOrdinalTrial<'static>>()
         + std::mem::size_of::<[SealedOccurrenceOrdinal; SealedOccurrenceResolver::MAX_FROZEN_BATCH]>(
         );
+}
+
+#[derive(PartialEq, Eq)]
+enum FrozenProofKind {
+    Primary,
+    IndexedPrimary,
+    IndexedCompanion,
+}
+
+/// A paid index of the exact immutable base and suffix issued with a primary.
+#[doc(hidden)]
+pub struct PreparedFrozenPrefixIndex {
+    issuance: NonZeroUsize,
+    counts: [usize; 2],
+    // Word zero is the small primary candidate mask; word one is the head.
+    buckets: [[u16; 2]; FROZEN_BATCH_BUCKETS],
+    links: Vec<u16>,
+}
+
+impl PreparedFrozenPrefixIndex {
+    /// Physical row links and both co-live inline forms during construction.
+    #[doc(hidden)]
+    pub fn reserved_bytes(&self) -> usize {
+        self.links.capacity() * std::mem::size_of::<u16>() + 2 * std::mem::size_of::<Self>()
+    }
 }
 
 struct FrozenOrdinalTrial<'a> {
@@ -172,6 +210,9 @@ fn spend_receipt_work(remaining: &mut usize, work: usize) -> Result<(), Publishe
 impl SealedOccurrenceResolver {
     pub const MAX_FROZEN_BATCH: usize = u16::BITS as usize;
 
+    const FROZEN_BATCH_SCRATCH: usize = std::mem::size_of::<[u16; FROZEN_BATCH_BUCKETS]>()
+        + std::mem::size_of::<[Option<SealedOccurrenceOrdinal>; Self::MAX_FROZEN_BATCH]>();
+
     /// Current committed counts in the base, suffix and reversible table.
     fn committed_frozen_counts(&self) -> [usize; 3] {
         [
@@ -183,37 +224,35 @@ impl SealedOccurrenceResolver {
         ]
     }
 
-    /// Resolve the complete paid base and suffix before Source opens the tail.
-    fn probe_committed_frozen_prefix(
+    fn scan_frozen_prefix<const WORDS: usize>(
         &self,
         keys: &[NonZeroUsize],
         work: &mut usize,
+        buckets: &mut [[u16; WORDS]; FROZEN_BATCH_BUCKETS],
+        mut links: Option<&mut Vec<u16>>,
     ) -> Result<[Option<SealedOccurrenceOrdinal>; Self::MAX_FROZEN_BATCH], PublishedValueError> {
-        if keys.len() > Self::MAX_FROZEN_BATCH {
-            return Err(PublishedValueError::Limit("receipt frozen batch keys"));
-        }
-        // This closed walk uses the remaining scratch without allocations or
-        // callbacks. It spends caller proof work without changing resolver credit.
-        let scratch = std::mem::size_of::<[u16; FROZEN_BATCH_BUCKETS]>()
-            + std::mem::size_of::<[Option<SealedOccurrenceOrdinal>; Self::MAX_FROZEN_BATCH]>();
-        if scratch > self.remaining_bytes {
-            return Err(PublishedValueError::Limit("receipt frozen batch scratch"));
-        }
         let [base, suffix, _] = self.committed_frozen_counts();
         spend_receipt_work(work, FROZEN_BATCH_BUCKETS + keys.len() + base + suffix)?;
-        let mut buckets = [0u16; FROZEN_BATCH_BUCKETS];
         let mut result = [None; Self::MAX_FROZEN_BATCH];
         for (index, &key) in keys.iter().enumerate() {
-            buckets[frozen_batch_bucket(Hashed::new(key).hash())] |= 1 << index;
+            buckets[frozen_batch_bucket(Hashed::new(key).hash())][0] |= 1 << index;
         }
         let tables = std::iter::once((&self.ordinals, 0)).chain(
-            self.ordinal_suffix
-                .iter()
-                .map(|rows| (rows, self.ordinal_limit)),
+            self.ordinal_suffix.iter().map(|rows| (rows, self.ordinal_limit)),
         );
         for (rows, start) in tables {
             for (index, (key, _)) in rows.iter_hashed().enumerate() {
-                let mut candidates = buckets[frozen_batch_bucket(key.hash())];
+                let bucket = &mut buckets[frozen_batch_bucket(key.hash())];
+                let mut candidates = bucket[0];
+                if let Some(links) = &mut links {
+                    // The same charged row visit writes one consecutive link
+                    // and its head. The reservation needs no zeroed row pass.
+                    let head = bucket.get_mut(1).ok_or(PublishedValueError::Invalid(
+                        "receipt frozen prefix head storage",
+                    ))?;
+                    links.push(*head);
+                    *head = links.len() as u16;
+                }
                 while candidates != 0 {
                     spend_receipt_work(work, 1)?;
                     let candidate = candidates.trailing_zeros() as usize;
@@ -223,14 +262,28 @@ impl SealedOccurrenceResolver {
                             .replace(SealedOccurrenceOrdinal((start + index) as u32))
                             .is_some()
                     {
-                        return Err(PublishedValueError::Invalid(
-                            "duplicate receipt frozen batch key",
-                        ));
+                        return Err(PublishedValueError::Invalid("duplicate receipt frozen batch key"));
                     }
                 }
             }
         }
         Ok(result)
+    }
+
+    /// Resolve the complete paid base and suffix before Source opens the tail.
+    fn probe_committed_frozen_prefix(
+        &self,
+        keys: &[NonZeroUsize],
+        work: &mut usize,
+    ) -> Result<[Option<SealedOccurrenceOrdinal>; Self::MAX_FROZEN_BATCH], PublishedValueError> {
+        if keys.len() > Self::MAX_FROZEN_BATCH {
+            return Err(PublishedValueError::Limit("receipt frozen batch keys"));
+        }
+        if Self::FROZEN_BATCH_SCRATCH > self.remaining_bytes {
+            return Err(PublishedValueError::Limit("receipt frozen batch scratch"));
+        }
+        let mut buckets = [[0u16; 1]; FROZEN_BATCH_BUCKETS];
+        self.scan_frozen_prefix(keys, work, &mut buckets, None)
     }
 
     /// Pay for a complete ordered prefix lookup before opening the terminal tail.
@@ -249,14 +302,133 @@ impl SealedOccurrenceResolver {
         let issuance = issue_frozen_prefix_proof(work)?;
         let mut owned_keys = [keys[0]; Self::MAX_FROZEN_BATCH];
         owned_keys[..keys.len()].copy_from_slice(keys);
-        self.prepared_frozen_prefix = Some(issuance);
+        self.prepared_frozen_prefix = frozen_prefix_phase(issuance, FROZEN_PRIMARY);
         Ok(PreparedFrozenOrdinals {
             issuance,
+            kind: FrozenProofKind::Primary,
             counts: [base, suffix],
             keys: owned_keys,
             hits,
             len: keys.len(),
         })
+    }
+
+    /// Size of the retained index; the caller pays it outside Source's bank.
+    #[doc(hidden)]
+    pub fn prepared_frozen_prefix_index_bytes(&self) -> Option<usize> {
+        let [base, suffix, terminal] = self.committed_frozen_counts();
+        let rows = base.checked_add(suffix)?;
+        if base != self.ordinal_limit || terminal != 0 || rows > u16::MAX as usize {
+            return None;
+        }
+        rows.checked_mul(std::mem::size_of::<u16>())?
+            .checked_add(2 * std::mem::size_of::<PreparedFrozenPrefixIndex>())
+    }
+
+    /// Issue the primary and construct its reusable exact prefix index in the
+    /// same paid ordered scan. Admission refusal falls back to the ordinary scan.
+    #[doc(hidden)]
+    pub fn prepare_indexed_frozen_primary(
+        &mut self,
+        keys: &[NonZeroUsize],
+        work: &mut usize,
+        index_bytes: usize,
+    ) -> Result<(PreparedFrozenOrdinals, Option<PreparedFrozenPrefixIndex>), PublishedValueError> {
+        if !(1..=Self::MAX_FROZEN_BATCH).contains(&keys.len())
+            || Self::FROZEN_BATCH_SCRATCH > self.remaining_bytes
+            || !self.prepared_frozen_prefix_index_bytes().is_some_and(|size| size <= index_bytes)
+        {
+            return self.prepare_frozen_ordinals(keys, work).map(|proof| (proof, None));
+        }
+        let [base, suffix, _] = self.committed_frozen_counts();
+        let count = base + suffix;
+        let mut links = Vec::new();
+        if links.try_reserve_exact(count).is_err() || links.capacity() != count {
+            return self.prepare_frozen_ordinals(keys, work).map(|proof| (proof, None));
+        }
+        let mut buckets = [[0u16; 2]; FROZEN_BATCH_BUCKETS];
+        let hits = self.scan_frozen_prefix(keys, work, &mut buckets, Some(&mut links))?;
+        let issuance = issue_frozen_prefix_proof(work)?;
+        let counts = [base, suffix];
+        let mut owned_keys = [keys[0]; Self::MAX_FROZEN_BATCH];
+        owned_keys[..keys.len()].copy_from_slice(keys);
+        self.prepared_frozen_prefix = frozen_prefix_phase(issuance, FROZEN_PAIRED);
+        let proof = PreparedFrozenOrdinals {
+            issuance, kind: FrozenProofKind::IndexedPrimary, counts, keys: owned_keys, hits, len: keys.len(),
+        };
+        Ok((proof, Some(PreparedFrozenPrefixIndex { issuance, counts, buckets, links })))
+    }
+
+    /// Issue one row after the indexed primary has committed. Consume it
+    /// before requesting another row from the same reserved prefix.
+    #[doc(hidden)]
+    pub fn prepare_indexed_frozen_companion(
+        &mut self,
+        prefix: &PreparedFrozenPrefixIndex,
+        keys: &[NonZeroUsize],
+        work: &mut usize,
+    ) -> Result<PreparedFrozenOrdinals, PublishedValueError> {
+        const INVALID: PublishedValueError =
+            PublishedValueError::Invalid("receipt indexed frozen companion prefix");
+        let [base, suffix, _] = self.committed_frozen_counts();
+        if self.prepared_frozen_prefix != frozen_prefix_phase(prefix.issuance, FROZEN_PRIMARY_ACCEPTED)
+            || [base, suffix] != prefix.counts
+            || !((1..=Self::MAX_FROZEN_BATCH).contains(&keys.len()))
+        {
+            return Err(INVALID);
+        }
+        let mut hits = [None; Self::MAX_FROZEN_BATCH];
+        for (&key, result) in keys.iter().zip(&mut hits) {
+            *result = self.find_owned_frozen_prefix(prefix, key, &mut |amount| spend_receipt_work(work, amount))?;
+        }
+        let mut owned_keys = [keys[0]; Self::MAX_FROZEN_BATCH];
+        owned_keys[..keys.len()].copy_from_slice(keys);
+        self.prepared_frozen_prefix = frozen_prefix_phase(prefix.issuance, FROZEN_INDEXED_COMPANION);
+        Ok(PreparedFrozenOrdinals {
+            issuance: prefix.issuance,
+            counts: prefix.counts,
+            kind: FrozenProofKind::IndexedCompanion,
+            keys: owned_keys,
+            hits,
+            len: keys.len(),
+        })
+    }
+
+    fn find_owned_frozen_prefix(
+        &self,
+        prefix: &PreparedFrozenPrefixIndex,
+        key: NonZeroUsize,
+        charge: &mut impl FnMut(usize) -> Result<(), PublishedValueError>,
+    ) -> Result<Option<SealedOccurrenceOrdinal>, PublishedValueError> {
+        const INVALID: PublishedValueError =
+            PublishedValueError::Invalid("receipt owned frozen prefix row");
+        charge(1)?;
+        let hash = Hashed::new(key).hash();
+        let mut head = prefix.buckets[frozen_batch_bucket(hash)][1];
+        let [base, _] = prefix.counts;
+        while let Some(row) = head.checked_sub(1).map(usize::from) {
+            charge(1)?;
+            let (entry, ordinal) = if row < base {
+                (self.ordinals.get_index(row), row)
+            } else {
+                let local = row - base;
+                (self.ordinal_suffix.as_ref().and_then(|rows| rows.get_index(local)), self.ordinal_limit + local)
+            };
+            if *entry.ok_or(INVALID)?.0 == key {
+                return Ok(Some(SealedOccurrenceOrdinal(ordinal as u32)));
+            }
+            head = *prefix.links.get(row).ok_or(INVALID)?;
+        }
+        Ok(None)
+    }
+
+    /// Upper bound on trial work after Source has used its existing work loan.
+    #[doc(hidden)]
+    pub fn primary_frozen_trial_reserve(keys: usize, source_work: usize) -> usize {
+        // Each Source append to the terminal table charges the suffix lookup,
+        // at least one probe group, and the two-unit insertion.
+        let occupied = (source_work / 4).min(TerminalOrdinals::MAX_CAPACITY);
+        keys.saturating_mul(4 + TerminalOrdinals::lookup_work_upper_bound(occupied + keys))
     }
 
     /// Resolve the same ordered keys and append new ordinals in the paid tail.
@@ -276,7 +448,12 @@ impl SealedOccurrenceResolver {
         const FULL: PublishedValueError =
             PublishedValueError::Limit("receipt original occurrence entries");
         let [base, suffix, _] = self.committed_frozen_counts();
-        if self.prepared_frozen_prefix != Some(proof.issuance)
+        let phase = match proof.kind {
+            FrozenProofKind::Primary => FROZEN_PRIMARY,
+            FrozenProofKind::IndexedPrimary => FROZEN_PAIRED,
+            FrozenProofKind::IndexedCompanion => FROZEN_INDEXED_COMPANION,
+        };
+        if self.prepared_frozen_prefix != frozen_prefix_phase(proof.issuance, phase)
             || [base, suffix] != proof.counts
             || base != self.ordinal_limit
             || suffix != self.suffix_limit
@@ -284,12 +461,18 @@ impl SealedOccurrenceResolver {
         {
             return Err(INVALID);
         }
+        if proof.kind == FrozenProofKind::IndexedCompanion {
+            self.prepared_frozen_prefix =
+                frozen_prefix_phase(proof.issuance, FROZEN_PRIMARY_ACCEPTED);
+        }
         spend_receipt_work(work, keys.len())?;
         if keys != &proof.keys[..proof.len] {
             return Err(INVALID);
         }
         let tail = self.terminal_ordinals.as_mut().ok_or(FULL)?;
-        self.prepared_frozen_prefix = None;
+        if proof.kind != FrozenProofKind::IndexedCompanion {
+            self.prepared_frozen_prefix = None;
+        }
         let checkpoint = tail.len();
         let mut trial = FrozenOrdinalTrial { tail, checkpoint };
         let mut result = [SealedOccurrenceOrdinal(0); Self::MAX_FROZEN_BATCH];
@@ -313,6 +496,10 @@ impl SealedOccurrenceResolver {
         let outcome = commit(&result[..keys.len()]);
         if outcome.is_ok() {
             trial.checkpoint = trial.tail.len();
+            if proof.kind == FrozenProofKind::IndexedPrimary {
+                self.prepared_frozen_prefix =
+                    frozen_prefix_phase(proof.issuance, FROZEN_PRIMARY_ACCEPTED);
+            }
         }
         Ok(outcome)
     }
@@ -674,66 +861,90 @@ impl SealedOccurrenceResolver {
         value: &PublishedValueRef,
         mut charge: impl FnMut(usize) -> Result<(), PublishedValueError>,
     ) -> Result<Option<SealedOccurrenceOrdinal>, PublishedValueError> {
-        fn find<K: Eq, V>(
-            map: &SmallMap<K, V>,
-            key: Hashed<&K>,
-            charge: &mut impl FnMut(usize) -> Result<(), PublishedValueError>,
-        ) -> Result<Option<usize>, PublishedValueError> {
-            map.find_hashed_bounded(
-                key.hash(),
-                |candidate| Ok(candidate == *key.key()),
-                &mut |work, _bytes| charge(work),
-            )
-            .map_err(|error| match error {
-                BoundedMapError::Operation(error) => error,
-                _ => PublishedValueError::Invalid("receipt committed original map"),
-            })
-        }
+        let Some(frozen) = self.resolved_frozen_key_with_work(value, &mut charge)? else {
+            return Ok(None);
+        };
+        self.committed_frozen_key_with_work(frozen, &mut charge)
+    }
 
+    fn find_committed<K: Eq, V>(
+        map: &SmallMap<K, V>,
+        key: Hashed<&K>,
+        charge: &mut impl FnMut(usize) -> Result<(), PublishedValueError>,
+    ) -> Result<Option<usize>, PublishedValueError> {
+        map.find_hashed_bounded(
+            key.hash(),
+            |candidate| Ok(candidate == *key.key()),
+            &mut |work, _bytes| charge(work),
+        )
+        .map_err(|error| match error {
+            BoundedMapError::Operation(error) => error,
+            _ => PublishedValueError::Invalid("receipt committed original map"),
+        })
+    }
+
+    /// Resolve only a frozen anchor or an already completed exact arena slot.
+    /// The caller keeps the borrowed value's frozen owner alive.
+    #[doc(hidden)]
+    pub fn resolved_frozen_key_with_work(
+        &self,
+        value: &PublishedValueRef,
+        charge: &mut impl FnMut(usize) -> Result<(), PublishedValueError>,
+    ) -> Result<Option<NonZeroUsize>, PublishedValueError> {
         charge(1)?;
         let Some(slot) = value.original_slot() else {
             return Ok(None);
         };
         let arena = value.arena();
         let original = arena.originals();
-        let frozen = if let Some(frozen) = original.anchored_occurrence(slot) {
-            frozen
-        } else {
-            let identity = Hashed::new(arena.identity());
-            let Some(index) = find(&self.arenas, identity.as_ref(), &mut charge)? else {
-                return Ok(None);
-            };
-            let (_, slots) = self
-                .arenas
-                .get_index(index)
-                .ok_or(PublishedValueError::Invalid("receipt committed arena slot"))?;
-            charge(1)?;
-            let frozen = match slots {
-                OccurrenceSlots::Decoded(slots) => slots.get(slot.index()).copied().flatten(),
-                OccurrenceSlots::Prefix(prefix) => prefix.resolved_omitted_occurrence(value),
-                OccurrenceSlots::Anchors | OccurrenceSlots::Synthetic => None,
-            };
-            let Some(frozen) = frozen else {
-                return Ok(None);
-            };
-            frozen
+        if let Some(frozen) = original.anchored_occurrence(slot) {
+            return Ok(Some(frozen));
+        }
+        let identity = Hashed::new(arena.identity());
+        let Some(index) = Self::find_committed(&self.arenas, identity.as_ref(), charge)? else {
+            return Ok(None);
         };
+        let (_, slots) = self
+            .arenas
+            .get_index(index)
+            .ok_or(PublishedValueError::Invalid("receipt committed arena slot"))?;
+        charge(1)?;
+        let frozen = match slots {
+            OccurrenceSlots::Decoded(slots) => slots.get(slot.index()).copied().flatten(),
+            OccurrenceSlots::Prefix(prefix) => prefix.resolved_omitted_occurrence(value),
+            OccurrenceSlots::Anchors | OccurrenceSlots::Synthetic => None,
+        };
+        Ok(frozen)
+    }
 
+    fn committed_frozen_key_with_work(
+        &self,
+        frozen: NonZeroUsize,
+        charge: &mut impl FnMut(usize) -> Result<(), PublishedValueError>,
+    ) -> Result<Option<SealedOccurrenceOrdinal>, PublishedValueError> {
         let key = Hashed::new(frozen);
-        if let Some(index) = find(&self.ordinals, key.as_ref(), &mut charge)? {
+        if let Some(index) = Self::find_committed(&self.ordinals, key.as_ref(), charge)? {
             return Ok(Some(SealedOccurrenceOrdinal(index as u32)));
         }
         if let Some(suffix) = &self.ordinal_suffix
-            && let Some(index) = find(suffix, key.as_ref(), &mut charge)?
+            && let Some(index) = Self::find_committed(suffix, key.as_ref(), charge)?
         {
             return Ok(Some(SealedOccurrenceOrdinal(
                 (self.ordinal_limit + index) as u32,
             )));
         }
+        self.committed_terminal_frozen_key_with_work(key.as_ref(), charge)
+    }
+
+    fn committed_terminal_frozen_key_with_work(
+        &self,
+        key: Hashed<&NonZeroUsize>,
+        charge: &mut impl FnMut(usize) -> Result<(), PublishedValueError>,
+    ) -> Result<Option<SealedOccurrenceOrdinal>, PublishedValueError> {
         let Some(terminal) = &self.terminal_ordinals else {
             return Ok(None);
         };
-        let index = terminal.find(key.as_ref(), || charge(1))?;
+        let index = terminal.find(key, || charge(1))?;
         Ok(index.map(|index| {
             SealedOccurrenceOrdinal((self.ordinal_limit + self.suffix_limit + index) as u32)
         }))
@@ -2069,4 +2280,51 @@ mod tests {
         assert!(!reused.publication_eq(&local(true)));
         assert!(!mixed(8).publication_eq(&shared));
     }
+}
+
+#[test]
+fn indexed_primary_reuses_one_prefix_for_ordered_companions() {
+    let storage = [0u8; 307];
+    let key = |index: usize| NonZeroUsize::new(std::ptr::from_ref(&storage[index]).addr()).unwrap();
+    let mut resolver = SealedOccurrenceResolver::new(300, 65_536, 262_144).unwrap();
+    resolver.allow_late_ordinal_suffix(4).unwrap();
+    for i in 0..302 {
+        assert_eq!(resolver.frozen_ordinal(key(i)).unwrap().ordinal(), i as u32);
+    }
+    let primary_keys = [key(302)];
+    let bytes = resolver.prepared_frozen_prefix_index_bytes().unwrap();
+    let (primary, prefix) = resolver.prepare_indexed_frozen_primary(
+        &primary_keys, &mut 2048, bytes,
+    ).unwrap();
+    let prefix = prefix.unwrap();
+    let first = [key(0), key(302), key(303)];
+    assert!(resolver.prepare_indexed_frozen_companion(&prefix, &first, &mut 64).is_err());
+    resolver.extend_final_ordinals(350, 0, 0).unwrap();
+    resolver.with_prepared_frozen_ordinal_trial(primary, &primary_keys, &mut 64, |ordinals| {
+        assert_eq!(ordinals[0].ordinal(), 302);
+        Ok::<_, ()>(())
+    }).unwrap().unwrap();
+    for (keys, expected) in [(first, [0, 302, 303]), ([key(303), key(302), key(304)], [303, 302, 304])] {
+        // A fresh scan of the 302 prior rows cannot fit this allowance.
+        let mut available = 96;
+        let row = resolver.prepare_indexed_frozen_companion(&prefix, &keys, &mut available).unwrap();
+        assert!(resolver.prepare_indexed_frozen_companion(&prefix, &keys, &mut 96).is_err());
+        resolver.with_prepared_frozen_ordinal_trial(row, &keys, &mut available, |ordinals| {
+            assert!(ordinals.iter().map(|ordinal| ordinal.ordinal()).eq(expected));
+            Ok::<_, ()>(())
+        }).unwrap().unwrap();
+    }
+    let before = resolver.terminal_frontier();
+    let keys = [key(305)];
+    let row = resolver.prepare_indexed_frozen_companion(&prefix, &keys, &mut 96).unwrap();
+    let refused = resolver.with_prepared_frozen_ordinal_trial(row, &keys, &mut 96, |_| {
+        Err::<(), _>("writer refused")
+    });
+    assert_eq!(refused, Ok(Err("writer refused")));
+    assert_eq!(resolver.terminal_frontier(), before);
+    let row = resolver.prepare_indexed_frozen_companion(&prefix, &keys, &mut 96).unwrap();
+    resolver.with_prepared_frozen_ordinal_trial(row, &keys, &mut 96, |ordinals| {
+        assert_eq!(ordinals[0].ordinal(), 305);
+        Ok::<_, ()>(())
+    }).unwrap().unwrap();
 }

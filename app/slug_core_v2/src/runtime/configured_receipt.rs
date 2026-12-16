@@ -3227,7 +3227,7 @@ fn finish_terminal_crates(
             // Preserve both established turns before using inherited proof links.
             // The same bitmap retains only eligible definition refusals.
             for (overlay, inherited) in [(false, false), (true, false), (true, true)] {
-                if pending.iter().all(|&word| word == 0) {
+                if (overlay && !opened) || pending.iter().all(|&word| word == 0) {
                     break;
                 }
                 for (node, analysis) in evaluation.analyses().enumerate().rev() {
@@ -3287,7 +3287,12 @@ fn finish_terminal_crates(
                     {
                         continue;
                     }
-                    clear_pending(pending, node);
+                    // Keep only final definition refusals eligible for the paired field supplement.
+                    if (opened && !inherited)
+                        || !matches!(result, Err(DEFINITION_LIMIT | SHAPE_WORK_LIMIT))
+                    {
+                        clear_pending(pending, node);
+                    }
                     omissions.record_terminal_outcome((node, slot), identity, result, unprojected);
                 }
             }
@@ -3811,9 +3816,21 @@ fn cquery_receipt(
         native_bytes,
         &mut provider_omissions,
     )?;
+    let primary_control = sealed_crate_fields::PreparedCompileData::CONTROL_BYTES;
+    let paired_control = sealed_crate_fields::PreparedCompileDataPair::CONTROL_BYTES
+        + sealed_crate_fields::PreparedCrateCohort::minimum_storage_bytes();
+    let retired_crate_bytes = crate_receipt_memo_bytes().unwrap_or_default();
+    let selected_source_index_bytes = if source_target_fields.pending != 0 && compile_data_roots.is_some() {
+        retired_crate_bytes.saturating_sub(primary_control + paired_control)
+    } else {
+        0
+    };
     let (artifact_depsets, source_artifacts, artifact_work) =
-        artifact_depsets.seal(&mut configurations)?;
-    let source_artifacts = (source_target_fields.pending != 0).then_some(source_artifacts);
+        artifact_depsets.seal_with_selected_source_index(&mut configurations, selected_source_index_bytes)?;
+    let mut source_artifacts = (source_target_fields.pending != 0).then_some(source_artifacts);
+    let retired_crate_bytes = retired_crate_bytes.saturating_sub(
+        source_artifacts.as_ref().map_or(0, |sources| sources.selected_index_bytes()),
+    );
     let configuration_digest = configurations.finish(GraphReceiptVerb::Cquery)
         .map_err(|cause| CqueryReceiptFailure::section(CONFIGURATION_SECTION, cause))?;
     // Give the sealed link providers the actual joint slack after the required slices.
@@ -4301,10 +4318,8 @@ fn cquery_receipt(
         && link_payload_budget.1 != 0
         && let Some(sources) = source_artifacts.as_ref()
         && let Some(required) = crate_overlay_links.as_deref()
-        && let Some(roots) = compile_data_roots.take()
-        && crate_receipt_memo_bytes().is_some_and(|retired| {
-            retired >= sealed_crate_fields::PreparedCompileData::CONTROL_BYTES
-        })
+        && let Some(roots) = compile_data_roots.as_deref()
+        && retired_crate_bytes >= primary_control
     {
         let (visits, _) = provider_identities.write(|writer| writer.finished_usage())?;
         let limit = provider_identities.writer.visit_usage().1;
@@ -4316,10 +4331,38 @@ fn cquery_receipt(
         compile_data = sealed_crate_fields.prepare_compile_data_supplement(
             evaluation,
             required,
-            &roots,
+            roots,
             &crate_info_identity,
             sources,
+            if sources.selected_index_bytes() == 0 {
+                0
+            } else {
+                retired_crate_bytes.saturating_sub(primary_control + paired_control)
+            },
             &mut work,
+        );
+        link_payload_budget.0 -= available - work;
+    }
+    let mut compile_pairs = sealed_crate_fields::PreparedCrateCohort::default();
+    if let Some(primary) = &compile_data
+        && primary.frozen_prefix().is_some()
+        && let Some(sources) = source_artifacts.as_mut()
+        && let Some(required) = crate_overlay_links.as_deref()
+        && let Some(roots) = compile_data_roots.as_deref()
+    {
+        let (visits, _) = provider_identities.write(|writer| writer.finished_usage())?;
+        let source_work = sealed_crate_fields.terminal_source_frontier()[2] + artifact_work.remaining();
+        let available = link_payload_budget.0
+            .min(provider_identities.writer.visit_usage().1 - visits)
+            .saturating_sub(source_reserve.0)
+            .saturating_sub(primary.terminal_visit_reserve(source_work));
+        let staged_bytes = retired_crate_bytes
+            .saturating_sub(primary_control + sealed_crate_fields::PreparedCompileDataPair::CONTROL_BYTES)
+            .saturating_sub(primary.prefix_bytes());
+        let mut work = available;
+        compile_pairs = sealed_crate_fields.prepare_compile_data_pairs(
+            evaluation, &crate_pending, required, roots, &crate_info_identity, sources,
+            staged_bytes, &mut work,
         );
         link_payload_budget.0 -= available - work;
     }
@@ -4348,17 +4391,21 @@ fn cquery_receipt(
             &mut source_target_fields,
         )?;
     }
-    if let Some(compile_data) = compile_data
+    if let Some(mut compile_data) = compile_data
         && source_target_fields.terminal_retry.is_some()
     {
         provider_identities.write(|writer| {
-            sealed_crate_fields.write_compile_data_supplement(
-                evaluation,
-                writer,
-                &mut link_payload_budget,
-                [&crate_info_fields.sha256, &artifact_depsets.sha256],
-                compile_data,
-            )
+            let prefix = compile_data.take_prefix();
+            let digests = [&crate_info_fields.sha256, &artifact_depsets.sha256];
+            if sealed_crate_fields.write_compile_data_supplement(
+                evaluation, writer, &mut link_payload_budget, digests, compile_data,
+            )? && let Some(prefix) = &prefix
+            {
+                sealed_crate_fields.write_compile_data_cohort(
+                    evaluation, writer, &mut link_payload_budget, digests, compile_pairs, prefix,
+                )?;
+            }
+            Ok(())
         })?;
     }
     let provider_identities = provider_identities.finish()?;

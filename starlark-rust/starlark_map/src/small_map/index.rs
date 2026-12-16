@@ -202,6 +202,21 @@ impl Index {
         self.table.len() < self.table.capacity()
     }
 
+    pub(super) fn charge_reserved_pop<E>(
+        &self,
+        charge: &mut impl FnMut(usize, usize) -> Result<(), E>,
+    ) -> Result<(), BoundedMapError<E>> {
+        // Rollback may inspect all reserved control groups and compare all
+        // live rows plus the inserted row.
+        let work = hashbrown_table::lookup_work_upper_bound(
+            self.max_bucket_count().ok_or(BoundedMapError::SizeOverflow)?,
+        )
+        .checked_add(self.table.len())
+        .and_then(|work| work.checked_add(1))
+        .ok_or(BoundedMapError::SizeOverflow)?;
+        charge(work, 0).map_err(BoundedMapError::Operation)
+    }
+
     pub(super) fn insert_reserved_bounded<E>(
         &mut self,
         hash: u64,

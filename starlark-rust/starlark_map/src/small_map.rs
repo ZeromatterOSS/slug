@@ -223,6 +223,34 @@ impl<K, V> SmallMap<K, V> {
         Ok(())
     }
 
+    /// Append a known absent key using existing row and index capacity.
+    /// Reserve probe work for the insertion and a possible immediate pop.
+    /// A capacity or work refusal leaves the map unchanged.
+    #[doc(hidden)]
+    pub fn try_push_reversible_reserved<E>(
+        &mut self,
+        key: Hashed<K>,
+        value: V,
+        mut charge: impl FnMut(usize, usize) -> Result<(), E>,
+    ) -> Result<(), BoundedMapError<E>> {
+        let len = self.len();
+        if len == self.entries.capacity() {
+            return Err(BoundedMapError::SizeOverflow);
+        }
+        charge(2, 0).map_err(BoundedMapError::Operation)?;
+        if let Some(index) = &mut self.index {
+            if !index.has_spare_capacity() {
+                return Err(BoundedMapError::SizeOverflow);
+            }
+            index.charge_reserved_pop(&mut charge)?;
+            index.insert_reserved_bounded(key.hash().promote(), len, &mut charge)?;
+        } else if len == NO_INDEX_THRESHOLD {
+            return Err(BoundedMapError::SizeOverflow);
+        }
+        self.entries.insert_hashed_unique_unchecked(key, value);
+        Ok(())
+    }
+
     /// Build an insertion-ordered map from fallible rows with canonical hashes.
     /// An equal key keeps its original slot and key and receives the last value.
     ///

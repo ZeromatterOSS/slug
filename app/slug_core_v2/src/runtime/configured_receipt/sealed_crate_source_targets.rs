@@ -236,7 +236,7 @@ impl NativeTargetContext<'_> {
     }
 }
 
-fn source_field_root(
+pub(super) fn source_field_root(
     provider: &ProviderOccurrence,
 ) -> Result<Result<(usize, PublishedValueRef), SourceFieldAdmission>, GraphReceiptError> {
     let Some(origin) = provider.original_origin() else {

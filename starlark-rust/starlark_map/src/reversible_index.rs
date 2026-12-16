@@ -238,6 +238,11 @@ impl<K: Eq, const CELLS_PER_ROW: usize, const CELLS_PER_WORD: usize>
         unreachable!("bounded load leaves a vacant bucket")
     }
 
+    /// Maximum charged probe groups with at most this many live rows.
+    pub const fn lookup_work_upper_bound(occupied: usize) -> usize {
+        occupied / PROBES_PER_UNIT + 1
+    }
+
     /// Look up a prehashed key, charging before each group of bucket probes.
     pub fn find<E>(
         &self,

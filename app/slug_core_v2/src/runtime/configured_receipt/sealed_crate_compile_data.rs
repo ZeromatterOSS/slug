@@ -7,6 +7,7 @@ use slug_build_api_v2::ProviderIdentity;
 use slug_build_api_v2::ProviderOccurrence;
 use slug_build_api_v2::ProviderValue;
 use slug_build_api_v2::published_value::PreparedFrozenOrdinals;
+use slug_build_api_v2::published_value::PreparedFrozenPrefixIndex;
 use slug_build_api_v2::published_value::PublishedNode;
 use slug_build_api_v2::published_value::PublishedValueError;
 use slug_build_api_v2::published_value::PublishedValueRef;
@@ -20,6 +21,10 @@ use super::super::RequiredCompileDataRoot;
 use super::super::artifact_depsets::SealedSourceArtifacts;
 use super::super::native_payloads::write_slot_fields;
 use super::SealedCrateFields;
+
+#[path = "sealed_crate_compile_pair.rs"]
+mod pair;
+pub(in crate::runtime::configured_receipt) use pair::{PreparedCompileDataPair, PreparedCrateCohort};
 
 const TAG: u16 = 24;
 const FIELD: &str = "compile_data";
@@ -35,11 +40,36 @@ pub(in crate::runtime::configured_receipt) struct PreparedCompileData<'a> {
     provider: &'a ProviderOccurrence,
     raw: ReceiptDirectFileOccurrences,
     proof: PreparedFrozenOrdinals,
+    prefix: Option<PreparedFrozenPrefixIndex>,
 }
 
 impl PreparedCompileData<'_> {
     pub(in crate::runtime::configured_receipt) const CONTROL_BYTES: usize =
         std::mem::size_of::<Option<Self>>() + PreparedFrozenOrdinals::TRIAL_CONTROL_BYTES;
+
+    pub(in crate::runtime::configured_receipt) fn take_prefix(
+        &mut self,
+    ) -> Option<PreparedFrozenPrefixIndex> {
+        self.prefix.take()
+    }
+
+    pub(in crate::runtime::configured_receipt) fn frozen_prefix(&self) -> Option<&PreparedFrozenPrefixIndex> {
+        self.prefix.as_ref()
+    }
+
+    pub(in crate::runtime::configured_receipt) fn prefix_bytes(&self) -> usize {
+        self.prefix.as_ref().map_or(0, PreparedFrozenPrefixIndex::reserved_bytes)
+    }
+
+    pub(in crate::runtime::configured_receipt) fn terminal_visit_reserve(&self, source_work: usize) -> usize {
+        FRAME_VISITS + self.coordinate[1] as usize + 1
+            + slug_build_api_v2::published_value::SealedOccurrenceResolver::primary_frozen_trial_reserve(
+                self.raw.frozen_keys().len(),
+                source_work,
+            )
+    }
+
+
 }
 
 fn write_frame(
@@ -105,6 +135,7 @@ impl SealedCrateFields {
         roots: &[RequiredCompileDataRoot],
         identity: &ProviderIdentity,
         artifacts: &SealedSourceArtifacts,
+        index_bytes: usize,
         work: &mut usize,
     ) -> Option<PreparedCompileData<'a>> {
         let resolver = &mut self.0.as_mut()?.resolver;
@@ -156,8 +187,8 @@ impl SealedCrateFields {
             // exactly that row. A resource refusal cannot select a substitute.
             spend(work, 1)?;
             let root = artifacts.committed_root_at(required_root, projected)?;
-            let proof = resolver
-                .prepare_frozen_ordinals(raw.frozen_keys(), work)
+            let (proof, prefix) = resolver
+                .prepare_indexed_frozen_primary(raw.frozen_keys(), work, index_bytes)
                 .ok()?;
             return Some(PreparedCompileData {
                 coordinate: [node as u32, slot.try_into().ok()?, field as u32],
@@ -165,6 +196,7 @@ impl SealedCrateFields {
                 provider,
                 raw,
                 proof,
+                prefix,
             });
         }
         None
@@ -177,16 +209,16 @@ impl SealedCrateFields {
         budget: &mut (usize, usize),
         digests: [&[u8; 32]; 2],
         staged: PreparedCompileData<'_>,
-    ) -> Result<(), GraphReceiptError> {
+    ) -> Result<bool, GraphReceiptError> {
         let [node, slot, _] = staged.coordinate;
         let coordinate_work = slot as usize + 1;
         let (used, limit) = writer.visit_usage();
         let remaining = budget.0.min(limit - used);
         let Some(available) = remaining.checked_sub(FRAME_VISITS + coordinate_work) else {
-            return Ok(());
+            return Ok(false);
         };
         let Some(resolver) = self.0.as_mut().map(|originals| &mut originals.resolver) else {
-            return Ok(());
+            return Ok(false);
         };
         budget.0 -= coordinate_work;
         let provider = evaluation.analysis_at(node as usize).and_then(|analysis| {
@@ -198,7 +230,7 @@ impl SealedCrateFields {
             Some(provider)
         });
         if !provider.is_some_and(|provider| std::ptr::eq(provider, staged.provider)) {
-            return Ok(());
+            return Ok(false);
         }
         let mut work = available;
         let mut wire = (FRAME_VISITS, budget.1);
@@ -221,7 +253,8 @@ impl SealedCrateFields {
         budget.0 -= available - work + FRAME_VISITS - wire.0;
         budget.1 = wire.1;
         match result {
-            Ok(Ok(())) | Err(_) | Ok(Err(GraphReceiptError::Limit(_))) => Ok(()),
+            Ok(Ok(())) => Ok(true),
+            Err(_) | Ok(Err(GraphReceiptError::Limit(_))) => Ok(false),
             Ok(Err(cause)) => Err(cause),
         }
     }

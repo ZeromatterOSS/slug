@@ -11,6 +11,7 @@ use slug_build_api_v2::AnalysisDepsetOccurrence;
 use slug_build_api_v2::AnalysisDepsetSuccessor;
 use slug_build_api_v2::AnalysisValueKind;
 use slug_build_api_v2::AnalysisValueType;
+use slug_build_api_v2::published_value::PublishedValueError;
 use slug_build_api_v2::DepsetOrder;
 use slug_identity_v2::CanonicalLabel;
 use slug_query_v2::receipt::GraphReceiptDigest;
@@ -18,6 +19,7 @@ use slug_query_v2::receipt::GraphReceiptError;
 use slug_query_v2::receipt::GraphReceiptLimit;
 use slug_query_v2::receipt::GraphReceiptLimits;
 use slug_query_v2::receipt::GraphReceiptValue;
+use starlark_map::Hashed;
 use slug_query_v2::receipt::WrittenGraphValue;
 use starlark_map::small_map::BoundedMapError;
 use starlark_map::small_map::SmallMap;
@@ -86,9 +88,133 @@ impl SealedArtifactWork {
 }
 
 /// Read-only coordinates of completed definitions from selected source rows.
-pub(super) struct SealedSourceArtifacts(Nodes);
+pub(super) struct SealedSourceArtifacts(Nodes, Option<SelectedSourceIndex>);
+
+pub(super) const SOURCE_FILE_BATCH: usize = u8::BITS as usize;
+const SOURCE_FILE_BUCKETS: usize = 256;
+const SOURCE_FILE_BUCKET_BITS: u32 = SOURCE_FILE_BUCKETS.trailing_zeros();
+const SOURCE_FILE_HASH_SHIFT: u32 = u32::BITS - SOURCE_FILE_BUCKET_BITS;
+
+fn selected_source(proof: &Proof) -> bool {
+    proof.height != 0 && proof.selected_source
+}
+
+// The seal pass records each selected definition exactly once in Artifact
+// ordinal order. Preparing the lookup changes only the second word, from
+// its canonical stored hash to the preceding entry in the bucket.
+struct SelectedSourceIndex {
+    rows: Vec<[u32; 2]>,
+    heads: Vec<u32>,
+}
+
+impl SelectedSourceIndex {
+    fn storage_bytes(rows: usize) -> Option<usize> {
+        rows.checked_mul(std::mem::size_of::<[u32; 2]>())?
+            .checked_add(SOURCE_FILE_BUCKETS * std::mem::size_of::<u32>())?
+            .checked_add(2 * std::mem::size_of::<Option<Self>>())
+    }
+
+    fn reserve(count: usize, available: usize) -> Option<Self> {
+        if count == 0 || Self::storage_bytes(count)? > available {
+            return None;
+        }
+        let mut rows = Vec::new();
+        let mut heads = Vec::new();
+        rows.try_reserve_exact(count).ok()?;
+        heads.try_reserve_exact(SOURCE_FILE_BUCKETS).ok()?;
+        (rows.capacity() == count && heads.capacity() == SOURCE_FILE_BUCKETS)
+            .then_some(Self { rows, heads })
+    }
+
+    fn mark_sealed(&mut self, id: u32, hash: u32) -> Option<()> {
+        if self.rows.len() == self.rows.capacity() {
+            return None;
+        }
+        self.rows.push([id, hash]);
+        Some(())
+    }
+
+    fn prepare(&mut self, work: &mut usize) -> Result<(), PublishedValueError> {
+        if !self.heads.is_empty() {
+            return Ok(());
+        }
+        // Pay setup from the paired receipt's work balance, independently
+        // of the remaining Artifact work lent to Source.
+        *work = work.checked_sub(SOURCE_FILE_BUCKETS + self.rows.len()).ok_or(
+            PublishedValueError::Limit("receipt selected Source File index setup"),
+        )?;
+        self.heads.resize(SOURCE_FILE_BUCKETS, 0);
+        for (index, [_, link]) in self.rows.iter_mut().enumerate() {
+            let bucket = (*link >> SOURCE_FILE_HASH_SHIFT) as usize;
+            *link = std::mem::replace(&mut self.heads[bucket], index as u32 + 1);
+        }
+        Ok(())
+    }
+
+    fn find(
+        &self,
+        nodes: &Nodes,
+        key: &AnalysisDepsetNodeIdentity,
+        charge: &mut impl FnMut(usize) -> Result<(), PublishedValueError>,
+    ) -> Result<Option<u32>, PublishedValueError> {
+        const INVALID: PublishedValueError =
+            PublishedValueError::Invalid("receipt selected Source File index");
+        charge(1)?;
+        let hash = Hashed::new(key).hash();
+        let mut link = self.heads[(hash.get() >> SOURCE_FILE_HASH_SHIFT) as usize];
+        while let Some(index) = link.checked_sub(1) {
+            charge(1)?;
+            let &[id, next] = self.rows.get(index as usize).ok_or(INVALID)?;
+            let (candidate, proof) = nodes.get_index(id as usize).ok_or(INVALID)?;
+            if !selected_source(proof) {
+                return Err(INVALID);
+            }
+            if candidate == key {
+                return Ok(Some(id));
+            }
+            link = next;
+        }
+        Ok(None)
+    }
+}
 
 impl SealedSourceArtifacts {
+    pub(super) fn selected_index_bytes(&self) -> usize {
+        self.1.as_ref().map_or(0, |index| {
+            SelectedSourceIndex::storage_bytes(index.rows.capacity())
+                .expect("admitted selected Source File index")
+        })
+    }
+
+    pub(super) fn selected_source_ids_for_pair(
+        &mut self,
+        roots: &[AnalysisDepsetNodeIdentity],
+        work: &mut usize,
+    ) -> Result<[Option<u32>; SOURCE_FILE_BATCH], PublishedValueError> {
+        if roots.len() > SOURCE_FILE_BATCH {
+            return Err(PublishedValueError::Limit("receipt selected Source File batch"));
+        }
+        let mut found = [None; SOURCE_FILE_BATCH];
+        if roots.is_empty() {
+            return Ok(found);
+        }
+        let index = self.1.as_mut().ok_or(PublishedValueError::Limit(
+            "receipt selected Source File index storage",
+        ))?;
+        index.prepare(work)?;
+        let mut charge = |amount| {
+            *work = work.checked_sub(amount).ok_or(PublishedValueError::Limit(
+                "receipt selected Source File work",
+            ))?;
+            Ok(())
+        };
+        for (root, found) in roots.iter().zip(&mut found) {
+            *found = index.find(&self.0, root, &mut charge)?;
+        }
+        Ok(found)
+    }
+
+
     /// The caller prepays one row access and exact retained-node identity check.
     pub(super) fn committed_root_at(&self, id: u32, root: &AnalysisDepset) -> Option<[u32; 2]> {
         let (key, proof) = self.0.get_index(id as usize)?;
@@ -157,6 +283,7 @@ pub(super) struct ArtifactDepsets {
     work: usize,
     // At most MAX_WORK rows, each with a dense u32 successor count.
     bypassed_direct_slots: u64,
+    selected_source_count: usize,
     refusal: Option<GraphReceiptError>,
 }
 
@@ -182,6 +309,7 @@ impl ArtifactDepsets {
             max_nodes,
             work: MAX_WORK,
             bypassed_direct_slots: 0,
+            selected_source_count: 0,
             refusal: None,
         })
     }
@@ -409,8 +537,10 @@ impl ArtifactDepsets {
     pub(super) fn mark_selected_source(&mut self, files: &AnalysisDepset) {
         if let Some(proof) = self.nodes.get_mut(&files.node_identity())
             && matches!(proof.definition, Definition::SingletonSource)
+            && !proof.selected_source
         {
             proof.selected_source = true;
+            self.selected_source_count += 1;
         }
     }
 
@@ -422,11 +552,20 @@ impl ArtifactDepsets {
         self.seal(configurations).map(|(digest, _, _)| digest)
     }
 
+    #[cfg(test)]
+    pub(super) fn seal(
+        self,
+        configurations: &mut ReceiptConfigurations,
+    ) -> ReceiptResult<(GraphReceiptDigest, SealedSourceArtifacts, SealedArtifactWork)> {
+        self.seal_with_selected_source_index(configurations, 0)
+    }
+
     // The root bindings are emitted by the provider record. This flat table
     // contains each definition once, with ordered direct and transitive slots.
-    pub(super) fn seal(
+    pub(super) fn seal_with_selected_source_index(
         mut self,
         configurations: &mut ReceiptConfigurations,
+        index_bytes: usize,
     ) -> ReceiptResult<(GraphReceiptDigest, SealedSourceArtifacts, SealedArtifactWork)> {
         if let Some(cause) = self.refusal {
             return Err(self.registration_failure(CqueryReceiptFailure::section(SECTION, cause)));
@@ -442,8 +581,9 @@ impl ArtifactDepsets {
             .and_then(|bytes| MAX_SCRATCH.checked_sub(bytes))
             .expect("admitted artifact registry");
         let mut texts = TextAtoms::new(text_bytes);
-        for (index, (key, proof)) in self.nodes.iter().enumerate() {
-            let depset = key.depset();
+        let mut selected_index = SelectedSourceIndex::reserve(self.selected_source_count, index_bytes);
+        for (index, (key, proof)) in self.nodes.iter_hashed().enumerate() {
+            let depset = key.key().depset();
             let successors = depset.successors();
             debit(&mut self.work, 1 + successors.len()).map_err(|cause| {
                 let mut failure = CqueryReceiptFailure::section(SECTION, cause)
@@ -455,6 +595,13 @@ impl ArtifactDepsets {
                 });
                 failure
             })?;
+            // Reuse the paid definition visit and stored canonical hash.
+            if selected_source(proof)
+                && let Some(index_rows) = &mut selected_index
+                && index_rows.mark_sealed(index as u32, key.hash().get()).is_none()
+            {
+                selected_index = None;
+            }
             let coordinates = [index as u32, proof.occurrence].map(u32::to_be_bytes);
             let order = [order_tag(depset.order())];
             match proof.definition {
@@ -514,7 +661,9 @@ impl ArtifactDepsets {
             })?;
         }
         let digest = writer.finish()?;
-        Ok((digest, SealedSourceArtifacts(self.nodes), SealedArtifactWork(self.work)))
+        let selected_index =
+            selected_index.filter(|index| index.rows.len() == self.selected_source_count);
+        Ok((digest, SealedSourceArtifacts(self.nodes, selected_index), SealedArtifactWork(self.work)))
     }
 
     pub(super) fn write_root(
@@ -1413,4 +1562,60 @@ fn late_native_depset_admission_proves_previously_registered_direct_children() {
     assert_eq!(bad_proof.native_leaves, Some(false));
     assert_eq!(registry.bypassed_direct_slots, 0);
     assert_eq!(registry.register(&other).unwrap(), 3);
+}
+
+#[test]
+fn selected_source_seal_index_preserves_body_and_replay_credit() {
+    use slug_build_api_v2::AnalysisValue;
+
+    let make = || {
+        AnalysisDepset::new(
+            DepsetOrder::Default,
+            vec![AnalysisValue::artifact(AnalysisArtifact::Source(
+                CanonicalLabel::parse("@@//pkg:source").unwrap(),
+            ))],
+            Vec::new(),
+        )
+        .unwrap()
+    };
+    let selected = make();
+    let equal_unselected = make();
+    let seal = |bytes| {
+        let mut artifacts = ArtifactDepsets::with_limit(8).unwrap();
+        assert_eq!(artifacts.register(&equal_unselected).unwrap(), 0);
+        assert_eq!(artifacts.register(&selected).unwrap(), 1);
+        artifacts.mark_selected_source(&selected);
+        artifacts.mark_selected_source(&selected);
+        artifacts.seal_with_selected_source_index(&mut ReceiptConfigurations::default(), bytes)
+            .unwrap()
+    };
+    let quote = SelectedSourceIndex::storage_bytes(1).unwrap();
+    let (baseline, without, baseline_work) = seal(quote - 1);
+    let (indexed, mut with, indexed_work) = seal(quote);
+    assert_eq!(baseline, indexed);
+    assert_eq!(baseline_work.remaining(), indexed_work.remaining());
+    assert_eq!(without.selected_index_bytes(), 0);
+    assert_eq!(with.selected_index_bytes(), quote);
+    let roots = [selected.node_identity(), equal_unselected.node_identity(), selected.node_identity()];
+    let expected = [Some(1), None, Some(1), None, None, None, None, None];
+    let mut preparation_short = SOURCE_FILE_BUCKETS;
+    assert!(matches!(
+        with.selected_source_ids_for_pair(&roots, &mut preparation_short),
+        Err(PublishedValueError::Limit(_))
+    ));
+    assert_eq!(preparation_short, SOURCE_FILE_BUCKETS);
+    let mut first = 512;
+    assert_eq!(with.selected_source_ids_for_pair(&roots, &mut first).unwrap(), expected);
+    let mut second = 512;
+    assert_eq!(with.selected_source_ids_for_pair(&roots, &mut second).unwrap(), expected);
+    assert_eq!(second - first, SOURCE_FILE_BUCKETS + 1);
+    let lookup_work = 512 - second;
+    let mut exact = lookup_work;
+    assert_eq!(with.selected_source_ids_for_pair(&roots, &mut exact), Ok(expected));
+    assert_eq!(exact, 0);
+    assert!(matches!(
+        with.selected_source_ids_for_pair(&roots, &mut (lookup_work - 1)),
+        Err(PublishedValueError::Limit(_))
+    ));
+    assert_eq!(with.selected_id(&equal_unselected), None);
 }

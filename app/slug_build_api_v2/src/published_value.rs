@@ -74,6 +74,7 @@ pub use closed_original::closed_original_graph_witness;
 pub(crate) use equality::OriginalComparison;
 #[doc(hidden)]
 pub use equality::PreparedFrozenOrdinals;
+pub use equality::PreparedFrozenPrefixIndex;
 #[doc(hidden)]
 pub use equality::SealedOccurrenceOrdinal;
 #[doc(hidden)]

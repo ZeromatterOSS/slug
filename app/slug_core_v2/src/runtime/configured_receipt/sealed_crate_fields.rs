@@ -37,7 +37,7 @@ pub(super) use cc_info::DEFINITION_LIMIT;
 pub(super) use cc_info::WALK_WORK as SHAPE_WORK_LIMIT;
 #[path = "sealed_crate_compile_data.rs"]
 mod compile_data;
-pub(super) use compile_data::PreparedCompileData;
+pub(super) use compile_data::{PreparedCompileData, PreparedCompileDataPair, PreparedCrateCohort};
 #[path = "sealed_crate_source_targets.rs"]
 mod source_targets;
 pub(super) use source_targets::NativeTargetContext;
