@@ -35,6 +35,10 @@ the O3 overlay `b3f1848b…`. The exact Rustc action 1 binding committed for
 406 certified File-operand rows among 943 mixed recipes. The literal encoding
 in `dd714550…` freed a separate 81,286 visits and 254,003 bytes, preserving
 the exact Cargo and dirname proofs and all 2,571 matched prerequisites.
+At `d712b0db7` with O3 overlay `8b1602e1…`, the cache Rustc mapper matched
+106 ordered declared input slots and parameter lines `[27,133)`. The
+whole C++ replay refused at its primary byte allowance after 28,134 visits.
+After Cargo, 17,190,716 bytes remained in the ordinary aggregate allowance.
 
 The installed O3 Cquery run at `07275cfc0` with overlay `ef4b2b88…` cleared
 64 `cfgs` root-alias refusals and raised SourceTarget proofs from 124 to 147.
