@@ -291,15 +291,24 @@ impl ReadCapture {
             }
         }
     }
+    fn finish(
+        self,
+        scope: &Arc<SourceServiceScope>,
+        output_credit: Option<&mut Option<SourceBufferReservation>>,
+    ) -> Result<Arc<[u8]>, SourceServiceError> {
+        self.finish_with(scope, output_credit, |_| {})
+    }
+
     fn finish_with(
         self,
         scope: &Arc<SourceServiceScope>,
+        output_credit: Option<&mut Option<SourceBufferReservation>>,
         after_created: impl FnOnce(&Arc<[u8]>),
     ) -> Result<Arc<[u8]>, SourceServiceError> {
         match self {
             Self::Registry(capture) => capture.finish_with(scope, after_created),
             Self::Host {
-                _credit,
+                _credit: credit,
                 received,
                 bytes,
                 ..
@@ -310,6 +319,9 @@ impl ReadCapture {
                 }
                 after_created(&bytes);
                 scope.check()?;
+                if let Some(output_credit) = output_credit {
+                    *output_credit = Some(credit);
+                }
                 Ok(bytes)
             }
         }
@@ -559,6 +571,7 @@ fn read_regular_with(
             }
             Ok(())
         },
+        None,
     )
 }
 

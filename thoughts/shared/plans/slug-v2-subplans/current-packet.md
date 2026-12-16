@@ -23,14 +23,14 @@ fields in the same evaluation. The `compile_data` follow-up found the exact
 artifact definition and seven direct members. Its frozen root alias and the
 earlier `cfgs` alias remain open.
 
-On installed O3 image `60821ca5…/98748368`, the fresh Build reached the expected
-worker Action in 1,237.44 s. The retained run reached source selection at
-1,257.67 s and requested 31,415,916 bytes with 11,120,786 free. Its prior
-accepted epoch held 30,955,299 bytes. Both observers closed and scratch retired.
+On installed O3 image `969989d2…/98481896`, the fresh Build reached the expected
+worker Action in 1,209.52 s. The retained run passed source selection and
+reached certificate precheck at 1,228.78 s. The physical batch requested
+7,565,168 bytes with 1,547,163 free. Both observers closed and scratch retired.
 The compact layout reduces ordinary demands from 144 to 56 bytes and results
-from 88 to 56 bytes. Rare payloads own their exact budget. Five Workspace and
-nine Core O3 checks passed, including Source retirement and Archive rollback.
-Repeat the paired Action before full warm verification.
+from 88 to 56 bytes. Five Workspace and nine Core O3 layout checks passed.
+Eight O3 comparison checks passed, including exact mixed-root revalidation
+with 256 KiB free. Repeat the paired Action before full warm verification.
 
 For full warm verification, require one hit for every cold action, zero
 direct-local actions, identical order, producers, output and publication

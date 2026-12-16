@@ -1028,6 +1028,173 @@ struct PhysicalObservationRoot {
 }
 
 #[cfg(target_os = "linux")]
+struct PhysicalComparisonRoot {
+    row: RetainedRepositoryRoot,
+    range: std::ops::Range<usize>,
+    staged: bool,
+}
+
+#[cfg(target_os = "linux")]
+fn physical_comparison_storage(roots: usize) -> Option<usize> {
+    // The caller retains the pending digest controls through the final
+    // association recheck. Candidate digest bodies have their own credits.
+    roots
+        .checked_mul(
+            std::mem::size_of::<PhysicalComparisonRoot>()
+                + std::mem::size_of::<PendingArchiveDigestReceipts<'_>>(),
+        )?
+        .checked_add(2 * 64)
+}
+
+/// Move the gaps between validated producer ranges into the separately paid
+/// legacy vector, then rebase each range onto the original compacted backing.
+#[cfg(target_os = "linux")]
+fn compact_physical_comparison_demands<'a>(
+    demands: &mut Vec<PathObservationDemand>,
+    legacy: &mut Vec<PathObservationDemand>,
+    mut ranges: impl Iterator<Item = &'a mut std::ops::Range<usize>>,
+) {
+    let mut index = 0;
+    let mut offset = 0;
+    let mut original = 0..0;
+    legacy.extend(demands.extract_if(.., |_| {
+        if original.end == index
+            && let Some(range) = ranges.next()
+        {
+            original = range.clone();
+            *range = offset..offset + original.len();
+            offset = range.end;
+        }
+        let matched = original.contains(&index);
+        index += 1;
+        !matched
+    }));
+    debug_assert_eq!(offset, demands.len());
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn physical_comparison_retains_input_backing_and_exact_producer_ranges() {
+    let host = PathObservationNamespace::Host;
+    let producer =
+        |id| PathObservationNamespace::Materialization(PathObservationInstanceId::new(id));
+    let demand = |namespace, path| {
+        PathObservationDemand::new(
+            namespace,
+            NormalizedAbsolutePath::new(path).unwrap(),
+            PathObservationOperation::Lstat,
+        )
+    };
+    let mut demands = vec![
+        demand(host, "/host"),
+        demand(producer(1), "/a/one"),
+        demand(producer(1), "/a/two"),
+        demand(producer(2), "/b/one"),
+        demand(producer(3), "/legacy/one"),
+        demand(producer(4), "/d/one"),
+        demand(producer(5), "/legacy/two"),
+    ];
+    let backing = demands.as_ptr();
+    let mut ranges = [1..3, 3..4, 5..6];
+    let mut legacy = Vec::with_capacity(3);
+    let legacy_backing = legacy.as_ptr();
+    compact_physical_comparison_demands(&mut demands, &mut legacy, ranges.iter_mut());
+
+    assert_eq!(demands.as_ptr(), backing);
+    assert_eq!(legacy.as_ptr(), legacy_backing);
+    assert_eq!(ranges, [0..2, 2..3, 3..4]);
+    assert_eq!(
+        demands,
+        [
+            demand(producer(1), "/a/one"),
+            demand(producer(1), "/a/two"),
+            demand(producer(2), "/b/one"),
+            demand(producer(4), "/d/one"),
+        ],
+    );
+    assert_eq!(
+        legacy,
+        [
+            demand(host, "/host"),
+            demand(producer(3), "/legacy/one"),
+            demand(producer(5), "/legacy/two"),
+        ],
+    );
+}
+
+#[cfg(target_os = "linux")]
+pub(super) struct PhysicalComparisonBatch {
+    legacy: Vec<PathObservationDemand>,
+    demands: Vec<PathObservationDemand>,
+    physical: Vec<PhysicalComparisonRoot>,
+    scope: Option<Arc<SourceServiceScope>>,
+    legacy_credit: Option<ResourceCredit>,
+    _physical_credit: Option<ResourceCredit>,
+}
+
+#[cfg(target_os = "linux")]
+impl PhysicalComparisonBatch {
+    pub(super) fn batch_count(&self) -> usize {
+        self.physical.len()
+    }
+
+    pub(super) fn scope(&self) -> Option<&Arc<SourceServiceScope>> {
+        self.scope.as_ref()
+    }
+
+    pub(super) fn take_legacy(&mut self) -> (Vec<PathObservationDemand>, Option<ResourceCredit>) {
+        (std::mem::take(&mut self.legacy), self.legacy_credit.take())
+    }
+
+    pub(super) fn contains(&self, demand: &PathObservationDemand) -> bool {
+        let PathObservationNamespace::Materialization(instance) = demand.namespace() else {
+            return false;
+        };
+        self.physical
+            .binary_search_by_key(&instance, |root| root.row.observation_instance)
+            .is_ok_and(|index| {
+                self.demands[self.physical[index].range.clone()]
+                    .binary_search(demand)
+                    .is_ok()
+            })
+    }
+
+    pub(super) fn batches(
+        &self,
+    ) -> impl Iterator<
+        Item = (
+            &RepositoryPhysicalRoot,
+            &[PathObservationDemand],
+            Option<StagedWorkspaceRead<'_>>,
+        ),
+    > + '_ {
+        self.physical.iter().map(|physical| {
+            let RetainedRootOwner::Physical(root) = &physical.row.root else {
+                unreachable!()
+            };
+            let stage = physical.staged.then(|| StagedWorkspaceRead {
+                root,
+                scope: self.scope.as_ref().expect("validated comparison scope"),
+            });
+            (root.as_ref(), &self.demands[physical.range.clone()], stage)
+        })
+    }
+
+    pub(super) fn recheck(
+        &self,
+        state: &RepositoryMaterializerState,
+        active: &ActiveRepositorySession,
+    ) -> Result<(), RepositorySessionError> {
+        recheck_physical_observation_rows(
+            state,
+            active,
+            self.scope.as_ref(),
+            self.physical.iter().map(|physical| &physical.row),
+        )
+    }
+}
+
+#[cfg(target_os = "linux")]
 pub(super) struct PhysicalObservationBatch {
     pub(super) legacy: Vec<PathObservationDemand>,
     physical: Vec<PhysicalObservationRoot>,
@@ -1119,25 +1286,12 @@ impl PhysicalObservationBatch {
         state: &RepositoryMaterializerState,
         active: &ActiveRepositorySession,
     ) -> Result<(), RepositorySessionError> {
-        if !super::command_scope::scope_is_current(active, self.scope.as_ref()) {
-            return Err(RepositorySessionError::NativeWorkspace(
-                "physical command scope changed".into(),
-            ));
-        }
-        for physical in &self.physical {
-            let row = &physical.row;
-            if !association_current(state, active, row)
-                || !active.entries.iter().any(|entry| {
-                    Arc::ptr_eq(&entry.request, &row.request)
-                        && row_matches_result(row, &entry.result)
-                })
-            {
-                return Err(RepositorySessionError::NativeWorkspace(
-                    "physical observation association changed".into(),
-                ));
-            }
-        }
-        Ok(())
+        recheck_physical_observation_rows(
+            state,
+            active,
+            self.scope.as_ref(),
+            self.physical.iter().map(|physical| &physical.row),
+        )
     }
 
     pub(super) fn publish_archive_digests(&self, pending: Vec<PendingArchiveDigestReceipts<'_>>) {
@@ -1274,6 +1428,193 @@ impl RepositoryMaterializer {
         }
         Ok((rows, credit))
     }
+
+    pub(super) fn split_physical_comparison_demands(
+        &self,
+        token: RepositorySessionToken,
+        mut demands: Vec<PathObservationDemand>,
+    ) -> Result<PhysicalComparisonBatch, RepositorySessionError> {
+        let stage = RepositoryStorageStage::PhysicalObservation;
+        if !demands.windows(2).all(|pair| pair[0] < pair[1]) {
+            return Err(RepositorySessionError::NativeWorkspace(
+                "physical comparison requires ordered unique demands".into(),
+            ));
+        }
+        let scope = self.command_source_scope(token)?;
+        let physical_credit;
+        let mut physical = Vec::new();
+        let (resources, legacy_count) = {
+            let state = self
+                .state
+                .lock()
+                .expect("repository materializer mutex poisoned");
+            let active = matching_active(&state, token)?;
+            if !super::command_scope::scope_is_current(active, scope.as_ref()) {
+                return Err(RepositorySessionError::SourceService(
+                    SourceServiceError::ForeignScope,
+                ));
+            }
+            let matching = |row: &RetainedRepositoryRoot| {
+                if !row.root.is_physical() {
+                    return None;
+                }
+                let namespace = PathObservationNamespace::Materialization(row.observation_instance);
+                let start = demands.partition_point(|demand| demand.namespace() < namespace);
+                let width =
+                    demands[start..].partition_point(|demand| demand.namespace() == namespace);
+                (width != 0 && has_observation_entry(active, row)).then_some(start..start + width)
+            };
+            let candidates = || state.accepted_roots.iter().chain(&active.provisional_roots);
+            let (count, matched) = candidates()
+                .filter_map(matching)
+                .try_fold((0usize, 0usize), |(count, matched), range| {
+                    Some((count.checked_add(1)?, matched.checked_add(range.len())?))
+                })
+                .ok_or(RepositorySessionError::NativeStorageRefused(stage))?;
+            if count == 0 {
+                return Ok(PhysicalComparisonBatch {
+                    legacy: demands,
+                    demands: Vec::new(),
+                    physical,
+                    scope,
+                    legacy_credit: None,
+                    _physical_credit: None,
+                });
+            }
+            let Some(legacy_count) = demands.len().checked_sub(matched) else {
+                return Err(RepositorySessionError::NativeWorkspace(
+                    "physical comparison demand has multiple producers".into(),
+                ));
+            };
+            let resources = state
+                .claim_domain
+                .as_ref()
+                .ok_or_else(|| {
+                    RepositorySessionError::NativeWorkspace(
+                        "missing physical selection domain".into(),
+                    )
+                })?
+                .resources()
+                .clone();
+            let refusal = || RepositorySessionError::NativeStorageRefused(stage);
+            let bytes = physical_comparison_storage(count).ok_or_else(refusal)?;
+            physical_credit = reserve_native_storage(&resources, bytes, stage, |_| refusal())?;
+            physical.try_reserve_exact(count).map_err(|_| refusal())?;
+            if physical.capacity() > count {
+                return Err(refusal());
+            }
+            physical.extend(
+                state
+                    .accepted_roots
+                    .iter()
+                    .map(|row| (row, false))
+                    .chain(
+                        active
+                            .provisional_roots
+                            .iter()
+                            .map(|row| (row, staged_provisional_root(row, active))),
+                    )
+                    .filter_map(|(row, staged)| {
+                        Some(PhysicalComparisonRoot {
+                            range: matching(row)?,
+                            row: row.clone(),
+                            staged,
+                        })
+                    }),
+            );
+            (resources, legacy_count)
+        };
+        // Ranges follow the namespace order in the original demand table.
+        // Any overlap means two producers claimed the same namespace.
+        physical.sort_unstable_by_key(|root| root.range.start);
+        if physical
+            .windows(2)
+            .any(|pair| pair[0].range.end > pair[1].range.start)
+        {
+            return Err(RepositorySessionError::NativeWorkspace(
+                "physical comparison demand has multiple producers".into(),
+            ));
+        }
+        let mut paths = 0;
+        for root in &physical {
+            self.validate_physical_observation_owner(
+                token,
+                &root.row,
+                root.staged,
+                scope.as_ref(),
+            )?;
+            let batch = &demands[root.range.clone()];
+            for demand in batch {
+                charge_physical_observation_path(&root.row, demand, &mut paths)?;
+            }
+            validate_physical_observation_batch(&root.row, batch)?;
+        }
+        let mut legacy_credit = None;
+        let mut legacy = Vec::new();
+        if legacy_count != 0 {
+            super::reservations::reserve_capacity_exact(
+                &mut legacy,
+                &mut legacy_credit,
+                &resources,
+                legacy_count,
+                stage,
+            )?;
+            compact_physical_comparison_demands(
+                &mut demands,
+                &mut legacy,
+                physical.iter_mut().map(|root| &mut root.range),
+            );
+            debug_assert_eq!(legacy.len(), legacy_count);
+        }
+        Ok(PhysicalComparisonBatch {
+            legacy,
+            demands,
+            physical,
+            scope,
+            legacy_credit,
+            _physical_credit: Some(physical_credit),
+        })
+    }
+
+    fn validate_physical_observation_owner(
+        &self,
+        token: RepositorySessionToken,
+        row: &RetainedRepositoryRoot,
+        staged: bool,
+        scope: Option<&Arc<SourceServiceScope>>,
+    ) -> Result<(), RepositorySessionError> {
+        let RetainedRootOwner::Physical(root) = &row.root else {
+            unreachable!()
+        };
+        let original = scope.ok_or_else(|| {
+            RepositorySessionError::NativeWorkspace(
+                "physical observation lacks command scope".into(),
+            )
+        })?;
+        root.check_observation_scope(
+            original,
+            &|| self.session_is_active(token),
+            staged.then_some(StagedWorkspaceRead {
+                root,
+                scope: original,
+            }),
+        )
+        .map_err(native_comparison_error)?;
+        if !matches!(&row.request.kind, RepositoryMaterializationKind::GeneralWorkspace(realization)
+            if realization.reservation() == root.reservation()
+                && root.matches_state(realization.final_state()).map_err(native_comparison_error)?)
+            || row.observation_instance != root.reservation().instance()
+            || !root
+                .source_claim()
+                .is_some_and(|claim| claim.matches_reservation(root.reservation()))
+        {
+            return Err(RepositorySessionError::NativeWorkspace(
+                "physical observation association differs".into(),
+            ));
+        }
+        Ok(())
+    }
+
     pub(super) fn split_physical_demands(
         &self,
         token: RepositorySessionToken,
@@ -1311,12 +1652,7 @@ impl RepositoryMaterializer {
                     return 0;
                 }
                 let count = requested(row.observation_instance);
-                if count != 0
-                    && active.entries.iter().any(|entry| {
-                        Arc::ptr_eq(&entry.request, &row.request)
-                            && row_matches_result(row, &entry.result)
-                    })
-                {
+                if count != 0 && has_observation_entry(active, row) {
                     count
                 } else {
                     0
@@ -1403,34 +1739,7 @@ impl RepositoryMaterializer {
         };
         let mut physical = Vec::with_capacity(rows.len());
         for (row, staged, count) in rows {
-            let RetainedRootOwner::Physical(root) = &row.root else {
-                unreachable!()
-            };
-            let original = scope.as_ref().ok_or_else(|| {
-                RepositorySessionError::NativeWorkspace(
-                    "physical observation lacks command scope".into(),
-                )
-            })?;
-            root.check_observation_scope(
-                original,
-                &|| self.session_is_active(token),
-                staged.then_some(StagedWorkspaceRead {
-                    root,
-                    scope: original,
-                }),
-            )
-            .map_err(native_comparison_error)?;
-            if !matches!(&row.request.kind,RepositoryMaterializationKind::GeneralWorkspace(realization)
-                if realization.reservation()==root.reservation()&&root.matches_state(realization.final_state()).map_err(native_comparison_error)?)
-                || row.observation_instance != root.reservation().instance()
-                || !root
-                    .source_claim()
-                    .is_some_and(|claim| claim.matches_reservation(root.reservation()))
-            {
-                return Err(RepositorySessionError::NativeWorkspace(
-                    "physical observation association differs".into(),
-                ));
-            }
+            self.validate_physical_observation_owner(token, &row, staged, scope.as_ref())?;
             physical.push(PhysicalObservationRoot {
                 row,
                 demands: Vec::with_capacity(count),
@@ -1454,35 +1763,9 @@ impl RepositoryMaterializer {
             }) else {
                 return true;
             };
-            result = (|| {
-                let row = &owner.row;
-                let path = demand.path().as_path();
-                paths = paths
-                    .checked_add(path.as_os_str().len())
-                    .filter(|n| *n <= 4 * 1024 * 1024)
-                    .ok_or_else(|| {
-                        RepositorySessionError::NativeWorkspace(
-                            "physical observation path limit".into(),
-                        )
-                    })?;
-                if path.as_os_str().len() > 4096
-                    || !path.starts_with(row.root.path())
-                    || !matches!(
-                        demand.operation(),
-                        PathObservationOperation::Lstat
-                            | PathObservationOperation::ReadLink
-                            | PathObservationOperation::DirectoryEntries
-                            | PathObservationOperation::FileBytes
-                            | PathObservationOperation::FileDigest
-                    )
-                {
-                    return Err(RepositorySessionError::NativeWorkspace(
-                        "physical demand refused before IO".into(),
-                    ));
-                }
+            result = charge_physical_observation_path(&owner.row, demand, &mut paths).map(|()| {
                 owner.demands.push(demand.clone());
-                Ok(())
-            })();
+            });
             false
         });
         result?;
@@ -1501,36 +1784,7 @@ impl RepositoryMaterializer {
                     "physical demand refused before IO".into(),
                 ));
             }
-            let RetainedRootOwner::Physical(root) = &physical.row.root else {
-                unreachable!()
-            };
-            crate::runtime::path_observation::rooted::validate_rooted_demands(root.anchor(), batch)
-                .map_err(|_| {
-                    RepositorySessionError::NativeWorkspace(
-                        "physical batch refused before IO".into(),
-                    )
-                })?;
-            let depth = if root.state().mode() == slug_bzlmod_v2::RepositoryWorkspaceMode::Process {
-                64
-            } else {
-                2048
-            };
-            for demand in batch {
-                let relative = demand
-                    .path()
-                    .as_path()
-                    .strip_prefix(root.anchor().root().as_path())
-                    .map_err(|_| {
-                        RepositorySessionError::NativeWorkspace(
-                            "physical path escapes anchor".into(),
-                        )
-                    })?;
-                if relative.components().count() > depth {
-                    return Err(RepositorySessionError::NativeWorkspace(
-                        "physical path exceeds root bounds".into(),
-                    ));
-                }
-            }
+            validate_physical_observation_batch(&physical.row, batch)?;
         }
         Ok(PhysicalObservationBatch {
             legacy: demands,
@@ -1539,6 +1793,100 @@ impl RepositoryMaterializer {
             _credit: Some(credit),
         })
     }
+}
+
+#[cfg(target_os = "linux")]
+fn recheck_physical_observation_rows<'a>(
+    state: &RepositoryMaterializerState,
+    active: &ActiveRepositorySession,
+    scope: Option<&Arc<SourceServiceScope>>,
+    rows: impl Iterator<Item = &'a RetainedRepositoryRoot>,
+) -> Result<(), RepositorySessionError> {
+    if !super::command_scope::scope_is_current(active, scope) {
+        return Err(RepositorySessionError::NativeWorkspace(
+            "physical command scope changed".into(),
+        ));
+    }
+    for row in rows {
+        if !association_current(state, active, row) || !has_observation_entry(active, row) {
+            return Err(RepositorySessionError::NativeWorkspace(
+                "physical observation association changed".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn has_observation_entry(active: &ActiveRepositorySession, row: &RetainedRepositoryRoot) -> bool {
+    active.entries.iter().any(|entry| {
+        Arc::ptr_eq(&entry.request, &row.request) && row_matches_result(row, &entry.result)
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn charge_physical_observation_path(
+    row: &RetainedRepositoryRoot,
+    demand: &PathObservationDemand,
+    paths: &mut usize,
+) -> Result<(), RepositorySessionError> {
+    let path = demand.path().as_path();
+    *paths = paths
+        .checked_add(path.as_os_str().len())
+        .filter(|n| *n <= 4 * 1024 * 1024)
+        .ok_or_else(|| {
+            RepositorySessionError::NativeWorkspace("physical observation path limit".into())
+        })?;
+    if path.as_os_str().len() > 4096
+        || !path.starts_with(row.root.path())
+        || !matches!(
+            demand.operation(),
+            PathObservationOperation::Lstat
+                | PathObservationOperation::ReadLink
+                | PathObservationOperation::DirectoryEntries
+                | PathObservationOperation::FileBytes
+                | PathObservationOperation::FileDigest
+        )
+    {
+        return Err(RepositorySessionError::NativeWorkspace(
+            "physical demand refused before IO".into(),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn validate_physical_observation_batch(
+    row: &RetainedRepositoryRoot,
+    batch: &[PathObservationDemand],
+) -> Result<(), RepositorySessionError> {
+    let RetainedRootOwner::Physical(root) = &row.root else {
+        unreachable!()
+    };
+    crate::runtime::path_observation::rooted::validate_rooted_demands(root.anchor(), batch)
+        .map_err(|_| {
+            RepositorySessionError::NativeWorkspace("physical batch refused before IO".into())
+        })?;
+    let depth = if root.state().mode() == slug_bzlmod_v2::RepositoryWorkspaceMode::Process {
+        64
+    } else {
+        2048
+    };
+    for demand in batch {
+        let relative = demand
+            .path()
+            .as_path()
+            .strip_prefix(root.anchor().root().as_path())
+            .map_err(|_| {
+                RepositorySessionError::NativeWorkspace("physical path escapes anchor".into())
+            })?;
+        if relative.components().count() > depth {
+            return Err(RepositorySessionError::NativeWorkspace(
+                "physical path exceeds root bounds".into(),
+            ));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]

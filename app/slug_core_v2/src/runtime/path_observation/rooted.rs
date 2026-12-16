@@ -242,21 +242,7 @@ pub(in crate::runtime) fn observe_sealed_general(
     output: Option<PhysicalObservationOutput<'_>>,
     loan: Option<&RootedObservationReadPhase<'_>>,
 ) -> Result<PathObservationEpoch, RootedObservationError> {
-    if tracking
-        .as_ref()
-        .is_some_and(|(pending, _)| !owner.owns_digest_receipts(pending))
-    {
-        return Err(RootedObservationError::RootIo(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "foreign frozen file receipt owner",
-        )));
-    }
-    let lane = match (owner.workspace_mode(), tracking.is_some()) {
-        (RepositoryWorkspaceMode::Archive, true) => "frozen-archive",
-        (RepositoryWorkspaceMode::Archive, false) => "untracked-archive",
-        (RepositoryWorkspaceMode::Process, true) => "frozen-process",
-        (RepositoryWorkspaceMode::Process, false) => "sealed-process",
-    };
+    let lane = general_observation_lane(owner, &tracking)?;
     observe_batch(
         owner.io(),
         owner.anchor(),
@@ -270,6 +256,127 @@ pub(in crate::runtime) fn observe_sealed_general(
         output,
         loan,
     )
+}
+
+fn general_observation_lane(
+    owner: &SealedGeneralObservation<'_>,
+    tracking: &Option<(
+        &mut PendingArchiveDigestReceipts<'_>,
+        Option<&PathObservationEpoch>,
+    )>,
+) -> Result<&'static str, RootedObservationError> {
+    if tracking
+        .as_ref()
+        .is_some_and(|(pending, _)| !owner.owns_digest_receipts(pending))
+    {
+        return Err(RootedObservationError::RootIo(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "foreign frozen file receipt owner",
+        )));
+    }
+    Ok(match (owner.workspace_mode(), tracking.is_some()) {
+        (RepositoryWorkspaceMode::Archive, true) => "frozen-archive",
+        (RepositoryWorkspaceMode::Archive, false) => "untracked-archive",
+        (RepositoryWorkspaceMode::Process, true) => "frozen-process",
+        (RepositoryWorkspaceMode::Process, false) => "sealed-process",
+    })
+}
+
+pub(in crate::runtime) fn compare_sealed_general(
+    owner: &SealedGeneralObservation<'_>,
+    demands: &[PathObservationDemand],
+    tracking: Option<(
+        &mut PendingArchiveDigestReceipts<'_>,
+        Option<&PathObservationEpoch>,
+    )>,
+    certificate: &PathObservationEpoch,
+) -> Result<bool, RootedObservationError> {
+    let lane = general_observation_lane(owner, &tracking)?;
+    compare_sorted_batch(
+        owner.io(),
+        owner.anchor(),
+        demands,
+        owner.scope(),
+        owner.active(),
+        Some(owner),
+        tracking,
+        certificate,
+        lane,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compare_sorted_batch(
+    root: &RootIo<'_>,
+    anchor: &MaterializationPathAnchor,
+    demands: &[PathObservationDemand],
+    scope: &Arc<SourceServiceScope>,
+    active: &dyn Fn() -> bool,
+    owner: Option<&SealedGeneralObservation<'_>>,
+    mut tracking: Option<(
+        &mut PendingArchiveDigestReceipts<'_>,
+        Option<&PathObservationEpoch>,
+    )>,
+    certificate: &PathObservationEpoch,
+    lane: &'static str,
+) -> Result<bool, RootedObservationError> {
+    check(scope, active)?;
+    validate_rooted_demands(anchor, demands)?;
+    if !demands.is_sorted() {
+        return Err(RootedObservationError::Bound);
+    }
+    if demands.windows(2).any(|pair| pair[0] == pair[1]) {
+        return Err(RootedObservationError::DuplicateDemand);
+    }
+    for (index, demand) in demands.iter().enumerate() {
+        if certificate.get(demand).is_none() {
+            return Err(RootedObservationError::UnauthorizedDemand(index));
+        }
+    }
+
+    // The authenticated demand slice and certificate remain borrowed. Only
+    // this row's result and payload debit can coexist with ordinary RootIo.
+    let row_control = std::mem::size_of::<PathObservationResult>()
+        + 2 * std::mem::size_of::<Option<SourceBufferReservation>>()
+        + 4 * std::mem::size_of::<usize>();
+    let _control =
+        scope.reserve_rooted_observation_io(add(NATIVE_CONTROL_CREDIT, row_control)?, None)?;
+    let mut unchanged = true;
+    for (index, demand) in demands.iter().enumerate() {
+        check(scope, active)?;
+        let path = relative(anchor, demand, index)?;
+        let expected = certificate
+            .get(demand)
+            .ok_or(RootedObservationError::UnauthorizedDemand(index))?;
+        // Drop the observation before releasing either possible payload owner.
+        let mut payload = None;
+        let mut file_payload = None;
+        let actual = observe_row(
+            root,
+            path,
+            demand,
+            scope,
+            active,
+            owner,
+            &mut tracking,
+            None,
+            &mut |credit| {
+                // DirectoryEntries and ReadLink each publish one payload.
+                if payload.is_some() {
+                    return Err(RootedObservationError::Bound);
+                }
+                payload = Some(credit);
+                Ok(())
+            },
+            Some(&mut file_payload),
+            lane,
+        )?;
+        check(scope, active)?;
+        // A mismatch never suppresses later validation, I/O or refusals.
+        unchanged &= actual == **expected;
+    }
+    check(scope, active)?;
+    Ok(unchanged)
 }
 
 pub(in crate::runtime) fn observe_sealed_source(
@@ -366,7 +473,10 @@ fn observe_batch(
     } else {
         rows
     };
-    let actual = add(order_bytes, array::<SourceBufferReservation>(payload_slots)?)?;
+    let actual = add(
+        order_bytes,
+        array::<SourceBufferReservation>(payload_slots)?,
+    )?;
     let read_scratch = loan.map(|loan| {
         (
             loan,
@@ -390,16 +500,13 @@ fn observe_batch(
     // Error unwinding drops later locals first: retained result payloads must
     // close before their modeled live-bank credits can be reused elsewhere.
     let mut credits = vector(payload_slots)?;
-    let mut observations = SmallMap::try_with_capacity_bounded(
-        rows,
-        &mut |_, bytes| {
-            if bytes <= map {
-                Ok(())
-            } else {
-                Err(RootedObservationError::Bound)
-            }
-        },
-    )
+    let mut observations = SmallMap::try_with_capacity_bounded(rows, &mut |_, bytes| {
+        if bytes <= map {
+            Ok(())
+        } else {
+            Err(RootedObservationError::Bound)
+        }
+    })
     .map_err(|_| RootedObservationError::Bound)?;
     let control_credit = scope.reserve_rooted_observation_io(NATIVE_CONTROL_CREDIT, loan)?;
     for position in 0..rows {
@@ -407,86 +514,128 @@ fn observe_batch(
         check(scope, active)?;
         let demand = &demands[index];
         let path = relative(anchor, demand, index)?;
-        let content = matches!(
-            demand.operation(),
-            PathObservationOperation::FileBytes | PathObservationOperation::FileDigest
-        );
-        // Classify from the actual sealed owner before any path IO. An eligible
-        // verification error never retries as a capture. Every other content
-        // request still charges before lstat, including missing/wrong-kind.
-        let canonical = content
-            .then(|| owner.and_then(|owner| owner.file(path)))
-            .flatten();
-        let result = if let Some((entry, body, mode)) = canonical {
-            let previous = tracking
-                .as_ref()
-                .and_then(|(_, certificate)| certificate.and_then(|epoch| epoch.get(demand)));
-            let frame = previous.and_then(|_| tracking.as_ref()?.0.certificate_frame(entry));
-            let reused = if let (Some(previous), Some((digest, frame))) = (previous, frame) {
-                reobserve_file_certificate(root, path, previous, digest, &frame, scope, active)?
-            } else {
-                None
-            };
-            if let Some(result) = reused {
-                result
-            } else {
-                let sealed_frame = tracking
-                    .as_ref()
-                    .filter(|(_, certificate)| {
-                        certificate.is_none()
-                            && demand.operation() == PathObservationOperation::FileDigest
-                    })
-                    .and_then(|(pending, _)| pending.sealed_frame(entry));
-                // A certified bytes demand without an existing witness can
-                // earn one in its ordinary complete canonical-body read.
-                let record_bytes_digest = previous.is_some() && frame.is_none();
-                let (result, receipt) = owned::verify_with_frame(
-                    root,
-                    path,
-                    body,
-                    mode,
-                    demand.operation(),
-                    scope,
-                    active,
-                    sealed_frame,
-                    record_bytes_digest,
-                    lane,
-                )?;
-                if let (Some((pending, _)), Some(receipt)) = (&mut tracking, receipt) {
-                    pending.record(entry, receipt);
+        let result = observe_row(
+            root,
+            path,
+            demand,
+            scope,
+            active,
+            owner,
+            &mut tracking,
+            source,
+            &mut |credit| {
+                if credits.len() == credits.capacity() {
+                    return Err(RootedObservationError::Bound);
                 }
-                result
-            }
-        } else if let Some(result) = source
-            .filter(|_| content)
-            .map(|owner| reobserve_source_certificate(owner, path, demand))
-            .transpose()?
-            .flatten()
-        {
-            result
-        } else {
-            if content {
-                scope.charge(SourceCounter::SourceAttempts, 1)?;
-            }
-            observe_one(
-                root,
-                path,
-                demand.operation(),
-                scope,
-                active,
-                &mut credits,
-                lane,
-            )?
-        };
+                credits.push(credit);
+                Ok(())
+            },
+            None,
+            lane,
+        )?;
         check(scope, active)?;
         observations.insert_hashed_unique_unchecked(Hashed::new(demand.clone()), Arc::new(result));
     }
     drop(control_credit);
     check(scope, active)?;
-    let epoch = PathObservationEpoch::from_presorted_shared(SortedMap::from_presorted(observations))
-        .map_err(RootedObservationError::Epoch)?;
+    let epoch =
+        PathObservationEpoch::from_presorted_shared(SortedMap::from_presorted(observations))
+            .map_err(RootedObservationError::Epoch)?;
     check(scope, active)?;
     Ok(epoch)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn observe_row(
+    root: &RootIo<'_>,
+    path: &Path,
+    demand: &PathObservationDemand,
+    scope: &Arc<SourceServiceScope>,
+    active: &dyn Fn() -> bool,
+    owner: Option<&SealedGeneralObservation<'_>>,
+    tracking: &mut Option<(
+        &mut PendingArchiveDigestReceipts<'_>,
+        Option<&PathObservationEpoch>,
+    )>,
+    source: Option<&SealedSourceObservation<'_>>,
+    retain_payload: &mut impl FnMut(SourceBufferReservation) -> Result<(), RootedObservationError>,
+    file_payload: Option<&mut Option<SourceBufferReservation>>,
+    lane: &'static str,
+) -> Result<PathObservationResult, RootedObservationError> {
+    let content = matches!(
+        demand.operation(),
+        PathObservationOperation::FileBytes | PathObservationOperation::FileDigest
+    );
+    // Classify from the actual sealed owner before any path IO. An eligible
+    // verification error never retries as a capture. Every other content
+    // request still charges before lstat, including missing/wrong-kind.
+    let canonical = content
+        .then(|| owner.and_then(|owner| owner.file(path)))
+        .flatten();
+    let result = if let Some((entry, body, mode)) = canonical {
+        let previous = tracking
+            .as_ref()
+            .and_then(|(_, certificate)| certificate.and_then(|epoch| epoch.get(demand)));
+        let frame = previous.and_then(|_| tracking.as_ref()?.0.certificate_frame(entry));
+        let reused = if let (Some(previous), Some((digest, frame))) = (previous, frame) {
+            reobserve_file_certificate(root, path, previous, digest, &frame, scope, active)?
+        } else {
+            None
+        };
+        if let Some(result) = reused {
+            result
+        } else {
+            let sealed_frame = tracking
+                .as_ref()
+                .filter(|(_, certificate)| {
+                    certificate.is_none()
+                        && demand.operation() == PathObservationOperation::FileDigest
+                })
+                .and_then(|(pending, _)| pending.sealed_frame(entry));
+            // A certified bytes demand without an existing witness can
+            // earn one in its ordinary complete canonical-body read.
+            let record_bytes_digest = previous.is_some() && frame.is_none();
+            let (result, receipt) = owned::verify_with_frame(
+                root,
+                path,
+                body,
+                mode,
+                demand.operation(),
+                scope,
+                active,
+                sealed_frame,
+                record_bytes_digest,
+                lane,
+                file_payload,
+            )?;
+            if let (Some((pending, _)), Some(receipt)) = (tracking, receipt) {
+                pending.record(entry, receipt);
+            }
+            result
+        }
+    } else if let Some(result) = source
+        .filter(|_| content)
+        .map(|owner| reobserve_source_certificate(owner, path, demand))
+        .transpose()?
+        .flatten()
+    {
+        result
+    } else {
+        if content {
+            scope.charge(SourceCounter::SourceAttempts, 1)?;
+        }
+        observe_one(
+            root,
+            path,
+            demand.operation(),
+            scope,
+            active,
+            retain_payload,
+            file_payload,
+            lane,
+        )?
+    };
+    Ok(result)
 }
 
 fn reobserve_source_certificate(
@@ -607,13 +756,15 @@ fn framed_io_result<T>(error: io::Error) -> Result<PathOperationResult<T>, Roote
     io_result(error)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn observe_one(
     root: &RootIo<'_>,
     path: &Path,
     operation: PathObservationOperation,
     scope: &Arc<SourceServiceScope>,
     active: &dyn Fn() -> bool,
-    credits: &mut Vec<SourceBufferReservation>,
+    retain_payload: &mut impl FnMut(SourceBufferReservation) -> Result<(), RootedObservationError>,
+    file_payload: Option<&mut Option<SourceBufferReservation>>,
     lane: &'static str,
 ) -> Result<PathObservationResult, RootedObservationError> {
     let stat = root.lstat(path);
@@ -635,17 +786,28 @@ fn observe_one(
         }),
         PathObservationOperation::ReadLink => {
             with_stat!(ReadLink, PathNodeKind::Symlink, |before| read_link(
-                root, path, &before, scope, active, credits
+                root,
+                path,
+                &before,
+                scope,
+                active,
+                retain_payload
             ))
         }
         PathObservationOperation::DirectoryEntries => {
             with_stat!(DirectoryEntries, PathNodeKind::Directory, |before| {
-                directory(root, path, &before, scope, active, credits)
+                directory(root, path, &before, scope, active, retain_payload)
             })
         }
         PathObservationOperation::FileBytes => {
             with_stat!(FileBytes, PathNodeKind::RegularFile, |before| file_bytes(
-                root, path, &before, scope, active, lane
+                root,
+                path,
+                &before,
+                scope,
+                active,
+                lane,
+                file_payload
             ))
         }
         PathObservationOperation::FileDigest => {
@@ -663,9 +825,13 @@ fn read_link(
     before: &libc::stat,
     scope: &Arc<SourceServiceScope>,
     active: &dyn Fn() -> bool,
-    credits: &mut Vec<SourceBufferReservation>,
+    retain_payload: &mut impl FnMut(SourceBufferReservation) -> Result<(), RootedObservationError>,
 ) -> Result<PathOperationResult<Arc<PathBuf>>, RootedObservationError> {
-    let _scratch = reserve(scope, PATH_LIMIT + 1, SourceBufferSite::RootedObservationLinkIo)?;
+    let _scratch = reserve(
+        scope,
+        PATH_LIMIT + 1,
+        SourceBufferSite::RootedObservationLinkIo,
+    )?;
     let mut scratch = [0u8; PATH_LIMIT + 1];
     let bytes = match root.read_link(path, &mut scratch) {
         Ok(bytes) => bytes,
@@ -675,14 +841,14 @@ fn read_link(
         }
     };
     check(scope, active)?;
-    credits.push(reserve(
+    retain_payload(reserve(
         scope,
         add(
             bytes.len(),
             std::mem::size_of::<PathBuf>() + 2 * std::mem::size_of::<usize>(),
         )?,
         SourceBufferSite::RootedObservationLink,
-    )?);
+    )?)?;
     let target = Arc::new(PathBuf::from(std::ffi::OsString::from_vec(bytes.to_vec())));
     if !unchanged(
         before,
@@ -700,7 +866,7 @@ fn directory(
     before: &libc::stat,
     scope: &Arc<SourceServiceScope>,
     active: &dyn Fn() -> bool,
-    credits: &mut Vec<SourceBufferReservation>,
+    retain_payload: &mut impl FnMut(SourceBufferReservation) -> Result<(), RootedObservationError>,
 ) -> Result<PathOperationResult<PathDirectoryEntries>, RootedObservationError> {
     let scratch = reserve(
         scope,
@@ -732,7 +898,11 @@ fn directory(
     // Capture one table and one copy of the names under the directory slab.
     // This credit moves from the Vec storage to the published slice.
     let bytes = add(array::<PathDirectoryEntry>(count)?, names)?;
-    credits.push(reserve(scope, bytes, SourceBufferSite::RootedObservationDirectory)?);
+    retain_payload(reserve(
+        scope,
+        bytes,
+        SourceBufferSite::RootedObservationDirectory,
+    )?)?;
     let mut entries = vector(count)?;
     let mut seen_names = 0usize;
     let mut changed = false;
@@ -777,7 +947,11 @@ fn directory(
         let bytes = array::<PathDirectoryEntry>(count)?
             .checked_mul(3)
             .ok_or(RootedObservationError::Bound)?;
-        Some(reserve(scope, bytes, SourceBufferSite::RootedObservationDirectory)?)
+        Some(reserve(
+            scope,
+            bytes,
+            SourceBufferSite::RootedObservationDirectory,
+        )?)
     } else {
         None
     };
@@ -806,6 +980,7 @@ fn file_bytes(
     scope: &Arc<SourceServiceScope>,
     active: &dyn Fn() -> bool,
     lane: &'static str,
+    file_payload: Option<&mut Option<SourceBufferReservation>>,
 ) -> Result<PathOperationResult<Arc<[u8]>>, RootedObservationError> {
     root.admit_file_size(u64::try_from(before.st_size).map_err(|_| RootedObservationError::Bound)?)
         .map_err(RootedObservationError::RootIo)?;
@@ -821,17 +996,18 @@ fn file_bytes(
     if !metadata_matches(before, &expected) {
         return Err(RootedObservationError::Unstable);
     }
-    let bytes = match read_open_regular_file_after_attempt(scope, input, &expected, lane) {
-        Ok(bytes) => bytes,
-        Err(crate::runtime::dice::source_service::RegularFileError::Scope(error)) => {
-            return Err(error.into());
-        }
-        Err(crate::runtime::dice::source_service::RegularFileError::Io { error, .. }) => {
-            check(scope, active)?;
-            return framed_io_result(error);
-        }
-        Err(_) => return Err(RootedObservationError::Unstable),
-    };
+    let bytes =
+        match read_open_regular_file_after_attempt(scope, input, &expected, lane, file_payload) {
+            Ok(bytes) => bytes,
+            Err(crate::runtime::dice::source_service::RegularFileError::Scope(error)) => {
+                return Err(error.into());
+            }
+            Err(crate::runtime::dice::source_service::RegularFileError::Io { error, .. }) => {
+                check(scope, active)?;
+                return framed_io_result(error);
+            }
+            Err(_) => return Err(RootedObservationError::Unstable),
+        };
     check(scope, active)?;
     if !unchanged(
         before,
@@ -894,3 +1070,90 @@ mod resolution_tests;
 
 #[cfg(test)]
 mod owned_tests;
+
+#[cfg(test)]
+#[test]
+fn rooted_compare_admits_one_payload_and_preserves_later_refusal() {
+    use std::fs;
+    use std::os::unix::fs::symlink;
+
+    use crate::runtime::dice::source_service::SourceServiceLimits;
+
+    let fixture = tempfile::tempdir().unwrap();
+    fs::write(fixture.path().join("a"), b"original").unwrap();
+    fs::write(fixture.path().join("b"), b"second").unwrap();
+    let descriptor = File::open(fixture.path()).unwrap();
+    let root = RootIo::new(&descriptor, tests::limits()).unwrap();
+    let anchor = tests::anchor(fixture.path(), 19);
+    let first = tests::demand(&anchor, "a", PathObservationOperation::FileBytes);
+    let second = tests::demand(&anchor, "b", PathObservationOperation::FileDigest);
+    let demands = [first.clone(), second];
+    let normal = tests::scope(SourceServiceLimits::default());
+    let compare = |scope: &Arc<SourceServiceScope>,
+                   demands: &[PathObservationDemand],
+                   certificate: &PathObservationEpoch| {
+        compare_sorted_batch(
+            &root,
+            &anchor,
+            demands,
+            scope,
+            &|| true,
+            None,
+            None,
+            certificate,
+            "rooted-compare-test",
+        )
+    };
+    let full = observe_rooted(&root, &anchor, &demands, &normal, &|| true).unwrap();
+    assert!(compare(&normal, &demands, &full).unwrap());
+    let partial = observe_rooted(&root, &anchor, &[first], &normal, &|| true).unwrap();
+    assert!(matches!(
+        compare(&normal, &demands, &partial),
+        Err(RootedObservationError::UnauthorizedDemand(1))
+    ));
+    fs::write(fixture.path().join("a"), b"modified").unwrap();
+    assert!(!compare(&normal, &demands, &full).unwrap());
+    let short = tests::scope(SourceServiceLimits {
+        source_attempts: 1,
+        ..SourceServiceLimits::default()
+    });
+    assert!(matches!(
+        compare(&short, &demands, &full),
+        Err(RootedObservationError::SourceService(
+            SourceServiceError::Limit(SourceCounter::SourceAttempts)
+        ))
+    ));
+    assert_eq!(short.snapshot().live_buffer_bytes, 0);
+
+    let target = "t".repeat(512);
+    let links: Vec<_> = (0..32)
+        .map(|index| {
+            let name = format!("link-{index:02}");
+            symlink(&target, fixture.path().join(&name)).unwrap();
+            tests::demand(&anchor, &name, PathObservationOperation::ReadLink)
+        })
+        .collect();
+    let certificate = observe_rooted(&root, &anchor, &links, &normal, &|| true).unwrap();
+    let bytes = NATIVE_CONTROL_CREDIT
+        + std::mem::size_of::<PathObservationResult>()
+        + 2 * std::mem::size_of::<Option<SourceBufferReservation>>()
+        + 4 * std::mem::size_of::<usize>()
+        + PATH_LIMIT
+        + 1
+        + target.len()
+        + std::mem::size_of::<PathBuf>()
+        + 2 * std::mem::size_of::<usize>();
+    let exact = tests::scope(SourceServiceLimits {
+        live_buffer_bytes: bytes,
+        ..SourceServiceLimits::default()
+    });
+    assert!(compare(&exact, &links, &certificate).unwrap());
+    assert_eq!(exact.snapshot().live_buffer_bytes, 0);
+    assert!(observe_rooted(&root, &anchor, &links, &exact, &|| true).is_err());
+    let short = tests::scope(SourceServiceLimits {
+        live_buffer_bytes: bytes - 1,
+        ..SourceServiceLimits::default()
+    });
+    assert!(compare(&short, &links, &certificate).is_err());
+    assert_eq!(short.snapshot().live_buffer_bytes, 0);
+}

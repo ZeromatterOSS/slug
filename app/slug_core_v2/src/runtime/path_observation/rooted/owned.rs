@@ -58,6 +58,7 @@ pub(super) fn verify_with_frame(
     sealed: Option<ArchiveFileFrame>,
     record_bytes_digest: bool,
     lane: &'static str,
+    output_credit: Option<&mut Option<SourceBufferReservation>>,
 ) -> Result<(PathObservationResult, Option<ArchiveDigestReceipt>), RootedObservationError> {
     check(scope, active)?;
     let sealed_digest = sealed.as_ref().map(ArchiveFileFrame::digest);
@@ -84,15 +85,15 @@ pub(super) fn verify_with_frame(
     };
     struct Materialized {
         bytes: Option<Arc<[std::mem::MaybeUninit<u8>]>>,
-        _credit: Option<SourceBufferReservation>,
+        credit: Option<SourceBufferReservation>,
     }
     let mut materialized = Materialized {
         bytes: None,
-        _credit: None,
+        credit: None,
     };
     if operation == PathObservationOperation::FileBytes && body.raw_arc().is_none() {
         // Encoded history remains live; separately prepay the actual decoded Arc.
-        materialized._credit = Some(reserve(
+        materialized.credit = Some(reserve(
             scope,
             array::<u8>(body.len())?,
             SourceBufferSite::RootedObservationBody,
@@ -213,6 +214,9 @@ pub(super) fn verify_with_frame(
         _ => unreachable!("batch owner selects only content operations"),
     };
     check(scope, active)?;
+    if let Some(output_credit) = output_credit {
+        *output_credit = materialized.credit.take();
+    }
     Ok((
         result,
         digest.map(|digest| ArchiveDigestReceipt {
@@ -243,6 +247,7 @@ pub(super) fn verify(
         None,
         false,
         "owned-test",
+        None,
     )
     .map(|(result, _)| result)
 }

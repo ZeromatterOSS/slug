@@ -41,6 +41,7 @@ fn capture_with(
         hook,
         read,
         || Ok(()),
+        None,
     )
 }
 
@@ -122,11 +123,24 @@ fn open_fd_capture_after_attempt_preserves_single_preopen_admission() {
     owner.charge(SourceCounter::SourceAttempts, 1).unwrap();
     let input = File::open(path).unwrap();
     let expected = input.metadata().unwrap();
-    let bytes =
-        read_open_regular_file_after_attempt(&owner, input, &expected, "rooted-test").unwrap();
+    let mut output_credit = None;
+    let bytes = read_open_regular_file_after_attempt(
+        &owner,
+        input,
+        &expected,
+        "rooted-test",
+        Some(&mut output_credit),
+    )
+    .unwrap();
     assert_eq!(bytes.as_ref(), b"body");
     assert_eq!(owner.snapshot().source_attempts, 1);
     assert_eq!(owner.snapshot().decoded_bytes, 4);
+    assert_eq!(
+        owner.snapshot().live_buffer_bytes,
+        4 + HOST_READ_CONTROL_BYTES
+    );
+    drop(bytes);
+    drop(output_credit);
     assert_eq!(owner.snapshot().live_buffer_bytes, 0);
     assert_eq!(owner.check(), Ok(()));
 }

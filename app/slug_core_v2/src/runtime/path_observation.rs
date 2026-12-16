@@ -363,10 +363,19 @@ pub(super) fn compare_native_batches<'a>(
     batches: impl IntoIterator<Item = &'a PathObservationEpoch>,
     certificate: &PathObservationEpoch,
 ) -> Result<Option<bool>, PathObservationEpochError> {
+    compare_native_batch_rows(batches, certificate.observations().iter())
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn compare_native_batch_rows<'a, 'expected>(
+    batches: impl IntoIterator<Item = &'a PathObservationEpoch>,
+    mut expected: impl Iterator<
+        Item = (&'expected PathObservationDemand, &'expected Arc<PathObservationResult>),
+    >,
+) -> Result<Option<bool>, PathObservationEpochError> {
     let mut batches = batches
         .into_iter()
         .filter(|epoch| !epoch.observations().is_empty());
-    let mut expected = certificate.observations().iter();
     let mut same_keys = true;
     let mut same_values = true;
     let mut compare =

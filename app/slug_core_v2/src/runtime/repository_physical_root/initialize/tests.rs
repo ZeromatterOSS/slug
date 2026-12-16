@@ -914,6 +914,61 @@ fn native_claimed_registry_sources_keep_same_display_instances_separate_and_read
     drop(new_reader);
     assert_eq!(scope.snapshot().decoded_bytes, counters.decoded_bytes);
     assert_eq!(scope.snapshot().source_attempts, counters.source_attempts);
+
+    // Revalidate mixed Host and rooted facts with room for the demand table,
+    // while the bank refuses to construct another complete observation epoch.
+    let rooted_digest = PathObservationDemand::new(
+        b.source.namespace(),
+        b.source.real_path().clone(),
+        PathObservationOperation::FileDigest,
+    );
+    let demands = std::iter::once(host_demand.clone())
+        .chain(std::iter::once(rooted_digest))
+        .chain((0..2048).map(|index| {
+            let path = display.as_path().join(format!("missing-{index:04}"));
+            PathObservationDemand::new(
+                b.source.namespace(),
+                NormalizedAbsolutePath::new(path).unwrap(),
+                PathObservationOperation::Lstat,
+            )
+        }));
+    let certificate = materializer.observe_native(token_b, demands).unwrap();
+    let headroom = 256 * 1024;
+    let pressure = resources
+        .reserve(
+            resources.retained_descriptor_budget().limit_bytes()
+                - resources.snapshot().retained_bytes
+                - headroom,
+            0,
+            0,
+        )
+        .unwrap();
+    assert!(matches!(
+        materializer.observe_native(token_b, certificate.observations().keys().cloned()),
+        Err(
+            crate::runtime::repository_io::RepositorySessionError::NativeStorageLimit {
+                stage: crate::runtime::repository_io::RepositoryStorageStage::PhysicalObservation,
+                ..
+            }
+        )
+    ));
+    let compare = || {
+        materializer
+            .compare_native_certificate(
+                token_b,
+                &certificate,
+                &mut |_| {},
+                &mut crate::runtime::path_observation::report_unassociated_charge,
+            )
+            .unwrap()
+    };
+    assert_eq!(compare(), Some(true));
+    std::fs::write(&host_path, b"changed Host bytes").unwrap();
+    assert_eq!(compare(), Some(false));
+    std::fs::write(&host_path, b"real Host bytes").unwrap();
+    drop(pressure);
+    drop(certificate);
+
     materializer
         .accept(token_b, std::slice::from_ref(&b.request), vec![])
         .unwrap();

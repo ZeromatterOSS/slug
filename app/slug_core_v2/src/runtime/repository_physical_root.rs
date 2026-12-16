@@ -1029,6 +1029,35 @@ impl RepositoryPhysicalRoot {
         Ok((observations, pending))
     }
 
+    pub(in crate::runtime) fn compare_with_archive_digests<'root>(
+        &'root self,
+        demands: &[PathObservationDemand],
+        scope: &Arc<SourceServiceScope>,
+        active: &dyn Fn() -> bool,
+        certificate: &PathObservationEpoch,
+        stage: Option<super::repository_io::physical_roots::StagedWorkspaceRead<'_>>,
+    ) -> Result<(bool, PendingArchiveDigestReceipts<'root>), PhysicalObservationError> {
+        let mut pending = PendingArchiveDigestReceipts::new(self);
+        let unchanged = self.read_observation(
+            demands,
+            scope,
+            active,
+            Some((&mut pending, Some(certificate))),
+            stage,
+            None,
+            None,
+            |owner, tracking, _, _| {
+                super::path_observation::rooted::compare_sealed_general(
+                    owner,
+                    demands,
+                    tracking,
+                    certificate,
+                )
+            },
+        )?;
+        Ok((unchanged, pending))
+    }
+
     pub(in crate::runtime) fn publish_archive_digests(
         &self,
         pending: PendingArchiveDigestReceipts<'_>,
@@ -1048,22 +1077,63 @@ impl RepositoryPhysicalRoot {
         )>,
         stage: Option<super::repository_io::physical_roots::StagedWorkspaceRead<'_>>,
         output: Option<super::repository_io::physical_roots::PhysicalObservationOutput<'_>>,
-        mut reduction: Option<&mut ObservationReductionCredit>,
+        reduction: Option<&mut ObservationReductionCredit>,
     ) -> Result<PathObservationEpoch, PhysicalObservationError> {
+        self.read_observation(
+            demands,
+            scope,
+            active,
+            tracking,
+            stage,
+            output,
+            reduction,
+            |owner, tracking, output, loan| {
+                super::path_observation::rooted::observe_sealed_general(
+                    owner, demands, tracking, output, loan,
+                )
+            },
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn read_observation<T>(
+        &self,
+        demands: &[PathObservationDemand],
+        scope: &Arc<SourceServiceScope>,
+        active: &dyn Fn() -> bool,
+        tracking: Option<(
+            &mut PendingArchiveDigestReceipts<'_>,
+            Option<&PathObservationEpoch>,
+        )>,
+        stage: Option<super::repository_io::physical_roots::StagedWorkspaceRead<'_>>,
+        output: Option<super::repository_io::physical_roots::PhysicalObservationOutput<'_>>,
+        mut reduction: Option<&mut ObservationReductionCredit>,
+        read_result: impl FnOnce(
+            &SealedGeneralObservation<'_>,
+            Option<(
+                &mut PendingArchiveDigestReceipts<'_>,
+                Option<&PathObservationEpoch>,
+            )>,
+            Option<super::repository_io::physical_roots::PhysicalObservationOutput<'_>>,
+            Option<&RootedObservationReadPhase<'_>>,
+        ) -> Result<T, RootedObservationError>,
+    ) -> Result<T, PhysicalObservationError> {
         use PhysicalObservationPhase as Phase;
 
         self.check_observation_authority(scope, active, stage)
             .map_err(PhysicalObservationError::at(Phase::Authority))?;
         #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
-        let read_credit_eligible = output.as_ref().zip(reduction.as_deref()).is_some_and(
-            |(output, reduction)| {
-                scope
-                    .command_resources()
-                    .is_some_and(|bank| Arc::ptr_eq(bank, &self.resources))
-                    && reduction.same_bank_bytes(&self.resources) != 0
-                    && output.covered_bytes(scope, demands) != 0
-            },
-        );
+        let read_credit_eligible =
+            output
+                .as_ref()
+                .zip(reduction.as_deref())
+                .is_some_and(|(output, reduction)| {
+                    scope
+                        .command_resources()
+                        .is_some_and(|bank| Arc::ptr_eq(bank, &self.resources))
+                        && reduction.same_bank_bytes(&self.resources) != 0
+                        && output.covered_bytes(scope, demands) != 0
+                });
         #[cfg(not(all(target_arch = "x86_64", target_pointer_width = "64")))]
         let read_credit_eligible = false;
         let controls = std::mem::size_of::<(WorkspaceRead<'_>, SealedGeneralObservation<'_>)>()
@@ -1100,15 +1170,9 @@ impl RepositoryPhysicalRoot {
             &owner,
             reduction.as_deref_mut().filter(|_| read_credit_eligible),
         );
-        let result = super::path_observation::rooted::observe_sealed_general(
-            &owner,
-            demands,
-            tracking,
-            output,
-            loan.as_ref(),
-        )
-        .map_err(PhysicalRootError::Observation)
-        .map_err(PhysicalObservationError::at(Phase::Read))?;
+        let result = read_result(&owner, tracking, output, loan.as_ref())
+            .map_err(PhysicalRootError::Observation)
+            .map_err(PhysicalObservationError::at(Phase::Read))?;
         drop(loan);
         (|| -> Result<_, PhysicalRootError> {
             let _validation = credit.fd_metadata_using(reduction)?;

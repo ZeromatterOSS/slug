@@ -502,7 +502,7 @@ fn scoped_host_final_storage_refuses_partial_and_cancelled_publication() {
         _ => unreachable!(),
     };
     assert!(matches!(
-        partial.finish_with(&owner, |_| panic!("partial storage escaped")),
+        partial.finish_with(&owner, None, |_| panic!("partial storage escaped")),
         Err(SourceServiceError::Allocation)
     ));
     assert!(weak.upgrade().is_none());
@@ -516,7 +516,7 @@ fn scoped_host_final_storage_refuses_partial_and_cancelled_publication() {
         .copy_from_slice(b"abcd");
     complete.commit_read(&owner, 4, &[]).unwrap();
     let mut published_weak = None;
-    let result = complete.finish_with(&owner, |value| {
+    let result = complete.finish_with(&owner, None, |value| {
         assert_eq!(value.as_ref(), b"abcd");
         published_weak = Some(Arc::downgrade(value));
         owner.cancel();

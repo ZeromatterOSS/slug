@@ -17,17 +17,20 @@ pub(in crate::runtime) fn read_open_regular_file(
     expected: &Metadata,
 ) -> Result<Arc<[u8]>, RegularFileError> {
     scope.charge(SourceCounter::SourceAttempts, 1)?;
-    read_open_regular_file_after_attempt(scope, input, expected, "rooted-file")
+    read_open_regular_file_after_attempt(scope, input, expected, "rooted-file", None)
 }
 
 /// For an observation owner that charged SourceAttempts before opening its
 /// rooted input, including failed opens. Skips only that already-issued charge;
 /// all scope, byte, storage and identity checks remain in this shared path.
+/// Compare-only callers keep the existing allocation credit until consuming
+/// the returned snapshot. Other callers use the ordinary publication custody.
 pub(in crate::runtime) fn read_open_regular_file_after_attempt(
     scope: &Arc<SourceServiceScope>,
     mut input: File,
     expected: &Metadata,
     lane: &'static str,
+    output_credit: Option<&mut Option<SourceBufferReservation>>,
 ) -> Result<Arc<[u8]>, RegularFileError> {
     scope.check()?;
     if !expected.is_file() {
@@ -63,6 +66,7 @@ pub(in crate::runtime) fn read_open_regular_file_after_attempt(
             Ok(count)
         },
         || Ok(()),
+        output_credit,
     )
 }
 
@@ -99,6 +103,7 @@ pub(super) fn read_open_with(
     mut hook: impl FnMut(ReadPoint, &File),
     mut read: impl FnMut(&mut File, &mut [u8]) -> io::Result<usize>,
     validate_name: impl FnOnce() -> Result<(), RegularFileError>,
+    output_credit: Option<&mut Option<SourceBufferReservation>>,
 ) -> Result<Arc<[u8]>, RegularFileError> {
     let reopened = checked_io(
         scope,
@@ -176,7 +181,7 @@ pub(super) fn read_open_with(
         }
         hook(ReadPoint::BeforeConversion, input);
         validate_name()?;
-        let result = buffer.finish_with(scope, |_| {})?;
+        let result = buffer.finish(scope, output_credit)?;
         if policy.is_host() {
             scope.check()?;
         }

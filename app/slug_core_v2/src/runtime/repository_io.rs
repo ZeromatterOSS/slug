@@ -1714,41 +1714,147 @@ impl RepositoryMaterializer {
         #[cfg(all(test, target_os = "linux"))]
         on_charge: &mut super::path_observation::SourceChargeCallback<'_>,
     ) -> Result<Option<bool>, RepositorySessionError> {
+        #[cfg(target_os = "linux")]
+        {
+            self.compare_native_certificate_streamed(
+                token,
+                certificate,
+                #[cfg(test)]
+                on_first_refusal,
+                #[cfg(test)]
+                on_charge,
+            )
+        }
+        #[cfg(not(target_os = "linux"))]
         self.observe_native_reduce(
             token,
             certificate.observations().keys().cloned(),
             Some(certificate),
-            #[cfg(target_os = "linux")]
-            true,
-            #[cfg(all(test, target_os = "linux"))]
-            on_first_refusal,
-            #[cfg(all(test, target_os = "linux"))]
-            on_charge,
-            #[cfg(all(test, target_os = "linux"))]
-            &mut || {},
-            |legacy, physical, sources| {
-                #[cfg(target_os = "linux")]
-                let compared = super::path_observation::compare_native_batches(
-                    std::iter::once(&legacy).chain(physical).chain(sources),
-                    certificate,
-                )
-                .map_err(|_| {
-                    RepositorySessionError::NativeWorkspace(
-                        "mixed native observation epoch refused".into(),
-                    )
-                })?;
-                #[cfg(not(target_os = "linux"))]
-                let compared = {
-                    let _ = (physical, sources);
-                    legacy
-                        .observations()
-                        .keys()
-                        .eq(certificate.observations().keys())
-                        .then_some(&legacy == certificate)
-                };
+            |legacy, _, _| {
+                let compared = legacy
+                    .observations()
+                    .keys()
+                    .eq(certificate.observations().keys())
+                    .then_some(&legacy == certificate);
                 Ok((compared, compared == Some(true)))
             },
         )
+    }
+
+    #[cfg(target_os = "linux")]
+    fn compare_native_certificate_streamed(
+        &self,
+        token: RepositorySessionToken,
+        certificate: &PathObservationEpoch,
+        #[cfg(test)] on_first_refusal: &mut dyn FnMut(&PathObservationDemand),
+        #[cfg(test)] on_charge: &mut super::path_observation::SourceChargeCallback<'_>,
+    ) -> Result<Option<bool>, RepositorySessionError> {
+        self.check_source_scope(self.source_scope.as_ref())?;
+        let root_owners = self.legacy_observation_roots(token)?;
+        let roots = normalize_retained_roots(&root_owners)?;
+        let (demands, mut input_credit) =
+            self.collect_native_demands(token, certificate.observations().keys().cloned())?;
+        let rows = demands.len();
+        let mut sources = self.split_source_demands(token, demands)?;
+        let mut physical =
+            self.split_physical_comparison_demands(token, std::mem::take(&mut sources.legacy))?;
+        let (demands, mut legacy_credit) = physical.take_legacy();
+        if physical.batch_count() == 0 {
+            legacy_credit = input_credit.take();
+        }
+        let legacy_backing = demands
+            .capacity()
+            .checked_mul(std::mem::size_of::<PathObservationDemand>())
+            .zip(legacy_credit.as_ref())
+            .map(|(bytes, credit)| (credit, bytes));
+        let (reduction, reused) = self.reserve_native_batch_reduction(
+            token,
+            rows,
+            usize::from(!demands.is_empty()) + sources.batch_count(),
+            true,
+            legacy_backing,
+        )?;
+        let observed = (|| {
+            let legacy = self.observe_legacy_demands(
+                &root_owners,
+                roots,
+                demands,
+                #[cfg(test)]
+                on_first_refusal,
+                #[cfg(test)]
+                on_charge,
+            )?;
+            // The legacy observer consumed only its own vector. Keep the
+            // captured physical demand backing charged through the rechecks.
+            let retired_legacy = legacy_credit.and_then(|mut credit| {
+                (reused != 0).then(|| {
+                    credit
+                        .split_retained_bytes(reused)
+                        .expect("preflighted legacy backing")
+                })
+            });
+            let _reduction = ObservationReductionCredit::new(reduction, retired_legacy);
+            let mut pending = Vec::with_capacity(physical.batch_count());
+            let mut physical_equal = true;
+            for (root, demands, staged) in physical.batches() {
+                let scope = physical.scope().ok_or_else(|| {
+                    RepositorySessionError::NativeWorkspace(
+                        "physical comparison requires original scope".into(),
+                    )
+                })?;
+                let (equal, receipts) = root
+                    .compare_with_archive_digests(
+                        demands,
+                        scope,
+                        &|| self.session_is_active(token),
+                        certificate,
+                        staged,
+                    )
+                    .map_err(|error| {
+                        native_root_observation_error(NativeRootObservationOwner::General, error)
+                    })?;
+                physical_equal &= equal;
+                pending.push(receipts);
+            }
+            if let Some(scope) = physical.scope() {
+                self.check_command_scope(token, scope)?;
+            }
+            self.check_source_scope(self.source_scope.as_ref())?;
+            let source_epochs = sources.observe(self, token, Some(certificate))?;
+            let remaining = certificate
+                .observations()
+                .iter()
+                .filter(|(demand, _)| !physical.contains(demand));
+            let compared = super::path_observation::compare_native_batch_rows(
+                std::iter::once(&legacy).chain(&source_epochs),
+                remaining,
+            )
+            .map_err(|_| {
+                RepositorySessionError::NativeWorkspace(
+                    "mixed native observation epoch refused".into(),
+                )
+            })?;
+            sources.recheck(self, token)?;
+            Ok::<_, RepositorySessionError>((
+                compared.map(|equal| equal && physical_equal),
+                pending,
+            ))
+        })();
+        self.check_source_scope(self.source_scope.as_ref())?;
+        let state = self
+            .state
+            .lock()
+            .expect("repository materializer mutex poisoned");
+        let active = matching_validated_active(&state, token)?;
+        let (compared, pending) = observed?;
+        physical.recheck(&state, active)?;
+        drop(state);
+        if compared == Some(true) {
+            for ((root, _, _), receipts) in physical.batches().zip(pending) {
+                root.publish_archive_digests(receipts);
+            }
+        }
+        Ok(compared)
     }
 
     #[cfg(all(test, target_os = "linux"))]
@@ -1902,6 +2008,58 @@ impl RepositoryMaterializer {
         )
     }
 
+    fn legacy_observation_roots(
+        &self,
+        token: RepositorySessionToken,
+    ) -> Result<Vec<(PathObservationInstanceId, Arc<LegacyRootOwner>)>, RepositorySessionError>
+    {
+        let state = self
+            .state
+            .lock()
+            .expect("repository materializer mutex poisoned");
+        let active = matching_validated_active(&state, token)?;
+        Ok(state
+            .accepted_roots
+            .iter()
+            .chain(&active.provisional_roots)
+            .filter_map(|root| {
+                root.root
+                    .legacy()
+                    .map(|owner| (root.observation_instance, owner.clone()))
+            })
+            .collect())
+    }
+
+    fn observe_legacy_demands(
+        &self,
+        root_owners: &[(PathObservationInstanceId, Arc<LegacyRootOwner>)],
+        roots: Vec<(PathObservationInstanceId, NormalizedAbsolutePath)>,
+        demands: impl IntoIterator<Item = PathObservationDemand>,
+        #[cfg(all(test, target_os = "linux"))] on_first_refusal: &mut dyn FnMut(
+            &PathObservationDemand,
+        ),
+        #[cfg(all(test, target_os = "linux"))]
+        on_charge: &mut super::path_observation::SourceChargeCallback<'_>,
+    ) -> Result<PathObservationEpoch, RepositorySessionError> {
+        #[cfg(all(test, target_os = "linux"))]
+        let observed = super::path_observation::observe_native_scoped_with_charge_census(
+            &root_owners,
+            roots,
+            demands,
+            self.source_scope.as_ref(),
+            on_first_refusal,
+            on_charge,
+        );
+        #[cfg(not(all(test, target_os = "linux")))]
+        let observed = super::path_observation::observe_native_scoped(
+            &root_owners,
+            roots,
+            demands,
+            self.source_scope.as_ref(),
+        );
+        observed.map_err(native_observation_error)
+    }
+
     fn observe_native_reduce<T>(
         &self,
         token: RepositorySessionToken,
@@ -1924,28 +2082,7 @@ impl RepositoryMaterializer {
         ) -> Result<(T, bool), RepositorySessionError>,
     ) -> Result<T, RepositorySessionError> {
         self.check_source_scope(self.source_scope.as_ref())?;
-        let root_owners = {
-            let state = self
-                .state
-                .lock()
-                .expect("repository materializer mutex poisoned");
-            let active = matching_validated_active(&state, token)?;
-            let mut roots = state
-                .accepted_roots
-                .iter()
-                .filter_map(|root| {
-                    root.root
-                        .legacy()
-                        .map(|owner| (root.observation_instance, owner.clone()))
-                })
-                .collect::<Vec<_>>();
-            roots.extend(active.provisional_roots.iter().filter_map(|root| {
-                root.root
-                    .legacy()
-                    .map(|owner| (root.observation_instance, owner.clone()))
-            }));
-            roots
-        };
+        let root_owners = self.legacy_observation_roots(token)?;
         let roots = normalize_retained_roots(&root_owners)?;
         #[cfg(target_os = "linux")]
         let (demands, native_input_credit) = self.collect_native_demands(token, demands)?;
@@ -1977,24 +2114,15 @@ impl RepositoryMaterializer {
         let demands = std::mem::take(&mut physical.legacy);
         #[cfg(all(test, target_os = "linux"))]
         after_merge_admission();
-        #[cfg(all(test, target_os = "linux"))]
-        let observed = super::path_observation::observe_native_scoped_with_charge_census(
+        let observed = self.observe_legacy_demands(
             &root_owners,
             roots,
             demands,
-            self.source_scope.as_ref(),
+            #[cfg(all(test, target_os = "linux"))]
             on_first_refusal,
+            #[cfg(all(test, target_os = "linux"))]
             on_charge,
-        )
-        .map_err(native_observation_error);
-        #[cfg(not(all(test, target_os = "linux")))]
-        let observed = super::path_observation::observe_native_scoped(
-            &root_owners,
-            roots,
-            demands,
-            self.source_scope.as_ref(),
-        )
-        .map_err(native_observation_error);
+        );
         #[cfg(target_os = "linux")]
         let retired_input = native_input_credit.and_then(|mut input| {
             // The legacy observer has consumed the vector. Its returned

@@ -815,7 +815,8 @@ fn rooted_observation_rootio_bounds_and_changed_framing_are_operational_failures
             &framed,
             &resources,
             &|| true,
-            "test-root"
+            "test-root",
+            None,
         )
         .is_err()
     );
