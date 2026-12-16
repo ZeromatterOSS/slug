@@ -53,8 +53,8 @@ fn original_error(error: PublishedValueError) -> WitnessError {
 
 /// One shared frozen alias domain for ordered roots. The borrowed original
 /// bindings stay live until the last descriptor view has been validated.
-/// Charges the caller's complete scratch envelope once, including resolver
-/// backing and transient decoding. The caller chooses both hard bounds.
+/// Charge the actual reservation. The caller's scratch ceiling and remaining
+/// witness bytes both bound any temporary original decoding.
 #[doc(hidden)]
 pub fn closed_original_graph_witness(
     roots: &[&PublishedValueRef],
@@ -62,6 +62,17 @@ pub fn closed_original_graph_witness(
     descriptors: usize,
     scratch_bytes: usize,
 ) -> Result<[u8; 32]> {
+    if descriptors > NODE_LIMIT {
+        return Err(WitnessError::Limit);
+    }
+    // Each descriptor is a row in one of these sealed arena closures. Shared
+    // imports and repeated roots can only overcount. Keep the caller's cap.
+    let mut reachable = 0usize;
+    for root in roots {
+        budget.charge(1, 0)?;
+        reachable = reachable.saturating_add(root.arena().0.projection_rows);
+    }
+    let descriptors = descriptors.min(reachable);
     if prefer_packed_descriptors(descriptors) {
         write_graph::<PackedDescriptors>(roots, budget, descriptors, scratch_bytes)
     } else {
@@ -228,19 +239,21 @@ impl DescriptorIndex for PackedDescriptors {
 
 impl<D: DescriptorIndex> Registry<D> {
     fn new(budget: &mut WitnessBudget, count: usize, scratch: usize) -> Result<Self> {
-        if count > NODE_LIMIT {
-            return Err(WitnessError::Limit);
-        }
-        let decoder = D::quote(count)
+        let graph = D::quote(count)
             .and_then(|(_, bytes)| bytes.checked_add(count.checked_mul(size_of::<u32>())?))
             .and_then(|bytes| bytes.checked_add(size_of::<Self>()))
-            .and_then(|bytes| scratch.checked_sub(bytes))
             .ok_or(WitnessError::Limit)?;
-        let init_work = SealedOccurrenceResolver::initial_index_quote(count)
-            .and_then(|(work, _)| work.checked_add(1))
+        let (init_work, resolver_bytes) =
+            SealedOccurrenceResolver::initial_index_quote(count).ok_or(WitnessError::Limit)?;
+        let storage = graph
+            .checked_add(resolver_bytes)
+            .filter(|&total| total <= scratch)
             .ok_or(WitnessError::Limit)?;
-        budget.charge(init_work, scratch)?;
-        let resolver = SealedOccurrenceResolver::new(count, budget.remaining().0, decoder)
+        budget.charge(
+            init_work.checked_add(1).ok_or(WitnessError::Limit)?,
+            storage,
+        )?;
+        let resolver = SealedOccurrenceResolver::new(count, budget.remaining().0, scratch - graph)
             .map_err(original_error)?;
         let descriptors = D::allocate(count, budget)?;
         let mut primary = Vec::new();
@@ -266,15 +279,10 @@ impl<D: DescriptorIndex> Registry<D> {
             primary.capacity(),
             budget,
             |budget| {
-                // Align the decoder with the caller and settle its actual work,
-                // including refusals before the descriptor append.
-                let remaining = budget.remaining().0;
-                resolver
-                    .charge_terminal_work(resolver.remaining_work().saturating_sub(remaining))
-                    .map_err(original_error)?;
-                let before = resolver.remaining_work();
-                let occurrence = resolver.identify(original);
-                budget.charge(before - resolver.remaining_work(), 0)?;
+                let (work, bytes) = budget.remaining();
+                let (occurrence, [work, bytes]) =
+                    resolver.identify_bounded_for_closed_witness(original, work, bytes);
+                budget.charge(work, bytes)?;
                 let alias = occurrence
                     .map_err(original_error)?
                     .ok_or(WitnessError::Unsupported)?
@@ -461,6 +469,18 @@ fn compare_provider(
         compare_text(budget, left, right)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+pub(super) fn witness_in_both_descriptor_layouts(
+    root: &PublishedValueRef,
+) -> (Result<[u8; 32]>, Result<[u8; 32]>) {
+    let roots = &[root];
+    let budget = || WitnessBudget::new(4096, 64 << 10);
+    (
+        write_graph::<WideDescriptors>(roots, &mut budget(), 128, 24 << 10),
+        write_graph::<PackedDescriptors>(roots, &mut budget(), 128, 24 << 10),
+    )
 }
 
 #[test]

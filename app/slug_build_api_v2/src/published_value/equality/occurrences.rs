@@ -532,6 +532,28 @@ impl SealedOccurrenceResolver {
             .transpose()
     }
 
+    /// Clamp the replay to both the registry's scratch allowance and the
+    /// caller's live headroom. A dense conversion must fit its temporary peak
+    /// before allocation; only the retained part remains after this call.
+    pub(in crate::published_value) fn identify_bounded_for_closed_witness(
+        &mut self,
+        value: &PublishedValueRef,
+        work: usize,
+        bytes: usize,
+    ) -> (
+        Result<Option<SealedOccurrenceOrdinal>, PublishedValueError>,
+        [usize; 2],
+    ) {
+        self.remaining_work = self.remaining_work.min(work);
+        self.remaining_bytes = self.remaining_bytes.min(bytes);
+        let (work, bytes) = (self.remaining_work, self.remaining_bytes);
+        let result = self.identify(value);
+        (
+            result,
+            [work - self.remaining_work, bytes - self.remaining_bytes],
+        )
+    }
+
     /// Resolve once and report charged slot and ordinal work alongside the
     /// number of terminal index buckets actually inspected.
     #[doc(hidden)]
@@ -1241,28 +1263,129 @@ mod tests {
 
         const WORK: usize = 4096;
         const BYTES: usize = 64 << 10;
-        let packed = |root: &PublishedValueRef, budget: &mut WitnessBudget| {
-            closed_original_graph_witness(&[root], budget, 128, 24 << 10)
-        };
         for root in [&local, &imported, &split, &changed] {
-            assert_eq!(
-                packed(root, &mut WitnessBudget::new(WORK, BYTES)),
-                witness(root),
-            );
+            let (wide, packed) =
+                crate::published_value::closed_original::witness_in_both_descriptor_layouts(root);
+            let narrowed = witness(root);
+            assert_eq!(wide, narrowed);
+            assert_eq!(packed, narrowed);
         }
+        // A large ceiling must not spend that capacity for this small sealed
+        // graph. The concrete mixed witness starts with 1 MiB total bytes.
+        let whole = |budget: &mut WitnessBudget| {
+            closed_original_graph_witness(&[&imported], budget, 4096, 1 << 20)
+        };
+        assert_eq!(
+            whole(&mut WitnessBudget::new(WORK, 4 << 10)),
+            witness(&imported),
+        );
         let mut ample = WitnessBudget::new(WORK, BYTES);
-        let digest = packed(&imported, &mut ample).unwrap();
+        let digest = whole(&mut ample).unwrap();
         let work = WORK - ample.remaining().0;
         let bytes = BYTES - ample.remaining().1;
         let mut exact = WitnessBudget::new(work, bytes);
-        assert_eq!(packed(&imported, &mut exact), Ok(digest));
+        assert_eq!(whole(&mut exact), Ok(digest));
         assert_eq!(exact.remaining(), (0, 0));
         for (work, bytes) in [(work - 1, bytes), (work, bytes - 1)] {
             assert_eq!(
-                packed(&imported, &mut WitnessBudget::new(work, bytes)),
+                whole(&mut WitnessBudget::new(work, bytes)),
                 Err(WitnessError::Limit),
             );
         }
+    }
+
+    #[test]
+    fn closed_witness_checks_decode_peak_before_committing_retained_bytes() {
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::atomic::Ordering;
+
+        const PEAK: usize = 1024;
+        const RETAINED: usize = std::mem::size_of::<Option<NonZeroUsize>>();
+        let refusal = Err(PublishedValueError::Limit(
+            "receipt original occurrence bytes",
+        ));
+
+        #[derive(Debug)]
+        struct DenseBinding(Arc<AtomicUsize>);
+
+        impl PublishedOriginalBinding for DenseBinding {
+            fn as_any(&self) -> &dyn Any {
+                self
+            }
+
+            fn root_count(&self) -> usize {
+                1
+            }
+
+            fn imported_arenas(&self) -> &[PublishedValueArena] {
+                &[]
+            }
+
+            fn occurrence_decode_peak_bytes(&self) -> Option<usize> {
+                Some(PEAK)
+            }
+
+            fn decode_occurrences(
+                &self,
+                _arena: &PublishedValueArena,
+                _charge_work: &mut dyn FnMut(usize) -> Result<(), PublishedValueError>,
+            ) -> Result<Option<Box<[Option<NonZeroUsize>]>>, PublishedValueError> {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                let decoded = vec![NonZeroUsize::new(1)].into_boxed_slice();
+                let temporary = vec![0u8; PEAK - RETAINED];
+                std::hint::black_box(&temporary);
+                Ok(Some(decoded))
+            }
+        }
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let value = || {
+            let mut draft = PublishedValueArenaBuilder::new();
+            let row = draft.string_leaf("dense replay").unwrap();
+            let root = append(&mut draft, row);
+            draft
+                .seal(Arc::new(DenseBinding(calls.clone())))
+                .unwrap()
+                .value(root)
+                .unwrap()
+        };
+        let first = value();
+        let second = value();
+        let (_, index_bytes) = SealedOccurrenceResolver::initial_index_quote(2).unwrap();
+        let resolver =
+            |scratch| SealedOccurrenceResolver::new(2, 4096, index_bytes + scratch).unwrap();
+
+        // The smaller of the witness allowance and the remaining scratch limits peak.
+        for (scratch, budget) in [(PEAK, PEAK - 1), (PEAK - 1, PEAK)] {
+            let mut resolver = resolver(scratch);
+            let (result, [work, bytes]) =
+                resolver.identify_bounded_for_closed_witness(&first, 4096, budget);
+            assert_eq!(result, refusal);
+            assert!(work > 0);
+            assert_eq!(bytes, 0);
+        }
+        assert_eq!(calls.load(Ordering::Relaxed), 0);
+
+        let mut exact = resolver(PEAK + RETAINED);
+        let (result, [_, bytes]) = exact.identify_bounded_for_closed_witness(&first, 4096, PEAK);
+        assert_eq!(result.unwrap().unwrap().ordinal(), 0);
+        assert_eq!(bytes, RETAINED);
+        // Reusing the paid decoded row needs no remaining allowance or decoder call.
+        let (result, [_, bytes]) = exact.identify_bounded_for_closed_witness(&first, 4096, 0);
+        assert_eq!(result.unwrap().unwrap().ordinal(), 0);
+        assert_eq!(bytes, 0);
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+
+        // Retained decoded cells reduce the peak available to a later arena.
+        let mut pair = resolver(PEAK + RETAINED - 1);
+        let (result, [_, bytes]) =
+            pair.identify_bounded_for_closed_witness(&first, 4096, PEAK + RETAINED);
+        assert_eq!(result.unwrap().unwrap().ordinal(), 0);
+        assert_eq!(bytes, RETAINED);
+        let (result, [_, bytes]) = pair.identify_bounded_for_closed_witness(&second, 4096, PEAK);
+        assert_eq!(result, refusal);
+        assert_eq!(bytes, 0);
+        assert_eq!(calls.load(Ordering::Relaxed), 2);
     }
 
     #[test]
@@ -1338,20 +1461,24 @@ mod tests {
             &'a OwnerDependencyProviderWitnesses,
             Option<&'a FilesToRunProvider>,
         );
-        let witness = |rows: &[Row<'_>]| {
-            let mut budget = WitnessBudget::new(16 << 10, 64 << 10);
+        let with_budgets = |rows: &[Row<'_>], bytes, scratch| {
+            let mut budget = WitnessBudget::new(16 << 10, bytes);
             let mut writer = WitnessWriter::new(&mut budget, b"mixed-source-test-v1").unwrap();
             write_mixed_source_dependency_values(
                 &mut writer,
                 rows.iter().copied(),
                 &native,
                 2,
-                16,
-                4 << 10,
+                4096,
+                scratch,
             )
             .unwrap();
             writer.finish()
         };
+        // Ordinary owner writing spends part of this same MiB before offering
+        // the graph a one-MiB scratch ceiling. Only actual storage is charged.
+        let witness = |rows: &[Row<'_>]| with_budgets(rows, 1 << 20, 1 << 20);
+        assert_eq!(witness(&rows), with_budgets(&rows, 64 << 10, 4 << 10));
         let equal = |others: &[Row<'_>]| {
             publication_eq_owner_dependency_inputs(
                 rows.iter().copied().zip(others.iter().copied()),
