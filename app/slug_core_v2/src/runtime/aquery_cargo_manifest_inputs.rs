@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use slug_analysis_v2::ConfiguredAction;
-use slug_analysis_v2::ConfiguredTargetKey;
+use slug_analysis_v2::starlark_rule::ConfiguredRunfilesDependency;
 use slug_analysis_v2::starlark_rule::configured_rule_default_runfiles_pair;
 use slug_build_api_v2::ActionOutputKind;
 use slug_build_api_v2::AnalysisArtifact;
@@ -12,6 +12,7 @@ use slug_build_api_v2::AnalysisDepset;
 use slug_build_api_v2::AnalysisDepsetSuccessor;
 use slug_build_api_v2::AnalysisValueType;
 use slug_build_api_v2::ArtifactInputSource;
+use slug_build_api_v2::CallableSourceAuthority;
 use slug_build_api_v2::DepsetOrder;
 use slug_build_api_v2::RetainedArgCall;
 use slug_build_api_v2::RetainedArgsInputs;
@@ -23,6 +24,7 @@ use slug_build_api_v2::RetainedVectorSource;
 use slug_build_api_v2::SpawnSpec;
 use slug_build_api_v2::analysis_value::owner_witness::WitnessBudget;
 use slug_build_api_v2::analysis_value::owner_witness::WitnessError;
+use slug_build_api_v2::analysis_value::owner_witness::WitnessWriter;
 use slug_build_api_v2::args_mapper::RetainedPublishedArgsDepset;
 use slug_build_api_v2::published_value::FunctionOwnerDomain;
 use slug_build_api_v2::published_value::PublishedNode;
@@ -34,10 +36,16 @@ use slug_query_v2::receipt::GraphReceiptWriter;
 
 use super::super::aquery_file_action_fields::write_field_artifact_reference;
 use super::super::configured_receipt::write_label;
+use super::Producers;
+use super::declared_artifact_coordinate;
 use super::plain_file_owner;
+
+#[path = "aquery_cargo_runfiles_callback.rs"]
+mod runfiles_callback;
 
 pub(super) const FAMILY: &str = "CargoBuildScriptRun";
 const OPERAND_SUPPLEMENT: u16 = 5;
+const CALLBACK_SUPPLEMENT: u16 = 6;
 const MAX_SLOTS: usize = 64;
 const MAX_SCRIPT_CALLS: usize = 128;
 const MAX_PROJECTION_SCRATCH: usize = 64 << 10;
@@ -53,7 +61,7 @@ const SOURCE_SHA256: [u8; 32] = [
 
 // Wire order for map_each_depset_only.cargo.dispositions.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
-enum Disposition {
+pub(super) enum Disposition {
     RecipeShape,
     MapperShape,
     OperandShape,
@@ -65,6 +73,17 @@ enum Disposition {
     RootOccurrence,
     ChildNode,
     ChildOccurrence,
+}
+
+pub(super) enum CargoProofOutcome {
+    Refused,
+    Operand,
+    /// The operand and mapper body are committed. The configured owner and
+    /// cross-root frozen aliases still require proof.
+    Callback(
+        Disposition,
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))] [u8; 32],
+    ),
 }
 
 #[derive(Default)]
@@ -119,7 +138,8 @@ impl Census {
         ordinal: u32,
         coordinate: &impl Fn(&AnalysisArtifact) -> Option<(u32, u32)>,
     ) -> Disposition {
-        let Some((inputs, mapper)) = manifest_call(spawn, ordinal, coordinate) else {
+        let Some(ManifestCall { inputs, mapper, .. }) = manifest_call(spawn, ordinal, coordinate)
+        else {
             return Disposition::RecipeShape;
         };
         if !pinned_mapper_header(mapper) {
@@ -142,11 +162,17 @@ impl Census {
     }
 }
 
+struct ManifestCall<'a> {
+    inputs: &'a RetainedArgsInputs,
+    mapper: &'a PublishedValueRef,
+    registration: Option<&'a str>,
+}
+
 fn manifest_call<'a>(
     spawn: &'a SpawnSpec,
     ordinal: u32,
     coordinate: &impl Fn(&AnalysisArtifact) -> Option<(u32, u32)>,
-) -> Option<(&'a RetainedArgsInputs, &'a PublishedValueRef)> {
+) -> Option<ManifestCall<'a>> {
     let [
         RetainedCommandLineSegment::ArgsSnapshot(script),
         RetainedCommandLineSegment::ArgsSnapshot(manifest),
@@ -190,10 +216,19 @@ fn manifest_call<'a>(
     {
         return None;
     }
-    let RetainedVectorSource::Mapped { inputs, mapper, .. } = mapped.source() else {
+    let RetainedVectorSource::Mapped {
+        inputs,
+        mapper,
+        registration_location,
+    } = mapped.source()
+    else {
         return None;
     };
-    Some((inputs, mapper.published_callable()))
+    Some(ManifestCall {
+        inputs,
+        mapper: mapper.published_callable(),
+        registration: registration_location.as_deref(),
+    })
 }
 
 fn default_vector(options: &RetainedVectorOptions, expand_directories: bool) -> bool {
@@ -213,14 +248,18 @@ fn pinned_mapper_header(root: &PublishedValueRef) -> bool {
         return false;
     };
     let code = &function.code;
-    let source = code.source.data();
-    let label = &source.root.label;
-    let repo = label.package().repo();
     root.original_slot().is_some()
         && function.symbol.owner().domain() == FunctionOwnerDomain::ConfiguredRule
         && code.name == "_runfiles_map"
         && (code.definition.start, code.definition.end) == (12_535, 12_553)
-        && repo.as_str() == "rules_rust+"
+        && pinned_source(&code.source)
+}
+
+fn pinned_source(authority: &CallableSourceAuthority) -> bool {
+    let source = authority.data();
+    let label = &source.root.label;
+    let repo = label.package().repo();
+    repo.as_str() == "rules_rust+"
         && label.package().package().as_str() == "cargo/private"
         && label.target().as_str() == "cargo_build_script.bzl"
         && source.root.source.archive_coordinate() == Some((repo, Path::new(SOURCE_MEMBER)))
@@ -278,12 +317,12 @@ fn input_binding_slot(
 // The ordinary authored record binds the other calls and options. This
 // supplement closes only the operand at Args segment 1, call 2, and the raw
 // input and provider paths that denote the same authored File occurrence.
-type ProviderFiles<'a> = (&'a ConfiguredTargetKey, &'a AnalysisDepset);
-
 struct BoundOperand<'a> {
     mapped: &'a RetainedPublishedArgsDepset,
     input: (Disposition, Option<usize>),
-    providers: [ProviderFiles<'a>; 2],
+    providers: [ConfiguredRunfilesDependency<'a>; 2],
+    mapper: &'a PublishedValueRef,
+    registration: Option<&'a str>,
 }
 
 fn charge(budget: &mut WitnessBudget, visits: usize) -> Result<(), GraphReceiptError> {
@@ -301,7 +340,11 @@ fn bind_operand<'a>(
         .spawn_spec()
         .filter(|spawn| spawn.mnemonic() == FAMILY)
         .ok_or(GraphReceiptError::Unsupported("cargo_spawn"))?;
-    let (inputs, mapper) = manifest_call(spawn, ordinal, coordinate)
+    let ManifestCall {
+        inputs,
+        mapper,
+        registration,
+    } = manifest_call(spawn, ordinal, coordinate)
         .ok_or(GraphReceiptError::Unsupported("cargo_recipe_shape"))?;
     if !pinned_mapper_header(mapper) {
         return Err(GraphReceiptError::Unsupported("cargo_mapper_shape"));
@@ -369,13 +412,15 @@ fn bind_operand<'a>(
     join_provider_slots(
         mapped.original(),
         mapped.depset(),
-        providers.map(|(_, files)| files),
+        providers.map(ConfiguredRunfilesDependency::files),
         budget,
     )?;
     Ok(BoundOperand {
         mapped,
         input,
         providers,
+        mapper,
+        registration,
     })
 }
 
@@ -459,13 +504,13 @@ fn validate_projection(
         })
 }
 
-pub(super) fn try_write_operand(
+fn try_write_operand<'a>(
     writer: &mut GraphReceiptWriter,
     remaining: &mut (usize, usize),
-    action: &ConfiguredAction,
+    action: &'a ConfiguredAction,
     ordinal: u32,
     coordinate: &impl Fn(&AnalysisArtifact) -> Option<(u32, u32)>,
-) -> Result<Result<(), GraphReceiptError>, GraphReceiptError> {
+) -> Result<Result<BoundOperand<'a>, GraphReceiptError>, GraphReceiptError> {
     let mut budget = WitnessBudget::new(remaining.0, remaining.1);
     let result = bind_operand(action, ordinal, coordinate, &mut budget);
     *remaining = budget.remaining();
@@ -485,7 +530,7 @@ pub(super) fn try_write_operand(
     }
     remaining.0 -= work;
     remaining.1 -= bytes;
-    writer.try_supplement_within(OPERAND_SUPPLEMENT, remaining, |row| {
+    let written = writer.try_supplement_within(OPERAND_SUPPLEMENT, remaining, |row| {
         row.field(1, |value| value.u32(ordinal))?;
         row.field(2, |value| {
             value.bytes_parts([&1u32.to_be_bytes(), &2u32.to_be_bytes()])
@@ -503,7 +548,8 @@ pub(super) fn try_write_operand(
         })?;
         row.field(4, |value| {
             value.sequence(2, |items| {
-                for (target, _) in operand.providers {
+                for dependency in operand.providers {
+                    let target = dependency.target();
                     let configuration = target.configuration().slug_configuration().ok_or(
                         GraphReceiptError::Unsupported("cargo_provider_configuration"),
                     )?;
@@ -544,6 +590,141 @@ pub(super) fn try_write_operand(
                 },
             )
         })
+    })?;
+    Ok(written.map(|()| operand))
+}
+
+struct BoundCargoExecutable<'a> {
+    artifact: &'a AnalysisArtifact,
+    coordinate: (u32, u32),
+}
+
+impl BoundCargoExecutable<'_> {
+    fn matches_file(&self, file: &AnalysisArtifact) -> bool {
+        self.artifact == file
+    }
+
+    fn write(&self, witness: &mut WitnessWriter<'_>) -> Result<(), WitnessError> {
+        witness.text(PROVIDER_ATTRIBUTES[1])?;
+        witness.count(self.coordinate.0 as usize)?;
+        witness.count(self.coordinate.1 as usize)
+    }
+}
+
+fn bind_data_runfiles_executable<'a>(
+    operand: &BoundOperand<'a>,
+    producers: &Producers<'_>,
+    budget: &mut WitnessBudget,
+    #[cfg(test)] phase: &mut &'static str,
+) -> Result<BoundCargoExecutable<'a>, WitnessError> {
+    #[cfg(test)]
+    {
+        *phase = "cargo_callback_executable_attribute";
+    }
+    let data = operand.providers[1];
+    let artifact = data.executable_for(PROVIDER_ATTRIBUTES[1], budget)?;
+    let AnalysisArtifact::Derived { owner, output } = artifact else {
+        return Err(WitnessError::Invalid);
+    };
+    #[cfg(test)]
+    {
+        *phase = "cargo_callback_executable_producer";
+    }
+    budget.charge(1, output.path().len())?;
+    let producer = producers
+        .get(&(owner.clone(), output))
+        .ok_or(WitnessError::Unsupported)?;
+    if producer.declaration.context().owner() != data.target()
+        || producer.declaration.outputs().get(producer.slot as usize) != Some(output)
+    {
+        return Err(WitnessError::Invalid);
+    }
+    Ok(BoundCargoExecutable {
+        artifact,
+        coordinate: (producer.ordinal, producer.slot),
+    })
+}
+
+#[cfg(not(test))]
+pub(super) use self::try_write_operand_with_callback_with_phase as try_write_operand_with_callback;
+
+#[cfg(test)]
+pub(super) fn try_write_operand_with_callback(
+    writer: &mut GraphReceiptWriter,
+    remaining: &mut (usize, usize),
+    action: &ConfiguredAction,
+    ordinal: u32,
+    producers: &Producers<'_>,
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))] phase: &mut &'static str,
+) -> Result<CargoProofOutcome, GraphReceiptError> {
+    #[cfg(not(all(test, feature = "installed-cquery-diagnostic")))]
+    let phase = &mut "cargo_tag5_operand";
+    try_write_operand_with_callback_with_phase(writer, remaining, action, ordinal, producers, phase)
+}
+
+pub(super) fn try_write_operand_with_callback_with_phase(
+    writer: &mut GraphReceiptWriter,
+    remaining: &mut (usize, usize),
+    action: &ConfiguredAction,
+    ordinal: u32,
+    producers: &Producers<'_>,
+    #[cfg(test)] phase: &mut &'static str,
+) -> Result<CargoProofOutcome, GraphReceiptError> {
+    let coordinate =
+        |artifact: &AnalysisArtifact| declared_artifact_coordinate(producers, artifact);
+    let Ok(operand) = try_write_operand(writer, remaining, action, ordinal, &coordinate)? else {
+        return Ok(CargoProofOutcome::Refused);
+    };
+    let mut budget = WitnessBudget::new(remaining.0, remaining.1);
+    let digest = (|| {
+        let executable = bind_data_runfiles_executable(
+            &operand,
+            producers,
+            &mut budget,
+            #[cfg(test)]
+            phase,
+        )?;
+        #[cfg(test)]
+        {
+            *phase = "cargo_callback_witness_header";
+        }
+        let mut witness = WitnessWriter::new(&mut budget, b"slug-cargo-runfiles-callback-v1")?;
+        runfiles_callback::write(
+            &mut witness,
+            operand.mapper,
+            &executable,
+            #[cfg(test)]
+            phase,
+        )?;
+        Ok::<_, WitnessError>(witness.finish())
+    })();
+    *remaining = budget.remaining();
+    let Ok(digest) = digest else {
+        return Ok(CargoProofOutcome::Operand);
+    };
+    #[cfg(test)]
+    {
+        *phase = "cargo_callback_supplement";
+    }
+    let closed = writer.try_supplement_within(CALLBACK_SUPPLEMENT, remaining, |row| {
+        row.field(1, |value| value.u32(ordinal))?;
+        row.field(2, |value| {
+            value.bytes_parts([&1u32.to_be_bytes(), &2u32.to_be_bytes()])
+        })?;
+        row.field(3, |value| match operand.registration {
+            Some(location) => value.present(|value| value.text(location)),
+            None => value.absent(),
+        })?;
+        row.field(4, |value| value.bytes(&digest))
+    })?;
+    Ok(if closed.is_ok() {
+        CargoProofOutcome::Callback(
+            operand.input.0,
+            #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+            digest,
+        )
+    } else {
+        CargoProofOutcome::Operand
     })
 }
 
@@ -559,6 +740,54 @@ pub(super) mod installed {
     use slug_query_v2::receipt::GraphReceiptVerb;
 
     use super::*;
+
+    pub(in crate::runtime) struct CallbackDigests {
+        pub section: [u8; 32],
+        pub witness: [u8; 32],
+    }
+
+    pub(in crate::runtime) type CallbackCheck = (Result<CallbackDigests, &'static str>, [usize; 4]);
+
+    pub(in crate::runtime) fn check_callback(
+        action: &ConfiguredAction,
+        ordinal: u32,
+        producers: &Producers<'_>,
+    ) -> Result<CallbackCheck, &'static str> {
+        let mut writer = GraphReceiptWriter::new(
+            GraphReceiptVerb::Aquery,
+            super::super::authored_args::SECTION,
+            GraphReceiptLimits::new(1, 262_144, 1 << 20, 16),
+        )
+        .map_err(|_| "cargo_callback_wire")?;
+        writer
+            .record(1, |row| row.field(1, |value| value.u32(ordinal)))
+            .map_err(|_| "cargo_callback_wire")?;
+        let mut phase = "cargo_tag5_operand";
+        // Measure a complete owner against the available Bootstrap byte scale.
+        // The public receipt still uses its actual remaining allowance.
+        const OFFER: (usize, usize) = (262_144, 20 << 20);
+        let mut remaining = OFFER;
+        let proof = try_write_operand_with_callback_with_phase(
+            &mut writer,
+            &mut remaining,
+            action,
+            ordinal,
+            producers,
+            &mut phase,
+        );
+        let result = match proof {
+            Ok(CargoProofOutcome::Callback(Disposition::ChildOccurrence, witness)) => writer
+                .finish()
+                .map(|digest| CallbackDigests {
+                    section: digest.sha256,
+                    witness,
+                })
+                .map_err(|_| "cargo_callback_wire"),
+            Ok(CargoProofOutcome::Callback(..)) => Err("cargo_callback_wrong_input_route"),
+            _ => Err(phase),
+        };
+        Ok((result, [OFFER.0, OFFER.1, remaining.0, remaining.1]))
+    }
 
     pub(in crate::runtime) fn check_provider_file_join(
         action: &ConfiguredAction,
@@ -576,8 +805,8 @@ pub(super) mod installed {
                     _ => "cargo_operand_proof",
                 },
             )?;
-        let (_, script) = proof.providers[0];
-        let (_, data) = proof.providers[1];
+        let script = proof.providers[0].files();
+        let data = proof.providers[1].files();
         if join_provider_slots(
             proof.mapped.original(),
             proof.mapped.depset(),
@@ -606,7 +835,7 @@ pub(super) mod installed {
             let mut writer = baseline()?;
             let result =
                 try_write_operand(&mut writer, &mut remaining, action, ordinal, coordinate)?;
-            Ok::<_, GraphReceiptError>((writer.finish()?, result, remaining))
+            Ok::<_, GraphReceiptError>((writer.finish()?, result.map(|_| ()), remaining))
         };
         let baseline = baseline()
             .and_then(GraphReceiptWriter::finish)
@@ -680,4 +909,130 @@ fn cargo_input_binding_distinguishes_a_raw_occurrence_from_equal_contents_and_de
         input_binding(&wrap(wrap(mapped.clone())), &mapped),
         Disposition::Missing
     );
+}
+
+#[cfg(test)]
+fn cargo_omission_report(
+    mut samples: super::OmissionSamples,
+    pending: &super::PendingActions,
+) -> serde_json::Value {
+    samples.note_remaining_cargo(pending);
+    let mut output = String::new();
+    samples.append(&mut output, std::iter::empty());
+    let envelope: serde_json::Value = serde_json::from_str(&output).unwrap();
+    envelope["slug_graph_omissions"].clone()
+}
+
+#[test]
+fn partial_cargo_callback_keeps_the_recipe_omission() {
+    use super::MAPPED_DEPSET_BLOCKER;
+    use super::Omission;
+    use super::OmissionSamples;
+    use super::PendingActions;
+
+    let mut samples = OmissionSamples::default();
+    let mut pending = PendingActions::default();
+    for (ordinal, disposition) in [
+        (3, Disposition::RootNode),
+        (5, Disposition::ChildOccurrence),
+        (7, Disposition::InputShape),
+        (9, Disposition::ChildNode),
+    ] {
+        assert!(samples.note_single_mapped_depset(FAMILY));
+        pending.insert(ordinal);
+        samples.cargo_manifest_inputs.dispositions[disposition as usize] += 1;
+    }
+    samples.cargo_manifest_inputs.native_only = 1;
+    samples.authored_counts[MAPPED_DEPSET_BLOCKER] = 4;
+    samples.authored_blocker_groups[MAPPED_DEPSET_BLOCKER] = 4;
+    samples.note(Omission::SpawnRecipe, Some(11), "segment_offsets");
+    for outcome in [
+        CargoProofOutcome::Callback(
+            Disposition::RootNode,
+            #[cfg(feature = "installed-cquery-diagnostic")]
+            [0; 32],
+        ),
+        CargoProofOutcome::Operand,
+        CargoProofOutcome::Refused,
+    ] {
+        samples.account_cargo_proof(outcome);
+    }
+    let report = cargo_omission_report(samples, &pending);
+    assert_eq!(report["samples"][0]["ordinal"], 3);
+    assert_eq!(report["samples"][0]["reason"], "map_each_depset");
+    assert_eq!(report["counts"]["map_each_depset"], 4);
+    assert_eq!(
+        report["authored_blocker_groups"]["single"][MAPPED_DEPSET_BLOCKER],
+        4
+    );
+    assert_eq!(
+        report["map_each_depset_only"],
+        serde_json::json!({
+            "by_family": {"CargoBuildScriptRun": 4},
+            "other": 0,
+            "cargo": {
+                "dispositions": [0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1],
+                "native_only": 1,
+                "operand_proofs": [3, 2],
+            },
+        })
+    );
+}
+
+#[test]
+fn partial_cargo_cohort_keeps_bounded_omission_census() {
+    use super::MAPPED_DEPSET_BLOCKER;
+    use super::Omission;
+    use super::OmissionSamples;
+    use super::PendingActions;
+    use super::authored_args::BLOCKER_GROUPS;
+
+    for other_families in [0, 1, 4] {
+        let mut samples = OmissionSamples::default();
+        let mut pending = PendingActions::default();
+        for family in &["First", "Second", "Third", "Fourth"][..other_families] {
+            assert!(samples.note_single_mapped_depset(family));
+        }
+        for ordinal in 0..126 {
+            let tracked = samples.note_single_mapped_depset(FAMILY);
+            assert_eq!(tracked, other_families != 4);
+            if tracked {
+                samples.cargo_manifest_inputs.dispositions
+                    [Disposition::ChildOccurrence as usize] += 1;
+            }
+            pending.insert(ordinal);
+        }
+        let spawn_recipe = 127 + other_families;
+        samples.authored_counts[MAPPED_DEPSET_BLOCKER] = spawn_recipe as u32;
+        samples.authored_blocker_groups[MAPPED_DEPSET_BLOCKER] = spawn_recipe as u32 - 1;
+        samples.authored_blocker_groups[BLOCKER_GROUPS - 1] = 1;
+        samples.note(Omission::SpawnRecipe, Some(130), "map_each_depset");
+        for _ in 0..126 {
+            samples.account_cargo_proof(CargoProofOutcome::Callback(
+                Disposition::ChildOccurrence,
+                #[cfg(feature = "installed-cquery-diagnostic")]
+                [0; 32],
+            ));
+        }
+        let report = cargo_omission_report(samples, &pending);
+        assert_eq!(report["samples"][0]["ordinal"], 0);
+        assert_eq!(report["counts"]["map_each_depset"], spawn_recipe);
+        assert_eq!(report["authored_blocker_groups"]["mixed"], 1);
+        let census = &report["map_each_depset_only"];
+        let families = census["by_family"].as_object().unwrap();
+        if other_families == 4 {
+            assert_eq!(census["other"], 126);
+            assert_eq!(families.len(), other_families);
+            assert!(!families.contains_key(FAMILY));
+            assert!(census["cargo"].is_null());
+        } else {
+            assert_eq!(census["other"], 0);
+            assert_eq!(families.len(), other_families + 1);
+            assert_eq!(families[FAMILY], 126);
+            assert_eq!(
+                census["cargo"]["operand_proofs"],
+                serde_json::json!([126, 126])
+            );
+        }
+    }
 }

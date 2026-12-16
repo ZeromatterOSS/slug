@@ -184,11 +184,18 @@ pub(super) fn prepared_aquery_from_manifest(
     target: &str,
 ) -> AcceptedCommand<PreparedAqueryText<'static>> {
     let registry = string(fixture, "registry").to_owned();
-    prepare(fixture, target, vec![registry], false)
+    prepare(fixture, target, vec![registry], false, false)
 }
 
 pub(super) fn prepared_bootstrap_aquery(
     fixture: &Value,
+) -> AcceptedCommand<PreparedAqueryText<'static>> {
+    prepared_bootstrap_aquery_with_terminal_receipt(fixture, false)
+}
+
+pub(super) fn prepared_bootstrap_aquery_with_terminal_receipt(
+    fixture: &Value,
+    graph_receipt: bool,
 ) -> AcceptedCommand<PreparedAqueryText<'static>> {
     let registries = fixture["registries"]
         .as_array()
@@ -204,7 +211,7 @@ pub(super) fn prepared_bootstrap_aquery(
         })
         .collect::<Vec<_>>();
     assert_ne!(registries[0], registries[1], "registry roles must differ");
-    prepare(fixture, "//app/slug_cli_v2:slug", registries, true)
+    prepare(fixture, "//app/slug_cli_v2:slug", registries, true, graph_receipt)
 }
 
 fn prepare(
@@ -212,6 +219,7 @@ fn prepare(
     target: &str,
     registries: Vec<String>,
     bootstrap: bool,
+    graph_receipt: bool,
 ) -> AcceptedCommand<PreparedAqueryText<'static>> {
     let target = TargetPattern::parse(target).expect("invalid qualification aquery target");
     let workspace = Path::new(string(fixture, "workspace"));
@@ -317,10 +325,13 @@ fn prepare(
         )]
     };
     runtime
-        .prepare_aquery_text_with_repository_environment_and_distdirs(
+        .prepare_aquery_terminal(
             &target,
             AqueryScope::Deps,
-            AqueryTextOptions::default(),
+            AqueryTextOptions {
+                include_file_write_contents: graph_receipt,
+                ..Default::default()
+            },
             BzlmodCommandPolicyKey::from_flags(None, false)
                 .expect("invalid default command policy"),
             BzlmodEnvironmentPolicyKey::from_bzlmod_allow_yanked_versions(None)
@@ -330,6 +341,7 @@ fn prepare(
             environment,
             configuration.into(),
             archive_policy,
+            graph_receipt,
         )
         .expect("protected aquery preparation failed")
 }

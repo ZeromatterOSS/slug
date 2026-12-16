@@ -644,9 +644,9 @@ fn installed_production_generated_edges() {
 }
 
 #[cfg(feature = "installed-cquery-diagnostic")]
-fn pinned_cargo_provider_join(
+fn pinned_cargo_action(
     evaluation: &BuildCommandEvaluation,
-) -> Result<(serde_json::Value, serde_json::Value), &'static str> {
+) -> Result<(u32, &slug_analysis_v2::ConfiguredAction), &'static str> {
     let owner = CanonicalLabel::parse(cargo_build_script_fields::OWNER).unwrap();
     let mut candidates = evaluation
         .analyses()
@@ -665,11 +665,26 @@ fn pinned_cargo_provider_join(
         return Err("ambiguous_cargo_action");
     }
     let ordinal = u32::try_from(ordinal).map_err(|_| "cargo_action_ordinal")?;
-    let [visits, bytes, wire_visits, wire_bytes] =
-        crate::runtime::aquery_receipt::check_cargo_provider_file_join(
-            evaluation, action, ordinal,
-        )?;
-    Ok((
+    Ok((ordinal, action))
+}
+
+#[cfg(feature = "installed-cquery-diagnostic")]
+fn pinned_cargo_provider_join(
+    evaluation: &BuildCommandEvaluation,
+) -> Result<(serde_json::Value, serde_json::Value), &'static str> {
+    let (ordinal, action) = pinned_cargo_action(evaluation)?;
+    let metrics = crate::runtime::aquery_receipt::check_cargo_provider_file_join(
+        evaluation, action, ordinal,
+    )?;
+    Ok(cargo_provider_reports(ordinal, metrics))
+}
+
+#[cfg(feature = "installed-cquery-diagnostic")]
+fn cargo_provider_reports(
+    ordinal: u32,
+    [visits, bytes, wire_visits, wire_bytes]: [usize; 4],
+) -> (serde_json::Value, serde_json::Value) {
+    (
         serde_json::json!({
             "matched": true,
             "action": ordinal,
@@ -684,7 +699,7 @@ fn pinned_cargo_provider_join(
             "wire_bytes": wire_bytes,
             "one_short_rolled_back": true,
         }),
-    ))
+    )
 }
 
 #[cfg(feature = "installed-cquery-diagnostic")]

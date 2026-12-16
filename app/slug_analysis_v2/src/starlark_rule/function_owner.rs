@@ -29,6 +29,7 @@ use super::*;
 mod audit;
 mod audit_inputs;
 mod witness_receipt;
+pub use witness_receipt::ConfiguredRunfilesDependency;
 pub use witness_receipt::configured_rule_default_runfiles_pair;
 pub use witness_receipt::configured_rule_owner_witness;
 use audit::Audit;

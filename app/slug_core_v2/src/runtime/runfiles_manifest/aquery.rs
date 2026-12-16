@@ -44,11 +44,38 @@ pub struct PreparedAqueryText<'a> {
 impl PreparedAqueryText<'_> {
     #[doc(hidden)]
     pub fn render_terminal(&self) -> Result<(String, String), BuildCommandError> {
+        self.render_terminal_inner(
+            #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+            None,
+        )
+    }
+
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    fn render_terminal_with_cargo_probe(
+        &self,
+        probe: &mut aquery_receipt::CargoCallbackProbe,
+    ) -> Result<(String, String), BuildCommandError> {
+        self.render_terminal_inner(Some(probe))
+    }
+
+    fn render_terminal_inner(
+        &self,
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))] cargo_probe: Option<
+            &mut aquery_receipt::CargoCallbackProbe,
+        >,
+    ) -> Result<(String, String), BuildCommandError> {
         if !self.graph_receipt {
             return self.render().map(|stdout| (stdout, String::new()));
         }
         let evaluation = self.evaluation.as_ref().as_ref().map_err(Clone::clone)?;
         let receipt = aquery_receipt::declarations_with_prerequisites(evaluation);
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+        let receipt = receipt.map(|mut receipt| {
+            if let Some(probe) = cargo_probe {
+                receipt.probe_cargo_callback(probe);
+            }
+            receipt
+        });
         let mut fields = receipt.as_ref().ok().map(|receipt| receipt.action_fields());
         let stdout = self.render_with_fields(fields.as_mut())?;
         let stderr = receipt

@@ -112,6 +112,280 @@ fn installed_production_cache_build_script_fields() {
     println!("\nSLUG_CARGO_BUILD_SCRIPT_FIELDS {receipt}");
 }
 
+#[test]
+#[ignore = "requires the reviewed installed Bootstrap workspace and retained inputs"]
+fn installed_bootstrap_cache_build_script_mapped_operand() {
+    use crate::runtime::aquery_receipt::CargoCallbackProbe;
+    use crate::runtime::aquery_receipt::check_cargo_callback_for_test;
+
+    let manifest = fixture::manifest();
+    assert!(fixture::is_installed_bootstrap(&manifest));
+    let require_terminal = manifest
+        .get("require_aquery_terminal_proof")
+        .is_some_and(|value| {
+            value
+                .as_bool()
+                .expect("require_aquery_terminal_proof must be a boolean")
+        });
+    let inspect_terminal = manifest
+        .get("inspect_aquery_terminal")
+        .is_some_and(|value| {
+            value
+                .as_bool()
+                .expect("inspect_aquery_terminal must be a boolean")
+        })
+        || require_terminal;
+    let accepted =
+        fixture::prepared_bootstrap_aquery_with_terminal_receipt(&manifest, inspect_terminal);
+    let evaluation = accepted.terminal().evaluation.as_ref().as_ref().unwrap();
+    let selected = super::pinned_cargo_action(evaluation);
+    let cargo_ordinal = selected.as_ref().ok().map(|(ordinal, _)| *ordinal);
+    let evidence = selected.and_then(|(ordinal, action)| {
+        let (metrics, callback) = check_cargo_callback_for_test(evaluation, action, ordinal)?;
+        let (join, operand_supplement) = super::cargo_provider_reports(ordinal, metrics);
+        Ok((ordinal, join, operand_supplement, callback))
+    });
+    let (matched, expected_callback, mut report) = match evidence {
+        Ok((ordinal, join, operand_supplement, (callback, balance))) => {
+            let expected = callback
+                .as_ref()
+                .ok()
+                .map(|digest| (ordinal, digest.witness));
+            let callback = match callback {
+                Ok(digest) => {
+                    json!({"matched": true, "sha256": hex::encode(digest.section), "balance": balance})
+                }
+                Err(refusal) => json!({"matched": false, "refusal": refusal, "balance": balance}),
+            };
+            (
+                expected.is_some(),
+                expected,
+                json!({
+                    "join": join,
+                    "operand_supplement": operand_supplement,
+                    "callback": callback,
+                }),
+            )
+        }
+        Err(refusal) => (
+            false,
+            None,
+            json!({
+                "join": {"matched": false, "refusal": refusal},
+                "operand_supplement": null,
+                "callback": {"matched": false, "refusal": "cargo_callback_operand_unavailable"},
+            }),
+        ),
+    };
+    if inspect_terminal {
+        let terminal = accepted.terminal();
+        let mut probe = cargo_ordinal.map(CargoCallbackProbe::new);
+        let rendered = match probe.as_mut() {
+            Some(probe) => terminal.render_terminal_with_cargo_probe(probe),
+            None => terminal.render_terminal(),
+        };
+        report["aquery_terminal"] = match rendered {
+            Ok((stdout, stderr)) => {
+                drop(stdout);
+                terminal_receipt_status(evaluation, &stderr, expected_callback)
+                    .unwrap_or_else(|reason| json!({"status": "unavailable", "reason": reason}))
+            }
+            Err(_) => json!({"status": "unavailable", "reason": "terminal_render_refused"}),
+        };
+        if let Some(probe) = probe {
+            report["aquery_terminal"]["cargo_callback_probe"] = json!({
+                "pass_entered": probe.pass_entered,
+                "before": probe.before,
+                "after": probe.after,
+                "phase": probe.phase,
+                "outcome": probe.outcome,
+            });
+        }
+    }
+    println!("\nSLUG_CARGO_MAPPED_OPERAND {report}");
+    assert!(matched, "pinned installed Cargo callback proof refused");
+    if require_terminal {
+        assert!(
+            terminal_proof_matches(&report["aquery_terminal"]),
+            "terminal Cargo callback or Build/Aquery prerequisites were not proved",
+        );
+    }
+}
+
+fn terminal_proof_matches(terminal: &Value) -> bool {
+    terminal["cargo_callback"]["matched"] == true
+        && terminal["prerequisites"]["build_membership"]["matched"] == true
+}
+
+fn terminal_cargo_status(
+    callback: Option<Value>,
+    expected: Option<(u32, [u8; 32])>,
+    authored_hash: Option<&str>,
+) -> Result<Value, &'static str> {
+    let Some(row) = callback else {
+        return Ok(json!({"matched": false, "reason": "missing_callback_commit"}));
+    };
+    let Some([ordinal, witness, authored]) = row.as_array().map(Vec::as_slice) else {
+        return Err("terminal_diagnostics_cargo_callback");
+    };
+    let Some(ordinal) = ordinal
+        .as_u64()
+        .filter(|&ordinal| ordinal < super::inventory::MAX_ACTIONS as u64)
+    else {
+        return Err("terminal_diagnostics_cargo_callback");
+    };
+    let (Some(witness), Some(authored)) = (witness.as_str(), authored.as_str()) else {
+        return Err("terminal_diagnostics_cargo_callback");
+    };
+    if [witness, authored].iter().any(|digest| {
+        digest.len() != 64
+            || !digest
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+    }) {
+        return Err("terminal_diagnostics_cargo_callback");
+    }
+    if authored_hash != Some(authored) {
+        return Err("terminal_diagnostics_cargo_anchor");
+    }
+    let matched = expected.is_some_and(|(expected_ordinal, expected_witness)| {
+        u64::from(expected_ordinal) == ordinal && hex::encode(expected_witness) == witness
+    });
+    Ok(json!({
+        "matched": matched, "ordinal": ordinal,
+        "witness_sha256": witness, "authored_sha256": authored,
+    }))
+}
+
+#[test]
+fn terminal_cargo_requires_selected_witness_and_build_membership() {
+    let witness = [7; 32];
+    let authored = "ab".repeat(32);
+    let expected = Some((519, witness));
+    let commit = || json!([519, hex::encode(witness), authored]);
+    let callback = terminal_cargo_status(Some(commit()), expected, Some(&authored)).unwrap();
+    let mut terminal = json!({"cargo_callback": callback});
+    assert!(!terminal_proof_matches(&terminal));
+    terminal["prerequisites"]["build_membership"] = json!({"matched": true});
+    assert!(terminal_proof_matches(&terminal));
+    for evidence in [
+        terminal_cargo_status(None, expected, Some(&authored)),
+        terminal_cargo_status(Some(commit()), None, Some(&authored)),
+        terminal_cargo_status(Some(commit()), Some((520, witness)), Some(&authored)),
+        terminal_cargo_status(Some(commit()), Some((519, [8; 32])), Some(&authored)),
+    ] {
+        terminal["cargo_callback"] = evidence.unwrap();
+        assert!(!terminal_proof_matches(&terminal));
+    }
+    assert_eq!(
+        terminal_cargo_status(Some(commit()), expected, None),
+        Err("terminal_diagnostics_cargo_anchor"),
+    );
+}
+
+fn terminal_receipt_status(
+    evaluation: &super::BuildCommandEvaluation,
+    stderr: &str,
+    expected_callback: Option<(u32, [u8; 32])>,
+) -> Result<Value, &'static str> {
+    if stderr.len() > 16 << 10 {
+        return Err("terminal_diagnostics_bound");
+    }
+    const SECTION: &str = "slug_graph_receipt";
+    const PREREQUISITES: &str = "slug_aquery_prerequisites";
+    const CALLBACK: &str = "slug_test_cargo_callback";
+    let mut declaration = None;
+    let mut authored = None;
+    let mut prerequisites = None;
+    let mut callback = None;
+    for line in stderr.lines().filter(|line| {
+        line.starts_with(r#"{"slug_graph_receipt":"#)
+            || line.starts_with(r#"{"slug_aquery_prerequisites":"#)
+            || line.starts_with(r#"{"slug_test_cargo_callback":"#)
+    }) {
+        let row: Value = serde_json::from_str(line).map_err(|_| "terminal_diagnostics_json")?;
+        let object = row.as_object().filter(|row| row.len() == 1)
+            .ok_or("terminal_diagnostics_envelope")?;
+        let (key, value) = object.iter().next().expect("single envelope");
+        let previous = match key.as_str() {
+            SECTION => {
+                if value["verb"] != "aquery"
+                    || value["version"].as_u64()
+                        != Some(u64::from(slug_query_v2::receipt::GRAPH_RECEIPT_VERSION))
+                {
+                    return Err("terminal_diagnostics_section");
+                }
+                match value["section"].as_str() {
+                    Some("aquery_declarations") => declaration.replace(terminal_digest(&value["sha256"])?),
+                    Some("aquery_authored_args") => authored.replace(terminal_digest(&value["sha256"])?),
+                    Some("configurations" | "aquery_action_fields") => None,
+                    _ => return Err("terminal_diagnostics_section"),
+                }.map(|_| Value::Null)
+            }
+            PREREQUISITES if line.len() <= 256 => prerequisites.replace(value.clone()),
+            CALLBACK if line.len() <= 256 => callback.replace(value.clone()),
+            _ => return Err("terminal_diagnostics_envelope"),
+        };
+        if previous.is_some() {
+            return Err("terminal_diagnostics_duplicate");
+        }
+    }
+    let cargo_callback = terminal_cargo_status(callback, expected_callback, authored.as_deref())?;
+    let build_membership = if let Some(row) = prerequisites {
+        let sha256 = terminal_digest(&row["sha256"])?;
+        if row["version"].as_u64() != Some(1)
+            || declaration.as_deref() != Some(terminal_digest(&row["declarations_sha256"])?.as_str())
+        {
+            return Err("terminal_diagnostics_membership_anchor");
+        }
+        let count = row["count"].as_u64().filter(|count| (1..=4096).contains(count))
+            .ok_or("terminal_diagnostics_membership")?;
+        build_membership_status(evaluation, count, &sha256)
+            .unwrap_or_else(|reason| json!({"matched": false, "reason": reason}))
+    } else {
+        json!({"matched": false, "reason": "missing_prerequisite_commit"})
+    };
+    Ok(json!({
+        "status": "observed",
+        "cargo_callback": cargo_callback,
+        "prerequisites": {"build_membership": build_membership},
+    }))
+}
+
+fn terminal_digest(value: &Value) -> Result<String, &'static str> {
+    value.as_str().filter(|value| {
+        value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+    }).map(str::to_owned).ok_or("terminal_diagnostics_digest")
+}
+
+fn build_membership_status(
+    evaluation: &super::BuildCommandEvaluation,
+    aquery_count: u64,
+    aquery_sha256: &str,
+) -> Result<Value, &'static str> {
+    let plan = evaluation
+        .requested_action_prerequisites()
+        .map_err(|_| "build_requested_plan")?;
+    if !(1..=4096).contains(&plan.actions().len()) {
+        return Err("build_producer_bound");
+    }
+    let mut members = plan
+        .actions()
+        .iter()
+        .map(|action| action.bootstrap_producer_sha256())
+        .collect::<Result<Vec<_>, _>>()?;
+    let (count, sha256) =
+        crate::runtime::aquery_receipt::prerequisite_commitment_for_test(&mut members)
+            .map_err(|_| "build_prerequisite_commitment")?;
+    let sha256 = hex::encode(sha256);
+    Ok(json!({
+        "matched": count as u64 == aquery_count && sha256 == aquery_sha256,
+        "build_count": count,
+        "build_sha256": sha256,
+        "aquery_sha256": aquery_sha256,
+    }))
+}
+
 fn configured_owner(graph: &edges::EdgeGraph, action: usize) -> Option<(usize, usize)> {
     let producer = graph.actions.get(action)?;
     Some((producer.owner_id, producer.config_id))

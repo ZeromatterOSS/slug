@@ -95,6 +95,28 @@ pub(in crate::runtime) fn check_cargo_provider_file_join(
         |artifact: &AnalysisArtifact| declared_artifact_coordinate(&producers, artifact);
     cargo_manifest_inputs::installed::check_provider_file_join(action, ordinal, &coordinate)
 }
+#[cfg(all(
+    test,
+    feature = "installed-cquery-diagnostic",
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+pub(in crate::runtime) fn check_cargo_callback_for_test(
+    evaluation: &BuildCommandEvaluation,
+    action: &ConfiguredAction,
+    ordinal: u32,
+) -> Result<([usize; 4], cargo_manifest_inputs::installed::CallbackCheck), &'static str> {
+    let (producers, _, _) =
+        declaration_producers(evaluation).map_err(|_| "cargo_producer_table")?;
+    let coordinate =
+        |artifact: &AnalysisArtifact| declared_artifact_coordinate(&producers, artifact);
+    let operand =
+        cargo_manifest_inputs::installed::check_provider_file_join(action, ordinal, &coordinate)?;
+    let callback = cargo_manifest_inputs::installed::check_callback(action, ordinal, &producers)?;
+    Ok((operand, callback))
+}
+
 #[path = "aquery_cpp_features.rs"]
 mod cpp_features;
 #[path = "aquery_cpp_values.rs"]
@@ -190,6 +212,8 @@ pub(super) struct AqueryDeclarationReceipt<'a> {
     action_count: usize,
     input_roles_unprojected: usize,
     prerequisites: Option<Result<PrerequisiteCapture<'a>, GraphReceiptError>>,
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    cargo_callback_probe: Option<&'a mut CargoCallbackProbe>,
 }
 
 #[cfg(test)]
@@ -571,11 +595,18 @@ impl<'a> AqueryDeclarationReceipt<'a> {
         })
     }
 
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    pub(super) fn probe_cargo_callback(&mut self, probe: &'a mut CargoCallbackProbe) {
+        self.cargo_callback_probe = Some(probe);
+    }
+
     pub(super) fn terminal_json(
         mut self,
         fields: ActionFields<'_>,
         evaluation: &BuildCommandEvaluation,
     ) -> Result<String, GraphReceiptError> {
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+        let mut cargo_probe = self.cargo_callback_probe.take();
         if !Arc::ptr_eq(&self.producers, &fields.producers) {
             return Err(GraphReceiptError::Unsupported(
                 "Aquery fields from a different declaration owner",
@@ -642,7 +673,7 @@ impl<'a> AqueryDeclarationReceipt<'a> {
                         if let Some((reason, group)) = blocker {
                             blocked[reason as usize] += 1;
                             blocker_groups[group] += 1;
-                            if group == authored_args::BlockedRecipe::MappedDepset as usize {
+                            if group == MAPPED_DEPSET_BLOCKER {
                                 let family = text_mnemonic(action);
                                 let in_census = samples.note_single_mapped_depset(family);
                                 if family == cargo_manifest_inputs::FAMILY {
@@ -654,6 +685,8 @@ impl<'a> AqueryDeclarationReceipt<'a> {
                                             &coordinate,
                                         );
                                     }
+                                    // Select the first surviving Cargo omission after the proof pass.
+                                    return;
                                 }
                             }
                             if group == file_blocker {
@@ -838,15 +871,40 @@ impl<'a> AqueryDeclarationReceipt<'a> {
                         &mut samples.prerequisite_provider_membership,
                     )
                 });
-                // This partial operand evidence spends only the allowance left
+                // Cargo operand and closure proofs spend only the allowance left
                 // by existing receipts and the two requested topology proofs.
                 if roots.is_ok() && !matches!(&prerequisites, Some(Err(_))) {
                     write_cargo_operands(
-                        evaluation, &cargo_operands, &coordinate, &mut authored,
-                        &mut remaining, &mut samples.cargo_manifest_inputs,
+                        evaluation,
+                        &cargo_operands,
+                        &self.producers,
+                        &mut authored,
+                        &mut remaining,
+                        &mut samples,
+                        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+                        cargo_probe.as_deref_mut(),
                     )?;
                 }
-                output.push_str(&authored.finish()?.terminal_json(GraphReceiptVerb::Aquery, authored_args::SECTION)?);
+                samples.note_remaining_cargo(&cargo_operands);
+                let authored = authored.finish()?;
+                output.push_str(
+                    &authored.terminal_json(GraphReceiptVerb::Aquery, authored_args::SECTION)?,
+                );
+                #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+                if let Some(CargoCallbackProbe {
+                    ordinal,
+                    witness: Some(witness),
+                    ..
+                }) = cargo_probe
+                {
+                    writeln!(
+                        output,
+                        r#"{{"slug_test_cargo_callback":[{ordinal},"{}","{}"]}}"#,
+                        hex::encode(witness),
+                        hex::encode(authored.sha256),
+                    )
+                    .unwrap();
+                }
             }
         }
         requested_roots::append_terminal(&mut output, &self.declarations.sha256, roots);
@@ -1130,6 +1188,8 @@ impl CppOwnerProgress {
     }
 }
 
+const MAPPED_DEPSET_BLOCKER: usize = authored_args::BlockedRecipe::MappedDepset as usize;
+
 #[derive(Default)]
 struct OmissionSamples {
     rows: [Option<(Option<u32>, OmissionReason)>; SAMPLE_CATEGORIES.len()],
@@ -1155,6 +1215,45 @@ impl OmissionSamples {
         } else {
             self.mapped_depset_other += 1;
             false
+        }
+    }
+
+    fn account_cargo_proof(&mut self, outcome: cargo_manifest_inputs::CargoProofOutcome) {
+        use cargo_manifest_inputs::CargoProofOutcome;
+        use cargo_manifest_inputs::Disposition;
+
+        if !self
+            .mapped_depset_families
+            .iter()
+            .flatten()
+            .any(|(name, _)| name.as_str() == cargo_manifest_inputs::FAMILY)
+        {
+            return;
+        }
+        let committed = match outcome {
+            CargoProofOutcome::Refused => false,
+            CargoProofOutcome::Operand => true,
+            CargoProofOutcome::Callback(disposition, ..) => {
+                debug_assert!(matches!(
+                    disposition,
+                    Disposition::RootNode
+                        | Disposition::RootOccurrence
+                        | Disposition::ChildNode
+                        | Disposition::ChildOccurrence
+                ));
+                true
+            }
+        };
+        self.cargo_manifest_inputs.note_operand_proof(committed);
+    }
+
+    fn note_remaining_cargo(&mut self, candidates: &PendingActions) {
+        if let Some(ordinal) = candidates.first() {
+            self.note(
+                Omission::SpawnRecipe,
+                Some(ordinal),
+                authored_args::BlockedRecipe::MappedDepset.reason(),
+            );
         }
     }
 
@@ -1639,14 +1738,47 @@ impl PendingActions {
     }
 }
 
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+pub(super) struct CargoCallbackProbe {
+    ordinal: u32,
+    witness: Option<[u8; 32]>,
+    pub(super) pass_entered: bool,
+    pub(super) before: Option<(usize, usize)>,
+    pub(super) after: Option<(usize, usize)>,
+    pub(super) phase: &'static str,
+    pub(super) outcome: &'static str,
+}
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+impl CargoCallbackProbe {
+    pub(super) fn new(ordinal: u32) -> Self {
+        Self {
+            ordinal,
+            witness: None,
+            pass_entered: false,
+            before: None,
+            after: None,
+            phase: "not_reached",
+            outcome: "not_reached",
+        }
+    }
+}
+
 fn write_cargo_operands(
     evaluation: &BuildCommandEvaluation,
     candidates: &PendingActions,
-    coordinate: &impl Fn(&AnalysisArtifact) -> Option<(u32, u32)>,
+    producers: &Producers<'_>,
     authored: &mut GraphReceiptWriter,
     remaining: &mut (usize, usize),
-    census: &mut cargo_manifest_inputs::Census,
+    samples: &mut OmissionSamples,
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))] mut cargo_probe: Option<
+        &mut CargoCallbackProbe,
+    >,
 ) -> Result<(), GraphReceiptError> {
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    if let Some(probe) = cargo_probe.as_deref_mut() {
+        probe.pass_entered = true;
+    }
     if candidates.first().is_none() {
         return Ok(());
     }
@@ -1664,15 +1796,44 @@ fn write_cargo_operands(
                 return Ok(());
             }
             remaining.0 -= 1;
-            let committed = cargo_manifest_inputs::try_write_operand(
+            #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+            let mut probe = cargo_probe
+                .as_deref_mut()
+                .filter(|probe| probe.ordinal == action);
+            #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+            let mut phase = "cargo_tag5_operand";
+            #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+            if let Some(probe) = probe.as_deref_mut() {
+                probe.before = Some(*remaining);
+            }
+            let outcome = cargo_manifest_inputs::try_write_operand_with_callback(
                 authored,
                 remaining,
                 &actions[(action - start) as usize],
                 action,
-                coordinate,
-            )?
-            .is_ok();
-            census.note_operand_proof(committed);
+                producers,
+                #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+                &mut phase,
+            );
+            #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+            if let Some(probe) = probe {
+                use cargo_manifest_inputs::CargoProofOutcome;
+                use cargo_manifest_inputs::Disposition;
+
+                probe.after = Some(*remaining);
+                probe.phase = phase;
+                probe.outcome = match &outcome {
+                    Ok(CargoProofOutcome::Callback(Disposition::ChildOccurrence, witness)) => {
+                        probe.witness = Some(*witness);
+                        "committed"
+                    }
+                    Ok(CargoProofOutcome::Callback(..)) => "wrong_input_route",
+                    Ok(CargoProofOutcome::Operand) => "operand_only",
+                    Ok(CargoProofOutcome::Refused) => "operand_refused",
+                    Err(_) => "receipt_error",
+                };
+            }
+            samples.account_cargo_proof(outcome?);
             ordinal = candidates.next_charged(action + 1, &mut remaining.0);
         }
         start = end;
@@ -2303,6 +2464,8 @@ fn declarations_inner(
         action_count,
         input_roles_unprojected: 0,
         prerequisites,
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+        cargo_callback_probe: None,
     })
 }
 
