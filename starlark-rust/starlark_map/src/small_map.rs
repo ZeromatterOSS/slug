@@ -96,6 +96,23 @@ pub struct SmallMap<K, V> {
     index: Option<Box<Index>>,
 }
 
+/// A paid append into existing capacity. Dropping it leaves the map unchanged.
+#[doc(hidden)]
+#[repr(transparent)]
+pub struct PreparedReservedAppend<'a, K, V>(&'a mut SmallMap<K, V>);
+
+impl<K, V> PreparedReservedAppend<'_, K, V> {
+    /// Append a canonically hashed key already proved absent from this map.
+    pub fn commit(self, key: Hashed<K>, value: V) {
+        let map = self.0;
+        let len = map.len();
+        if let Some(index) = &mut map.index {
+            index.insert_reserved_prepaid(key.hash().promote(), len);
+        }
+        map.entries.insert_hashed_unique_unchecked(key, value);
+    }
+}
+
 impl<K, V> Default for SmallMap<K, V> {
     #[inline]
     fn default() -> Self {
@@ -223,32 +240,28 @@ impl<K, V> SmallMap<K, V> {
         Ok(())
     }
 
-    /// Append a known absent key using existing row and index capacity.
-    /// Reserve probe work for the insertion and a possible immediate pop.
-    /// A capacity or work refusal leaves the map unchanged.
+    /// Prepay one append of a known absent key without changing the map.
+    /// The exclusive borrow protects the reserved row and index capacity
+    /// until the caller can commit its other work.
     #[doc(hidden)]
-    pub fn try_push_reversible_reserved<E>(
+    pub fn prepare_unique_reserved_append<E>(
         &mut self,
-        key: Hashed<K>,
-        value: V,
         mut charge: impl FnMut(usize, usize) -> Result<(), E>,
-    ) -> Result<(), BoundedMapError<E>> {
+    ) -> Result<PreparedReservedAppend<'_, K, V>, BoundedMapError<E>> {
         let len = self.len();
         if len == self.entries.capacity() {
             return Err(BoundedMapError::SizeOverflow);
         }
         charge(2, 0).map_err(BoundedMapError::Operation)?;
-        if let Some(index) = &mut self.index {
+        if let Some(index) = &self.index {
             if !index.has_spare_capacity() {
                 return Err(BoundedMapError::SizeOverflow);
             }
-            index.charge_reserved_pop(&mut charge)?;
-            index.insert_reserved_bounded(key.hash().promote(), len, &mut charge)?;
+            index.charge_lookup_probe(&mut charge)?;
         } else if len == NO_INDEX_THRESHOLD {
             return Err(BoundedMapError::SizeOverflow);
         }
-        self.entries.insert_hashed_unique_unchecked(key, value);
-        Ok(())
+        Ok(PreparedReservedAppend(self))
     }
 
     /// Build an insertion-ordered map from fallible rows with canonical hashes.
@@ -1522,6 +1535,67 @@ mod tests {
     use std::panic::catch_unwind;
 
     use super::*;
+
+    #[test]
+    fn prepaid_indexed_append_charges_only_the_insertion_and_commits_at_original_slot() {
+        const COUNT: usize = NO_INDEX_THRESHOLD + 1;
+        let mut map = SmallMap::with_capacity(COUNT + 1);
+        for index in 0..COUNT {
+            map.insert(index, 2 * index);
+        }
+        let capacity = map.capacity();
+        let mut insertion_work = 2;
+        map.index
+            .as_ref()
+            .unwrap()
+            .charge_lookup_probe(&mut |work, bytes| {
+                assert_eq!(bytes, 0);
+                insertion_work += work;
+                Ok::<_, ()>(())
+            })
+            .unwrap();
+
+        let mut remaining = insertion_work - 1;
+        let mut charge = |work, bytes| {
+            assert_eq!(bytes, 0);
+            remaining = remaining.checked_sub(work).ok_or(())?;
+            Ok(())
+        };
+        assert!(matches!(
+            map.prepare_unique_reserved_append(&mut charge),
+            Err(BoundedMapError::Operation(()))
+        ));
+        assert_eq!(map.len(), COUNT);
+        assert_eq!(map.get_index_of(&COUNT), None);
+
+        let mut exact = insertion_work;
+        let mut charge_exact = |work, bytes| {
+            assert_eq!(bytes, 0);
+            exact = exact.checked_sub(work).ok_or(())?;
+            Ok::<(), ()>(())
+        };
+        drop(map.prepare_unique_reserved_append(&mut charge_exact).unwrap());
+        assert_eq!(exact, 0);
+        assert_eq!(map.len(), COUNT);
+        assert_eq!(map.get_index_of(&COUNT), None);
+
+        let mut exact = insertion_work;
+        map.prepare_unique_reserved_append(|work, bytes| {
+            assert_eq!(bytes, 0);
+            exact = exact.checked_sub(work).ok_or(())?;
+            Ok::<(), ()>(())
+        })
+        .unwrap()
+        .commit(Hashed::new(COUNT), COUNT * 2);
+        assert_eq!(exact, 0);
+        assert_eq!(map.capacity(), capacity);
+        assert_eq!(map.get_index_of(&COUNT), Some(COUNT));
+        assert!(
+            map.iter()
+                .map(|(&key, &value)| (key, value))
+                .eq((0..=COUNT).map(|index| (index, 2 * index)))
+        );
+    }
 
     #[test]
     fn empty_map() {

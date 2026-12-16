@@ -202,21 +202,6 @@ impl Index {
         self.table.len() < self.table.capacity()
     }
 
-    pub(super) fn charge_reserved_pop<E>(
-        &self,
-        charge: &mut impl FnMut(usize, usize) -> Result<(), E>,
-    ) -> Result<(), BoundedMapError<E>> {
-        // Rollback may inspect all reserved control groups and compare all
-        // live rows plus the inserted row.
-        let work = hashbrown_table::lookup_work_upper_bound(
-            self.max_bucket_count().ok_or(BoundedMapError::SizeOverflow)?,
-        )
-        .checked_add(self.table.len())
-        .and_then(|work| work.checked_add(1))
-        .ok_or(BoundedMapError::SizeOverflow)?;
-        charge(work, 0).map_err(BoundedMapError::Operation)
-    }
-
     pub(super) fn insert_reserved_bounded<E>(
         &mut self,
         hash: u64,
@@ -227,11 +212,15 @@ impl Index {
         // The same control-group bound includes insert's small-table fixup.
         // With no tombstones the certificate counts occupied groups.
         self.charge_lookup_probe(charge)?;
+        self.insert_reserved_prepaid(hash, value);
+        Ok(())
+    }
+
+    pub(super) fn insert_reserved_prepaid(&mut self, hash: u64, value: usize) {
         // Effective capacity exceeds occupancy, so even insertion into an
         // empty bucket has the required growth credit and cannot rehash.
         self.table
             .insert_unique(hash, value, |_| unreachable!("reserved index cannot grow"));
-        Ok(())
     }
 
     fn max_bucket_count(&self) -> Option<usize> {

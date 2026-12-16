@@ -10,6 +10,7 @@ use slug_build_api_v2::published_value::SealedOccurrenceOrdinal;
 use slug_build_api_v2::published_value::SealedOccurrenceResolver;
 use slug_query_v2::receipt::GraphReceiptLimit;
 use starlark_map::Hashed;
+use starlark_map::small_map::PreparedReservedAppend;
 use starlark_map::small_map::SmallMap;
 
 use super::super::super::PendingProofs;
@@ -118,15 +119,7 @@ fn existing_sibling(
 
 struct TargetSibling<'a> {
     ordinal: u32,
-    appended: Option<&'a mut Depsets>,
-}
-
-impl Drop for TargetSibling<'_> {
-    fn drop(&mut self) {
-        if let Some(table) = self.appended.take() {
-            table.pop().expect("staged last Target sibling");
-        }
-    }
+    append: Option<PreparedReservedAppend<'a, AnalysisDepsetOccurrence, ()>>,
 }
 
 fn target_sibling<'a>(
@@ -138,7 +131,7 @@ fn target_sibling<'a>(
 ) -> Option<TargetSibling<'a>> {
     let existing = |ordinal| TargetSibling {
         ordinal,
-        appended: None,
+        append: None,
     };
     if let Some(id) = prior {
         // Source only appends to these tables. Verify the borrowed coordinate
@@ -177,22 +170,21 @@ fn target_sibling<'a>(
     };
     spend(work, 1)?;
     let ordinal = (offset + table.len()) as u32;
-    // Only spend the paired work loan. Both the row storage and the index
-    // already exist, and a rollback has prepaid probes.
-    table
-        .try_push_reversible_reserved(Hashed::new(key.clone()), (), |amount, _| {
-            spend(work, amount).ok_or(WORK)
-        })
+    // The writer only uses the reserved ordinal. Keep both tables unchanged
+    // until the fallible writer and frozen-ordinal transaction succeeds.
+    let append = table
+        .prepare_unique_reserved_append(|amount, _| spend(work, amount).ok_or(WORK))
         .ok()?;
     Some(TargetSibling {
         ordinal,
-        appended: Some(table),
+        append: Some(append),
     })
 }
 
 fn write_paired_trial(
     resolver: &mut SealedOccurrenceResolver,
-    mut sibling: TargetSibling<'_>,
+    sibling: TargetSibling<'_>,
+    sibling_key: &AnalysisDepsetOccurrence,
     proof: PreparedFrozenOrdinals,
     keys: &[NonZeroUsize],
     work: &mut usize,
@@ -202,7 +194,9 @@ fn write_paired_trial(
         write(sibling.ordinal, ordinals)
     });
     if matches!(outcome, Ok(Ok(()))) {
-        sibling.appended = None;
+        if let Some(append) = sibling.append {
+            append.commit(Hashed::new(sibling_key.clone()), ());
+        }
     }
     outcome
 }
@@ -529,6 +523,7 @@ impl SealedCrateFields {
         let result = write_paired_trial(
             &mut originals.resolver,
             sibling,
+            &fields.target_occurrence,
             proof,
             &fields.raw_keys[..fields.key_len],
             &mut work,
@@ -598,7 +593,7 @@ fn target_sibling_uses_only_paid_existing_growth_and_rolls_back() {
     let mut work = 64;
     let trial = target_sibling(&mut base, &mut suffix, &sibling, None, &mut work).unwrap();
     assert_eq!(trial.ordinal, 1);
-    assert!(trial.appended.is_some());
+    assert!(trial.append.is_some());
     drop(trial);
     assert_eq!(base.len(), 1);
     assert_eq!(base.get_index_of(&first), Some(0));
@@ -619,7 +614,7 @@ fn target_sibling_uses_only_paid_existing_growth_and_rolls_back() {
     let mut work = 1;
     let reused = target_sibling(&mut base, &mut suffix, &first, Some(0), &mut work).unwrap();
     assert_eq!(reused.ordinal, 0);
-    assert!(reused.appended.is_none());
+    assert!(reused.append.is_none());
     drop(reused);
     assert_eq!(base.get_index_of(&first), Some(0));
 }
@@ -710,6 +705,7 @@ fn paired_compile_data_wire_refusal_rolls_back_both_ordinal_banks() {
         let result = write_paired_trial(
             &mut resolver,
             sibling,
+            &occurrence,
             proof,
             &keys[2..],
             &mut 128,
