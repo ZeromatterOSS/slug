@@ -11,17 +11,13 @@ and action topology, RepoMappingManifest, literal writes and the Rustc crate
 root have matching historical receipts. Current complete typed coverage and
 the independently repeated REAPI fixed point remain open.
 
-The installed O3 typed run at `f620c9e91` with source overlay `2b22f9f5…`
-closed all 2,571 Aquery prerequisites and matched the Build producer digest
-`c80ccc2c…`. Provider validation completed 1,883 singleton checks and one
-general walk, with 119 coupled Runfiles reuses. Cargo action 519 committed its
-callback witness `e05c031c…` in 40,836 visits and 2,651,011 bytes under the
-ordinary authored receipt. The overlay used V2 producer fingerprints. Full Cargo
-recipes and eight C++ recipes remain open. In the O3 overlay `b3f1848b…`, C++
-legacy replay reached row 464 of 1,039. The canonical mapping memo reduced the
-selected Cargo callback from 40,836 to 21,903 visits with the same witness.
-The independent canonical owner check reached `topology_toolchain` and refused
-its shape with 18,785 visits left.
+The installed O3 typed run at `f620c9e91` with overlay `2b22f9f5…` matched
+all 2,571 Aquery prerequisites to the Build producer digest `c80ccc2c…`,
+with 119 coupled Runfiles reuses. The mapping memo in `5a8bd44ce` preserved
+the exact Cargo action 519 witness `e05c031c…` and reduced its work from
+40,836 to 21,903 visits in the O3 overlay `b3f1848b…`. The canonical owner
+proof reached `topology_toolchain` with 18,785 visits left. C++ replay
+reached row 464 of 1,039. Complete Cargo and C++ fields remain open.
 
 The protected O3 Rustc comparison at `03be6a750` with overlay `1cdebccf…`
 matched all 284 ordered contributors, exact paired producer output slots and
@@ -36,26 +32,16 @@ the O3 overlay `b3f1848b…`. The exact Rustc action 1 binding committed for
 120 visits and 96 bytes after the earlier proofs. The mixed Rustc census found
 406 certified File-operand rows among 943 mixed recipes.
 
-The installed O3 Cquery run at `07275cfc0` with source overlay `ef4b2b88…`
-cleared all 64 `cfgs` root-alias refusals with real frozen list anchors.
-SourceTarget proofs rose from 124 to 147. Both variants still had 965 CrateInfo
-omissions. The first row advanced to `compile_data`. The exact provider anchor
-exposed seven distinct direct Source Files with matching raw anchors and typed
-storage. The O3 retest at `3ad6e4e78` with overlay `2675f795…` found all eight
-raw keys unassigned for the wrapper and its members. At `94d4b1acc` with overlay
-`001e4182…`, the installed Cquery committed the field and its eight ordinals
-with all 147 SourceTarget proofs. Overlay `b5795e68…` reused the committed
-artifact definition ID and committed the field again with 6,046 more early visits.
-Its unconditional packed cursor reduced SourceTarget coverage to 125. With
-legacy admission restored for shared receipts, `e18ab8ad…` committed the field
-with 146 SourceTarget proofs. At `d54a54f37` with overlay `e9355cef…`, the field
-committed and all three same-evaluation passes proved 148 SourceTargets with
-the same cutoff. The read-only alias index reached 211 `compile_data` definition
-misses with zero alias-work refusals. The first exact continuation reached an
-unproved `compile_data_targets` depset in 352 visits. The watch found it queued
-beyond the Source cutoff, while tag 24 committed on a different row. All three
-passes in the watch had the same cutoff and 145 proofs. Whole-provider coverage
-remains at 965 omissions.
+The installed O3 Cquery run at `07275cfc0` with overlay `ef4b2b88…` cleared
+64 `cfgs` root-alias refusals and raised SourceTarget proofs from 124 to 147.
+The exact `compile_data` field and eight frozen ordinals committed at
+`94d4b1acc` with overlay `001e4182…`. A packed cursor later reduced Source
+coverage to 125, so ordinary shared receipts use the established cursor.
+At `7001cb862` with overlay `7fa29396…`, the field committed and all three
+passes over one evaluation proved 147 SourceTargets at the same intrinsic
+cutoff. The watched row `17923/2` resolved seven Files and seven Source
+Targets before File definition lookup exhausted its work. Tag 24 committed
+on another row, and whole-provider coverage remains at 965 omissions.
 
 Installed O3 qualification at `7e4edac6e` used Stage 0 image
 `a3a27e3b…/98651392` and the verified 39-file source overlay `b4226769…`.
@@ -73,8 +59,9 @@ Ordinary demands shrank from 144 to 56 bytes and results from 88 to 56 bytes.
 Five Workspace layout, nine Core layout and eight O3 comparison checks passed,
 including exact mixed-root revalidation with 256 KiB free.
 
-Complete the installed typed comparisons for Stage 10.3, then run the
-independent cold Stage 1 and Stage 2 fixed point with Stage 2 warm replay.
+Close whole Cquery provider and Aquery recipe families through their ordinary
+receipt paths. Qualify Stage 10.3 against pinned Bazel, then run independent
+cold Stage 1 and Stage 2 with Stage 2 warm replay.
 Use one supervised scratch slot with the 8 GiB growth cap. Finish correctness
 before O3 performance comparisons. The threshold is 10× Bazel in each
 matched cold and retained lane.
