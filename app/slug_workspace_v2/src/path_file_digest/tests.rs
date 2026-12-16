@@ -214,7 +214,7 @@ async fn digest_errors_keep_their_observed_frontier() {
             }),
         ),
         (
-            PathOperationResult::Error(denied),
+            PathOperationResult::Error(denied.clone()),
             PathFileDigestError::Read(PathFileBytesError::Observation {
                 logical_path: path("/entry"),
                 operation: PathObservationOperation::FileDigest,

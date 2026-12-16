@@ -254,7 +254,7 @@ impl<'owner> RetainedMaterializationRoots<'owner> {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum PrimaryFailure {
     Refine(PathObservationError),
     Final(PathObservationError),
@@ -653,7 +653,7 @@ fn scoped_file_bytes(
             if is_missing_error(&error) || error.kind() == std::io::ErrorKind::IsADirectory {
                 refine_file_bytes(original, operations.lstat(path))
             } else {
-                PathOperationResult::Error(original)
+                PathOperationResult::Error(original.clone())
             }
         }
         Err(RegularFileError::NonRegular {
@@ -1120,7 +1120,7 @@ impl UnixDirectoryClassifier for NativeUnixDirectoryClassifier {
 }
 
 #[cfg(unix)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum UnixChildStatus {
     Present(PathDirectoryEntryKind),
     Missing,
@@ -3898,7 +3898,7 @@ mod tests {
         let unsupported = io(PathIoErrorKind::Unsupported, None);
         operations
             .read_links
-            .push_back(Err(PrimaryFailure::Final(unsupported)));
+            .push_back(Err(PrimaryFailure::Final(unsupported.clone())));
         let epoch = observe_with(&retained, [read.clone()], &mut operations).unwrap();
         assert_eq!(operations.support_queries, 0);
         assert!(matches!(
@@ -4167,7 +4167,7 @@ mod tests {
         let mut operations = ScriptedOperations::supported();
         operations.lstats.extend([
             PathOperationResult::Missing,
-            PathOperationResult::Error(original),
+            PathOperationResult::Error(original.clone()),
         ]);
         let epoch = observe_with(
             &retained,
@@ -4207,16 +4207,16 @@ mod tests {
             match operation {
                 PathObservationOperation::ReadLink => operations
                     .read_links
-                    .push_back(Err(PrimaryFailure::Final(original))),
+                    .push_back(Err(PrimaryFailure::Final(original.clone()))),
                 PathObservationOperation::FileBytes => operations
                     .file_bytes
-                    .push_back(Err(PrimaryFailure::Final(original))),
+                    .push_back(Err(PrimaryFailure::Final(original.clone()))),
                 PathObservationOperation::FileDigest => operations
                     .file_digests
-                    .push_back(Err(PrimaryFailure::Final(original))),
+                    .push_back(Err(PrimaryFailure::Final(original.clone()))),
                 PathObservationOperation::DirectoryEntries => operations
                     .directory_entries
-                    .push_back(Err(PrimaryFailure::Final(original))),
+                    .push_back(Err(PrimaryFailure::Final(original.clone()))),
                 PathObservationOperation::InputImage(_)
                 | PathObservationOperation::Lstat
                 | PathObservationOperation::DirectoryTraversal
@@ -4243,7 +4243,7 @@ mod tests {
     fn read_link_refinement_exhausts_every_auxiliary_kind_and_race() {
         let original = PathObservationError::NotALink;
         assert_eq!(
-            refine_read_link(original, PathOperationResult::Missing),
+            refine_read_link(original.clone(), PathOperationResult::Missing),
             PathOperationResult::Missing
         );
         for kind in [
@@ -4252,7 +4252,7 @@ mod tests {
             PathNodeKind::SpecialFile,
         ] {
             assert_eq!(
-                refine_read_link(original, PathOperationResult::Present(lstat(kind))),
+                refine_read_link(original.clone(), PathOperationResult::Present(lstat(kind))),
                 PathOperationResult::Error(PathObservationError::WrongKind {
                     expected: PathNodeKind::Symlink,
                     actual: kind
@@ -4261,33 +4261,33 @@ mod tests {
         }
         assert_eq!(
             refine_read_link(
-                original,
+                original.clone(),
                 PathOperationResult::Present(lstat(PathNodeKind::Symlink))
             ),
-            PathOperationResult::Error(original)
+            PathOperationResult::Error(original.clone())
         );
         assert_eq!(
             refine_read_link(
-                original,
+                original.clone(),
                 PathOperationResult::Error(io(PathIoErrorKind::PermissionDenied, Some(13)))
             ),
-            PathOperationResult::Error(original)
+            PathOperationResult::Error(original.clone())
         );
 
         let original_io = io(PathIoErrorKind::NotFound, Some(2));
         assert_eq!(
             refine_read_link(
-                original_io,
+                original_io.clone(),
                 PathOperationResult::Present(lstat(PathNodeKind::Symlink))
             ),
-            PathOperationResult::Error(original_io)
+            PathOperationResult::Error(original_io.clone())
         );
         assert_eq!(
             refine_read_link(
-                original_io,
+                original_io.clone(),
                 PathOperationResult::Error(io(PathIoErrorKind::PermissionDenied, Some(13)))
             ),
-            PathOperationResult::Error(original_io)
+            PathOperationResult::Error(original_io.clone())
         );
     }
 
@@ -4295,7 +4295,7 @@ mod tests {
     fn file_bytes_refinement_exhausts_every_auxiliary_kind_and_race() {
         let original = io(PathIoErrorKind::IsADirectory, Some(21));
         assert_eq!(
-            refine_file_bytes::<Arc<[u8]>>(original, PathOperationResult::Missing),
+            refine_file_bytes::<Arc<[u8]>>(original.clone(), PathOperationResult::Missing),
             PathOperationResult::Missing
         );
         for kind in [
@@ -4304,13 +4304,16 @@ mod tests {
             PathNodeKind::Symlink,
         ] {
             assert_eq!(
-                refine_file_bytes::<Arc<[u8]>>(original, PathOperationResult::Present(lstat(kind))),
-                PathOperationResult::Error(original)
+                refine_file_bytes::<Arc<[u8]>>(
+                    original.clone(),
+                    PathOperationResult::Present(lstat(kind))
+                ),
+                PathOperationResult::Error(original.clone())
             );
         }
         assert_eq!(
             refine_file_bytes::<Arc<[u8]>>(
-                original,
+                original.clone(),
                 PathOperationResult::Present(lstat(PathNodeKind::Directory))
             ),
             PathOperationResult::Error(PathObservationError::WrongKind {
@@ -4320,10 +4323,10 @@ mod tests {
         );
         assert_eq!(
             refine_file_bytes::<Arc<[u8]>>(
-                original,
+                original.clone(),
                 PathOperationResult::Error(io(PathIoErrorKind::PermissionDenied, Some(13)))
             ),
-            PathOperationResult::Error(original)
+            PathOperationResult::Error(original.clone())
         );
     }
 
@@ -4331,7 +4334,7 @@ mod tests {
     fn directory_refinement_exhausts_every_auxiliary_kind_and_race() {
         let original = io(PathIoErrorKind::NotADirectory, None);
         assert_eq!(
-            refine_directory_entries(original, PathOperationResult::Missing),
+            refine_directory_entries(original.clone(), PathOperationResult::Missing),
             PathOperationResult::Missing
         );
         for kind in [
@@ -4340,7 +4343,10 @@ mod tests {
             PathNodeKind::SpecialFile,
         ] {
             assert_eq!(
-                refine_directory_entries(original, PathOperationResult::Present(lstat(kind))),
+                refine_directory_entries(
+                    original.clone(),
+                    PathOperationResult::Present(lstat(kind))
+                ),
                 PathOperationResult::Error(PathObservationError::WrongKind {
                     expected: PathNodeKind::Directory,
                     actual: kind
@@ -4349,17 +4355,17 @@ mod tests {
         }
         assert_eq!(
             refine_directory_entries(
-                original,
+                original.clone(),
                 PathOperationResult::Present(lstat(PathNodeKind::Directory))
             ),
-            PathOperationResult::Error(original)
+            PathOperationResult::Error(original.clone())
         );
         assert_eq!(
             refine_directory_entries(
-                original,
+                original.clone(),
                 PathOperationResult::Error(io(PathIoErrorKind::PermissionDenied, Some(13)))
             ),
-            PathOperationResult::Error(original)
+            PathOperationResult::Error(original.clone())
         );
     }
 
@@ -4928,7 +4934,7 @@ mod tests {
             let hard_error = io(PathIoErrorKind::PermissionDenied, Some(13));
             let mut classifier = ScriptedUnixClassifier {
                 closed: api.closed(),
-                statuses: VecDeque::from([UnixChildStatus::Error(hard_error)]),
+                statuses: VecDeque::from([UnixChildStatus::Error(hard_error.clone())]),
                 names: Vec::new(),
             };
             assert_eq!(
@@ -4971,7 +4977,7 @@ mod tests {
             }
             let error = io(PathIoErrorKind::PermissionDenied, Some(13));
             assert_eq!(
-                unix_unknown_kind(UnixChildStatus::Error(error)),
+                unix_unknown_kind(UnixChildStatus::Error(error.clone())),
                 Err(PrimaryFailure::Final(error))
             );
         }

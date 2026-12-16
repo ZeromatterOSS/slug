@@ -2263,19 +2263,43 @@ fn repository_source_error_schema_compares_every_shared_semantic_field() {
         invalid_materialized(other_path.dupe())
     );
     unequal!(
-        observation(path.dupe(), PathObservationOperation::Lstat, io_error),
-        observation(other_path.dupe(), PathObservationOperation::Lstat, io_error)
+        observation(
+            path.dupe(),
+            PathObservationOperation::Lstat,
+            io_error.clone()
+        ),
+        observation(
+            other_path.dupe(),
+            PathObservationOperation::Lstat,
+            io_error.clone()
+        )
     );
     unequal!(
-        observation(path.dupe(), PathObservationOperation::Lstat, io_error),
-        observation(path.dupe(), PathObservationOperation::ReadLink, io_error)
+        observation(
+            path.dupe(),
+            PathObservationOperation::Lstat,
+            io_error.clone()
+        ),
+        observation(
+            path.dupe(),
+            PathObservationOperation::ReadLink,
+            io_error.clone()
+        )
     );
     unequal!(
-        observation(path.dupe(), PathObservationOperation::Lstat, io_error),
+        observation(
+            path.dupe(),
+            PathObservationOperation::Lstat,
+            io_error.clone()
+        ),
         observation(path.dupe(), PathObservationOperation::Lstat, other_io_error)
     );
     assert_eq!(
-        observation(path.dupe(), PathObservationOperation::ReadLink, not_a_link,),
+        observation(
+            path.dupe(),
+            PathObservationOperation::ReadLink,
+            not_a_link.clone(),
+        ),
         observation(
             path.dupe(),
             PathObservationOperation::ReadLink,
@@ -2283,8 +2307,16 @@ fn repository_source_error_schema_compares_every_shared_semantic_field() {
         )
     );
     unequal!(
-        observation(path.dupe(), PathObservationOperation::ReadLink, not_a_link,),
-        observation(path.dupe(), PathObservationOperation::ReadLink, io_error)
+        observation(
+            path.dupe(),
+            PathObservationOperation::ReadLink,
+            not_a_link.clone(),
+        ),
+        observation(
+            path.dupe(),
+            PathObservationOperation::ReadLink,
+            io_error.clone()
+        )
     );
     let before = Some(lstat(PathNodeKind::Symlink));
     unequal!(
@@ -3018,7 +3050,7 @@ async fn local_source_semantics_prune_preparation_and_restore_on_one_retained_en
         raw_os_error: Some(13),
     };
     let direct_error = PathObservationEpoch::new(local_source_observations(
-        PathObservationResult::Lstat(PathOperationResult::Error(permission_denied)),
+        PathObservationResult::Lstat(PathOperationResult::Error(permission_denied.clone())),
     ))
     .unwrap();
     let routed_error = {
@@ -3034,7 +3066,7 @@ async fn local_source_semantics_prune_preparation_and_restore_on_one_retained_en
                 .join("vendor/dep/error-target")
                 .to_str()
                 .unwrap(),
-            PathOperationResult::Error(permission_denied),
+            PathOperationResult::Error(permission_denied.clone()),
         ));
         PathObservationEpoch::new(observations).unwrap()
     };
@@ -3489,7 +3521,7 @@ async fn immutable_source_accepts_special_and_projects_all_observed_terminals() 
     let denied_lstat = immutable_source_observations(
         &root,
         instance,
-        PathObservationResult::Lstat(PathOperationResult::Error(permission_denied)),
+        PathObservationResult::Lstat(PathOperationResult::Error(permission_denied.clone())),
     );
     let PathOutcome::Complete(value) = source_with_epoch(
         &dice,
@@ -3507,7 +3539,7 @@ async fn immutable_source_accepts_special_and_projects_all_observed_terminals() 
         Err(RepositorySourceFileError::Observation {
             repo_relative_path: relative.dupe(),
             operation: PathObservationOperation::Lstat,
-            error: permission_denied,
+            error: permission_denied.clone(),
         })
     );
 
@@ -3519,7 +3551,7 @@ async fn immutable_source_accepts_special_and_projects_all_observed_terminals() 
     denied_readlink.push(read_link_observation_in(
         namespace,
         module_path.to_str().unwrap(),
-        PathOperationResult::Error(permission_denied),
+        PathOperationResult::Error(permission_denied.clone()),
     ));
     let PathOutcome::Complete(value) = source_with_epoch(
         &dice,
@@ -3537,7 +3569,7 @@ async fn immutable_source_accepts_special_and_projects_all_observed_terminals() 
         Err(RepositorySourceFileError::Observation {
             repo_relative_path: relative.dupe(),
             operation: PathObservationOperation::ReadLink,
-            error: permission_denied,
+            error: permission_denied.clone(),
         })
     );
 
@@ -3585,7 +3617,7 @@ async fn immutable_source_accepts_special_and_projects_all_observed_terminals() 
     denied_bytes.push(file_bytes_observation_in(
         namespace,
         module_path.to_str().unwrap(),
-        PathOperationResult::Error(permission_denied),
+        PathOperationResult::Error(permission_denied.clone()),
     ));
     let PathOutcome::Complete(value) = source_with_epoch(
         &dice,
@@ -3603,7 +3635,7 @@ async fn immutable_source_accepts_special_and_projects_all_observed_terminals() 
         Err(RepositorySourceFileError::Observation {
             repo_relative_path: relative.dupe(),
             operation: PathObservationOperation::FileBytes,
-            error: permission_denied,
+            error: permission_denied.clone(),
         })
     );
 
@@ -3855,7 +3887,7 @@ async fn immutable_source_prunes_operational_changes_and_restores_on_fixed_insta
     let direct_error = PathObservationEpoch::new(immutable_source_observations(
         &root,
         instance,
-        PathObservationResult::Lstat(PathOperationResult::Error(permission_denied)),
+        PathObservationResult::Lstat(PathOperationResult::Error(permission_denied.clone())),
     ))
     .unwrap();
     let routed_error = {
@@ -3874,7 +3906,7 @@ async fn immutable_source_prunes_operational_changes_and_restores_on_fixed_insta
         observations.push(lstat_observation_in(
             namespace,
             root.join("error-target").to_str().unwrap(),
-            PathOperationResult::Error(permission_denied),
+            PathOperationResult::Error(permission_denied.clone()),
         ));
         PathObservationEpoch::new(observations).unwrap()
     };
@@ -4930,7 +4962,7 @@ async fn root_patch_special_files_and_filebytes_failures_are_typed() {
     let lstat_error_epoch =
         PathObservationEpoch::new(base.iter().cloned().chain([lstat_observation(
             special,
-            PathOperationResult::Error(lstat_error),
+            PathOperationResult::Error(lstat_error.clone()),
         )]))
         .unwrap();
     let outcome = prepare_with_epoch(
@@ -4963,7 +4995,7 @@ async fn root_patch_special_files_and_filebytes_failures_are_typed() {
             special,
             PathOperationResult::Present(lstat(PathNodeKind::Symlink)),
         ),
-        read_link_observation(special, PathOperationResult::Error(readlink_error)),
+        read_link_observation(special, PathOperationResult::Error(readlink_error.clone())),
     ]))
     .unwrap();
     let outcome = prepare_with_epoch(
@@ -4996,7 +5028,7 @@ async fn root_patch_special_files_and_filebytes_failures_are_typed() {
             special,
             PathOperationResult::Present(lstat(PathNodeKind::RegularFile)),
         ),
-        file_bytes_observation(special, PathOperationResult::Error(error)),
+        file_bytes_observation(special, PathOperationResult::Error(error.clone())),
     ]))
     .unwrap();
     let outcome = prepare_with_epoch(

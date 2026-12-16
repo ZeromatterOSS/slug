@@ -133,7 +133,7 @@ pub enum InputImageLimit {
     AliasHops,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Allocative, Dupe)]
+#[derive(Debug, Clone, PartialEq, Eq, Allocative, Dupe)]
 pub enum InputImageError {
     Budget(ImageDescriptorBudgetError),
     MissingBudget,
@@ -515,7 +515,7 @@ impl ImageBuilder<'_, '_, '_> {
                 Err(failed(InputImageError::Missing))
             }
             ImageObservationData::Lstat(PathOperationResult::Error(error)) => {
-                Err(failed(InputImageError::Observation(*error)))
+                Err(failed(InputImageError::Observation(error.dupe())))
             }
             _ => Err(failed(InputImageError::ObservationMismatch)),
         }
@@ -653,7 +653,7 @@ impl ImageBuilder<'_, '_, '_> {
                     Err(failed(InputImageError::WrongKind))
                 }
                 ImageObservationData::Lstat(PathOperationResult::Error(error)) => {
-                    Err(failed(InputImageError::Observation(*error)))
+                    Err(failed(InputImageError::Observation(error.dupe())))
                 }
                 _ => Err(failed(InputImageError::ObservationMismatch)),
             };
@@ -745,7 +745,7 @@ impl ImageBuilder<'_, '_, '_> {
                         return Err(failed(InputImageError::Missing));
                     }
                     ImageObservationData::Directory(PathOperationResult::Error(error)) => {
-                        return Err(failed(InputImageError::Observation(*error)));
+                        return Err(failed(InputImageError::Observation(error.dupe())));
                     }
                     _ => return Err(failed(InputImageError::ObservationMismatch)),
                 };
@@ -841,7 +841,7 @@ impl ImageBuilder<'_, '_, '_> {
                         return Err(failed(InputImageError::Missing));
                     }
                     ImageObservationData::Digest(PathOperationResult::Error(error)) => {
-                        return Err(failed(InputImageError::Observation(*error)));
+                        return Err(failed(InputImageError::Observation(error.dupe())));
                     }
                     _ => return Err(failed(InputImageError::ObservationMismatch)),
                 };
@@ -872,7 +872,7 @@ impl ImageBuilder<'_, '_, '_> {
                         return Err(failed(InputImageError::Missing));
                     }
                     ImageObservationData::ReadLink(PathOperationResult::Error(error)) => {
-                        return Err(failed(InputImageError::Observation(*error)));
+                        return Err(failed(InputImageError::Observation(error.dupe())));
                     }
                     _ => return Err(failed(InputImageError::ObservationMismatch)),
                 }

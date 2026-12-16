@@ -886,7 +886,7 @@ impl ResolutionMachine {
                         lstat,
                     )) => PathOperationResult::Present(*lstat),
                     PathOperationResult::Missing => PathOperationResult::Missing,
-                    PathOperationResult::Error(error) => PathOperationResult::Error(*error),
+                    PathOperationResult::Error(error) => PathOperationResult::Error(error.dupe()),
                 };
                 Self::observe_lstat(frame, namespace, demand, real_path, exact)
             }
@@ -945,7 +945,7 @@ impl ResolutionMachine {
                 PathOperationResult::Error(error) => {
                     Some(MachineStep::Complete(Err(ResolutionCause::Observation {
                         demand,
-                        error: *error,
+                        error: error.dupe(),
                     })))
                 }
             },
@@ -1430,7 +1430,7 @@ impl Key for PathFileBytesKey {
                     PathOutcome::Complete(Err(PathFileBytesError::Observation {
                         logical_path: self.logical_path.dupe(),
                         operation: demand.operation(),
-                        error: *error,
+                        error: error.dupe(),
                     }))
                 }
                 PathObservationResult::InputImage(_)
@@ -1870,7 +1870,7 @@ async fn compute_directory_listing(
             Err(PathDirectoryListingError::Observation {
                 logical_path: logical_path.dupe(),
                 operation: demand.operation(),
-                error: *error,
+                error: error.dupe(),
             })
         }
         PathObservationResult::InputImage(_)
@@ -3498,7 +3498,7 @@ mod tests {
             "/file/child",
             &[
                 present(ns, "/", PathNodeKind::Directory),
-                lstat_error(ns, "/file", io),
+                lstat_error(ns, "/file", io.clone()),
             ],
         )
         .await
@@ -3526,7 +3526,7 @@ mod tests {
             &[
                 present(ns, "/", PathNodeKind::Directory),
                 present(ns, "/denied", PathNodeKind::Symlink),
-                read_link_result(ns, "/denied", PathOperationResult::Error(io)),
+                read_link_result(ns, "/denied", PathOperationResult::Error(io.clone())),
             ],
         )
         .await
@@ -3661,7 +3661,7 @@ mod tests {
                     "/physical-a",
                     PathObservationOperation::DirectoryEntries,
                 ),
-                error: io,
+                error: io.clone(),
             },
         );
         let right = PathDirectoryListingError::from_resolution(
@@ -3674,7 +3674,7 @@ mod tests {
                     "/different-root/physical-b",
                     PathObservationOperation::DirectoryEntries,
                 ),
-                error: io,
+                error: io.clone(),
             },
         );
         assert!(left.semantic_eq(&right));
@@ -3685,12 +3685,12 @@ mod tests {
             PathDirectoryListingError::Observation {
                 logical_path: path("/other"),
                 operation: PathObservationOperation::DirectoryEntries,
-                error: io,
+                error: io.clone(),
             },
             PathDirectoryListingError::Observation {
                 logical_path: path("/logical"),
                 operation: PathObservationOperation::Lstat,
-                error: io,
+                error: io.clone(),
             },
             PathDirectoryListingError::Observation {
                 logical_path: path("/logical"),
@@ -3817,7 +3817,7 @@ mod tests {
             namespace: host,
             requested_path: path("/outer-a"),
             demand: demand(host, "/physical-a", PathObservationOperation::FileBytes),
-            error: io,
+            error: io.clone(),
         };
         let right_operational = PathResolutionError::Observation {
             namespace: materialized,
@@ -3827,7 +3827,7 @@ mod tests {
                 "/different-root/physical-b",
                 PathObservationOperation::FileBytes,
             ),
-            error: io,
+            error: io.clone(),
         };
         let left = PathFileBytesError::from_resolution(path("/logical"), left_operational);
         let right = PathFileBytesError::from_resolution(path("/logical"), right_operational);
@@ -3862,18 +3862,18 @@ mod tests {
         let observation = PathFileBytesError::Observation {
             logical_path: path("/logical"),
             operation: PathObservationOperation::FileBytes,
-            error: io,
+            error: io.clone(),
         };
         for unequal in [
             PathFileBytesError::Observation {
                 logical_path: path("/other"),
                 operation: PathObservationOperation::FileBytes,
-                error: io,
+                error: io.clone(),
             },
             PathFileBytesError::Observation {
                 logical_path: path("/logical"),
                 operation: PathObservationOperation::ReadLink,
-                error: io,
+                error: io.clone(),
             },
             PathFileBytesError::Observation {
                 logical_path: path("/logical"),
@@ -4108,7 +4108,7 @@ mod tests {
                 "/directory",
                 &[
                     present(ns, "/", PathNodeKind::Directory),
-                    lstat_error(ns, "/directory", io),
+                    lstat_error(ns, "/directory", io.clone()),
                 ],
             )
             .await
@@ -4116,7 +4116,7 @@ mod tests {
             PathDirectoryListingError::Observation {
                 logical_path: path("/directory"),
                 operation: PathObservationOperation::Lstat,
-                error: io,
+                error: io.clone(),
             }
         );
         assert_eq!(
@@ -4126,7 +4126,11 @@ mod tests {
                 &[
                     present(ns, "/", PathNodeKind::Directory),
                     present(ns, "/directory", PathNodeKind::Directory),
-                    directory_entries_result(ns, "/directory", PathOperationResult::Error(io),),
+                    directory_entries_result(
+                        ns,
+                        "/directory",
+                        PathOperationResult::Error(io.clone()),
+                    ),
                 ],
             )
             .await
@@ -4134,7 +4138,7 @@ mod tests {
             PathDirectoryListingError::Observation {
                 logical_path: path("/directory"),
                 operation: PathObservationOperation::DirectoryEntries,
-                error: io,
+                error: io.clone(),
             }
         );
         assert_eq!(
@@ -4214,7 +4218,7 @@ mod tests {
             "/file",
             &[
                 present(ns, "/", PathNodeKind::Directory),
-                lstat_error(ns, "/file", io),
+                lstat_error(ns, "/file", io.clone()),
             ],
         )
         .await
@@ -4224,7 +4228,7 @@ mod tests {
             PathFileBytesError::Observation {
                 logical_path: path("/file"),
                 operation: PathObservationOperation::Lstat,
-                error: io,
+                error: io.clone(),
             }
         );
 
@@ -4234,7 +4238,7 @@ mod tests {
             &[
                 present(ns, "/", PathNodeKind::Directory),
                 present(ns, "/file", PathNodeKind::RegularFile),
-                file_bytes_result(ns, "/file", PathOperationResult::Error(io)),
+                file_bytes_result(ns, "/file", PathOperationResult::Error(io.clone())),
             ],
         )
         .await
@@ -4244,7 +4248,7 @@ mod tests {
             PathFileBytesError::Observation {
                 logical_path: path("/file"),
                 operation: PathObservationOperation::FileBytes,
-                error: io,
+                error: io.clone(),
             }
         );
 
@@ -4447,7 +4451,12 @@ mod tests {
             raw_os_error: Some(13),
         };
 
-        let script = linked_file_script(host, "/a", metadata, PathOperationResult::Error(denied));
+        let script = linked_file_script(
+            host,
+            "/a",
+            metadata,
+            PathOperationResult::Error(denied.clone()),
+        );
         let mut transaction = update_projection_state(transaction, host, "/entry", &script).await;
         assert_eq!(
             run_projection_counters(&mut transaction, &operational_counter, &semantic_counter)
@@ -4456,7 +4465,12 @@ mod tests {
         );
         let first_error = semantic_projection(&mut transaction).await.unwrap_err();
 
-        let script = linked_file_script(host, "/b", metadata, PathOperationResult::Error(denied));
+        let script = linked_file_script(
+            host,
+            "/b",
+            metadata,
+            PathOperationResult::Error(denied.clone()),
+        );
         transaction = update_projection_state(transaction, host, "/entry", &script).await;
         assert_eq!(
             run_projection_counters(&mut transaction, &operational_counter, &semantic_counter)
@@ -4472,7 +4486,7 @@ mod tests {
             materialized,
             "/b",
             metadata,
-            PathOperationResult::Error(denied),
+            PathOperationResult::Error(denied.clone()),
         );
         transaction = update_projection_state(transaction, materialized, "/entry", &script).await;
         assert_eq!(
@@ -4506,7 +4520,7 @@ mod tests {
             materialized,
             "/b",
             metadata,
-            PathOperationResult::Error(different_raw),
+            PathOperationResult::Error(different_raw.clone()),
         );
         transaction = update_projection_state(transaction, materialized, "/entry", &script).await;
         assert_eq!(
@@ -4580,7 +4594,7 @@ mod tests {
             kind: PathIoErrorKind::PermissionDenied,
             raw_os_error: Some(13),
         };
-        let script = readlink_error_script(materialized, io);
+        let script = readlink_error_script(materialized, io.clone());
         transaction = update_projection_state(transaction, materialized, "/entry", &script).await;
         assert_eq!(
             run_projection_counters(&mut transaction, &operational_counter, &semantic_counter)
@@ -4592,7 +4606,7 @@ mod tests {
             PathFileBytesError::Observation {
                 logical_path: path("/entry"),
                 operation: PathObservationOperation::ReadLink,
-                error: io,
+                error: io.clone(),
             }
         );
 
@@ -4671,7 +4685,7 @@ mod tests {
         let script = direct_file_script(
             ns,
             PathOperationResult::Present(metadata),
-            Some(PathOperationResult::Error(io)),
+            Some(PathOperationResult::Error(io.clone())),
         );
         transaction = update_projection_state(transaction, ns, "/file", &script).await;
         assert_eq!(
@@ -4685,7 +4699,7 @@ mod tests {
             Err(PathFileBytesError::Observation {
                 logical_path: path("/file"),
                 operation: PathObservationOperation::FileBytes,
-                error: io,
+                error: io.clone(),
             })
         );
         assert_ne!(third, fourth);
@@ -4856,8 +4870,11 @@ mod tests {
             inconsistent.result(),
             Err(PathResolutionError::InconsistentState { .. })
         ));
-        let observation =
-            observed_script("/file/child", &[host_root(), lstat_error(ns, "/file", io)]).await;
+        let observation = observed_script(
+            "/file/child",
+            &[host_root(), lstat_error(ns, "/file", io.clone())],
+        )
+        .await;
         assert!(matches!(
             observation.result(),
             Err(PathResolutionError::Observation { error, .. }) if *error == io
@@ -5092,7 +5109,7 @@ mod tests {
                 observed_traversal("/", PathOperationResult::Present(directory(true))),
                 observed_traversal("/parent", parent),
             ];
-            let child = lstat_error(ns, "/parent/leaf", denied);
+            let child = lstat_error(ns, "/parent/leaf", denied.clone());
             if use_child {
                 script.push(child.clone());
             }
@@ -5117,7 +5134,7 @@ mod tests {
                         namespace: ns,
                         requested_path: path("/parent/leaf"),
                         demand: child.0,
-                        error: denied,
+                        error: denied.clone(),
                     }
                 );
             } else {
@@ -5287,7 +5304,7 @@ mod tests {
         let cases = [
             vec![missing(ns, "/")],
             vec![host_root(), file],
-            vec![host_root(), lstat_error(ns, "/directory", io)],
+            vec![host_root(), lstat_error(ns, "/directory", io.clone())],
             vec![
                 host_root(),
                 present(ns, "/directory", PathNodeKind::Directory),
@@ -5296,7 +5313,7 @@ mod tests {
             vec![
                 host_root(),
                 present(ns, "/directory", PathNodeKind::Directory),
-                directory_entries_result(ns, "/directory", PathOperationResult::Error(io)),
+                directory_entries_result(ns, "/directory", PathOperationResult::Error(io.clone())),
             ],
         ];
         let dice = Arc::new(Dice::builder().build(DetectCycles::Enabled));

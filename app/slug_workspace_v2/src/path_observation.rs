@@ -33,6 +33,10 @@ use starlark_map::StarlarkHasher;
 use starlark_map::sorted_map::SortedMap;
 
 use crate::AnchoredResolvedPathKey;
+use crate::BudgetedImageBlock;
+use crate::ImageDescriptorBudget;
+use crate::ImageDescriptorBudgetError;
+use crate::ImageDescriptorReservation;
 use crate::MaterializationPathAnchor;
 
 mod union;
@@ -729,10 +733,7 @@ pub enum PathObservationOperation {
 // as the original operation and its separate Windows and image fields.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Allocative, Dupe)]
 enum PathObservationKind {
-    InputImage {
-        request: crate::ImageObservationRequest,
-        path: crate::ImageChargedPath,
-    },
+    InputImage(ChargedImagePathObservation),
     Lstat,
     ReadLink,
     FileBytes,
@@ -743,6 +744,27 @@ enum PathObservationKind {
     DirectoryTraversal,
 }
 
+#[derive(PartialEq, Eq, PartialOrd, Ord, Allocative)]
+struct ImagePathObservation {
+    request: crate::ImageObservationRequest,
+    path: crate::ImageChargedPath,
+}
+
+#[derive(Clone, PartialEq, Eq, Allocative, Dupe)]
+struct ChargedImagePathObservation(BudgetedImageBlock<ImagePathObservation>);
+
+impl Ord for ChargedImagePathObservation {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.0.get().cmp(other.0.get())
+    }
+}
+
+impl PartialOrd for ChargedImagePathObservation {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
 /// One exact operation requested from the outside-DICE observer.
 #[derive(Clone, Allocative, Dupe)]
 pub struct PathObservationDemand {
@@ -751,6 +773,9 @@ pub struct PathObservationDemand {
     kind: PathObservationKind,
     cached_hash: u64,
 }
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<PathObservationDemand>() <= 56);
 
 impl PartialEq for PathObservationDemand {
     #[inline]
@@ -817,15 +842,12 @@ impl PathObservationDemand {
         self.namespace == other.namespace
             && Arc::ptr_eq(&self.path.path, &other.path.path)
             && match (&self.kind, &other.kind) {
-                (
-                    PathObservationKind::InputImage { request, path },
-                    PathObservationKind::InputImage {
-                        request: other_request,
-                        path: other_path,
-                    },
-                ) => {
-                    request.same_retention_owners(other_request)
-                        && path.same_retention_owner(other_path)
+                (PathObservationKind::InputImage(left), PathObservationKind::InputImage(right)) => {
+                    let left = left.0.get();
+                    let right = right.0.get();
+                    std::ptr::eq(left, right)
+                        && left.request.same_retention_owners(&right.request)
+                        && left.path.same_retention_owner(&right.path)
                 }
                 (
                     PathObservationKind::WindowsLongPath(left),
@@ -922,22 +944,27 @@ impl PathObservationDemand {
         path: crate::ImageChargedPath,
         request: crate::ImageObservationRequest,
     ) -> Result<Self, crate::ImageDescriptorBudgetError> {
-        if !path
-            .as_path()
-            .starts_with(request.scope_anchor_root().as_path())
+        let budget = path.budget();
+        if !request.same_budget(budget)
+            || !path
+                .as_path()
+                .starts_with(request.scope_anchor_root().as_path())
         {
             return Err(crate::ImageDescriptorBudgetError::ForeignBudget);
         }
+        let image = budget
+            .try_reserve(0)?
+            .freeze(ImagePathObservation { request, path })?;
         Ok(Self::from_kind(
             namespace,
-            path.normalized(),
-            PathObservationKind::InputImage { request, path },
+            image.get().path.normalized(),
+            PathObservationKind::InputImage(ChargedImagePathObservation(image)),
         ))
     }
 
     pub fn image_path(&self) -> Option<&crate::ImageChargedPath> {
         match &self.kind {
-            PathObservationKind::InputImage { path, .. } => Some(path),
+            PathObservationKind::InputImage(image) => Some(&image.0.get().path),
             _ => None,
         }
     }
@@ -952,8 +979,8 @@ impl PathObservationDemand {
 
     pub fn operation(&self) -> PathObservationOperation {
         match &self.kind {
-            PathObservationKind::InputImage { request, .. } => {
-                PathObservationOperation::InputImage(request.dupe())
+            PathObservationKind::InputImage(image) => {
+                PathObservationOperation::InputImage(image.0.get().request.dupe())
             }
             PathObservationKind::Lstat => PathObservationOperation::Lstat,
             PathObservationKind::ReadLink => PathObservationOperation::ReadLink,
@@ -1187,7 +1214,7 @@ pub enum DirectoryTraversalObservation {
     ExactLstat(PathLstat),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Allocative, Dupe)]
+#[derive(Debug, Clone, PartialEq, Eq, Allocative, Dupe)]
 pub enum PathObservationError {
     Io {
         kind: PathIoErrorKind,
@@ -1199,9 +1226,24 @@ pub enum PathObservationError {
         actual: PathNodeKind,
     },
     InconsistentState {
+        states: BudgetedImageBlock<(Option<PathLstat>, Option<PathLstat>)>,
+    },
+}
+
+impl PathObservationError {
+    pub fn inconsistent_state(
         before: Option<PathLstat>,
         after: Option<PathLstat>,
-    },
+        reservation: &mut ImageDescriptorReservation,
+    ) -> Result<Self, ImageDescriptorBudgetError> {
+        // Freeze prepays the rare heap allocation before it exists. Hold the
+        // same bank credit through every clone, including error projections
+        // that outlive the original observation.
+        let credit = reservation.try_split_off(0)?;
+        Ok(Self::InconsistentState {
+            states: credit.freeze((before, after))?,
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Allocative, Dupe)]
@@ -1209,6 +1251,16 @@ pub enum PathOperationResult<T> {
     Present(T),
     Missing,
     Error(PathObservationError),
+}
+
+impl<T> PathOperationResult<T> {
+    pub(crate) fn has_foreign_error_credit(&self, budget: &ImageDescriptorBudget) -> bool {
+        matches!(
+            self,
+            Self::Error(PathObservationError::InconsistentState { states })
+                if !states.same_budget(budget)
+        )
+    }
 }
 
 /// The source-visible branch of a Windows option-path long-name lookup.
@@ -2388,15 +2440,45 @@ mod tests {
             expected: PathNodeKind::Directory,
             actual: PathNodeKind::RegularFile,
         };
-        let inconsistent = PathObservationError::InconsistentState {
-            before: Some(before),
-            after: Some(after),
+        let budget = crate::ImageDescriptorBudget::new(4096);
+        let mut credit = budget.try_reserve(0).unwrap();
+        let inconsistent =
+            PathObservationError::inconsistent_state(Some(before), Some(after), &mut credit)
+                .unwrap();
+        let bytes = budget.used_bytes();
+        let PathObservationError::InconsistentState { states } = &inconsistent else {
+            panic!("expected an inconsistent observation");
         };
+        assert_eq!(*states.get(), (Some(before), Some(after)));
+        assert_eq!(states.charged_bytes(), bytes);
+        assert!(bytes > 0);
+        let short = crate::ImageDescriptorBudget::new(bytes - 1);
+        let mut short_credit = short.try_reserve(0).unwrap();
+        assert_eq!(
+            PathObservationError::inconsistent_state(Some(before), Some(after), &mut short_credit),
+            Err(crate::ImageDescriptorBudgetError::ResourceLimit)
+        );
+        assert_eq!(short.used_bytes(), 0);
+        let exact = crate::ImageDescriptorBudget::new(bytes);
+        let mut exact_credit = exact.try_reserve(0).unwrap();
+        let copy =
+            PathObservationError::inconsistent_state(Some(before), Some(after), &mut exact_credit)
+                .unwrap();
+        assert_eq!(inconsistent, copy);
+        let error_result = PathOperationResult::<()>::Error(copy.clone());
+        assert!(!error_result.has_foreign_error_credit(&exact));
+        assert!(error_result.has_foreign_error_credit(&budget));
+        drop(error_result);
+        let last = copy.clone();
+        drop(copy);
+        assert_eq!(exact.used_bytes(), bytes);
+        drop(last);
+        assert_eq!(exact.used_bytes(), 0);
         let results = [
             PathObservationResult::Lstat(PathOperationResult::Present(before)),
             PathObservationResult::ReadLink(PathOperationResult::Missing),
-            PathObservationResult::FileBytes(PathOperationResult::Error(io)),
-            PathObservationResult::DirectoryEntries(PathOperationResult::Error(wrong_kind)),
+            PathObservationResult::FileBytes(PathOperationResult::Error(io.clone())),
+            PathObservationResult::DirectoryEntries(PathOperationResult::Error(wrong_kind.clone())),
             PathObservationResult::WindowsLongPath(Arc::from(
                 "C:/Program Files".encode_utf16().collect::<Vec<_>>(),
             )),
@@ -2421,6 +2503,8 @@ mod tests {
         assert_ne!(not_a_link, wrong_kind);
         assert_ne!(not_a_link, inconsistent);
         assert_ne!(wrong_kind, inconsistent);
+        #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+        assert!(std::mem::size_of::<PathObservationResult>() <= 64);
         assert_eq!(
             PathIoErrorKind::from(std::io::ErrorKind::ConnectionReset),
             PathIoErrorKind::ConnectionReset

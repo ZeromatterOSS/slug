@@ -115,6 +115,27 @@ impl ImageObservationResult {
         {
             return Err(ImageDescriptorBudgetError::ForeignBudget);
         }
+        let foreign_error = match &data {
+            ImageObservationData::ElfMetadata(result) => {
+                result.has_foreign_error_credit(reservation.budget())
+            }
+            ImageObservationData::Lstat(result) => {
+                result.has_foreign_error_credit(reservation.budget())
+            }
+            ImageObservationData::Digest(result) => {
+                result.has_foreign_error_credit(reservation.budget())
+            }
+            ImageObservationData::Directory(result) => {
+                result.has_foreign_error_credit(reservation.budget())
+            }
+            ImageObservationData::ReadLink(result) => {
+                result.has_foreign_error_credit(reservation.budget())
+            }
+            ImageObservationData::LimitExceeded => false,
+        };
+        if foreign_error {
+            return Err(ImageDescriptorBudgetError::ForeignBudget);
+        }
         let matches = matches!(
             (request.operation(), &data),
             (

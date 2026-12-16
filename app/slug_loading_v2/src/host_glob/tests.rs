@@ -192,7 +192,7 @@ fn semantic_error_equality_strips_operational_routes_and_namespaces() {
             path("/physical-one"),
             PathObservationOperation::Lstat,
         ),
-        error,
+        error: error.clone(),
     };
     let second = PathResolutionError::Observation {
         namespace: PathObservationNamespace::Materialization(PathObservationInstanceId::new(7)),
@@ -446,7 +446,7 @@ fn pending_prefix_ignores_later_outer_and_full_batch_outer_wins_need() {
         present("/base", PathNodeKind::Directory),
         lstat_result(
             path("/pkg/b-link"),
-            PathOperationResult::Error(semantic_error),
+            PathOperationResult::Error(semantic_error.clone()),
         ),
     ])
     .unwrap();

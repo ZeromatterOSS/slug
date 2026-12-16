@@ -34,7 +34,7 @@ pub use types::*;
 #[cfg(test)]
 mod tests;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Allocative, Dupe)]
+#[derive(Debug, Clone, PartialEq, Eq, Allocative, Dupe)]
 pub enum ElfMetadataError {
     Budget(ImageDescriptorBudgetError),
     MissingBudget,
@@ -258,7 +258,10 @@ async fn compute(
         .ok_or(ImageDescriptorBudgetError::ChargeOverflow)?;
     let path = key.file.retain_charge(budget.try_reserve(need_bytes)?)?;
     let demand = PathObservationDemand::input_image(key.image.namespace(), path, request.dupe())
-        .map_err(|_| ElfMetadataError::ObservationMismatch)?;
+        .map_err(|error| match error {
+            ImageDescriptorBudgetError::ForeignBudget => ElfMetadataError::ObservationMismatch,
+            error => error.into(),
+        })?;
     let raw = match ctx
         .compute(&PathObservationKey::new(demand.dupe()))
         .await

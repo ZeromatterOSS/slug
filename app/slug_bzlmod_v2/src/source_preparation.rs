@@ -7343,7 +7343,7 @@ async fn drive_host_repository_source_from_resolved(
             Err(RepositorySourceFileError::Observation {
                 repo_relative_path,
                 operation: PathObservationOperation::FileBytes,
-                error: *error,
+                error: error.dupe(),
             })
         }
         PathObservationResult::InputImage(_)
@@ -8653,7 +8653,7 @@ fn finish_module_source_patch_file(
             Err(observed_module_source_complete(
                 Err(ModuleSourcePreparationError::PatchFileObservation {
                     demand,
-                    error: *error,
+                    error: error.dupe(),
                 }),
                 observations,
             ))

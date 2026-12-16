@@ -112,11 +112,16 @@ pub(super) fn observed<T>(result: io::Result<T>) -> PathOperationResult<T> {
     }
 }
 
-fn inconsistency(before: &libc::stat, after: Option<&libc::stat>) -> PathObservationError {
-    PathObservationError::InconsistentState {
-        before: Some(stat_value(before)),
-        after: after.map(stat_value),
-    }
+fn inconsistency(
+    before: &libc::stat,
+    after: &libc::stat,
+    credit: &mut ImageDescriptorReservation,
+) -> Result<PathObservationError, InputImageCaptureError> {
+    Ok(PathObservationError::inconsistent_state(
+        Some(stat_value(before)),
+        Some(stat_value(after)),
+        credit,
+    )?)
 }
 
 pub(super) fn reject_interrupted(
@@ -176,7 +181,7 @@ pub(super) fn observe(
             fs::lstat(read.root(), relative).map(|stat| stat_value(&stat)),
         )),
         ImageObservationOperation::BoundedDigest { max_bytes } => {
-            digest(read, relative, max_bytes, active)?
+            digest(read, relative, max_bytes, &mut credit, active)?
         }
         ImageObservationOperation::BoundedReadLink { max_target_bytes } => {
             read_link(read.root(), relative, max_target_bytes, &mut credit, active)?
@@ -209,6 +214,7 @@ fn digest(
     read: &ImageRead<'_>,
     relative: &Path,
     max_bytes: u64,
+    credit: &mut ImageDescriptorReservation,
     active: &dyn Fn() -> bool,
 ) -> Result<ImageObservationData, InputImageCaptureError> {
     let root = read.root();
@@ -234,7 +240,7 @@ fn digest(
     let opened = fd_stat(&file)?;
     if !unchanged(&before, &opened) {
         return Ok(ImageObservationData::Digest(PathOperationResult::Error(
-            inconsistency(&before, Some(&opened)),
+            inconsistency(&before, &opened, credit)?,
         )));
     }
     let (sha256, count) = if let Some(digest) =
@@ -271,7 +277,7 @@ fn digest(
     let named = fs::lstat(root, relative)?;
     if !unchanged(&before, &after) || !unchanged(&after, &named) || count != after.st_size as u64 {
         return Ok(ImageObservationData::Digest(PathOperationResult::Error(
-            inconsistency(&before, Some(&after)),
+            inconsistency(&before, &after, credit)?,
         )));
     }
     Ok(ImageObservationData::Digest(PathOperationResult::Present(
@@ -310,7 +316,7 @@ fn read_link(
     let after = fs::lstat(root, relative)?;
     if !unchanged(&before, &after) {
         return Ok(ImageObservationData::ReadLink(PathOperationResult::Error(
-            inconsistency(&before, Some(&after)),
+            inconsistency(&before, &after, credit)?,
         )));
     }
     credit.try_grow(
@@ -373,7 +379,7 @@ fn directory(
     let opened = fd_stat(&file)?;
     if !unchanged(&before, &opened) {
         return Ok(ImageObservationData::Directory(PathOperationResult::Error(
-            inconsistency(&before, Some(&opened)),
+            inconsistency(&before, &opened, credit)?,
         )));
     }
     let fd = fs::directory(&file, Path::new("."))?.into_raw_fd();
@@ -449,7 +455,7 @@ fn directory(
     let named = fs::lstat(root, relative)?;
     if !unchanged(&before, &after) || !unchanged(&after, &named) {
         return Ok(ImageObservationData::Directory(PathOperationResult::Error(
-            inconsistency(&before, Some(&after)),
+            inconsistency(&before, &after, credit)?,
         )));
     }
     credit.try_grow(

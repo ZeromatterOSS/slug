@@ -593,10 +593,15 @@ fn run(family: Family, commands: usize) {
         assert_eq!(forwarded, [(lease, expected.as_bytes(), b"".as_slice())]);
         drop(accepted);
     }
+    let retired = runtime.dice.observe_processor_retirement();
     drop(runtime);
-    assert_eq!(resources.snapshot().native_fds, 0);
-    assert_eq!(resources.snapshot().backing_bytes, 0);
-    assert_eq!(resources.snapshot().retained_bytes, baseline);
+    retired
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("retire the DICE repository projections");
+    let cleanup = resources.snapshot();
+    assert_eq!(cleanup.native_fds, 0);
+    assert_eq!(cleanup.backing_bytes, 0);
+    assert_eq!(cleanup.retained_bytes, baseline);
 }
 
 #[test]

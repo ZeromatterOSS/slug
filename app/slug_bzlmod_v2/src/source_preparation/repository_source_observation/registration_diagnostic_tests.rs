@@ -401,10 +401,14 @@ fn registration_diagnostic_observation_and_io_discriminators_are_exhaustive() {
             "WrongKind expected=RegularFile actual=Directory",
         ),
         (
-            PathObservationError::InconsistentState {
-                before: Some(stat),
-                after: None,
-            },
+            PathObservationError::inconsistent_state(
+                Some(stat),
+                None,
+                &mut slug_workspace_v2::ImageDescriptorBudget::new(4096)
+                    .try_reserve(0)
+                    .unwrap(),
+            )
+            .unwrap(),
             "InconsistentState before=Symlink after=none",
         ),
     ] {

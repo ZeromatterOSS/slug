@@ -124,6 +124,7 @@ fn image_retention_distinguishes_issued_and_request_anchor_blocks() {
         };
         let original = make(issued.dupe(), request.dupe());
         let clone = original.dupe();
+        let rebuilt = make(issued.dupe(), request.dupe());
         // Each wrapper keeps the SAME normalized Arc and SAME bank, but owns
         // an independently charged block. Neither may replace the original.
         let another_issued = issued.retain_charge(bank.try_reserve(7).unwrap()).unwrap();
@@ -153,7 +154,7 @@ fn image_retention_distinguishes_issued_and_request_anchor_blocks() {
                 ImageObservationOperation::Lstat,
             ),
         );
-        for equal in [&issued_only, &anchor_only, &foreign] {
+        for equal in [&rebuilt, &issued_only, &anchor_only, &foreign] {
             assert_equal_identity(&original, equal);
             assert!(Arc::ptr_eq(&original.path.path, &equal.path.path));
             assert!(!original.same_retention_owners(equal));
@@ -192,4 +193,60 @@ fn image_retention_distinguishes_issued_and_request_anchor_blocks() {
     drop((target, anchor_path));
     assert!(weak_target.upgrade().is_none());
     assert!(weak_anchor.upgrade().is_none());
+}
+
+#[test]
+fn image_demand_block_admission_is_exact_and_follows_its_last_owner() {
+    let inputs = |bank: &ImageDescriptorBudget| {
+        let issued = ImageChargedPath::pin_existing(path("/retention/member"), bank).unwrap();
+        let anchor = ImageChargedPath::pin_existing(path("/retention"), bank).unwrap();
+        (
+            issued,
+            ImageObservationRequest::new(anchor, ImageObservationOperation::Lstat),
+        )
+    };
+    let build = |issued, request| {
+        PathObservationDemand::input_image(PathObservationNamespace::Host, issued, request)
+    };
+    let measurement = ImageDescriptorBudget::new(4096);
+    let (issued, request) = inputs(&measurement);
+    let nested = measurement.used_bytes();
+    let demand = build(issued, request).unwrap();
+    let exact = measurement.used_bytes();
+    let PathObservationKind::InputImage(image) = &demand.kind else {
+        panic!("image observation demand")
+    };
+    assert_eq!(image.0.charged_bytes(), exact - nested);
+    assert!(exact > nested);
+    drop(demand);
+    assert_eq!(measurement.used_bytes(), 0);
+
+    let bank = ImageDescriptorBudget::new(exact);
+    let (issued, request) = inputs(&bank);
+    let demand = build(issued, request).unwrap();
+    let last = demand.dupe();
+    assert_eq!(bank.used_bytes(), exact);
+    drop(demand);
+    assert_eq!(bank.used_bytes(), exact);
+    drop(last);
+    assert_eq!(bank.used_bytes(), 0);
+
+    let short = ImageDescriptorBudget::new(exact - 1);
+    let (issued, request) = inputs(&short);
+    assert!(matches!(
+        build(issued, request),
+        Err(crate::ImageDescriptorBudgetError::ResourceLimit)
+    ));
+    assert_eq!(short.peak_reserved_bytes(), nested);
+    assert_eq!(short.used_bytes(), 0);
+
+    let (issued, request) = inputs(&bank);
+    let (foreign_issued, foreign_request) = inputs(&measurement);
+    assert!(matches!(
+        build(issued, foreign_request),
+        Err(crate::ImageDescriptorBudgetError::ForeignBudget)
+    ));
+    drop((request, foreign_issued));
+    assert_eq!(bank.used_bytes(), 0);
+    assert_eq!(measurement.used_bytes(), 0);
 }

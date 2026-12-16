@@ -56,7 +56,7 @@ fn fields(
     let (windows, image) = match &value.kind {
         PathObservationKind::WindowsLongPath(input)
         | PathObservationKind::WindowsOptionPathLongName(input) => (Some(input), None),
-        PathObservationKind::InputImage { path, .. } => (None, Some(path)),
+        PathObservationKind::InputImage(image) => (None, Some(&image.0.get().path)),
         _ => (None, None),
     };
     (
@@ -205,12 +205,13 @@ fn demand_cache_collisions_preserve_original_five_field_equality_order_and_debug
     ];
     // Isolate the fifth field in a private test corruption. No such inconsistent
     // selector can be created through the public checked constructor.
-    let mut changed_image_field = values[7].dupe();
-    let PathObservationKind::InputImage { path: charged, .. } = &mut changed_image_field.kind
-    else {
-        panic!("expected an image observation");
-    };
-    *charged = ImageChargedPath::pin_existing(path("/demand/other"), &bank).unwrap();
+    let mut changed_image_field = image(
+        &bank,
+        "/demand",
+        "/demand/other",
+        ImageObservationOperation::Lstat,
+    );
+    changed_image_field.path = values[7].path.dupe();
     values.push(changed_image_field);
     for operation in [
         PathObservationOperation::ReadLink,

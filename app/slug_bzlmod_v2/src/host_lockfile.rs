@@ -721,7 +721,7 @@ mod tests {
         let error_script = direct_script(
             PathNodeKind::RegularFile,
             30,
-            Some(PathOperationResult::Error(io)),
+            Some(PathOperationResult::Error(io.clone())),
         );
         let error_epoch = epoch(&error_script);
         let missing_mode_dice = Dice::builder().build(DetectCycles::Enabled);
@@ -833,7 +833,7 @@ mod tests {
         let error_script = direct_script(
             PathNodeKind::RegularFile,
             30,
-            Some(PathOperationResult::Error(io)),
+            Some(PathOperationResult::Error(io.clone())),
         );
         assert!(matches!(
             compute_once(&error_script, None).await.as_ref(),
@@ -894,7 +894,7 @@ mod tests {
                 &direct_script(
                     PathNodeKind::SpecialFile,
                     50,
-                    Some(PathOperationResult::Error(io)),
+                    Some(PathOperationResult::Error(io.clone())),
                 ),
                 Some(LockfileMode::Refresh),
             )

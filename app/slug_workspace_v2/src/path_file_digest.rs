@@ -335,7 +335,7 @@ async fn finish_resolved_digest(
             read_error(PathFileBytesError::Observation {
                 logical_path: logical_path.dupe(),
                 operation: demand.operation(),
-                error: *error,
+                error: error.dupe(),
             })
         }
         _ => unreachable!("FileDigest demand must return FileDigest observation"),

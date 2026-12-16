@@ -198,7 +198,7 @@ impl Key for HostFileBytesKey {
                     PathOutcome::Complete(Err(HostFileError::Observation {
                         logical_path: self.logical_path.dupe(),
                         operation: demand.operation(),
-                        error: *error,
+                        error: error.dupe(),
                     }))
                 }
                 PathObservationResult::InputImage(_)
@@ -367,7 +367,7 @@ impl Key for HostFileBytesObservationKey {
                 Err(HostFileError::Observation {
                     logical_path: self.logical_path.dupe(),
                     operation: demand.operation(),
-                    error: *error,
+                    error: error.dupe(),
                 })
             }
             other => {
@@ -913,7 +913,7 @@ mod tests {
                 &direct_script(
                     PathNodeKind::SpecialFile,
                     60,
-                    Some(PathOperationResult::Error(io)),
+                    Some(PathOperationResult::Error(io.clone())),
                 ),
             )
             .await,
@@ -1034,7 +1034,7 @@ mod tests {
             "/physical-error",
             PathNodeKind::SpecialFile,
             400,
-            PathOperationResult::Error(io),
+            PathOperationResult::Error(io.clone()),
         );
         transaction = update(transaction, &error_state).await;
         assert!(matches!(
@@ -1054,7 +1054,7 @@ mod tests {
             "/physical-error-equivalent",
             PathNodeKind::RegularFile,
             500,
-            PathOperationResult::Error(io),
+            PathOperationResult::Error(io.clone()),
         );
         transaction = update(transaction, &equivalent_error_state).await;
         assert!(matches!(

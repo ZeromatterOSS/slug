@@ -248,11 +248,12 @@ fn observation_error(out: &mut dyn fmt::Write, error: &PathObservationError) -> 
             node_kind(*expected),
             node_kind(*actual)
         ),
-        PathObservationError::InconsistentState { before, after } => {
+        PathObservationError::InconsistentState { states } => {
+            let (before, after) = *states.get();
             out.write_str("InconsistentState before=")?;
-            state(out, *before)?;
+            state(out, before)?;
             out.write_str(" after=")?;
-            state(out, *after)
+            state(out, after)
         }
     }
 }
