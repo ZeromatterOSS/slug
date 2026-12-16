@@ -1599,6 +1599,55 @@ mod tests {
     }
 
     #[test]
+    fn closed_original_file_witness_preserves_aliases_across_file_layouts() {
+        use crate::AnalysisArtifact;
+        use crate::AnalysisValue;
+        use crate::analysis_value::owner_witness::WitnessBudget;
+        use crate::analysis_value::owner_witness::WitnessError;
+        use slug_identity_v2::CanonicalLabel;
+
+        fn graph(path: &str, second: &str, second_key: usize) -> PublishedValueRef {
+            let file = |path| {
+                AnalysisValue::artifact(AnalysisArtifact::Source(
+                    CanonicalLabel::parse(path).unwrap(),
+                ))
+            };
+            let mut draft = PublishedValueArenaBuilder::new();
+            let compact = draft.reserve().unwrap();
+            draft.set_source_artifact(compact, &file(path)).unwrap();
+            draft
+                .set_original_slot(compact, PublishedRootSlot::new(0).unwrap())
+                .unwrap();
+            let native = draft.native_atom(file(second)).unwrap();
+            let native = append(&mut draft, PublishedNode::Native(native));
+            let edges = draft
+                .append_edges(&[PublishedEdge::Local(compact), PublishedEdge::Local(native)])
+                .unwrap();
+            let root = append(&mut draft, PublishedNode::List(edges));
+            seal(draft, &[1, second_key, 3]).value(root).unwrap()
+        }
+
+        let work = 4096;
+        let bytes = 16 << 10;
+        let prove = |root: &PublishedValueRef, allowance| {
+            let mut budget = WitnessBudget::new(allowance, bytes);
+            let result = closed_original_graph_witness(&[root], &mut budget, 16, 4 << 10);
+            (result, allowance - budget.remaining().0)
+        };
+        let shared = graph("@@//p:first", "@@//p:first", 1);
+        let separate = graph("@@//p:first", "@@//p:first", 2);
+        let invalid_alternate = graph("@@//p:first", "@@//p:other", 1);
+        let changed = graph("@@//p:first", "@@//p:other", 2);
+        let (digest, used) = prove(&shared, work);
+        assert!(digest.is_ok());
+        assert_eq!(prove(&shared, used), (digest, used));
+        assert_eq!(prove(&shared, used - 1).0, Err(WitnessError::Limit));
+        assert_ne!(prove(&separate, work).0.unwrap(), digest.unwrap());
+        assert_ne!(prove(&separate, work).0.unwrap(), prove(&changed, work).0.unwrap());
+        assert_eq!(prove(&invalid_alternate, work).0, Err(WitnessError::Unsupported));
+    }
+
+    #[test]
     fn closed_original_witness_checks_imported_aliases_and_alternate_bodies() {
         use crate::analysis_value::owner_witness::{WitnessBudget, WitnessError};
 

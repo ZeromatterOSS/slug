@@ -7,10 +7,14 @@ use starlark_map::reversible_index::ReversibleIndex;
 use starlark_map::small_map::BoundedMapError;
 use starlark_map::small_map::SmallMap;
 
+use crate::AnalysisArtifact;
+use crate::AnalysisValue;
+use crate::AnalysisValueKind;
 use crate::ProviderIdentity;
 use crate::analysis_value::owner_witness::WitnessBudget;
 use crate::analysis_value::owner_witness::WitnessError;
 use crate::analysis_value::owner_witness::WitnessWriter;
+use crate::analysis_value::owner_witness::write_file_artifact;
 use crate::published_value::NODE_LIMIT;
 use crate::published_value::PublishedEdges;
 use crate::published_value::PublishedNode;
@@ -318,6 +322,10 @@ impl<D: DescriptorIndex> Registry<D> {
                 }
                 Ok(())
             }
+            Body::File(artifact) => {
+                wire.tag(7)?;
+                write_file_artifact(wire, artifact)
+            }
             Body::Children { provider, edges } => {
                 if let Some(provider) = provider {
                     wire.tag(5)?;
@@ -359,6 +367,9 @@ impl<D: DescriptorIndex> Registry<D> {
                         require(left == right)?;
                         compare_optional_text(budget, left_text, right_text)?;
                     }
+                    (Body::File(left), Body::File(right)) => {
+                        compare_file_artifacts(budget, left, right)?;
+                    }
                     (
                         Body::Children {
                             provider: left,
@@ -390,6 +401,7 @@ impl<D: DescriptorIndex> Registry<D> {
 
 enum Body<'a> {
     Scalar(u8, Option<&'a str>),
+    File(&'a AnalysisArtifact),
     Children {
         provider: Option<&'a PublishedProvider>,
         edges: PublishedEdges<'a>,
@@ -405,6 +417,11 @@ fn body(value: &PublishedValueRef) -> Result<Body<'_>> {
                 PublishedScalar::String(text) => Ok(Body::Scalar(3, Some(text))),
             };
         }
+        PublishedNode::SourceArtifact(artifact) => {
+            let value = value.arena().source_artifact(artifact).map_err(original_error)?;
+            return file_body(value);
+        }
+        PublishedNode::Native(value) => return file_body(value.value()),
         PublishedNode::List(range) => (None, *range),
         PublishedNode::Provider(provider) if provider.files_to_run.is_none() => {
             (Some(provider), provider.values)
@@ -416,6 +433,68 @@ fn body(value: &PublishedValueRef) -> Result<Body<'_>> {
         return Err(WitnessError::Invalid);
     }
     Ok(Body::Children { provider, edges })
+}
+
+fn file_body(value: &AnalysisValue) -> Result<Body<'_>> {
+    match value.kind() {
+        AnalysisValueKind::Artifact(artifact) if value.original_origin().is_none() => {
+            Ok(Body::File(artifact))
+        }
+        _ => Err(WitnessError::Unsupported),
+    }
+}
+
+fn compare_file_artifacts(
+    budget: &mut WitnessBudget,
+    left: &AnalysisArtifact,
+    right: &AnalysisArtifact,
+) -> Result {
+    fn label_bytes(label: &slug_identity_v2::CanonicalLabel) -> usize {
+        label.package().repo().as_str().len()
+            + label.package().package().as_str().len()
+            + label.target().as_str().len()
+            + label.mapping_id().map_or(0, |id| id.as_str().len())
+    }
+
+    fn compare_bytes(artifact: &AnalysisArtifact) -> Result<usize> {
+        match artifact {
+            AnalysisArtifact::Source(label) => Ok(label_bytes(label)),
+            AnalysisArtifact::Derived { owner, output } => [
+                label_bytes(owner.label()),
+                owner.configuration().len(),
+                owner.toolchain_execution_platform().map_or(0, |label| label_bytes(label)),
+                output.root().configuration().canonical_bytes().len(),
+                output.root().path().len(),
+                output.path().len(),
+            ]
+            .into_iter()
+            .try_fold(0usize, usize::checked_add)
+            .ok_or(WitnessError::Limit),
+            AnalysisArtifact::WorkspaceStatus(_) => Err(WitnessError::Unsupported),
+        }
+    }
+
+    budget.charge(1, compare_bytes(left)?.min(compare_bytes(right)?))?;
+    let matched = match (left, right) {
+        (AnalysisArtifact::Source(left), AnalysisArtifact::Source(right)) => left == right,
+        (
+            AnalysisArtifact::Derived { owner: left_owner, output: left },
+            AnalysisArtifact::Derived { owner: right_owner, output: right },
+        ) => {
+            left_owner.label() == right_owner.label()
+                && left_owner.configuration() == right_owner.configuration()
+                && left_owner.toolchain_execution_platform()
+                    == right_owner.toolchain_execution_platform()
+                && left.kind() == right.kind()
+                && left.metadata() == right.metadata()
+                && left.root().configuration().canonical_bytes()
+                    == right.root().configuration().canonical_bytes()
+                && left.root().path() == right.root().path()
+                && left.path() == right.path()
+        }
+        _ => false,
+    };
+    require(matched)
 }
 
 fn require(matched: bool) -> Result {

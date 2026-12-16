@@ -548,39 +548,11 @@ impl SourceValues<'_, '_> {
     }
 
     fn configured_key(&mut self, key: &AnalysisConfiguredTargetKey) -> Result {
-        self.writer.label(key.label())?;
-        self.writer.bytes(key.configuration())?;
-        let platform = key.toolchain_execution_platform();
-        self.writer.tag(u8::from(platform.is_some()))?;
-        if let Some(platform) = platform {
-            self.writer.label(platform)?;
-        }
-        Ok(())
+        write_file_owner(self.writer, key)
     }
 
     fn artifact(&mut self, artifact: &AnalysisArtifact) -> Result {
-        match artifact {
-            AnalysisArtifact::Source(label) => self.writer.label(label),
-            AnalysisArtifact::Derived { owner, output } => {
-                let kind = match output.kind() {
-                    ActionOutputKind::File => 0,
-                    ActionOutputKind::Symlink => 1,
-                    _ => return Err(WitnessError::Unsupported),
-                };
-                // Source labels begin with a byte frame, distinct from this tag.
-                self.writer.tag(kind)?;
-                self.configured_key(owner)?;
-                self.writer
-                    .bytes(output.root().configuration().canonical_bytes())?;
-                self.writer.text(output.root().path())?;
-                self.writer.text(output.path())?;
-                self.writer.tag(match output.metadata() {
-                    ActionOutputMetadata::Ordinary => 0,
-                    ActionOutputMetadata::Constant => 1,
-                })
-            }
-            AnalysisArtifact::WorkspaceStatus(_) => Err(WitnessError::Unsupported),
-        }
+        write_file_artifact(self.writer, artifact)
     }
 
     fn optional_artifact(&mut self, artifact: Option<&AnalysisArtifact>) -> Result {
@@ -720,6 +692,42 @@ impl SourceValues<'_, '_> {
             }
             _ => Err(WitnessError::Unsupported),
         }
+    }
+}
+
+fn write_file_owner(writer: &mut WitnessWriter<'_>, key: &AnalysisConfiguredTargetKey) -> Result {
+    writer.label(key.label())?;
+    writer.bytes(key.configuration())?;
+    let platform = key.toolchain_execution_platform();
+    writer.tag(u8::from(platform.is_some()))?;
+    if let Some(platform) = platform {
+        writer.label(platform)?;
+    }
+    Ok(())
+}
+
+/// Write the exact native File body after its caller binds the occurrence.
+pub(crate) fn write_file_artifact(writer: &mut WitnessWriter<'_>, artifact: &AnalysisArtifact) -> Result {
+    match artifact {
+        AnalysisArtifact::Source(label) => writer.label(label),
+        AnalysisArtifact::Derived { owner, output } => {
+            let kind = match output.kind() {
+                ActionOutputKind::File => 0,
+                ActionOutputKind::Symlink => 1,
+                _ => return Err(WitnessError::Unsupported),
+            };
+            // Source labels begin with a byte frame, distinct from this tag.
+            writer.tag(kind)?;
+            write_file_owner(writer, owner)?;
+            writer.bytes(output.root().configuration().canonical_bytes())?;
+            writer.text(output.root().path())?;
+            writer.text(output.path())?;
+            writer.tag(match output.metadata() {
+                ActionOutputMetadata::Ordinary => 0,
+                ActionOutputMetadata::Constant => 1,
+            })
+        }
+        AnalysisArtifact::WorkspaceStatus(_) => Err(WitnessError::Unsupported),
     }
 }
 
