@@ -250,7 +250,7 @@ impl<'a> PrerequisiteCapture<'a> {
             Self::BUDGET.1 - self.allowance.1 + std::mem::size_of::<PendingActions>(),
         )
         .map_err(|error| ("settlement", error))?;
-        let membership = self
+        let (membership, mut structural) = self
             .graph
             .select_receipt(
                 &seeds,
@@ -264,17 +264,29 @@ impl<'a> PrerequisiteCapture<'a> {
         let mut start = 0;
         let mut end = owner.actions().len();
         let mut phase = "fingerprint";
-        let mut members = Commitment::fingerprint_membership(membership, budget, |global, budget| {
+        let mut coupled_peer = None;
+        let fingerprint = |global: usize,
+                           budget: &mut (usize, usize),
+                           structural: &mut prerequisite_membership::StructuralVisits| {
             while global >= end {
-                charge(budget, 1, 0)?;
+                structural.visit_declarations(budget, 1)?;
                 owner = owners.next().ok_or(SCOPE)?;
                 start = end;
                 end += owner.actions().len();
             }
             let ordinal = global.checked_sub(start).ok_or(SCOPE)?;
-            let action = owner.actions().get(ordinal).ok_or(SCOPE)?;
+            let actions = owner.actions();
+            let action = actions.get(ordinal).ok_or(SCOPE)?;
             let owner = owner.configured_target_key().ok_or(SCOPE)?;
-            charge(budget, 1 + action.outputs().len(), 0)?;
+            structural.visit_declarations(budget, 1 + action.outputs().len())?;
+            validate_prerequisite_execution_family(
+                action,
+                producers,
+                &mut coupled_peer,
+                Some((actions, ordinal)),
+                budget,
+            )
+            .inspect_err(|_| phase = "family")?;
             if let Some(spawn) = action.spawn_spec() {
                 super::action_prerequisites::runfiles::validate_providers_charged(
                     spawn,
@@ -306,9 +318,16 @@ impl<'a> PrerequisiteCapture<'a> {
             })?;
             charge(budget, 0, bytes)?;
             Ok(fingerprint)
-        })
+        };
+        let mut members = Commitment::fingerprint_membership(
+            membership,
+            budget,
+            &mut structural,
+            fingerprint,
+        )
         .map_err(|error| (phase, error))?;
-        let result = Commitment::from_fingerprints(&mut members, budget)
+        let result = structural
+            .finish_commitment(&mut members, budget)
             .map_err(|error| ("sort", error))?;
         charge(budget, 1, 256).map_err(|error| ("envelope", error))?;
         Ok(result)
@@ -355,6 +374,36 @@ impl<'a> AqueryDeclarationReceipt<'a> {
             &mut [0; 2],
         ).map_err(|(_, error)| error)?;
         Ok((commitment.count, commitment.digest))
+    }
+
+    #[cfg(test)]
+    pub(super) fn check_prerequisite_family_peer_for_test(
+        &self,
+        first: &ConfiguredAction,
+        second: &ConfiguredAction,
+    ) {
+        let mut peer = None;
+        let mut check = |action: &ConfiguredAction, visits| {
+            // Match the production entry's independent action/output charge.
+            let mut budget = (visits, 0);
+            prerequisite_membership::charge(&mut budget, 1 + action.outputs().len(), 0)?;
+            validate_prerequisite_execution_family(
+                action,
+                &self.producers,
+                &mut peer,
+                None,
+                &mut budget,
+            )
+            .map(|reused| (reused, budget))
+        };
+        let work = Err(GraphReceiptError::Limit(GraphReceiptLimit::Visits));
+        assert!(matches!(check(first, 20_000), Ok((false, _))));
+        let equal = second.clone();
+        assert_eq!(&equal, second);
+        assert_eq!(check(&equal, 3), work);
+        assert_eq!(check(second, 2), work);
+        assert_eq!(check(second, 3), Ok((true, (0, 0))));
+        assert_eq!(check(second, 3), work);
     }
 
     #[cfg(test)]
@@ -2309,44 +2358,15 @@ fn prerequisite_admission(
         return Ok(Admission::Execute { deferred: None });
     }
     if let Some(spec) = action.runfiles_support_spec() {
-        use super::action_prerequisites::runfiles;
-        if runfiles::require_support_output(action, spec).is_err() {
-            return Ok(Admission::Unsupported);
-        }
-        let support = spec.support();
         if matches!(
             spec,
             RunfilesSupportActionSpec::SymlinkTree { .. }
                 | RunfilesSupportActionSpec::RunfilesTree { .. }
-        ) {
-            for artifact in [&support.input_manifest, &support.tree]
-                .into_iter()
-                .chain(support.manifest.iter())
-                .chain(support.repo_mapping_manifest.iter())
-            {
-                let AnalysisArtifact::Derived { output, .. } = artifact else {
-                    return Ok(Admission::Unsupported);
-                };
-                prerequisite_membership::charge(allowance, output.path().len() + 2, 0)?;
-            }
-            if runfiles::validate_support(
-                action,
-                support,
-                |artifact| {
-                    let AnalysisArtifact::Derived { owner, output } = artifact else {
-                        return Err("prerequisite support requires a derived artifact".into());
-                    };
-                    producers
-                        .get(&(owner.clone(), output))
-                        .map(|producer| producer.declaration)
-                        .ok_or_else(|| "prerequisite support producer is absent".into())
-                },
-                Arc::ptr_eq,
-            )
-            .is_err()
-            {
-                return Ok(Admission::Unsupported);
-            }
+        ) && !super::action_prerequisites::runfiles::precheck_coupled_support(
+            spec.support(),
+            |visits, bytes| prerequisite_membership::charge(allowance, visits, bytes),
+        )? {
+            return Ok(Admission::Unsupported);
         }
         return Ok(match spec {
             RunfilesSupportActionSpec::SymlinkTree { support, .. } => declared_artifact_coordinate(
@@ -2359,30 +2379,100 @@ fn prerequisite_admission(
             _ => Admission::Execute { deferred: None },
         });
     }
-    if let Some(spec) = action.symlink_spec() {
-        let target = match spec.target() {
-            SymlinkTarget::Artifact {
-                input: AnalysisArtifact::Derived { output, .. },
-                ..
-            } => output.path().len(),
-            _ => 0,
-        };
-        let work = spec
-            .output()
-            .path()
-            .len()
-            .checked_add(target)
-            .and_then(|bytes| bytes.checked_mul(3))
-            .ok_or(GraphReceiptError::Limit(GraphReceiptLimit::Visits))?;
-        prerequisite_membership::charge(allowance, work, 0)?;
-        if super::action_prerequisites::symlink::target(action, spec).is_ok() {
-            return Ok(Admission::Execute { deferred: None });
-        }
-    }
-    if super::configured_action_closure::scalar_file_write(action) {
+    if action.symlink_spec().is_some()
+        || super::configured_action_closure::scalar_file_write(action)
+    {
         return Ok(Admission::Execute { deferred: None });
     }
     Ok(Admission::Unsupported)
+}
+
+// Validate path and quartet bindings only for selected execution
+// representatives, before adding their fingerprints to the commitment.
+fn validate_prerequisite_execution_family<'a>(
+    action: &ConfiguredAction,
+    producers: &Producers<'a>,
+    coupled_peer: &mut Option<&'a ConfiguredAction>,
+    registered: Option<(&'a [ConfiguredAction], usize)>,
+    allowance: &mut (usize, usize),
+) -> Result<bool, GraphReceiptError> {
+    const FAMILY: GraphReceiptError =
+        GraphReceiptError::Unsupported("prerequisite execution family");
+
+    if let Some(spec) = action.runfiles_support_spec() {
+        use super::action_prerequisites::runfiles;
+        if runfiles::require_support_output(action, spec).is_err() {
+            return Err(FAMILY);
+        }
+        let support = spec.support();
+        if matches!(
+            spec,
+            RunfilesSupportActionSpec::SymlinkTree { .. }
+                | RunfilesSupportActionSpec::RunfilesTree { .. }
+        ) {
+            if let Some(peer) = *coupled_peer {
+                prerequisite_membership::charge(allowance, 1, 0)?;
+                if std::ptr::eq(action, peer) {
+                    *coupled_peer = None;
+                    return Ok(true);
+                }
+            }
+            let native = if let Some((actions, local)) = registered {
+                // Both the slice and producer table come from the same checked
+                // evaluation. Only artifact-symlink declarations may share an
+                // output, so an exactly bound runfiles batch is unique.
+                runfiles::validate_registered_support(action, actions, local, |visits, bytes| {
+                    prerequisite_membership::charge(allowance, visits, bytes)
+                })?
+            } else {
+                None
+            };
+            let validated = match native {
+                Some(validated) => validated,
+                None => {
+                    for artifact in [&support.input_manifest, &support.tree]
+                        .into_iter()
+                        .chain(support.manifest.iter())
+                        .chain(support.repo_mapping_manifest.iter())
+                    {
+                        let AnalysisArtifact::Derived { output, .. } = artifact else {
+                            return Err(FAMILY);
+                        };
+                        prerequisite_membership::charge(allowance, output.path().len() + 2, 0)?;
+                    }
+                    runfiles::validate_support(
+                        action,
+                        support,
+                        |artifact| {
+                            let AnalysisArtifact::Derived { owner, output } = artifact else {
+                                return Err(
+                                    "prerequisite support requires a derived artifact".into()
+                                );
+                            };
+                            producers
+                                .get(&(owner.clone(), output))
+                                .map(|producer| producer.declaration)
+                                .ok_or_else(|| "prerequisite support producer is absent".into())
+                        },
+                        Arc::ptr_eq,
+                    )
+                    .map_err(|_| FAMILY)?
+                }
+            };
+            // Meter the optional peer association after the cold proof closes.
+            // A short association budget still admits the fully checked action.
+            *coupled_peer = if prerequisite_membership::charge(allowance, 2, 0).is_ok() {
+                validated.coupled_peer(action)
+            } else {
+                None
+            };
+        }
+    } else if let Some(spec) = action.symlink_spec() {
+        use super::action_prerequisites::symlink;
+        prerequisite_membership::charge(allowance, symlink::path_validation_visits(spec), 0)?;
+        symlink::target(action, spec).map_err(|_| FAMILY)?;
+    }
+    Ok(false)
 }
 
 fn cpp_fragment_configuration(fragment: &RetainedCppFragment) -> &Arc<[u8]> {

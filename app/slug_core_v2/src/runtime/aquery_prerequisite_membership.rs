@@ -246,10 +246,10 @@ impl PrerequisiteGraph {
         shared: &mut Budget,
         #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
         walk_work: &mut Option<[usize; 2]>,
-    ) -> Result<Membership> {
-        // Only the bitset iterator uses the structural allowance. It yields
-        // each raw ordinal once in ascending order, and select rejects a root
-        // beyond the graph before dispatch. Arbitrary iterators use select.
+    ) -> Result<(Membership, StructuralVisits)> {
+        // The bitset iterator yields each raw ordinal once in ascending order.
+        // Only a completed walk can pass its remaining structural visits to
+        // the deterministic continuation. Arbitrary iterators use select.
         let visits = self.walk_visit_bound()?;
         let mut budget = (visits, shared.1);
         let result = self.select(roots.ordinals(), &mut budget);
@@ -258,7 +258,7 @@ impl PrerequisiteGraph {
         {
             *walk_work = Some([visits, visits - budget.0]);
         }
-        result
+        result.map(|membership| (membership, StructuralVisits(budget.0)))
     }
 
     fn select(
@@ -458,21 +458,59 @@ pub(super) struct Commitment {
 const DOMAIN: &[u8] = b"slug.bootstrap-prerequisite-membership\0\x01";
 const _: () = assert!(super::super::MAX_BOOTSTRAP_ACTIONS <= u16::MAX as usize);
 
+/// Unspent visits from one completed structural walk. Bytes and semantic
+/// validation remain on the shared allowance.
+pub(super) struct StructuralVisits(usize);
+
+impl StructuralVisits {
+    pub(super) fn visit_declarations(&mut self, shared: &mut Budget, visits: usize) -> Result<()> {
+        let structural = self.0.min(visits);
+        charge(shared, visits - structural, 0)?;
+        self.0 -= structural;
+        Ok(())
+    }
+
+    fn with_budget<T>(
+        &mut self,
+        shared: &mut Budget,
+        operation: impl FnOnce(&mut Budget) -> Result<T>,
+    ) -> Result<T> {
+        let offered = self.0.checked_add(shared.0).ok_or(WORK)?;
+        let mut budget = (offered, shared.1);
+        let result = operation(&mut budget);
+        // Keep every settled debit, including work before a later refusal.
+        let spent = offered - budget.0;
+        let structural = self.0.min(spent);
+        self.0 -= structural;
+        *shared = (shared.0 - (spent - structural), budget.1);
+        result
+    }
+
+    pub(super) fn finish_commitment(
+        mut self,
+        values: &mut [[u8; 32]],
+        shared: &mut Budget,
+    ) -> Result<Commitment> {
+        self.with_budget(shared, |budget| Commitment::from_fingerprints(values, budget))
+    }
+}
+
 impl Commitment {
     pub(super) fn fingerprint_membership(
         membership: Membership,
-        budget: &mut Budget,
-        mut fingerprint: impl FnMut(usize, &mut Budget) -> Result<[u8; 32]>,
+        shared: &mut Budget,
+        structural: &mut StructuralVisits,
+        mut fingerprint: impl FnMut(usize, &mut Budget, &mut StructuralVisits) -> Result<[u8; 32]>,
     ) -> Result<Vec<[u8; 32]>> {
         let count = membership.count;
         if !(1..=super::super::MAX_BOOTSTRAP_ACTIONS).contains(&count) {
             return Err(ROWS);
         }
         let mut members = Vec::new();
-        reserve(&mut members, count, budget)?;
+        structural.with_budget(shared, |budget| reserve(&mut members, count, budget))?;
         for action in membership.into_actions() {
-            charge(budget, 1, 0)?;
-            members.push(fingerprint(action, budget)?);
+            structural.visit_declarations(shared, 1)?;
+            members.push(fingerprint(action, shared, structural)?);
         }
         Ok(members)
     }
@@ -664,6 +702,26 @@ fn prerequisite_fingerprint_radix_preserves_sha_and_exact_admission() {
             expected_commitment,
         );
         assert_eq!(exact, (0, 0));
+
+        let structural = visits / 2;
+        let shared_visits = visits - structural;
+        let mut shared = (shared_visits, bytes);
+        assert_eq!(
+            StructuralVisits(structural).finish_commitment(&mut digests.clone(), &mut shared),
+            expected_commitment,
+        );
+        assert_eq!(shared, (0, 0));
+        assert_eq!(
+            StructuralVisits(structural)
+                .finish_commitment(&mut digests.clone(), &mut (shared_visits - 1, bytes)),
+            Err(WORK),
+        );
+        assert_eq!(
+            StructuralVisits(structural)
+                .finish_commitment(&mut digests.clone(), &mut (shared_visits, bytes - 1)),
+            Err(BYTES),
+        );
+
         assert_eq!(
             Commitment::from_fingerprints(&mut digests.clone(), &mut (visits - 1, bytes)),
             Err(WORK),
@@ -859,7 +917,7 @@ fn prerequisite_walk_reuses_completed_producers_across_distinct_rows() {
     #[cfg(feature = "installed-cquery-diagnostic")]
     let mut observed = None;
     let mut shared = (1, bytes);
-    let membership = graph
+    let (membership, structural) = graph
         .select_receipt(
             &seeds,
             &mut shared,
@@ -869,8 +927,36 @@ fn prerequisite_walk_reuses_completed_producers_across_distinct_rows() {
         .unwrap();
     assert!(membership.into_actions().eq(0..ACTIONS));
     assert_eq!(shared, (1, 0));
+    assert_eq!(structural.0, quote - exact_work);
     #[cfg(feature = "installed-cquery-diagnostic")]
     assert_eq!(observed, Some([quote, exact_work]));
+
+    let fingerprint_bytes = ACTIONS * size_of::<[u8; 32]>();
+    let mut shared = (0, bytes + fingerprint_bytes);
+    let (membership, mut structural) = graph
+        .select_receipt(
+            &seeds,
+            &mut shared,
+            #[cfg(feature = "installed-cquery-diagnostic")]
+            &mut None,
+        )
+        .unwrap();
+    let mut provider_checks = 0;
+    let result = Commitment::fingerprint_membership(
+        membership,
+        &mut shared,
+        &mut structural,
+        |_, shared, structural| {
+            structural.visit_declarations(shared, 2)?;
+            provider_checks += 1;
+            charge(shared, 1, 0)?;
+            Ok([0; 32])
+        },
+    );
+    assert_eq!(result, Err(WORK));
+    assert_eq!(provider_checks, 1);
+    assert_eq!(shared, (0, 0));
+    assert_eq!(structural.0, quote - exact_work - 4);
     assert!(matches!(
         graph.select_receipt(
             &seeds,

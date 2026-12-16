@@ -436,7 +436,7 @@ def decode_omission_samples(stderr, verb):
                 phase = record["prerequisite_capture_phase"]
                 if (not isinstance(phase, str) or phase not in {
                     "capture", "residual", "seeds", "settlement", "walk",
-                    "fingerprint", "provider", "sort", "envelope",
+                    "fingerprint", "family", "provider", "sort", "envelope",
                 } or (phase == "residual") != (reason == "residual_unavailable")):
                     raise ValueError("invalid prerequisite capture phase")
         if verb == "aquery" and isinstance(record, dict) and "prerequisite_provider_membership" in record:

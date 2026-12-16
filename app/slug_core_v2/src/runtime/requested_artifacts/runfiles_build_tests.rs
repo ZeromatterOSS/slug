@@ -3,6 +3,79 @@ use super::*;
 use crate::runtime::NativeActionChainInputs;
 use crate::runtime::PreparedRunfilesAction;
 
+fn check_coupled_support_precheck(support: &slug_build_api_v2::RunfilesSupport) {
+    use crate::runtime::action_prerequisites::runfiles::precheck_coupled_support;
+
+    let check = |support: &slug_build_api_v2::RunfilesSupport, expected| {
+        assert_eq!(
+            precheck_coupled_support(support, |visits, bytes| {
+                assert_eq!((visits, bytes), (13, 0));
+                Ok(())
+            }),
+            Ok(expected),
+        );
+    };
+    check(support, true);
+    let mut changed = support.clone();
+    let Some(AnalysisArtifact::Derived { output, .. }) = support.manifest.as_ref() else {
+        panic!("fixture has a derived public manifest");
+    };
+    for (path, kind, expected) in [
+        (output.root_relative_path(), ActionOutputKind::Directory, false),
+        ("binary.bin.runfiles/manifest", ActionOutputKind::File, false),
+        ("Binary.bin.runfiles/MANIFEST", ActionOutputKind::File, true),
+    ] {
+        let Some(AnalysisArtifact::Derived { output: manifest, .. }) = changed.manifest.as_mut() else {
+            unreachable!();
+        };
+        *manifest = slug_build_api_v2::ActionOutput::new(output.root().clone(), path, kind);
+        check(&changed, expected);
+    }
+}
+
+fn check_registered_support(
+    actions: &[slug_analysis_v2::ConfiguredAction],
+    tree: &slug_analysis_v2::ConfiguredAction,
+    public: &slug_analysis_v2::ConfiguredAction,
+) {
+    use crate::runtime::action_prerequisites::runfiles;
+    use slug_analysis_v2::ConfiguredAction;
+    use slug_query_v2::receipt::{GraphReceiptError, GraphReceiptLimit};
+
+    fn check<'a>(
+        action: &ConfiguredAction,
+        actions: &'a [ConfiguredAction],
+        local: usize,
+        visits: &mut usize,
+    ) -> Result<Option<runfiles::ValidatedSupportProducers<'a>>, GraphReceiptError> {
+        runfiles::validate_registered_support(action, actions, local, |work, bytes| {
+            assert_eq!(bytes, 0);
+            *visits = visits
+                .checked_sub(work)
+                .ok_or(GraphReceiptError::Limit(GraphReceiptLimit::Visits))?;
+            Ok(())
+        })
+    }
+
+    let local = actions.iter().position(|action| std::ptr::eq(action, tree)).unwrap();
+    let exact = 18 + tree.outputs()[0].root_relative_path().len() + "/MANIFEST".len();
+    let mut visits = exact;
+    let support = check(tree, actions, local, &mut visits).unwrap().unwrap();
+    assert_eq!(visits, 0);
+    assert!(std::ptr::eq(support.coupled_peer(tree).unwrap(), public));
+    assert!(matches!(
+        check(tree, actions, local, &mut (exact - 1)),
+        Err(GraphReceiptError::Limit(GraphReceiptLimit::Visits)),
+    ));
+    let mut visits = exact;
+    assert!(check(&tree.clone(), actions, local, &mut visits).unwrap().is_none());
+
+    let mut reordered = actions.to_vec();
+    reordered.swap(local - 1, local - 2);
+    let mut visits = exact;
+    assert!(check(&reordered[local], &reordered, local, &mut visits).unwrap().is_none());
+}
+
 fn prepare(
     workspace: &Workspace,
     target: &str,
@@ -84,9 +157,23 @@ fn native_binary_preflight_observes_hidden_sources_and_couples_manifest_publicat
         .iter()
         .map(|step| step.bootstrap_producer_sha256().unwrap())
         .collect::<Vec<_>>();
+    let mut budget = admitted;
     let members = declarations
-        .requested_prerequisites_for_test(evaluation, &mut (200_000, 64 << 20))
+        .requested_prerequisites_for_test(evaluation, &mut budget)
         .unwrap();
+    let exact = (admitted.0 - budget.0, admitted.1 - budget.1);
+    let mut retry = exact;
+    assert_eq!(
+        declarations.requested_prerequisites_for_test(evaluation, &mut retry),
+        Ok(members),
+    );
+    assert_eq!(retry, (0, 0));
+    assert_eq!(
+        declarations.requested_prerequisites_for_test(evaluation, &mut (exact.0 - 1, exact.1)),
+        Err(slug_query_v2::receipt::GraphReceiptError::Limit(
+            slug_query_v2::receipt::GraphReceiptLimit::Visits,
+        )),
+    );
     let expected =
         crate::runtime::aquery_receipt::prerequisite_commitment_for_test(&mut expected).unwrap();
     assert_eq!(members, expected);
@@ -104,6 +191,21 @@ fn native_binary_preflight_observes_hidden_sources_and_couples_manifest_publicat
             matches!(result, PreparedRunfilesAction::RunfilesTree { .. }).then_some(*index)
         })
         .unwrap();
+    let coupled = plan
+        .actions()
+        .iter()
+        .map(|step| step.action())
+        .find(|action| {
+            matches!(
+                action.runfiles_support_spec(),
+                Some(slug_build_api_v2::RunfilesSupportActionSpec::SymlinkTree { .. })
+            )
+        })
+        .unwrap();
+    declarations.check_prerequisite_family_peer_for_test(
+        coupled,
+        plan.actions()[tree_index].action(),
+    );
     let (manifest_index, manifest) = local
         .iter()
         .find(|(index, _)| {
@@ -144,6 +246,12 @@ fn native_binary_preflight_observes_hidden_sources_and_couples_manifest_publicat
     );
     let tree_action = plan.actions()[tree_index].action();
     let original = tree_action.runfiles_support_spec().unwrap();
+    let owner = evaluation
+        .analyses()
+        .find(|node| node.configured_target_key() == Some(tree_action.context().owner()))
+        .unwrap();
+    check_registered_support(owner.actions(), tree_action, coupled);
+    check_coupled_support_precheck(original.support());
     for change_output in [true, false] {
         let mut support = original.support().clone();
         let output = if change_output {

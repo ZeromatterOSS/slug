@@ -135,6 +135,12 @@ impl Hash for ActionOutputData {
 pub struct ActionOutput(Arc<ActionOutputData>);
 
 impl ActionOutput {
+    /// Check whether two retained bindings reference the exact immutable output.
+    #[doc(hidden)]
+    pub fn shares_backing_with(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
     pub(crate) fn storage_identity(&self) -> usize {
         Arc::as_ptr(&self.0) as usize
     }

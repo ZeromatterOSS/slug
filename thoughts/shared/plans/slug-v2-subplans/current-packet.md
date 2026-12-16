@@ -11,17 +11,19 @@ and action topology, RepoMappingManifest, literal writes and the Rustc crate
 root have matching historical receipts. Current complete typed coverage and
 the independently repeated REAPI fixed point remain open.
 
-The installed O3 Aquery fixture proved action 519's Cargo callback in 40,836
-visits and 2,651,011 bytes. Provider validation completed with 1,836 singleton
-checks and one general walk. After 113 coupled runfiles checks, the symlink
-tree at action 3898 reached the family visit limit with 143 visits left.
-Eight C++ recipes remain open. The first callable passed its source frame and
-reached the configured group context limit. The Rustc dirname coverage remains open.
+The installed O3 typed run at `f620c9e91` with source overlay `2b22f9f5…`
+closed all 2,571 Aquery prerequisites and matched the Build producer digest
+`c80ccc2c…`. Provider validation completed 1,883 singleton checks and one
+general walk, with 119 coupled Runfiles reuses. Cargo action 519 committed its
+callback witness `e05c031c…` in 40,836 visits and 2,651,011 bytes under the
+ordinary authored receipt. Full Cargo recipes, eight C++ recipes and the
+Rustc dirname projection remain open. The overlay used V2 producer fingerprints.
 
-Both Cquery variants show 965 CrateInfo omissions and 125 matching SourceTarget
-fields in the same evaluation. The `compile_data` follow-up found the exact
-artifact definition and seven direct members. Its frozen root alias and the
-earlier `cfgs` alias remain open.
+Both Cquery variants showed 965 CrateInfo omissions and 124 matching SourceTarget
+fields in the same evaluation. The first `cfgs` list was empty with an unresolved
+original slot, though the shared empty singleton already had an ordinal. The
+`compile_data` probe found the exact native definition and seven direct Files.
+Their frozen aliases remain open.
 
 Installed O3 qualification at `7e4edac6e` used Stage 0 image
 `a3a27e3b…/98651392` and the verified 39-file source overlay `b4226769…`.

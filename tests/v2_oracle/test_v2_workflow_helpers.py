@@ -45,6 +45,13 @@ class PublicBootstrapTest(unittest.TestCase):
         phased = envelope("aquery", [], **refusal, prerequisite_capture_phase="settlement")
         self.assertEqual(typed.decode_omission_samples(phased, "aquery")["prerequisite_capture_phase"],
                          "settlement")
+        for reason in ("visit_limit", "unsupported_field"):
+            family = envelope("aquery", [], prerequisite_capture_refusal=reason,
+                              prerequisite_capture_phase="family")
+            diagnostic = typed.decode_omission_samples(family, "aquery")
+            self.assertEqual(diagnostic["prerequisite_capture_phase"], "family")
+            self.assertEqual(diagnostic["prerequisite_capture_refusal"], reason)
+            self.assertEqual(typed.decode_sections(family, "aquery"), ({}, {}))
         legacy = envelope("aquery", [], **refusal)
         self.assertEqual(typed.decode_omission_samples(legacy, "aquery")["prerequisite_capture_refusal"],
                          "visit_limit")
