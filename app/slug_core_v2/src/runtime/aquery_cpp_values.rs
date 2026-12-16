@@ -41,6 +41,7 @@ use slug_build_api_v2::published_value::PublishedCcVariables;
 use slug_build_api_v2::published_value::PublishedEdge;
 use slug_build_api_v2::published_value::PublishedEdgeRange;
 use slug_build_api_v2::published_value::PublishedFunction;
+use slug_build_api_v2::published_value::PublishedIntrinsic;
 use slug_build_api_v2::published_value::PublishedNode;
 use slug_build_api_v2::published_value::PublishedParameterRequirement;
 use slug_build_api_v2::published_value::PublishedScalar;
@@ -1033,6 +1034,16 @@ impl CppValues {
                     })
                 })
             }
+            PublishedNode::Cell { contents } if origin.original_slot().is_none() => {
+                self.original_alias_prefix.get_or_insert(0);
+                value.record(25, |row| {
+                    row.field(1, |value| self.original_optional_ref(value, origin, *contents))
+                })
+            }
+            PublishedNode::Intrinsic(intrinsic) if origin.original_slot().is_some() => {
+                self.original_alias_prefix.get_or_insert(0);
+                self.original_intrinsic(value, origin, intrinsic)
+            }
             PublishedNode::CcVariables(variables) => self.original_variable(value, origin, variables),
             // Configured Targets and other hidden metadata stay explicit.
             _ => self.omit_original(value, origin),
@@ -1131,6 +1142,77 @@ impl CppValues {
                 Ok(())
             }))
         })
+    }
+
+    fn original_intrinsic(
+        &mut self,
+        value: GraphReceiptValue<'_>,
+        origin: &PublishedValueRef,
+        intrinsic: &PublishedIntrinsic,
+    ) -> Written {
+        value.record(26, |row| {
+            row.field(1, |value| value.text(intrinsic.api.canonical()))?;
+            row.field(2, |value| value.u32(intrinsic.api.version()))?;
+            row.field(3, |value| {
+                value.sequence(intrinsic.parameters.len(), |items| {
+                    for parameter in intrinsic.parameters.iter() {
+                        let mode = match parameter.mode {
+                            CallableParameterMode::PositionalOnly => 1,
+                            CallableParameterMode::PositionalOrNamed => 2,
+                            CallableParameterMode::NamedOnly => 3,
+                            CallableParameterMode::Args => 4,
+                            CallableParameterMode::Kwargs => 5,
+                        };
+                        items.item(|value| {
+                            value.record(1, |row| {
+                                row.field(1, |value| value.text(&parameter.name))?;
+                                row.field(2, |value| value.u32(mode))?;
+                                row.field(3, |value| match parameter.requirement {
+                                    PublishedParameterRequirement::Required => {
+                                        value.record(1, |_| Ok(()))
+                                    }
+                                    PublishedParameterRequirement::Optional => {
+                                        value.record(2, |_| Ok(()))
+                                    }
+                                    PublishedParameterRequirement::Defaulted(edge) => {
+                                        value.record(3, |row| {
+                                            row.field(1, |value| {
+                                                self.original_child_ref(value, origin, edge)
+                                            })
+                                        })
+                                    }
+                                    PublishedParameterRequirement::Variadic => {
+                                        value.record(4, |_| Ok(()))
+                                    }
+                                })?;
+                                row.field(4, |value| {
+                                    self.original_optional_ref(value, origin, parameter.annotation)
+                                })
+                            })
+                        })?;
+                    }
+                    Ok(())
+                })
+            })?;
+            row.field(4, |value| {
+                self.original_optional_ref(value, origin, intrinsic.return_annotation)
+            })?;
+            row.field(5, |value| {
+                self.original_optional_ref(value, origin, intrinsic.receiver)
+            })
+        })
+    }
+
+    fn original_optional_ref(
+        &mut self,
+        value: GraphReceiptValue<'_>,
+        origin: &PublishedValueRef,
+        edge: Option<PublishedEdge>,
+    ) -> Written {
+        match edge {
+            Some(edge) => value.present(|value| self.original_child_ref(value, origin, edge)),
+            None => value.absent(),
+        }
     }
 
     fn original_child_ref(
@@ -2132,6 +2214,163 @@ fn cpp_original_variables_preserve_frozen_and_native_occurrences() {
     assert_ne!(split, digest(false, true, false, true, false));
     assert_eq!(digest(false, false, false, false, false).rows, 1);
     assert_eq!(digest(false, false, false, false, true).rows, 1);
+}
+
+#[test]
+fn cpp_callable_rows_preserve_frozen_and_synthetic_aliases() {
+    use std::num::NonZeroUsize;
+    use std::sync::Arc;
+
+    use slug_build_api_v2::NativeCallableApiId;
+    use slug_build_api_v2::published_value::PublishedOriginalBinding;
+    use slug_build_api_v2::published_value::PublishedParameter;
+    use slug_build_api_v2::published_value::PublishedRootSlot;
+    use slug_build_api_v2::published_value::PublishedValueArena;
+    use slug_build_api_v2::published_value::PublishedValueArenaBuilder;
+    use slug_query_v2::receipt::GraphReceiptLimits;
+    use slug_query_v2::receipt::GraphReceiptVerb;
+    use slug_query_v2::receipt::GraphReceiptWriter;
+
+    #[derive(Debug)]
+    struct Originals([usize; 3]);
+
+    impl PublishedOriginalBinding for Originals {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+        fn root_count(&self) -> usize {
+            self.0.len()
+        }
+        fn imported_arenas(&self) -> &[PublishedValueArena] {
+            &[]
+        }
+        fn anchored_occurrence(&self, slot: PublishedRootSlot) -> Option<NonZeroUsize> {
+            self.0
+                .get(slot.index())
+                .copied()
+                .and_then(NonZeroUsize::new)
+        }
+    }
+
+    let frame = |shared_cell: bool, shared_frozen, swap_parameters, bounds: (usize, usize)| {
+        let mut graph = PublishedValueArenaBuilder::new();
+        let [payload, first, second, cell, alternate] =
+            std::array::from_fn(|_| graph.reserve().unwrap());
+        let empty = graph.none_leaf().unwrap();
+        graph.set_node(payload, empty).unwrap();
+        let payload_edge = PublishedEdge::Local(payload);
+        for (slot, id) in [payload, first, second].into_iter().enumerate() {
+            graph
+                .set_original_slot(id, PublishedRootSlot::new(slot).unwrap())
+                .unwrap();
+        }
+        for id in [cell, alternate] {
+            graph
+                .set_node(
+                    id,
+                    PublishedNode::Cell {
+                        contents: Some(payload_edge),
+                    },
+                )
+                .unwrap();
+        }
+
+        let mut parameters = [
+            PublishedParameter {
+                name: "first".into(),
+                mode: CallableParameterMode::NamedOnly,
+                requirement: PublishedParameterRequirement::Required,
+                annotation: None,
+            },
+            PublishedParameter {
+                name: "second".into(),
+                mode: CallableParameterMode::NamedOnly,
+                requirement: PublishedParameterRequirement::Defaulted(payload_edge),
+                annotation: None,
+            },
+        ];
+        if swap_parameters {
+            parameters.swap(0, 1);
+        }
+        // This exercises the definition writer's typed signature, not native
+        // registration. Genuine wrapper certification remains in Analysis.
+        let native = PublishedIntrinsic {
+            api: NativeCallableApiId::new("test.cpp.callable", 1).unwrap(),
+            parameters: parameters.into(),
+            return_annotation: None,
+            receiver: Some(payload_edge),
+        };
+        graph
+            .set_node(first, PublishedNode::Intrinsic(native.clone()))
+            .unwrap();
+        graph
+            .set_node(second, PublishedNode::Intrinsic(native))
+            .unwrap();
+        let arena = graph
+            .seal(Arc::new(Originals([
+                1,
+                2,
+                if shared_frozen { 2 } else { 3 },
+            ])))
+            .unwrap();
+        let other = if shared_cell { cell } else { alternate };
+        let roots = [cell, other, first, second].map(|id| arena.value(id).unwrap());
+        assert!(roots[..2].iter().all(|cell| cell.original_slot().is_none()));
+
+        let mut values = CppValues::new().unwrap();
+        values.coverage.as_mut().unwrap().begin(0);
+        let mut writer = GraphReceiptWriter::new(
+            GraphReceiptVerb::Aquery,
+            "cpp_callable_rows_test",
+            GraphReceiptLimits::new(1, 2048, 8192, 16),
+        )
+        .unwrap();
+        writer
+            .record(1, |row| row.field(1, |value| value.u32(42)))
+            .unwrap();
+        let baseline = writer.finished_usage().unwrap();
+        let mut remaining = bounds;
+        let mut phase = CppOwnerPhase::Frame;
+        let result = writer
+            .try_supplement_within(OWNER_SUPPLEMENT, &mut remaining, |row| {
+                row.field(1, |value| {
+                    value.sequence(roots.len(), |items| {
+                        for root in &roots {
+                            items.item(|value| values.original_ref(value, root))?;
+                        }
+                        Ok(())
+                    })
+                })?;
+                values.write_owner_definitions(row, &mut phase)
+            })
+            .unwrap();
+        let spent = (bounds.0 - remaining.0, bounds.1 - remaining.1);
+        if let Err(error) = result {
+            assert_eq!(writer.finished_usage().unwrap(), baseline);
+            assert!(spent.0 > 0);
+            return Err(error);
+        }
+        values.coverage.as_mut().unwrap().finish(values.written);
+        assert_eq!(values.recipe_omission(), None);
+        assert_eq!(values.written, if shared_cell { 4 } else { 5 });
+        Ok((writer.finish().unwrap().sha256, spent))
+    };
+
+    let ample = (1024, 8192);
+    let (digest, exact) = frame(true, true, false, ample).unwrap();
+    assert_eq!(frame(true, true, false, exact).unwrap(), (digest, exact));
+    assert_ne!(frame(false, true, false, ample).unwrap().0, digest);
+    assert_ne!(frame(true, false, false, ample).unwrap().0, digest);
+    assert_ne!(frame(true, true, true, ample).unwrap().0, digest);
+    for (budget, limit) in [
+        ((exact.0 - 1, exact.1), GraphReceiptLimit::Visits),
+        ((exact.0, exact.1 - 1), GraphReceiptLimit::Bytes),
+    ] {
+        assert_eq!(
+            frame(true, true, false, budget),
+            Err(GraphReceiptError::Limit(limit))
+        );
+    }
 }
 
 #[test]
