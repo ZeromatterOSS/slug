@@ -160,6 +160,14 @@ mod rustc_mapper;
     target_arch = "x86_64",
     target_pointer_width = "64"
 ))]
+pub(in crate::runtime) use rustc_mapper::bind_crate_dirname;
+#[cfg(all(
+    test,
+    feature = "installed-cquery-diagnostic",
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
 pub(in crate::runtime) use rustc_mapper::{
     PinnedFileMapper, pinned_crate_dirname_mapper, pinned_file_mapper,
 };
@@ -707,8 +715,10 @@ impl<'a> AqueryDeclarationReceipt<'a> {
                     }
                 },
             );
+            let mut saved_authored = (0, 0);
             let authored = match authored {
-                Ok(authored) => {
+                Ok((authored, saved)) => {
+                    saved_authored = saved;
                     coverage.spawn_recipe -= completed;
                     samples.authored_counts = blocked;
                     samples.authored_blocker_groups = blocker_groups;
@@ -731,8 +741,8 @@ impl<'a> AqueryDeclarationReceipt<'a> {
             };
             let authored_usage = authored.as_ref().map(GraphReceiptWriter::finished_usage).transpose()?;
             let mut remaining = authored_usage.map(|(authored_visits, authored_bytes)| (
-                visits.saturating_sub(authored_visits),
-                bytes.saturating_sub(authored_bytes),
+                visits - authored_visits - saved_authored.0,
+                bytes - authored_bytes - saved_authored.1,
             ));
             let fields = self.finish_fields(fields, remaining.as_mut(), evaluation, &mut coverage, &mut samples)?;
             output.push_str(&fields.terminal_json(GraphReceiptVerb::Aquery, FIELD_SECTION)?);
@@ -893,10 +903,36 @@ impl<'a> AqueryDeclarationReceipt<'a> {
                     )?;
                 }
                 samples.note_remaining_cargo(&cargo_operands);
+                let mut dirname_binding = None;
+                if roots.is_ok()
+                    && !matches!(&prerequisites, Some(Err(_)))
+                    && !duplicate_mapper_owner
+                    && let Some((ordinal, action)) = selected_mapper_owner
+                {
+                    // All preceding proofs saw the former authored usage.
+                    let mut dirname_allowance = saved_authored;
+                    let committed = rustc_mapper::try_write_selected_crate_dirname_binding(
+                        evaluation, action, ordinal, &mut authored, &mut dirname_allowance,
+                    )?;
+                    dirname_binding = Some((ordinal, committed, [
+                        saved_authored.0 - dirname_allowance.0, saved_authored.1 - dirname_allowance.1,
+                    ]));
+                }
                 let authored = authored.finish()?;
                 output.push_str(
                     &authored.terminal_json(GraphReceiptVerb::Aquery, authored_args::SECTION)?,
                 );
+                if let Some((ordinal, committed, [visits, bytes])) = dirname_binding {
+                    writeln!(
+                        output,
+                        concat!(
+                            r#"{{"slug_aquery_rustc_dirname_binding":{{"version":1,"action":{},"committed":{}"#,
+                            r#","escrow":[{},{}],"spent":[{},{}],"authored_sha256":"{}"}}}}"#,
+                        ),
+                        ordinal, committed, saved_authored.0, saved_authored.1, visits, bytes,
+                        hex::encode(authored.sha256),
+                    ).unwrap();
+                }
                 #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
                 if let Some(CargoCallbackProbe {
                     ordinal,

@@ -17,11 +17,11 @@ closed all 2,571 Aquery prerequisites and matched the Build producer digest
 general walk, with 119 coupled Runfiles reuses. Cargo action 519 committed its
 callback witness `e05c031c…` in 40,836 visits and 2,651,011 bytes under the
 ordinary authored receipt. The overlay used V2 producer fingerprints. Full Cargo
-recipes and eight C++ recipes remain open. The O3 overlay `b5795e68…` advanced
-the first C++ owner to original-carrier replay. At `03be6a750` with overlay
-`1cdebccf…`, lazy arena guards lifted its original-body offer to 2,984 visits.
-Replay exhausted that offer. Cargo action 519 committed and its canonical
-owner check spent the exact 24,767-visit offer in the callable phase.
+recipes and eight C++ recipes remain open. In the O3 overlay `b3f1848b…`, C++
+legacy replay reached row 464 of 1,039. The canonical mapping memo reduced the
+selected Cargo callback from 40,836 to 21,903 visits with the same witness.
+The independent canonical owner check reached `topology_toolchain` and refused
+its shape with 18,785 visits left.
 
 The protected O3 Rustc comparison at `03be6a750` with overlay `1cdebccf…`
 matched all 284 ordered contributors, exact paired producer output slots and
@@ -31,6 +31,10 @@ runner's cleanup-event name was corrected and checked against the run's events.
 Ordinary Slug retained Cquery and Aquery exited zero from the Bazel-built image.
 The Slug parameter and argv digests matched the earlier CAS witness. Ordinary
 coverage still omitted 1,073 spawn recipes and eight other action fields.
+The compact mapped-source encoding saved 12,916 visits and 38,101 bytes in
+the O3 overlay `b3f1848b…`. The exact Rustc action 1 binding committed for
+120 visits and 96 bytes after the earlier proofs. The mixed Rustc census found
+406 certified File-operand rows among 943 mixed recipes.
 
 The installed O3 Cquery run at `07275cfc0` with source overlay `ef4b2b88…`
 cleared all 64 `cfgs` root-alias refusals with real frozen list anchors.
@@ -48,7 +52,9 @@ with 146 SourceTarget proofs. At `d54a54f37` with overlay `e9355cef…`, the fie
 committed and all three same-evaluation passes proved 148 SourceTargets with
 the same cutoff. The read-only alias index reached 211 `compile_data` definition
 misses with zero alias-work refusals. The first exact continuation reached an
-unproved `compile_data_targets` depset in 352 visits. Whole-provider coverage
+unproved `compile_data_targets` depset in 352 visits. The watch found it queued
+beyond the Source cutoff, while tag 24 committed on a different row. All three
+passes in the watch had the same cutoff and 145 proofs. Whole-provider coverage
 remains at 965 omissions.
 
 Installed O3 qualification at `7e4edac6e` used Stage 0 image

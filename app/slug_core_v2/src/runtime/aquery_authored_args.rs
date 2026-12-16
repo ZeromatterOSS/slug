@@ -11,6 +11,7 @@ use slug_build_api_v2::RetainedVectorArg;
 use slug_build_api_v2::RetainedVectorOptions;
 use slug_build_api_v2::RetainedVectorSource;
 use slug_query_v2::receipt::GraphReceiptError;
+use slug_query_v2::receipt::GraphReceiptLimit;
 use slug_query_v2::receipt::GraphReceiptLimits;
 use slug_query_v2::receipt::GraphReceiptRecord;
 use slug_query_v2::receipt::GraphReceiptValue;
@@ -54,11 +55,19 @@ const _: () = assert!(BLOCKED_RECIPE_KEYS.len() <= u8::BITS as usize);
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct RecipeBlockers {
+    mapped_source_saved: (usize, usize),
     first: Option<BlockedRecipe>,
     seen: u8,
 }
 
 impl RecipeBlockers {
+    fn note_mapped_source(&mut self, sequence: bool) {
+        // The removed nested record, field and trailer are seven bytes.
+        // The old sequence case also had one redundant present marker.
+        self.mapped_source_saved.0 += 2 + usize::from(sequence);
+        self.mapped_source_saved.1 += 7 + usize::from(sequence);
+    }
+
     fn note(&mut self, reason: BlockedRecipe) {
         self.first.get_or_insert(reason);
         self.seen |= 1 << reason as usize;
@@ -97,13 +106,14 @@ pub(super) fn capture<'a>(
     bytes: usize,
     coordinate: &impl Fn(&AnalysisArtifact) -> Option<(u32, u32)>,
     mut observe: impl FnMut(u32, &'a ConfiguredAction, RecipeBlockers),
-) -> Result<GraphReceiptWriter, (Option<u32>, GraphReceiptError)> {
+) -> Result<(GraphReceiptWriter, (usize, usize)), (Option<u32>, GraphReceiptError)> {
     let mut writer = GraphReceiptWriter::new(
         GraphReceiptVerb::Aquery,
         SECTION,
         GraphReceiptLimits::new(MAX_ACTIONS, visits, bytes, 16),
     )
     .map_err(|error| (None, error))?;
+    let mut saved = (0, 0);
     for (ordinal, action) in evaluation
         .analyses()
         .flat_map(|node| node.actions())
@@ -148,10 +158,31 @@ pub(super) fn capture<'a>(
             })
         });
         result.map_err(|error| (Some(ordinal as u32), error))?;
+        saved.0 += omission.mapped_source_saved.0;
+        saved.1 += omission.mapped_source_saved.1;
+        let (used_visits, _) = writer.visit_usage();
+        let (used_bytes, _) = writer.encoded_byte_usage();
+        within_legacy_usage((used_visits, used_bytes), saved, (visits, bytes))
+            .map_err(|error| (Some(ordinal as u32), error))?;
         observe(ordinal as u32, action, omission);
     }
-    writer.finished_usage().map_err(|error| (None, error))?;
-    Ok(writer)
+    let finished = writer.finished_usage().map_err(|error| (None, error))?;
+    within_legacy_usage(finished, saved, (visits, bytes)).map_err(|error| (None, error))?;
+    Ok((writer, saved))
+}
+
+fn within_legacy_usage(
+    used: (usize, usize),
+    saved: (usize, usize),
+    limit: (usize, usize),
+) -> Result<(), GraphReceiptError> {
+    if used.0.saturating_add(saved.0) > limit.0 {
+        return Err(GraphReceiptError::Limit(GraphReceiptLimit::Visits));
+    }
+    if used.1.saturating_add(saved.1) > limit.1 {
+        return Err(GraphReceiptError::Limit(GraphReceiptLimit::Bytes));
+    }
+    Ok(())
 }
 
 fn write_call(
@@ -179,6 +210,12 @@ fn write_vector(
     coordinate: &impl Fn(&AnalysisArtifact) -> Option<(u32, u32)>,
     omission: &mut RecipeBlockers,
 ) -> Written {
+    let tag = match (tag, arg.source()) {
+        // Same-width version tags for the compact mapped source wire.
+        (4, RetainedVectorSource::Mapped { .. }) => 6,
+        (5, RetainedVectorSource::Mapped { .. }) => 7,
+        _ => tag,
+    };
     value.record(tag, |row| {
         write_vector_options(row, arg.options())?;
         row.field(3, |value| match arg.source() {
@@ -210,23 +247,31 @@ fn write_vector(
                 omission.note(BlockedRecipe::FileDepset);
                 value.record(2, |row| row.field(1, |value| value.absent()))
             }
-            RetainedVectorSource::Mapped { inputs, .. } => value.record(3, |row| {
-                row.field(1, |value| match inputs {
+            RetainedVectorSource::Mapped { inputs, .. } => {
+                omission.note_mapped_source(matches!(inputs, RetainedArgsInputs::Sequence(_)));
+                match inputs {
                     RetainedArgsInputs::Sequence(values) => {
                         omission.note(BlockedRecipe::MappedSequence);
-                        value.present(|value| value.u64(values.len() as u64))
+                        write_mapped_source(value, Some(values.len() as u64))
                     }
                     RetainedArgsInputs::Depset(_) | RetainedArgsInputs::PublishedDepset(_) => {
                         omission.note(BlockedRecipe::MappedDepset);
-                        value.absent()
+                        write_mapped_source(value, None)
                     }
-                })
-            }),
+                }
+            }
         })
     })
 }
 
-// Tags 4 and 5 use a fixed presence mask and keep supplied strings in slot
+fn write_mapped_source(value: GraphReceiptValue<'_>, count: Option<u64>) -> Written {
+    match count {
+        Some(count) => value.u64(count),
+        None => value.absent(),
+    }
+}
+
+// Tags 4 through 7 use a fixed presence mask and keep supplied strings in slot
 // order. A present empty string is distinct from an absent option.
 fn write_vector_options(
     row: &mut GraphReceiptRecord<'_>,
@@ -454,6 +499,84 @@ fn authored_args_differ_when_equal_rendered_words_hide_options_or_types() {
         digest_calls(vec![file_call(), empty_call(), file_call()]).2,
         Some((BlockedRecipe::FileDepset, BLOCKER_GROUPS - 1))
     );
+}
+
+#[test]
+fn compact_mapped_source_conserves_legacy_limits_and_supplement_balance() {
+    for count in [None, Some(0), Some(17)] {
+        let mut costs = RecipeBlockers::default();
+        costs.note_mapped_source(count.is_some());
+        let saved = costs.mapped_source_saved;
+        let primary = |compact| {
+            let mut writer = GraphReceiptWriter::new(
+                GraphReceiptVerb::Aquery,
+                SECTION,
+                GraphReceiptLimits::new(1, 256, 4096, 16),
+            )
+            .unwrap();
+            writer
+                .record(if compact { 6 } else { 4 }, |row| {
+                    row.field(1, |value| {
+                        if compact {
+                            write_mapped_source(value, count)
+                        } else {
+                            value.record(3, |row| {
+                                row.field(1, |value| match count {
+                                    Some(count) => value.present(|value| value.u64(count)),
+                                    None => value.absent(),
+                                })
+                            })
+                        }
+                    })
+                })
+                .unwrap();
+            writer
+        };
+        let old = primary(false).finished_usage().unwrap();
+        let new = primary(true).finished_usage().unwrap();
+        assert_eq!((old.0 - new.0, old.1 - new.1), saved);
+        assert_eq!(within_legacy_usage(new, saved, old), Ok(()));
+        for (limit, kind) in [
+            ((old.0 - 1, old.1), GraphReceiptLimit::Visits),
+            ((old.0, old.1 - 1), GraphReceiptLimit::Bytes),
+        ] {
+            assert_eq!(
+                within_legacy_usage(new, saved, limit),
+                Err(GraphReceiptError::Limit(kind))
+            );
+        }
+        let supplements =
+            |mut writer: GraphReceiptWriter, used: (usize, usize), escrow: (usize, usize)| {
+                let mut remaining = (
+                    old.0 + 128 - used.0 - escrow.0,
+                    old.1 + 2048 - used.1 - escrow.1,
+                );
+                for tag in [5, 6] {
+                    assert_eq!(
+                        writer
+                            .try_supplement_within(tag, &mut remaining, |row| {
+                                row.field(1, |value| value.u32(519))?;
+                                row.field(2, |value| value.bytes(&[tag as u8; 32]))
+                            })
+                            .unwrap(),
+                        Ok(())
+                    );
+                }
+                (remaining, writer.finish().unwrap())
+            };
+        let (legacy_left, before) = supplements(primary(false), old, (0, 0));
+        let (compact_left, after) = supplements(primary(true), new, saved);
+        assert_eq!(compact_left, legacy_left);
+        assert_eq!(
+            (
+                before.visits - after.visits,
+                before.encoded_bytes - after.encoded_bytes
+            ),
+            saved
+        );
+        assert_eq!(before.rows, after.rows);
+        assert_ne!(before.sha256, after.sha256);
+    }
 }
 
 #[test]

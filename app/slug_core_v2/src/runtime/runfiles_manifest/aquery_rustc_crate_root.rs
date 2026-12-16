@@ -7,13 +7,6 @@ use sha2::Sha256;
 use slug_analysis_v2::ConfigurationKind;
 use slug_analysis_v2::ConfiguredNodeKind;
 use slug_analysis_v2::ConfiguredSpawnActionView;
-use slug_build_api_v2::AnalysisValue;
-use slug_build_api_v2::AnalysisValueKind;
-use slug_build_api_v2::PublishedNode;
-use slug_build_api_v2::RetainedArgCall;
-use slug_build_api_v2::RetainedArgsInputs;
-use slug_build_api_v2::RetainedCommandLineSegment;
-use slug_build_api_v2::RetainedVectorSource;
 use slug_identity_v2::CanonicalLabel;
 
 use super::BuildCommandEvaluation;
@@ -79,89 +72,10 @@ pub(super) fn pinned_dirname_request(
         return Err("rustc_selected_declaration");
     }
 
-    let providers = node.providers();
-    if providers.len() > 64 {
-        return Err("rustc_provider_bound");
-    }
-    let mut dep_info = providers.occurrences().filter(|provider| {
-        provider.identity().user_id().is_some_and(|id| {
-            id.source_label() == "@@rules_rust+//rust/private:providers.bzl"
-                && id.exported_name() == "DepInfo"
-        })
-    });
-    let provider = dep_info.next().ok_or("rustc_dep_info")?;
-    if dep_info.next().is_some() || provider.field("direct_crates").is_none() {
-        return Err("rustc_dep_info");
-    }
-    let transitive = provider
-        .field("transitive_crates")
-        .ok_or("rustc_dep_info")?;
-    let segments = spawn.spec().command_line().segments();
-    let mut remaining = 4096usize
-        .checked_sub(segments.len())
-        .ok_or("rustc_recipe_bound")?;
-    let mut selected = None;
-    for (segment, part) in segments.iter().enumerate() {
-        let RetainedCommandLineSegment::ArgsSnapshot(snapshot) = part else {
-            continue;
-        };
-        let calls = snapshot.recipe().calls();
-        remaining = remaining
-            .checked_sub(calls.len())
-            .ok_or("rustc_recipe_bound")?;
-        for (call, arg) in calls.iter().enumerate() {
-            let vector = match arg {
-                RetainedArgCall::AddAll(vector) | RetainedArgCall::AddJoined(vector) => vector,
-                RetainedArgCall::Scalar(_) => continue,
-            };
-            let RetainedVectorSource::Mapped { inputs, mapper, .. } = vector.source() else {
-                continue;
-            };
-            let callable = mapper.published_callable();
-            if !matches!(callable.node(), PublishedNode::Function(function)
-                if function.code.name == "_get_crate_dirname")
-            {
-                continue;
-            }
-            let options = vector.options();
-            if !matches!(arg, RetainedArgCall::AddAll(_))
-                || !options.uniquify
-                || options.format_each.as_deref() != Some("-Ldependency=%s")
-                || !options.omit_if_empty
-                || !options.expand_directories
-                || options.arg_name.is_some()
-                || options.before_each.is_some()
-                || options.join_with.is_some()
-                || options.format_joined.is_some()
-                || options.terminate_with.is_some()
-                || aquery_receipt::pinned_crate_dirname_mapper(callable) != Some(true)
-                || !same_dirname_operand(inputs, transitive)
-                || selected.replace([segment, call]).is_some()
-            {
-                return Err("rustc_dirname_call");
-            }
-        }
-    }
-    let call = selected.ok_or("rustc_dirname_call")?;
-    Ok(RustcCallRangeRequest {
-        action,
-        ordinal,
-        call,
-    })
-}
-
-fn same_dirname_operand(input: &RetainedArgsInputs, provider: &AnalysisValue) -> bool {
-    let (RetainedArgsInputs::PublishedDepset(operand), AnalysisValueKind::Depset(projected)) =
-        (input, provider.kind())
-    else {
-        return false;
-    };
-    let original = operand.original();
-    matches!(original.node(), PublishedNode::Depset(_))
-        && operand.depset().shares_occurrence_with(projected)
-        && provider
-            .original_origin()
-            .is_some_and(|root| original.same_original(root))
+    let mut work = usize::MAX;
+    let binding = aquery_receipt::bind_crate_dirname(spawn.spec(), node.providers(), &mut work)
+        .map_err(|_| "rustc_dirname_call")?;
+    Ok(RustcCallRangeRequest { action, ordinal, call: binding.call })
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

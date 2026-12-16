@@ -2,13 +2,24 @@
 //! Qualification checks callable metadata independently of operand and argv proofs.
 
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::LazyLock;
 
+use slug_analysis_v2::ConfiguredAction;
+use slug_analysis_v2::ConfiguredNodeKind;
 use slug_build_api_v2::AnalysisNumber;
+use slug_build_api_v2::AnalysisValue;
+use slug_build_api_v2::CallableModuleIdentity;
 use slug_build_api_v2::AnalysisValueKind;
 use slug_build_api_v2::CallableDefinitionSpan;
 use slug_build_api_v2::CallableParameterMode;
 use slug_build_api_v2::CallableSourceAuthority;
+use slug_build_api_v2::ProviderCollection;
+use slug_build_api_v2::RetainedArgCall;
+use slug_build_api_v2::RetainedArgsInputs;
+use slug_build_api_v2::RetainedCommandLineSegment;
+use slug_build_api_v2::RetainedVectorSource;
+use slug_build_api_v2::SpawnSpec;
 use slug_build_api_v2::published_value::FunctionOwnerDomain;
 use slug_build_api_v2::published_value::PublishedEdgeRange;
 use slug_build_api_v2::published_value::PublishedNode;
@@ -17,6 +28,13 @@ use slug_build_api_v2::published_value::PublishedScalar;
 use slug_build_api_v2::published_value::PublishedValueArena;
 use slug_build_api_v2::published_value::PublishedValueRef;
 use slug_identity_v2::CanonicalLabel;
+use slug_query_v2::receipt::GraphReceiptError;
+use slug_query_v2::receipt::GraphReceiptLimit;
+use slug_query_v2::receipt::GraphReceiptRecord;
+use slug_query_v2::receipt::GraphReceiptWriter;
+
+use super::BuildCommandEvaluation;
+use super::rust_dirname_owner::selected_bootstrap_rustc;
 
 // rules_rust 0.73.0 archive 2d0c8b967b619d5717be8210f52a24c5aa624e3229a38dc4071712db1dd522f2.
 const SOURCE_SHA256: [u8; 32] = [
@@ -28,36 +46,98 @@ static SOURCE_LABEL: LazyLock<CanonicalLabel> =
     LazyLock::new(|| CanonicalLabel::parse("@@rules_rust+//rust/private:rustc.bzl").unwrap());
 pub(super) const MAX_MAPPER_SOURCE_ROWS: usize = 256;
 
+fn pinned_rustc_module(module: &CallableModuleIdentity) -> bool {
+    module.label == *SOURCE_LABEL
+        && module
+            .source
+            .archive_coordinate()
+            .is_some_and(|(repo, path)| {
+                repo == SOURCE_LABEL.package().repo()
+                    && path.as_os_str() == Path::new(SOURCE_MEMBER).as_os_str()
+            })
+}
+
 pub(super) fn pinned_rustc_source(authority: &CallableSourceAuthority) -> bool {
-    let root = authority.data();
-    root.root.label == *SOURCE_LABEL
-        && root.root.source.archive_coordinate()
-            == Some((SOURCE_LABEL.package().repo(), Path::new(SOURCE_MEMBER)))
-        && root
+    let data = authority.data();
+    pinned_rustc_module(&data.root)
+        && data
             .reachable
             .iter()
-            .any(|row| row.identity == root.root && row.source_digest == SOURCE_SHA256)
+            .any(|row| row.source_digest == SOURCE_SHA256 && row.identity == data.root)
+}
+
+fn debit(work: &mut usize, required: usize) -> Result<(), GraphReceiptError> {
+    *work = work
+        .checked_sub(required)
+        .ok_or(GraphReceiptError::Limit(GraphReceiptLimit::Visits))?;
+    Ok(())
+}
+
+fn matches_pinned_source(
+    authority: &CallableSourceAuthority,
+    work: &mut usize,
+) -> Result<bool, GraphReceiptError> {
+    let data = authority.data();
+    if !pinned_rustc_module(&data.root) {
+        return Ok(false);
+    }
+    let root_mapping = &data.root.repository_mapping;
+    for row in &*data.reachable {
+        debit(work, 1)?;
+        let mapping = &row.identity.repository_mapping;
+        if row.source_digest != SOURCE_SHA256
+            || !pinned_rustc_module(&row.identity)
+            || root_mapping.len() != mapping.len()
+        {
+            continue;
+        }
+        if Arc::ptr_eq(root_mapping, mapping) {
+            return Ok(true);
+        }
+        // Both sides already have the exact archive coordinate. Compare any
+        // independently allocated repository mapping without an unpaid deep Eq.
+        let mut matched = true;
+        for ((apparent, canonical), other) in root_mapping.iter().zip(mapping.iter()) {
+            debit(work, 1 + apparent.as_str().len() + canonical.as_str().len())?;
+            if (apparent, canonical) != (&other.0, &other.1) {
+                matched = false;
+                break;
+            }
+        }
+        if matched {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
 pub(in crate::runtime) fn pinned_crate_dirname_mapper(root: &PublishedValueRef) -> Option<bool> {
+    let mut work = usize::MAX;
+    check_crate_dirname_mapper(root, &mut work).ok().flatten()
+}
+
+fn check_crate_dirname_mapper(
+    root: &PublishedValueRef,
+    work: &mut usize,
+) -> Result<Option<bool>, GraphReceiptError> {
     let PublishedNode::Function(function) = root.node() else {
-        return None;
+        return Ok(None);
     };
     let code = &function.code;
     if code.name != "_get_crate_dirname"
         || (code.definition.start, code.definition.end) != (118_379, 118_403)
         || code.source.data().reachable.len() > MAX_MAPPER_SOURCE_ROWS
-        || !pinned_rustc_source(&code.source)
+        || !matches_pinned_source(&code.source, work)?
     {
-        return None;
+        return Ok(None);
     }
     // Preserve the source-only inventory even when the closed-body guard fails.
     let [parameter] = function.parameters.as_ref() else {
-        return Some(false);
+        return Ok(Some(false));
     };
     let arena = root.arena();
-    Some(
+    Ok(Some(
         root.original_slot().is_some()
             && function.symbol.owner().domain() == FunctionOwnerDomain::BzlLoad
             && parameter.name == "crate"
@@ -66,10 +146,208 @@ pub(in crate::runtime) fn pinned_crate_dirname_mapper(root: &PublishedValueRef) 
             && parameter.annotation.is_none()
             && function.return_annotation.is_none()
             && function.capture_names.is_empty()
-            && arena.edges(function.captures).is_ok_and(|edges| edges.is_empty())
+            && arena
+                .edges(function.captures)
+                .is_ok_and(|edges| edges.is_empty())
             && code.globals.is_empty()
-            && arena.edges(code.dependencies).is_ok_and(|edges| edges.is_empty()),
-    )
+            && arena
+                .edges(code.dependencies)
+                .is_ok_and(|edges| edges.is_empty()),
+    ))
+}
+
+const CRATE_DIRNAME_SUPPLEMENT: u16 = 7;
+const CRATE_DIRNAME_BINDING: GraphReceiptError =
+    GraphReceiptError::Unsupported("Rustc crate dirname binding");
+const MAX_RECIPE_ROWS: usize = 4096;
+
+struct CrateDirnameOperand<'a> {
+    original: &'a PublishedValueRef,
+    same_native_node: bool,
+}
+
+pub(in crate::runtime) struct CrateDirnameBinding<'a> {
+    pub(in crate::runtime) call: [usize; 2],
+    registration: Option<&'a str>,
+    operand: CrateDirnameOperand<'a>,
+}
+
+fn bind_crate_dirname_operand<'a>(
+    inputs: &'a RetainedArgsInputs,
+    provider: &AnalysisValue,
+) -> Option<CrateDirnameOperand<'a>> {
+    let (RetainedArgsInputs::PublishedDepset(operand), AnalysisValueKind::Depset(projected)) =
+        (inputs, provider.kind())
+    else {
+        return None;
+    };
+    let original = operand.original();
+    if !matches!(original.node(), PublishedNode::Depset(_))
+        || !operand.depset().shares_occurrence_with(projected)
+        || !original.same_original(provider.original_origin()?)
+    {
+        return None;
+    }
+    Some(CrateDirnameOperand {
+        original,
+        same_native_node: operand.depset().node_identity() == projected.node_identity(),
+    })
+}
+
+pub(in crate::runtime) fn bind_crate_dirname<'a>(
+    spawn: &'a SpawnSpec,
+    providers: &ProviderCollection,
+    work: &mut usize,
+) -> Result<CrateDirnameBinding<'a>, GraphReceiptError> {
+    if providers.len() > 64 {
+        return Err(CRATE_DIRNAME_BINDING);
+    }
+    debit(work, providers.len())?;
+    let mut dep_infos = providers.occurrences().filter(|provider| {
+        provider.identity().user_id().is_some_and(|id| {
+            id.source_label() == "@@rules_rust+//rust/private:providers.bzl"
+                && id.exported_name() == "DepInfo"
+        })
+    });
+    let provider = dep_infos.next().ok_or(CRATE_DIRNAME_BINDING)?;
+    if dep_infos.next().is_some() {
+        return Err(CRATE_DIRNAME_BINDING);
+    }
+    debit(work, provider.fields().len())?;
+    let mut direct = false;
+    let mut transitive = None;
+    for (name, value) in provider.fields() {
+        match name.as_str() {
+            "direct_crates" => direct = true,
+            "transitive_crates" => transitive = Some(value),
+            _ => {}
+        }
+    }
+    let transitive = transitive.filter(|_| direct).ok_or(CRATE_DIRNAME_BINDING)?;
+
+    let segments = spawn.command_line().segments();
+    let mut recipe_rows = MAX_RECIPE_ROWS;
+    debit(&mut recipe_rows, segments.len())?;
+    debit(work, segments.len())?;
+    let mut bound = None;
+    for (segment, part) in segments.iter().enumerate() {
+        let RetainedCommandLineSegment::ArgsSnapshot(snapshot) = part else {
+            continue;
+        };
+        let calls = snapshot.recipe().calls();
+        debit(&mut recipe_rows, calls.len())?;
+        debit(work, calls.len())?;
+        for (call, arg) in calls.iter().enumerate() {
+            let vector = match arg {
+                RetainedArgCall::AddAll(vector) | RetainedArgCall::AddJoined(vector) => vector,
+                RetainedArgCall::Scalar(_) => continue,
+            };
+            let RetainedVectorSource::Mapped {
+                inputs,
+                mapper,
+                registration_location,
+            } = vector.source()
+            else {
+                continue;
+            };
+            let callable = mapper.published_callable();
+            if !matches!(callable.node(), PublishedNode::Function(function)
+                if function.code.name == "_get_crate_dirname")
+            {
+                continue;
+            }
+            let options = vector.options();
+            if bound.is_some()
+                || !matches!(arg, RetainedArgCall::AddAll(_))
+                || !options.uniquify
+                || options.format_each.as_deref() != Some("-Ldependency=%s")
+                || !options.omit_if_empty
+                || !options.expand_directories
+                || options.arg_name.is_some()
+                || options.before_each.is_some()
+                || options.join_with.is_some()
+                || options.format_joined.is_some()
+                || options.terminate_with.is_some()
+                || check_crate_dirname_mapper(callable, work)? != Some(true)
+            {
+                return Err(CRATE_DIRNAME_BINDING);
+            }
+            bound = Some(CrateDirnameBinding {
+                call: [segment, call],
+                registration: registration_location.as_deref(),
+                operand: bind_crate_dirname_operand(inputs, transitive)
+                    .ok_or(CRATE_DIRNAME_BINDING)?,
+            });
+        }
+    }
+    bound.ok_or(CRATE_DIRNAME_BINDING)
+}
+
+impl CrateDirnameBinding<'_> {
+    fn write(
+        &self,
+        row: &mut GraphReceiptRecord<'_>,
+        action: u32,
+    ) -> Result<(), GraphReceiptError> {
+        if self.operand.original.original_slot().is_none() {
+            return Err(CRATE_DIRNAME_BINDING);
+        }
+        // Tag 7 denotes only the exact pinned _get_crate_dirname binding to
+        // the requested owner's DepInfo.transitive_crates field. The predecessor
+        // authored row owns options, and the declaration section owns action identity.
+        row.field(1, |value| value.u32(action))?;
+        row.field(2, |value| {
+            value.bytes_parts([
+                &(self.call[0] as u32).to_be_bytes(),
+                &(self.call[1] as u32).to_be_bytes(),
+            ])
+        })?;
+        row.field(3, |value| match self.registration {
+            Some(location) => value.present(|value| value.text(location)),
+            None => value.absent(),
+        })?;
+        row.field(4, |value| value.boolean(self.operand.same_native_node))
+    }
+}
+
+pub(super) fn try_write_selected_crate_dirname_binding(
+    evaluation: &BuildCommandEvaluation,
+    action: &ConfiguredAction,
+    ordinal: u32,
+    authored: &mut GraphReceiptWriter,
+    remaining: &mut (usize, usize),
+) -> Result<bool, GraphReceiptError> {
+    if remaining.0 == 0 || remaining.1 == 0 {
+        return Ok(false);
+    }
+    let binding = (|| {
+        debit(&mut remaining.0, 1)?;
+        let requested = evaluation
+            .sole_requested_analysis()
+            .map_err(|_| CRATE_DIRNAME_BINDING)?;
+        let spawn = action.spawn_spec().ok_or(CRATE_DIRNAME_BINDING)?;
+        if requested.kind() != &ConfiguredNodeKind::Rule
+            || !selected_bootstrap_rustc(action.context().owner(), spawn)
+        {
+            return Err(CRATE_DIRNAME_BINDING);
+        }
+        let actions = requested.actions();
+        debit(&mut remaining.0, actions.len())?;
+        if !actions
+            .iter()
+            .any(|candidate| std::ptr::eq(candidate, action))
+        {
+            return Err(CRATE_DIRNAME_BINDING);
+        }
+        bind_crate_dirname(spawn, requested.providers(), &mut remaining.0)
+    })();
+    let Ok(binding) = binding else {
+        return Ok(false);
+    };
+    // The optional frame retains no state on refusal and pays actual usage.
+    Ok(authored.try_supplement_within(CRATE_DIRNAME_SUPPLEMENT, remaining, |row| {
+        binding.write(row, ordinal)
+    })?.is_ok())
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -393,6 +671,106 @@ mod tests {
         fn imported_arenas(&self) -> &[PublishedValueArena] {
             &[]
         }
+    }
+
+    fn frozen_empty_dirname_operand() -> AnalysisValue {
+        let depset =
+            slug_build_api_v2::AnalysisDepset::empty(slug_build_api_v2::DepsetOrder::Default);
+        let mut builder = PublishedValueArenaBuilder::new();
+        let root = builder.reserve().unwrap();
+        builder
+            .set_depset(
+                root,
+                depset.order(),
+                slug_build_api_v2::AnalysisValueType::Empty,
+                depset.depth(),
+                depset.occurrence(),
+                &[],
+            )
+            .unwrap();
+        builder
+            .set_original_slot(root, PublishedRootSlot::new(0).unwrap())
+            .unwrap();
+        let original = builder
+            .seal(Arc::new(Originals(1)))
+            .unwrap()
+            .value(root)
+            .unwrap();
+        AnalysisValue::with_original_origin(AnalysisValue::depset(depset), original).unwrap()
+    }
+
+    #[test]
+    fn crate_dirname_binding_refuses_a_foreign_equal_original() {
+        let exact = frozen_empty_dirname_operand();
+        let foreign = frozen_empty_dirname_operand();
+        assert_eq!(exact, foreign);
+        let inputs = RetainedArgsInputs::from_projected_depset(exact.clone()).unwrap();
+        let bound = bind_crate_dirname_operand(&inputs, &exact).unwrap();
+        assert!(bound.same_native_node);
+        assert!(bind_crate_dirname_operand(&inputs, &foreign).is_none());
+        #[cfg(all(
+            feature = "installed-cquery-diagnostic",
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_pointer_width = "64"
+        ))]
+        assert_eq!(
+            crate::runtime::aquery_receipt::pinned_crate_dirname_mapper(bound.original),
+            None,
+        );
+    }
+
+    #[test]
+    fn crate_dirname_supplement_binds_registration_and_refuses_one_short() {
+        use slug_query_v2::receipt::GraphReceiptLimits;
+        use slug_query_v2::receipt::GraphReceiptVerb;
+
+        let exact = frozen_empty_dirname_operand();
+        let inputs = RetainedArgsInputs::from_projected_depset(exact.clone()).unwrap();
+        let trial = |registration, offered: (usize, usize)| {
+            let mut writer = GraphReceiptWriter::new(
+                GraphReceiptVerb::Aquery,
+                "aquery_authored_args",
+                GraphReceiptLimits::new(1, 256, 4096, 16),
+            )
+            .unwrap();
+            writer
+                .record(1, |row| row.field(1, |value| value.u32(1)))
+                .unwrap();
+            let mut remaining = offered;
+            let committed = writer
+                .try_supplement_within(CRATE_DIRNAME_SUPPLEMENT, &mut remaining, |row| {
+                    CrateDirnameBinding {
+                        call: [2, 22],
+                        registration,
+                        operand: bind_crate_dirname_operand(&inputs, &exact).unwrap(),
+                    }
+                    .write(row, 1)
+                })
+                .unwrap();
+            (
+                committed,
+                writer.finish().unwrap().sha256,
+                (offered.0 - remaining.0, offered.1 - remaining.1),
+            )
+        };
+        let (committed, digest, paid) = trial(Some("rustc.bzl:2575:17"), (128, 2048));
+        assert_eq!(committed, Ok(()));
+        assert_eq!(trial(Some("rustc.bzl:2575:17"), paid), (Ok(()), digest, paid));
+        assert_ne!(trial(Some("rustc.bzl:2576:17"), paid).1, digest);
+        assert_ne!(trial(None, paid).1, digest);
+        let (refused, retained_base, refused_paid) =
+            trial(Some("rustc.bzl:2575:17"), (paid.0 - 1, paid.1));
+        assert_eq!(
+            refused,
+            Err(GraphReceiptError::Limit(GraphReceiptLimit::Visits))
+        );
+        assert_eq!(refused_paid.0, paid.0 - 1);
+        assert_eq!(retained_base, trial(None, (0, 0)).1);
+        let (refused, same_base, _) =
+            trial(Some("rustc.bzl:2575:17"), (paid.0, paid.1 - 1));
+        assert_eq!(refused, Err(GraphReceiptError::Limit(GraphReceiptLimit::Bytes)));
+        assert_eq!(same_base, retained_base);
     }
 
     #[test]
