@@ -17,9 +17,10 @@ closed all 2,571 Aquery prerequisites and matched the Build producer digest
 general walk, with 119 coupled Runfiles reuses. Cargo action 519 committed its
 callback witness `e05c031c…` in 40,836 visits and 2,651,011 bytes under the
 ordinary authored receipt. The overlay used V2 producer fingerprints. Full Cargo
-recipes and eight C++ recipes remain open. Compact configuration commitments
-advanced the first C++ owner from native dependency rows to original-body
-validation, where 888 visits and 213,057 bytes remained.
+recipes and eight C++ recipes remain open. The O3 overlay `b5795e68…` advanced
+the first C++ owner to original-carrier replay. It reached row 85 of 179 with
+108 populated slots and zero visits left. The Cargo callback left 23,791 visits.
+Later Cargo candidates exhausted them before the canonical owner check.
 
 The O3 Rustc fixture at `390b18e77` with overlay `47e59867…` observed 284
 formatted dirname lines. The full parameter and argv digests matched the earlier
@@ -32,9 +33,13 @@ SourceTarget proofs rose from 124 to 147. Both variants still had 965 CrateInfo
 omissions. The first row advanced to `compile_data`. The exact provider anchor
 exposed seven distinct direct Source Files with matching raw anchors and typed
 storage. The O3 retest at `3ad6e4e78` with overlay `2675f795…` found all eight
-raw keys unassigned for the wrapper and its members. It spent 16,610 visits
-before Source and 25 on the final tail check. All 147 SourceTarget proofs held.
-The field commitment remains open.
+raw keys unassigned for the wrapper and its members. At `94d4b1acc` with overlay
+`001e4182…`, the installed Cquery committed the field and its eight ordinals
+with all 147 SourceTarget proofs. Overlay `b5795e68…` reused the committed
+artifact definition ID and committed the field again with 6,046 more early visits.
+Its unconditional packed cursor reduced SourceTarget coverage to 125. The next
+check requires 147 with legacy admission preserved. Whole-provider coverage
+remains at 965 omissions in both variants.
 
 Installed O3 qualification at `7e4edac6e` used Stage 0 image
 `a3a27e3b…/98651392` and the verified 39-file source overlay `b4226769…`.
