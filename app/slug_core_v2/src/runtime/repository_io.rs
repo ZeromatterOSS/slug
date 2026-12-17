@@ -1668,7 +1668,7 @@ impl RepositoryMaterializer {
         {
             // Keep any late output credit through the source/root rechecks.
             let mut _merge_output_credit = None;
-            self.observe_native_reduce(
+            let observed = self.observe_native_reduce(
                 token,
                 demands,
                 Some(certificate),
@@ -1700,7 +1700,32 @@ impl RepositoryMaterializer {
                     )?;
                     Ok((epoch, true))
                 },
-            )
+            );
+            // This reserve precedes producer I/O. Its rejected batch and
+            // input storage have unwound before we try the exact reader.
+            let Err(refusal @ RepositorySessionError::NativeStorageLimit {
+                stage: RepositoryStorageStage::PhysicalObservation,
+                bank: super::repository_physical_root::NativeResourceBank::RetainedBytes,
+                ..
+            }) = observed
+            else {
+                return observed;
+            };
+
+            // Equality needs no replacement rows. If a row changed, keep the
+            // owning admission refusal: this comparison did not retain the
+            // new rows required for a revision retry.
+            match self.compare_native_certificate_streamed(
+                token,
+                certificate,
+                #[cfg(test)]
+                on_first_refusal,
+                #[cfg(test)]
+                on_charge,
+            )? {
+                Some(true) => Ok(certificate.clone()),
+                Some(false) | None => Err(refusal),
+            }
         }
     }
 

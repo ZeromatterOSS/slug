@@ -740,6 +740,14 @@ fn native_archive_stage_reads_exact_prior_generation_under_successor_scope() {
         [&first_path, &second_path],
         &workspace.path().join("fixture.tar.gz"),
     );
+    reobserve_mixed_archive_certificate_at_physical_limit(
+        &actor,
+        token,
+        &bank,
+        RETAINED_LIMIT,
+        &demands,
+        &workspace.path().join("terminal-source"),
+    );
     let observed = actor.observe_native(token, demands.clone()).unwrap();
     for (demand, path) in demands.iter().zip([&first_path, &second_path]) {
         assert!(matches!(
@@ -828,8 +836,12 @@ fn observe_mixed_archive_generations_at_merge_limit(
     const REPORTED_SHORTFALL: usize = 3_786;
     const BATCHES: usize = 3;
     let row_bytes = std::mem::size_of::<PathObservationDemand>();
-    let rows = (3..=64)
-        .filter(|rows| rows * row_bytes >= REPORTED_SHORTFALL)
+    // The fixture must retire enough demand backing to cover the shortfall.
+    // Derive the search range from the current row layout so compact demands
+    // preserve the same pressure control.
+    let min_rows = BATCHES.max(REPORTED_SHORTFALL.div_ceil(row_bytes));
+    let target_rows = min_rows.max(REPORTED_QUOTE.div_ceil(row_bytes));
+    let rows = (min_rows..=target_rows)
         .min_by_key(|&rows| {
             native_batch_merge_bytes(rows, BATCHES)
                 .unwrap()
@@ -985,6 +997,90 @@ fn observe_mixed_archive_generations_at_merge_limit(
         )) if key == host
     ));
     assert_refunded();
+}
+
+fn reobserve_mixed_archive_certificate_at_physical_limit(
+    actor: &RepositoryMaterializer,
+    token: RepositorySessionToken,
+    bank: &Arc<RepositoryRootResources>,
+    limit: usize,
+    archives: &[PathObservationDemand; 2],
+    host_file: &Path,
+) {
+    use crate::runtime::path_observation::report_unassociated_charge;
+    use crate::runtime::repository_physical_root::NativeResourceBank;
+
+    std::fs::write(host_file, b"old").unwrap();
+    let host = PathObservationDemand::new(
+        PathObservationNamespace::Host,
+        NormalizedAbsolutePath::new(host_file).unwrap(),
+        PathObservationOperation::Lstat,
+    );
+    let mut demands = vec![host.clone()];
+    for archive in archives {
+        let directory = archive.path().as_path().parent().unwrap();
+        for index in 0..512 {
+            let path = directory.join(format!("terminal-absent-{index}"));
+            demands.push(PathObservationDemand::new(
+                archive.namespace(),
+                NormalizedAbsolutePath::new(path).unwrap(),
+                PathObservationOperation::Lstat,
+            ));
+        }
+    }
+    demands.sort_unstable();
+    let certificate = actor.observe_native(token, demands.iter().cloned()).unwrap();
+    let baseline = bank.snapshot();
+    let owning_debit = {
+        let (demands, _input) = actor
+            .collect_native_demands(token, demands.iter().cloned())
+            .unwrap();
+        let physical = actor.split_physical_demands(token, demands).unwrap();
+        assert_eq!(physical.batch_count(), 2);
+        assert_eq!(physical.legacy.as_slice(), std::slice::from_ref(&host));
+        bank.snapshot().retained_bytes - baseline.retained_bytes
+    };
+    let reobserve = || {
+        actor.reobserve_native_certificate(
+            token,
+            &certificate,
+            &mut |_| {},
+            &mut report_unassociated_charge,
+        )
+    };
+
+    let filler = bank
+        .reserve(limit - baseline.retained_bytes - owning_debit + 1, 0, 0)
+        .unwrap();
+    let original = actor.observe_native(token, demands.iter().cloned()).unwrap_err();
+    assert!(matches!(
+        &original,
+        RepositorySessionError::NativeStorageLimit {
+            stage: RepositoryStorageStage::PhysicalObservation,
+            bank: NativeResourceBank::RetainedBytes,
+            used,
+            requested,
+            limit,
+            ..
+        } if used + requested == limit + 1
+    ));
+    let pressured = bank.snapshot();
+    let unchanged = reobserve().unwrap();
+    assert!(certificate.shares_observations(&unchanged));
+
+    std::fs::write(host_file, b"changed host bytes").unwrap();
+    assert_eq!(reobserve().unwrap_err(), original);
+    let refunded = bank.snapshot();
+    assert_eq!(refunded.retained_bytes, pressured.retained_bytes);
+    assert_eq!(refunded.native_fds, pressured.native_fds);
+    assert_eq!(refunded.backing_bytes, pressured.backing_bytes);
+
+    drop(filler);
+    let changed = reobserve().unwrap();
+    assert!(!certificate.shares_observations(&changed));
+    assert!(changed.observations().keys().eq(certificate.observations().keys()));
+    assert_ne!(changed.get(&host), certificate.get(&host));
+    assert_eq!(bank.snapshot().retained_bytes, baseline.retained_bytes);
 }
 
 #[test]
