@@ -66,7 +66,20 @@ impl PreparedAqueryText<'_> {
             return self.render().map(|stdout| (stdout, String::new()));
         }
         let evaluation = self.evaluation.as_ref().as_ref().map_err(Clone::clone)?;
+        #[cfg(not(all(test, feature = "installed-cquery-diagnostic")))]
         let receipt = aquery_receipt::declarations_with_prerequisites(evaluation);
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+        let (receipt, prepared_rustc) = if let Some((request, _)) = &rustc_probe {
+            match aquery_receipt::declarations_with_rustc_range(evaluation, *request) {
+                Ok((receipt, probe)) => (Ok(receipt), Some(probe)),
+                Err(error) => (Err(error), None),
+            }
+        } else {
+            (
+                aquery_receipt::declarations_with_prerequisites(evaluation),
+                None,
+            )
+        };
         #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
         let receipt = receipt.map(|mut receipt| {
             if let Some(probe) = cargo_probe {
@@ -76,18 +89,14 @@ impl PreparedAqueryText<'_> {
         });
         let mut fields = receipt.as_ref().ok().map(|receipt| receipt.action_fields());
         #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
-        if let Some((request, _)) = &rustc_probe
-            && let Some(fields) = fields.as_mut()
-            && let Ok(receipt) = &receipt
-        {
-            fields.rustc_call_range = Some(aquery_receipt::RustcCallRangeProbe::new(
-                *request,
-                *receipt.identity().0,
-            ));
+        if let Some(fields) = fields.as_mut() {
+            fields.rustc_call_range = prepared_rustc;
         }
         let stdout = self.render_with_fields(fields.as_mut())?;
         #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
-        let observed = fields.as_mut().and_then(|fields| fields.rustc_call_range.take());
+        let observed = fields
+            .as_mut()
+            .and_then(|fields| fields.rustc_call_range.take());
         let stderr = receipt
             .map_err(BuildCommandError::infrastructure)?
             .terminal_json(fields.expect("admitted declaration receipt"), evaluation)

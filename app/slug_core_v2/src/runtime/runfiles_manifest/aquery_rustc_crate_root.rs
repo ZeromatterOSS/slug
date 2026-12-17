@@ -26,18 +26,25 @@ const ACTION_LIMIT: usize = 8192;
 pub(super) fn pinned_dirname_request(
     evaluation: &BuildCommandEvaluation,
 ) -> Result<RustcCallRangeRequest<'_>, &'static str> {
-    pinned_rustc_range_request(evaluation, false)
+    pinned_rustc_range_request(evaluation, false, false)
 }
 
 pub(super) fn pinned_cache_extern_request(
     evaluation: &BuildCommandEvaluation,
 ) -> Result<RustcCallRangeRequest<'_>, &'static str> {
-    pinned_rustc_range_request(evaluation, true)
+    pinned_rustc_range_request(evaluation, true, false)
+}
+
+pub(super) fn pinned_cache_mapper_pair_request(
+    evaluation: &BuildCommandEvaluation,
+) -> Result<RustcCallRangeRequest<'_>, &'static str> {
+    pinned_rustc_range_request(evaluation, true, true)
 }
 
 fn pinned_rustc_range_request(
     evaluation: &BuildCommandEvaluation,
     cache_extern: bool,
+    paired_dirname: bool,
 ) -> Result<RustcCallRangeRequest<'_>, &'static str> {
     let requested = evaluation.sole_requested_analysis()?;
     let requested_key = requested
@@ -97,10 +104,16 @@ fn pinned_rustc_range_request(
     let mut work = if cache_extern { 65_536 } else { usize::MAX };
     let binding = aquery_receipt::bind_crate_dirname(spawn.spec(), node.providers(), &mut work)
         .map_err(|_| "rustc_dirname_call")?;
-    if cache_extern {
+    if paired_dirname {
+        RustcCallRangeRequest::cache_pair(action, ordinal, &binding, node.providers())
+    } else if cache_extern {
         RustcCallRangeRequest::cache_extern(action, ordinal, &binding, node.providers())
     } else {
-        Ok(RustcCallRangeRequest::bootstrap(action, ordinal, binding.call))
+        Ok(RustcCallRangeRequest::bootstrap(
+            action,
+            ordinal,
+            binding.call,
+        ))
     }
 }
 

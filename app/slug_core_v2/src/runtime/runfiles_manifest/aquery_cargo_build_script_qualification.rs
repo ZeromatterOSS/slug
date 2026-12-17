@@ -129,12 +129,57 @@ fn installed_bootstrap_cache_build_script_mapped_operand() {
         });
     let inspect_rustc_range = manifest
         .get("inspect_rustc_args_slots")
-        .is_some_and(|value| value.as_bool().expect("inspect_rustc_args_slots must be a boolean"));
-    let require_cache_extern = manifest.get("require_cache_rustc_extern")
-        .is_some_and(|value| value.as_bool().expect("require_cache_rustc_extern must be a boolean"));
-    let inspect_cache_extern = require_cache_extern || manifest.get("inspect_cache_rustc_extern")
-        .is_some_and(|value| value.as_bool().expect("inspect_cache_rustc_extern must be a boolean"));
-    assert!(!inspect_rustc_range || !inspect_cache_extern, "one selected Rustc call per Aquery render");
+        .is_some_and(|value| {
+            value
+                .as_bool()
+                .expect("inspect_rustc_args_slots must be a boolean")
+        });
+    let require_cache_extern = manifest
+        .get("require_cache_rustc_extern")
+        .is_some_and(|value| {
+            value
+                .as_bool()
+                .expect("require_cache_rustc_extern must be a boolean")
+        });
+    let inspect_cache_extern = require_cache_extern
+        || manifest
+            .get("inspect_cache_rustc_extern")
+            .is_some_and(|value| {
+                value
+                    .as_bool()
+                    .expect("inspect_cache_rustc_extern must be a boolean")
+            });
+    let require_cache_rustc_mapper_pair = manifest
+        .get("require_cache_rustc_mapper_pair")
+        .is_some_and(|value| {
+            value
+                .as_bool()
+                .expect("require_cache_rustc_mapper_pair must be a boolean")
+        });
+    let inspect_cache_rustc_mapper_pair = require_cache_rustc_mapper_pair
+        || manifest
+            .get("inspect_cache_rustc_mapper_pair")
+            .is_some_and(|value| {
+                value
+                    .as_bool()
+                    .expect("inspect_cache_rustc_mapper_pair must be a boolean")
+            });
+    assert!(
+        usize::from(inspect_rustc_range)
+            + usize::from(inspect_cache_extern)
+            + usize::from(inspect_cache_rustc_mapper_pair)
+            <= 1,
+        "one selected Rustc observation per Aquery render",
+    );
+    let inspect_rustc =
+        inspect_rustc_range || inspect_cache_extern || inspect_cache_rustc_mapper_pair;
+    let require_dirname_binding = manifest
+        .get("require_rustc_dirname_binding")
+        .is_some_and(|value| {
+            value
+                .as_bool()
+                .expect("require_rustc_dirname_binding must be a boolean")
+        });
     let inspect_terminal = manifest
         .get("inspect_aquery_terminal")
         .is_some_and(|value| {
@@ -143,7 +188,8 @@ fn installed_bootstrap_cache_build_script_mapped_operand() {
                 .expect("inspect_aquery_terminal must be a boolean")
         })
         || require_terminal
-        || inspect_rustc_range || inspect_cache_extern;
+        || inspect_rustc
+        || require_dirname_binding;
     let accepted =
         fixture::prepared_bootstrap_aquery_with_terminal_receipt(&manifest, inspect_terminal);
     let evaluation = accepted.terminal().evaluation.as_ref().as_ref().unwrap();
@@ -190,11 +236,19 @@ fn installed_bootstrap_cache_build_script_mapped_operand() {
         let terminal = accepted.terminal();
         let mut probe = cargo_ordinal.map(CargoCallbackProbe::new);
         let mut rustc_range = Err("rustc_call_unbound");
-        let rustc_probe = if inspect_rustc_range || inspect_cache_extern {
-            let request = if inspect_cache_extern {
+        let bootstrap_request = if inspect_rustc_range || require_dirname_binding {
+            super::rustc_crate_root::pinned_dirname_request(evaluation)
+        } else {
+            Err("rustc_call_unbound")
+        };
+        let expected_dirname = bootstrap_request.as_ref().ok().map(|request| request.ordinal);
+        let rustc_probe = if inspect_rustc {
+            let request = if inspect_cache_rustc_mapper_pair {
+                super::rustc_crate_root::pinned_cache_mapper_pair_request(evaluation)
+            } else if inspect_cache_extern {
                 super::rustc_crate_root::pinned_cache_extern_request(evaluation)
             } else {
-                super::rustc_crate_root::pinned_dirname_request(evaluation)
+                bootstrap_request
             };
             match request {
                 Ok(request) => Some((request, &mut rustc_range)),
@@ -211,13 +265,19 @@ fn installed_bootstrap_cache_build_script_mapped_operand() {
         report["aquery_terminal"] = match rendered {
             Ok((stdout, stderr)) => {
                 drop(stdout);
-                terminal_receipt_status(evaluation, &stderr, expected_callback)
+                terminal_receipt_status(evaluation, &stderr, expected_callback, expected_dirname)
                     .unwrap_or_else(|reason| json!({"status": "unavailable", "reason": reason}))
             }
             Err(_) => json!({"status": "unavailable", "reason": "terminal_render_refused"}),
         };
-        if inspect_rustc_range || inspect_cache_extern {
-            let field = if inspect_cache_extern { "cache_rustc_extern" } else { "rustc_dirname_range" };
+        if inspect_rustc {
+            let field = if inspect_cache_rustc_mapper_pair {
+                "cache_rustc_mapper_pair"
+            } else if inspect_cache_extern {
+                "cache_rustc_extern"
+            } else {
+                "rustc_dirname_range"
+            };
             report[field] = if render_succeeded {
                 rustc_range
                     .map(|observation| observation.report)
@@ -252,6 +312,58 @@ fn installed_bootstrap_cache_build_script_mapped_operand() {
             observed["contributor_projection"]["branch"].as_str(),
             Some("metadata" | "objects"),
         ));
+    }
+    if require_cache_rustc_mapper_pair {
+        let pair = &report["cache_rustc_mapper_pair"];
+        assert_eq!(
+            pair["status"], "observed",
+            "pinned cache Rustc mapper pair refused"
+        );
+        let extern_call = &pair["extern"];
+        let dirname_call = &pair["dirname"];
+        for field in [
+            "parameter_path",
+            "parameter_digest",
+            "argv_sha256",
+            "declarations_sha256",
+        ] {
+            assert!(
+                extern_call[field]
+                    .as_str()
+                    .is_some_and(|text| !text.is_empty())
+            );
+            assert_eq!(
+                extern_call[field], dirname_call[field],
+                "Rustc pair disagrees at {field}"
+            );
+        }
+        for call in [extern_call, dirname_call] {
+            assert_eq!(call["action"].as_u64(), Some(274));
+            assert_eq!(call["output"].as_u64(), Some(0));
+            assert_eq!(call["retained_cache_mapper"]["input_role"], "spawn_input");
+        }
+        assert_eq!(extern_call["coordinate"], json!([2, 19]));
+        assert_eq!(dirname_call["coordinate"], json!([2, 20]));
+        assert_eq!(extern_call["argv_range"], json!([95, 102]));
+        assert_eq!(dirname_call["argv_range"], json!([102, 208]));
+        assert_eq!(extern_call["parameter_lines"], json!([20, 27]));
+        assert_eq!(dirname_call["parameter_lines"], json!([27, 133]));
+        assert_eq!(extern_call["contributor_projection"]["branch"], "metadata");
+        let dirname = &dirname_call["contributor_projection"];
+        assert_eq!(dirname["contributors"].as_u64(), Some(106));
+        assert_eq!(dirname["directories"].as_u64(), Some(106));
+        assert_eq!(
+            extern_call["retained_cache_mapper"]["input_role_counts"],
+            json!([7, 0, 0]),
+            "pinned cache Rustc metadata mapper must prove its seven object fallbacks",
+        );
+    }
+    if require_dirname_binding {
+        assert_eq!(
+            report["aquery_terminal"]["rustc_dirname_binding"]["matched"].as_bool(),
+            Some(true),
+            "selected Rustc authored dirname binding was not committed",
+        );
     }
     if require_terminal {
         assert!(
@@ -332,10 +444,132 @@ fn terminal_cargo_requires_selected_witness_and_build_membership() {
     );
 }
 
+const RUSTC_DIRNAME_BINDING_PREFIX: &str = r#"{"slug_aquery_rustc_dirname_binding":"#;
+
+fn terminal_rustc_dirname_binding(
+    line: Option<&str>,
+    expected: Option<usize>,
+    authored_hash: Option<&str>,
+) -> Result<Value, &'static str> {
+    const SHAPE: &str = "terminal_diagnostics_rustc_dirname_binding";
+    let Some(line) = line else {
+        return Ok(Value::Null);
+    };
+    if line.len() > 384 {
+        return Err(SHAPE);
+    }
+    let envelope: Value = serde_json::from_str(line).map_err(|_| SHAPE)?;
+    let row = &envelope["slug_aquery_rustc_dirname_binding"];
+    if row["version"].as_u64() != Some(1) {
+        return Err(SHAPE);
+    }
+    let ordinal = row["action"]
+        .as_u64()
+        .filter(|&n| n < super::inventory::MAX_ACTIONS as u64)
+        .ok_or(SHAPE)?;
+    let committed = row["committed"].as_bool().ok_or(SHAPE)?;
+    let [escrow_visits, escrow_bytes] = dirname_binding_balance(&row["escrow"]).ok_or(SHAPE)?;
+    let [visits, bytes] = dirname_binding_balance(&row["spent"]).ok_or(SHAPE)?;
+    let saved_framing = escrow_bytes.checked_sub(escrow_visits).ok_or(SHAPE)?;
+    let mapped_calls = saved_framing / 5;
+    if saved_framing % 5 != 0
+        || !(2 * mapped_calls..=3 * mapped_calls).contains(&escrow_visits)
+        || visits > escrow_visits
+        || bytes > escrow_bytes
+        || (committed && (visits == 0 || bytes == 0))
+    {
+        return Err(SHAPE);
+    }
+    let hash = row["authored_sha256"]
+        .as_str()
+        .filter(|hash| {
+            hash.len() == 64
+                && hash
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        })
+        .ok_or(SHAPE)?;
+    if Some(hash) != authored_hash {
+        return Err("terminal_diagnostics_rustc_dirname_anchor");
+    }
+    // Core writes exactly this canonical line. Reject duplicate, reordered,
+    // alternate or unknown members before the protected pass consumes it.
+    if line
+        != format!(
+            concat!(
+                r#"{{"slug_aquery_rustc_dirname_binding":{{"version":1,"action":{},"committed":{}"#,
+                r#","escrow":[{},{}],"spent":[{},{}],"authored_sha256":"{}"}}}}"#,
+            ),
+            ordinal, committed, escrow_visits, escrow_bytes, visits, bytes, hash,
+        )
+    {
+        return Err(SHAPE);
+    }
+    Ok(json!({
+        "matched": committed && expected.is_some_and(|expected| expected as u64 == ordinal),
+        "ordinal": ordinal, "committed": committed, "authored_sha256": hash,
+        "escrow": [escrow_visits, escrow_bytes], "spent": [visits, bytes],
+    }))
+}
+
+fn dirname_binding_balance(row: &Value) -> Option<[u64; 2]> {
+    let [visits, bytes] = row.as_array()?.as_slice() else {
+        return None;
+    };
+    Some([
+        visits.as_u64().filter(|&n| n <= 2_000_000)?,
+        bytes.as_u64().filter(|&n| n <= 64 << 20)?,
+    ])
+}
+
+#[test]
+fn terminal_rustc_dirname_binding_requires_exact_anchor_and_commit() {
+    let hash = "ab".repeat(32);
+    let line = format!(
+        r#"{{"slug_aquery_rustc_dirname_binding":{{"version":1,"action":1,"committed":true,"escrow":[20,70],"spent":[10,30],"authored_sha256":"{hash}"}}}}"#,
+    );
+    let parse = |line: Option<&str>, ordinal, anchor: Option<&str>| {
+        terminal_rustc_dirname_binding(line, ordinal, anchor)
+    };
+    assert_eq!(
+        parse(Some(&line), Some(1), Some(&hash)).unwrap()["matched"],
+        true
+    );
+    assert_eq!(
+        parse(Some(&line), Some(2), Some(&hash)).unwrap()["matched"],
+        false
+    );
+    assert_eq!(parse(None, Some(1), Some(&hash)).unwrap(), Value::Null);
+    assert_eq!(
+        parse(Some(&line), Some(1), None),
+        Err("terminal_diagnostics_rustc_dirname_anchor"),
+    );
+    assert_eq!(
+        parse(Some(&line), Some(1), Some(&"cd".repeat(32))),
+        Err("terminal_diagnostics_rustc_dirname_anchor"),
+    );
+    let refused = line.replace("committed\":true", "committed\":false");
+    assert_eq!(
+        parse(Some(&refused), Some(1), Some(&hash)).unwrap()["matched"],
+        false
+    );
+    for bad in [
+        line.replace("\"action\":1", "\"action\":true"),
+        line.replace("\"action\":1", "\"action\":1,\"action\":1"),
+        line.replace("[10,30]", "[21,30]"),
+        line.replace("[20,70]", "[20,69]"),
+        line.replace("[10,30]", "[0,0]"),
+        format!("{line}{}", " ".repeat(384)),
+    ] {
+        assert!(parse(Some(&bad), Some(1), Some(&hash)).is_err());
+    }
+}
+
 fn terminal_receipt_status(
     evaluation: &super::BuildCommandEvaluation,
     stderr: &str,
     expected_callback: Option<(u32, [u8; 32])>,
+    expected_dirname: Option<usize>,
 ) -> Result<Value, &'static str> {
     if stderr.len() > 16 << 10 {
         return Err("terminal_diagnostics_bound");
@@ -347,11 +581,19 @@ fn terminal_receipt_status(
     let mut authored = None;
     let mut prerequisites = None;
     let mut callback = None;
+    let mut dirname_binding = None;
     for line in stderr.lines().filter(|line| {
         line.starts_with(r#"{"slug_graph_receipt":"#)
             || line.starts_with(r#"{"slug_aquery_prerequisites":"#)
             || line.starts_with(r#"{"slug_test_cargo_callback":"#)
+            || line.starts_with(RUSTC_DIRNAME_BINDING_PREFIX)
     }) {
+        if line.starts_with(RUSTC_DIRNAME_BINDING_PREFIX) {
+            if dirname_binding.replace(line).is_some() {
+                return Err("terminal_diagnostics_duplicate");
+            }
+            continue;
+        }
         let row: Value = serde_json::from_str(line).map_err(|_| "terminal_diagnostics_json")?;
         let object = row.as_object().filter(|row| row.len() == 1)
             .ok_or("terminal_diagnostics_envelope")?;
@@ -380,7 +622,7 @@ fn terminal_receipt_status(
         }
     }
     let cargo_callback = terminal_cargo_status(callback, expected_callback, authored.as_deref())?;
-    let build_membership = if let Some(row) = prerequisites {
+    let (members, build_membership) = if let Some(row) = prerequisites {
         let sha256 = terminal_digest(&row["sha256"])?;
         if row["version"].as_u64() != Some(1)
             || declaration.as_deref() != Some(terminal_digest(&row["declarations_sha256"])?.as_str())
@@ -389,15 +631,21 @@ fn terminal_receipt_status(
         }
         let count = row["count"].as_u64().filter(|count| (1..=4096).contains(count))
             .ok_or("terminal_diagnostics_membership")?;
-        build_membership_status(evaluation, count, &sha256)
-            .unwrap_or_else(|reason| json!({"matched": false, "reason": reason}))
+        (
+            Some(count),
+            build_membership_status(evaluation, count, &sha256)
+                .unwrap_or_else(|reason| json!({"matched": false, "reason": reason})),
+        )
     } else {
-        json!({"matched": false, "reason": "missing_prerequisite_commit"})
+        (None, json!({"matched": false, "reason": "missing_prerequisite_commit"}))
     };
     Ok(json!({
         "status": "observed",
         "cargo_callback": cargo_callback,
-        "prerequisites": {"build_membership": build_membership},
+        "rustc_dirname_binding": terminal_rustc_dirname_binding(
+            dirname_binding, expected_dirname, authored.as_deref(),
+        )?,
+        "prerequisites": {"members": members, "build_membership": build_membership},
     }))
 }
 

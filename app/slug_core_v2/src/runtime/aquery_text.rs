@@ -429,15 +429,7 @@ fn append_spawn(
     writeln!(output, "'\n  Mnemonic: {}\n  Target: {target}\n  Configuration: {}\n  Execution platform: {platform}", spawn.mnemonic(), configuration_token).unwrap();
     #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
     let mut fields = fields;
-    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
-    let observe_inputs = fields.as_ref().and_then(|fields| fields.rustc_call_range.as_ref())
-        .is_some_and(|probe| probe.wants_input_roles(action));
-    append_inputs(output, spawn, |_artifact| {
-        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
-        if observe_inputs && let Some(fields) = fields.as_deref_mut() {
-            fields.rustc_declared_input(action, _artifact);
-        }
-    })?;
+    append_inputs(output, spawn, |_| {})?;
     append_list(output, "Outputs", &outputs);
     drop(outputs);
 
@@ -448,30 +440,33 @@ fn append_spawn(
     // Drop the complete rendered argv at the end of this action, not command.
     {
         #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
-        let selected_call = fields.as_ref().and_then(|fields| {
-            fields.rustc_call_range.as_ref()?.coordinate(action)
+        let selected_calls = fields
+            .as_ref()
+            .and_then(|fields| fields.rustc_call_range.as_ref()?.coordinates(action));
+        let offset_storage = fields.as_ref().and_then(|fields| {
+            fields.spawn_segment_ends(
+                spawn,
+                selected_rustc,
+                #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+                selected_calls.is_some(),
+            )
         });
-        let offset_storage = fields.as_ref().and_then(|fields| fields.spawn_segment_ends(
-            spawn, selected_rustc,
-            #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
-            selected_call.is_some(),
-        ));
         let render_error = |error| format!("{} {target}: {error}", spawn.mnemonic());
         #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
-        let mut call_range = None;
+        let mut call_ranges = [None, None];
         let observed = offset_storage
             .map(|ends| {
                 #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
-                if let Some(call) = selected_call
+                if let Some((calls, len)) = selected_calls
                     && let Some(fields) = fields.as_deref_mut()
                 {
-                    let (observed, range) = spawn.observe_unspilled_argv_mapped_call(
-                        args_context, ends, call, |inputs, outputs| {
-                            fields.rustc_mapped_batch(inputs, outputs);
-                        },
-                    )?;
-                    call_range = range;
-                    return Ok(observed);
+                    return spawn.observe_unspilled_argv_mapped_calls(
+                        args_context,
+                        ends,
+                        &calls[..len],
+                        &mut call_ranges[..len],
+                        |slot, inputs, outputs| fields.rustc_mapped_batch(slot, inputs, outputs),
+                    );
                 }
                 spawn.observe_unspilled_argv(args_context, ends)
             })
@@ -500,7 +495,7 @@ fn append_spawn(
                 configuration.min_param_file_size().ok(),
                 selected_rustc,
                 #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
-                selected_call.map(|_| (action, call_range)),
+                selected_calls.map(|_| (action, call_ranges)),
             );
         }
     }

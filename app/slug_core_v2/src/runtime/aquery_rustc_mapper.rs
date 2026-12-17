@@ -290,6 +290,69 @@ pub(in crate::runtime) fn bind_crate_dirname<'a>(
 }
 
 impl CrateDirnameBinding<'_> {
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    pub(in crate::runtime) fn cache_authority(
+        &self,
+        spawn: &SpawnSpec,
+    ) -> Result<[u8; 32], &'static str> {
+        use slug_build_api_v2::analysis_value::owner_witness::WitnessBudget;
+        use slug_build_api_v2::analysis_value::owner_witness::WitnessWriter;
+        use slug_loading_v2::function_owner::BzlWitnessBudget;
+        use slug_loading_v2::function_owner::portable_bzl_owner_witness;
+        use slug_loading_v2::function_owner::portable_bzl_source_witness;
+
+        let [segment, call] = self.call;
+        let Some(RetainedCommandLineSegment::ArgsSnapshot(snapshot)) =
+            spawn.command_line().segments().get(segment)
+        else {
+            return Err("rustc_cache_registration_slot");
+        };
+        let Some(RetainedArgCall::AddAll(vector)) = snapshot.recipe().calls().get(call) else {
+            return Err("rustc_cache_registration_slot");
+        };
+        let RetainedVectorSource::Mapped {
+            mapper,
+            registration_location,
+            inputs,
+        } = vector.source()
+        else {
+            return Err("rustc_cache_registration_slot");
+        };
+        let RetainedArgsInputs::PublishedDepset(operand) = inputs else {
+            return Err("rustc_cache_registration_slot");
+        };
+        if self
+            .registration
+            .is_some_and(|location| location.len() > 4096)
+            || registration_location.as_deref() != self.registration
+            || !operand.original().same_original(self.operand.original)
+        {
+            return Err("rustc_cache_registration_slot");
+        }
+        let PublishedNode::Function(function) = mapper.published_callable().node() else {
+            return Err("rustc_cache_mapper");
+        };
+        let mut owner_budget = BzlWitnessBudget::new(65_536, 16 << 20);
+        let owner = portable_bzl_owner_witness(function.symbol.owner(), &mut owner_budget)
+            .map_err(|_| "rustc_cache_mapper_owner")?;
+        let source = portable_bzl_source_witness(&function.code.source, &mut owner_budget)
+            .map_err(|_| "rustc_cache_mapper_source")?;
+        drop(owner_budget);
+        let wire = (|| {
+            let mut budget = WitnessBudget::new(8, 4096);
+            let mut wire =
+                WitnessWriter::new(&mut budget, b"slug-rustc-cache-dirname-registration-v1")?;
+            wire.bytes(&owner)?;
+            wire.bytes(&source)?;
+            wire.tag(u8::from(self.registration.is_some()))?;
+            if let Some(location) = self.registration {
+                wire.text(location)?;
+            }
+            Ok::<_, slug_build_api_v2::analysis_value::owner_witness::WitnessError>(wire.finish())
+        })();
+        wire.map_err(|_| "rustc_cache_registration_limit")
+    }
+
     fn write(
         &self,
         row: &mut GraphReceiptRecord<'_>,
