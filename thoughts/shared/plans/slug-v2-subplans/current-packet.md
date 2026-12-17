@@ -35,20 +35,20 @@ The broad Stage 0 scout at `f7af545c1` with overlay `a111228f…` matched
 memberships, owner platforms, RepoMappingManifest, 130 scalar FileWrites and
 284 Rustc dirname contributors matched. The Rustc crate-root field was open.
 
-The split run at `f164d012b` with overlay `b6840ef4…` passed all three
-ordinary commands. Cquery had 2,706 provider payload omissions. Aquery had
-1,073 recipe and eight other action field omissions.
+At `d945fa550` with overlay `12cf0eb7…`, the installed O3 image
+`fcb177bb…/98922624` passed ordinary Query→Cquery→Aquery on one daemon.
+Query produced 20,809 nodes and 50,335 edges, matching the pinned counts.
+The sequence crossed the previous retained-bank refusals. The original
+output root and checkout inventory verified after the single scratch slot
+retired.
 
-The same-daemon run at `c63a0ff42` with overlay `7c605711…` matched 20,809
-Query nodes and 50,335 edges. The bounded XZ decoder passed five O3 controls
-and crossed the Rustfmt allocation refusal. Cquery then refused an owning
-physical observation reservation of 6,373,716 bytes with 2,504,441 available.
-Aquery ran against the previous Query generation and refused source
-selection. Recheck Query→Cquery→Aquery after qualifying streamed certificate
-reobservation under the retained cap.
+Typed Cquery still omits 2,706 providers: 965 CrateInfo, 815 CcInfo, 811
+DepInfo and 115 BuildInfo. The late CcInfo turn received zero work. Earlier
+CcInfo attempts recorded 410 definition and 405 traversal-work refusals.
+Aquery still omits 1,073 spawn recipes and eight other action fields.
 
-The independent combined comparison passed on the same source. It paired
-4,027 actions and verified seven DepInfo fields for
+The independent combined comparison at `c63a0ff42` with overlay `7c605711…`
+paired 4,027 actions and verified seven DepInfo fields for
 `@@//app/slug_reapi_cache_v2:slug_reapi_cache_v2`, with 1,629 Source and 241
 generated File joins. Direct crates, transitive crates and transitive build
 infos remain open. The single scratch slot retired and restored output custody.
