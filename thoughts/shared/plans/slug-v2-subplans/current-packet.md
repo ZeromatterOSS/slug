@@ -22,12 +22,13 @@ parameter lines `[0,1)` and the selected ToolchainInfo sysroot donor at
 (`e05c031c…`), tag 7 and all 2,571 Build/Aquery prerequisites matched.
 The original checkout and output root were restored.
 
-The combined retained O3 candidate `ee8d4d76…` proved 165 SourceTargets
-in all three Cquery lanes. It preserved the five-row tag 26 prefix, saved
-21,043 charged visits and committed six more pairs. Whole CrateInfo remains
-open at an unresolved `is_test` alias. Rustc and symlink Toolchain metadata
-matched with two selected rows each. The compact File and dictionary proof
-reached a Struct at definition 17.
+The retained O3 candidate `d01e3155…` passed 16 controls and the installed
+pair. The next candidate `513caa40…` passed 20 controls, preserved 165
+SourceTargets in three Cquery lanes, retained the five-row tag 26 prefix,
+committed six more pairs and saved 21,041 charged visits. Whole CrateInfo stops
+at `output`. The archive-loaded Toolchain callable control passed and
+the selected original-body proof remains open. The combined host check
+refused because its new diagnostic reader missed nested reports.
 
 The protected broad scout on `bb7ee5406` with candidate `d176577e…` matched
 20,808 Query nodes and 50,334 edges, 18,041 configured nodes and 68,964
@@ -40,15 +41,17 @@ exited zero through Query, Cquery and Aquery.
 The focused candidate `cbc33f10…` matched 14 ordered cache Rustc wrapper
 File operands. Bazel and Slug agreed on the logical Source word at 75 and
 sysroot word at 208. The sysroot FileWrites paired at producer slots
-`[63,0]` and `[70,0]`, respectively. The scratch slot retired and restored
-the checkout. The executed cache Rustc parameter-byte comparison remains open.
+`[63,0]` and `[70,0]`, respectively. The compact execution witness remains
+open at decoder readback. Each scope retired and restored the checkout.
 
 Typed Cquery omits 2,706 providers: 965 CrateInfo, 815 CcInfo, 811 DepInfo
-and 115 BuildInfo. Terminal DepInfo admitted 76 of 885 attempts. The 140
-depset occurrence refusals accounted for 552,415 charged shape visits in the
-retained trial. The late CcInfo turn received zero shape work. Aquery omits
-1,073 spawn recipes and eight other action fields. The Cargo pass attempted
-126 operand proofs and committed one. Whole recipes remain open.
+and 115 BuildInfo. In `513caa40…`, all 139 legacy-full DepInfo refusals
+were discoverable from the root. Subsequent shape discovery consumed
+547,974 visits. The ordinary late CcInfo retry offered six visits and
+committed no rows. Aquery omits 1,073 spawn recipes and eight other action
+fields. Of 126 Cargo operand attempts, one committed and 125 refused at
+the provider-slot join. Exact root cutoff and canonical depset slot proofs
+are the next correctness checks.
 
 The independent combined comparison at `c63a0ff42` with overlay `7c605711…`
 paired 4,027 actions and verified seven DepInfo fields for
