@@ -1543,6 +1543,7 @@ pub(in crate::runtime) struct RustcCallRangeRequest<'a> {
     pub(in crate::runtime) ordinal: usize,
     primary: RustcSelectedCall,
     paired_dirname: Option<RustcSelectedCall>,
+    observed_calls: RustcObservedCalls,
     source_crate_root: Option<&'a CanonicalLabel>,
 }
 
@@ -1552,6 +1553,55 @@ struct RustcSelectedCall {
     call: [usize; 2],
     cache_authority: Option<[u8; 32]>,
     extern_branch: Option<rustc_extern::Branch>,
+}
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+pub(super) type RustcObservedCallRanges =
+    [Option<std::ops::Range<usize>>; SpawnSpec::MAX_OBSERVED_ARGS_CALLS];
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+#[derive(Clone, Copy)]
+pub(super) struct RustcObservedCalls {
+    calls: [[usize; 2]; SpawnSpec::MAX_OBSERVED_ARGS_CALLS],
+    len: usize,
+}
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+impl RustcObservedCalls {
+    fn new(first: [usize; 2]) -> Self {
+        Self {
+            calls: [first; SpawnSpec::MAX_OBSERVED_ARGS_CALLS],
+            len: 1,
+        }
+    }
+
+    pub(super) fn as_slice(&self) -> &[[usize; 2]] {
+        &self.calls[..self.len]
+    }
+
+    fn insert(&mut self, call: [usize; 2]) -> Result<(), &'static str> {
+        let slot = self
+            .as_slice()
+            .binary_search(&call)
+            .err()
+            .ok_or("duplicate_rustc_call_coordinate")?;
+        if self.len == self.calls.len() {
+            return Err("rustc_call_coordinate_limit");
+        }
+        self.calls.copy_within(slot..self.len, slot + 1);
+        self.calls[slot] = call;
+        self.len += 1;
+        Ok(())
+    }
+
+    fn range(
+        &self,
+        ranges: &RustcObservedCallRanges,
+        call: [usize; 2],
+    ) -> Option<std::ops::Range<usize>> {
+        let slot = self.as_slice().binary_search(&call).ok()?;
+        ranges[slot].clone()
+    }
 }
 
 #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
@@ -1574,6 +1624,7 @@ impl<'a> RustcCallRangeRequest<'a> {
                 extern_branch: None,
             },
             paired_dirname: None,
+            observed_calls: RustcObservedCalls::new(call),
             source_crate_root: None,
         }
     }
@@ -1603,6 +1654,7 @@ impl<'a> RustcCallRangeRequest<'a> {
                 extern_branch: Some(bound.branch),
             },
             paired_dirname: None,
+            observed_calls: RustcObservedCalls::new(bound.call),
             source_crate_root: None,
         })
     }
@@ -1625,8 +1677,13 @@ impl<'a> RustcCallRangeRequest<'a> {
             cache_authority: Some(binding.cache_authority(spawn)?),
             extern_branch: None,
         });
+        request.observe_range(binding.call)?;
         request.source_crate_root = pinned_rustc_source_crate_root(spawn, providers);
         Ok(request)
+    }
+
+    pub(in crate::runtime) fn observe_range(&mut self, call: [usize; 2]) -> Result<(), &'static str> {
+        self.observed_calls.insert(call)
     }
 }
 
@@ -1648,37 +1705,31 @@ pub(super) struct RustcCallRangeProbe<'a> {
     declarations_sha256: [u8; 32],
     mapped_batches: [Option<Result<RustcMappedProjection, &'static str>>; 2],
     cache_inputs: Option<Result<rustc_contributors::InputRoles, &'static str>>,
+    file_roles: Option<Result<PreparedRustcFileRoles<'a>, GraphReceiptError>>,
     result: Option<Result<RustcCallRangeObservation, &'static str>>,
 }
 
 #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
 impl<'a> RustcCallRangeProbe<'a> {
     fn new(
-        request: RustcCallRangeRequest<'a>,
+        mut request: RustcCallRangeRequest<'a>,
         declarations_sha256: [u8; 32],
         cache_inputs: Option<Result<rustc_contributors::InputRoles, &'static str>>,
     ) -> Self {
+        let file_roles = request.paired_dirname
+            .map(|_| PreparedRustcFileRoles::admit(&mut request));
         Self {
             request,
             declarations_sha256,
             mapped_batches: [None, None],
             result: None,
             cache_inputs,
+            file_roles,
         }
     }
 
-    pub(super) fn coordinates(
-        &self,
-        action: &ConfiguredAction,
-    ) -> Option<([[usize; 2]; 2], usize)> {
-        if !std::ptr::eq(action, self.request.action) {
-            return None;
-        }
-        let first = self.request.primary.call;
-        Some(match self.request.paired_dirname {
-            Some(second) => ([first, second.call], 2),
-            None => ([first, first], 1),
-        })
+    pub(super) fn coordinates(&self, action: &ConfiguredAction) -> Option<RustcObservedCalls> {
+        std::ptr::eq(action, self.request.action).then_some(self.request.observed_calls)
     }
 
     fn capture(
@@ -1687,7 +1738,7 @@ impl<'a> RustcCallRangeProbe<'a> {
         ordinal: u32,
         producers: &Producers<'_>,
         observed: Option<&ObservedSpawnArguments<'_>>,
-        ranges: [Option<std::ops::Range<usize>>; 2],
+        ranges: RustcObservedCallRanges,
         parameter: &RustcParameterProjection,
     ) {
         if self.result.is_some() {
@@ -1736,7 +1787,11 @@ impl<'a> RustcCallRangeProbe<'a> {
                 ordinal,
             };
             let cache_inputs = self.cache_inputs.take();
-            let [first_range, second_range] = ranges;
+            let first_range = self.request.observed_calls.range(&ranges, self.request.primary.call);
+            let second_range = self
+                .request
+                .paired_dirname
+                .and_then(|call| self.request.observed_calls.range(&ranges, call.call));
             let [first_batch, second_batch] = std::mem::take(&mut self.mapped_batches);
             if self.request.paired_dirname.is_some()
                 && first_range
@@ -1749,6 +1804,19 @@ impl<'a> RustcCallRangeProbe<'a> {
             let first = captured.prove(self.request.primary, first_range, first_batch)?;
             if let Some(dirname) = self.request.paired_dirname {
                 let second = captured.prove(dirname, second_range, second_batch)?;
+                let file_roles = self.file_roles.take()
+                    .unwrap_or(Err(GraphReceiptError::Unsupported("rustc_file_role_unavailable")))
+                    .and_then(|roles| roles.prove(
+                        &captured, self.request.observed_calls, &ranges, producers,
+                    ))
+                    .unwrap_or_else(|error| serde_json::json!({
+                        "status": "refused",
+                        "mask": 0,
+                        "reason": match error {
+                            GraphReceiptError::Unsupported(reason) => reason,
+                            error => refusal_reason(error),
+                        },
+                    }));
                 let arg_files = (|| {
                     let mut inputs = cache_inputs
                         .ok_or(GraphReceiptError::Unsupported("rustc_arg_file_input_rows"))?
@@ -1785,6 +1853,11 @@ impl<'a> RustcCallRangeProbe<'a> {
                         "extern": first.report,
                         "dirname": second.report,
                         "wrapper_arg_files": arg_files,
+                        "auxiliary": {
+                            "action": ordinal,
+                            "declarations_sha256": hex::encode(self.declarations_sha256),
+                            "file_roles": file_roles,
+                        },
                         "source_crate_root_declared_input": self.request.source_crate_root.is_some(),
                     }),
                     contributors: second.contributors,
@@ -1797,6 +1870,152 @@ impl<'a> RustcCallRangeProbe<'a> {
 
     pub(super) fn finish(self) -> Result<RustcCallRangeObservation, &'static str> {
         self.result.unwrap_or(Err("rustc_call_unrendered"))
+    }
+}
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+const RUSTC_FILE_ROLE_VISITS: usize = 8192;
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+struct PreparedRustcFileRoles<'a> {
+    owner: rust_dirname_owner::RustFileMapperOwner<'a>,
+    stdlib: [usize; 2],
+    out_dir: [usize; 2],
+    work_left: usize,
+}
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+impl<'a> PreparedRustcFileRoles<'a> {
+    fn admit(request: &mut RustcCallRangeRequest<'a>) -> Result<Self, GraphReceiptError> {
+        let view = slug_analysis_v2::ConfiguredSpawnActionView::from_configured_action(request.action)
+            .map_err(GraphReceiptError::Unsupported)?;
+        let mut work_left = RUSTC_FILE_ROLE_VISITS;
+        let owner = rust_dirname_owner::admit(
+            &view,
+            &request.action.context().owner().artifact_owner(),
+            &mut work_left,
+        )?;
+        let (stdlib, out_dir) = owner.range_coordinates();
+        let out_dir = out_dir.ok_or(GraphReceiptError::Unsupported("rustc_file_role_out_dir_registration"))?;
+        let mut calls = request.observed_calls;
+        calls.insert(stdlib).and_then(|()| calls.insert(out_dir))
+            .map_err(GraphReceiptError::Unsupported)?;
+        request.observed_calls = calls;
+        Ok(Self { owner, stdlib, out_dir, work_left })
+    }
+
+    fn prove(
+        self,
+        captured: &RustcRenderedCalls<'_>,
+        calls: RustcObservedCalls,
+        ranges: &RustcObservedCallRanges,
+        producers: &Producers<'_>,
+    ) -> Result<serde_json::Value, GraphReceiptError> {
+        use rust_dirname_owner::RenderedRustcFileRole;
+        const SHAPE: GraphReceiptError = GraphReceiptError::Unsupported("rustc_file_role_shape");
+        let Self { owner, stdlib, out_dir, work_left } = self;
+        let mut writer = GraphReceiptWriter::new(
+            GraphReceiptVerb::Aquery,
+            "rustc_file_role_ranges_v1",
+            GraphReceiptLimits::new(1, RUSTC_FILE_ROLE_VISITS, 128 << 10, 16),
+        )?;
+        let mut summary = None;
+        writer.record(rust_dirname_owner::SUPPLEMENT, |row| {
+            row.charge_shape_visits(RUSTC_FILE_ROLE_VISITS - work_left)?;
+            let mut out_dir_work = 0;
+            let bindings = owner.write_observed_bindings(
+                row,
+                captured.ordinal,
+                &|artifact| declared_artifact_coordinate(producers, artifact),
+                &mut out_dir_work,
+            )?;
+            row.charge_shape_visits(out_dir_work)?;
+            let offered = row.remaining_visits();
+            let mut remaining = offered;
+            let (stdlib_span, stdlib_role) = RustcFileRoleRange::bind(
+                captured, &bindings, stdlib, calls.range(ranges, stdlib), &mut remaining,
+            )?;
+            let (out_dir_span, out_dir_role) = RustcFileRoleRange::bind(
+                captured, &bindings, out_dir, calls.range(ranges, out_dir), &mut remaining,
+            )?;
+            row.charge_shape_visits(offered - remaining)?;
+            let RenderedRustcFileRole::StdlibSpawnInput { files, directories } = stdlib_role else {
+                return Err(SHAPE);
+            };
+            if out_dir_role != RenderedRustcFileRole::PrimaryOutDir {
+                return Err(SHAPE);
+            }
+            row.field(10, |value| value.record(1, |row| {
+                row.field(1, |value| value.bytes(captured.declarations))?;
+                row.field(2, |value| value.text(&captured.parameter.path))?;
+                row.field(3, |value| value.text(&captured.parameter.digest))?;
+                row.field(4, |value| value.text(&captured.parameter.argv_sha256))
+            }))?;
+            row.field(11, |value| stdlib_span.write(value))?;
+            row.field(12, |value| out_dir_span.write(value))?;
+            row.field(13, |value| {
+                value.bytes_parts([&(files as u32).to_be_bytes(), &(directories as u32).to_be_bytes()])
+            })?;
+            summary = Some((stdlib_span.positions, out_dir_span.positions, files, directories));
+            Ok(())
+        })?;
+        let digest = writer.finish()?;
+        let (stdlib, out_dir, files, directories) = summary.ok_or(SHAPE)?;
+        Ok(serde_json::json!({
+            "status": "proved",
+            "mask": 3,
+            "stdlib": [stdlib, [files, directories]],
+            "out_dir": out_dir,
+            "sha256": hex::encode(digest.sha256),
+        }))
+    }
+}
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+struct RustcFileRoleRange<'a> {
+    positions: [u32; 6],
+    words: &'a [String],
+}
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+impl<'a> RustcFileRoleRange<'a> {
+    fn bind(
+        captured: &'a RustcRenderedCalls<'_>,
+        bindings: &rust_dirname_owner::BoundRustcFileRoles<'_>,
+        coordinate: [usize; 2],
+        range: Option<std::ops::Range<usize>>,
+        work: &mut usize,
+    ) -> Result<(Self, rust_dirname_owner::RenderedRustcFileRole), GraphReceiptError> {
+        const RANGE: GraphReceiptError = GraphReceiptError::Unsupported("rustc_file_role_range");
+        let range = range.ok_or(RANGE)?;
+        let (lines, words) = rustc_parameter_words(
+            captured.observed.argv(),
+            captured.observed.segment_ends(),
+            captured.parameter,
+            coordinate[0],
+            range.clone(),
+        ).map_err(GraphReceiptError::Unsupported)?;
+        let role = bindings.verify_range(captured.observed, coordinate, range.clone(), work)?;
+        let mut positions = [0; 6];
+        for (slot, position) in positions.iter_mut()
+            .zip([coordinate[0], coordinate[1], range.start, range.end, lines.start, lines.end])
+        {
+            *slot = u32::try_from(position).map_err(|_| RANGE)?;
+        }
+        Ok((Self { positions, words }, role))
+    }
+
+    fn write(&self, value: GraphReceiptValue<'_>) -> Result<WrittenGraphValue, GraphReceiptError> {
+        let positions = self.positions.map(u32::to_be_bytes);
+        value.record(1, |row| {
+            row.field(1, |value| value.bytes_parts(positions.each_ref().map(|position| &position[..])))?;
+            row.field(2, |value| value.sequence(self.words.len(), |items| {
+                for word in self.words {
+                    items.item(|value| value.text(word))?;
+                }
+                Ok(())
+            }))
+        })
     }
 }
 
@@ -1997,16 +2216,13 @@ impl VerifiedCacheMapperRole<'_> {
 }
 
 #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
-fn rustc_mapped_parameter_range(
-    argv: &[String],
+fn rustc_parameter_words<'a>(
+    argv: &'a [String],
     ends: &[usize],
     parameter: &ForcedMultilineParamCommitment,
     segment: usize,
     range: std::ops::Range<usize>,
-    extern_word: bool,
-) -> Result<(std::ops::Range<usize>, usize, [u8; 32]), &'static str> {
-    const MAX_WORDS: usize = 4_096;
-    const MAX_BYTES: usize = 1 << 20;
+) -> Result<(std::ops::Range<usize>, &'a [String]), &'static str> {
     let begin = *ends.get(segment).ok_or("rustc_call_segment_bounds")?;
     let end = *ends
         .get(segment.checked_add(1).ok_or("rustc_call_segment_bounds")?)
@@ -2019,6 +2235,21 @@ fn rustc_mapped_parameter_range(
         return Err("rustc_call_parameter_segment");
     }
     let words = argv.get(range.clone()).ok_or("rustc_call_argv_bounds")?;
+    Ok((range.start - begin..range.end - begin, words))
+}
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+fn rustc_mapped_parameter_range(
+    argv: &[String],
+    ends: &[usize],
+    parameter: &ForcedMultilineParamCommitment,
+    segment: usize,
+    range: std::ops::Range<usize>,
+    extern_word: bool,
+) -> Result<(std::ops::Range<usize>, usize, [u8; 32]), &'static str> {
+    const MAX_WORDS: usize = 4_096;
+    const MAX_BYTES: usize = 1 << 20;
+    let (lines, words) = rustc_parameter_words(argv, ends, parameter, segment, range)?;
     if words.is_empty() || words.len() > MAX_WORDS {
         return Err("rustc_call_word_bound");
     }
@@ -2037,7 +2268,39 @@ fn rustc_mapped_parameter_range(
         hash.update(word.as_bytes());
         hash.update(b"\n");
     }
-    Ok((range.start - begin..range.end - begin, bytes, hash.finalize().into()))
+    Ok((lines, bytes, hash.finalize().into()))
+}
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+#[test]
+fn rustc_observed_call_ranges_keep_pair_coordinates_across_sorted_insertion() {
+    let primary = [2, 19];
+    let dirname = [2, 20];
+    let mut calls = RustcObservedCalls::new(primary);
+    assert_eq!(calls.as_slice(), &[primary]);
+    calls.insert(dirname).unwrap();
+    assert_eq!(calls.as_slice(), &[primary, dirname]);
+
+    // Model range-only calls registered before and after the authority pair.
+    let extra = SpawnSpec::MAX_OBSERVED_ARGS_CALLS - 3;
+    calls.insert([3, 0]).unwrap();
+    for slot in (0..extra).rev() {
+        calls.insert([1, slot]).unwrap();
+    }
+    assert_eq!(calls.as_slice().len(), SpawnSpec::MAX_OBSERVED_ARGS_CALLS);
+    assert!(calls.as_slice().is_sorted());
+    assert_eq!(calls.insert(dirname), Err("duplicate_rustc_call_coordinate"));
+    assert_eq!(calls.insert([4, 0]), Err("rustc_call_coordinate_limit"));
+
+    let mut ranges: RustcObservedCallRanges = Default::default();
+    ranges[extra] = Some(95..102);
+    ranges[extra + 1] = Some(102..208);
+    ranges[extra + 2] = Some(221..221);
+    assert_eq!(calls.range(&ranges, primary), Some(95..102));
+    assert_eq!(calls.range(&ranges, dirname), Some(102..208));
+    assert_eq!(calls.range(&ranges, [3, 0]), Some(221..221));
+    assert_eq!(calls.range(&ranges, [4, 0]), None);
+    assert_eq!(calls.range(&ranges, [1, 0]), None);
 }
 
 #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
@@ -2575,18 +2838,17 @@ impl ActionFields<'_> {
     #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
     pub(super) fn rustc_mapped_batch(
         &mut self,
-        slot: usize,
+        coordinate: [usize; 2],
         inputs: &[slug_build_api_v2::AnalysisValue],
         mapped: &[CompactString],
     ) {
         if let Some(probe) = &mut self.rustc_call_range {
-            let call = match slot {
-                0 => probe.request.primary,
-                1 => match probe.request.paired_dirname {
-                    Some(call) => call,
-                    None => return,
-                },
-                _ => return,
+            let (slot, call) = if coordinate == probe.request.primary.call {
+                (0, probe.request.primary)
+            } else if let Some(call) = probe.request.paired_dirname.filter(|call| coordinate == call.call) {
+                (1, call)
+            } else {
+                return;
             };
             let batch = &mut probe.mapped_batches[slot];
             *batch = Some(if batch.is_none() {
@@ -2621,7 +2883,7 @@ impl ActionFields<'_> {
         selected_rustc: bool,
         #[cfg(all(test, feature = "installed-cquery-diagnostic"))] call_range: Option<(
             &ConfiguredAction,
-            [Option<std::ops::Range<usize>>; 2],
+            RustcObservedCallRanges,
         )>,
     ) {
         let argv = observed.map_or(argv, ObservedSpawnArguments::argv);

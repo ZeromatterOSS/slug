@@ -40,7 +40,6 @@ use crate::args_mapper::UnsupportedTreeArgsDirectoryContext;
 
 // Bazel 9.2 CommandLines.expand reserves this much for every command fragment.
 const PARAM_FILE_ARG_LENGTH_ESTIMATE: usize = 512;
-const MAX_OBSERVED_ARGS_CALLS: usize = 8;
 
 /// Action-local expansion: replacement argv and its virtual inputs are produced together.
 #[derive(Debug, Clone, Eq, PartialEq)]
@@ -268,6 +267,10 @@ impl ObservedSpawnArguments<'_> {
 }
 
 impl SpawnSpec {
+    /// Maximum number of exact Args calls requested from one observed render.
+    #[doc(hidden)]
+    pub const MAX_OBSERVED_ARGS_CALLS: usize = 8;
+
     /// The caller prepays an offset slot for the prefix and each Args segment.
     #[doc(hidden)]
     pub fn observe_unspilled_argv(
@@ -342,13 +345,13 @@ impl SpawnSpec {
         ranges: &mut [Option<Range<usize>>],
         observe: Option<IndexedMappedBatchObserver<'_>>,
     ) -> Result<ObservedSpawnArguments<'_>, ArgsExpansionError> {
-        if calls.len() > MAX_OBSERVED_ARGS_CALLS {
+        if calls.len() > Self::MAX_OBSERVED_ARGS_CALLS {
             return Err(ArgsExpansionError::Limit("observed Args calls".into()));
         }
         if ranges.len() != calls.len() || calls.windows(2).any(|pair| pair[0] >= pair[1]) {
             return Err(ArgsExpansionError::Unsupported("invalid observed Args calls".into()));
         }
-        let mut selected: [Option<Range<usize>>; MAX_OBSERVED_ARGS_CALLS] = Default::default();
+        let mut selected: [Option<Range<usize>>; Self::MAX_OBSERVED_ARGS_CALLS] = Default::default();
         let observed = self.observe_unspilled_argv_with_ranges(
             context,
             ends,

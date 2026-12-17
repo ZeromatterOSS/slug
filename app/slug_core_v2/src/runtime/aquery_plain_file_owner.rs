@@ -163,6 +163,11 @@ impl FileOwnerFrame {
         Self { segment, call, binding }
     }
 
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    pub(super) fn coordinate(&self) -> [usize; 2] {
+        [self.segment as usize, self.call as usize]
+    }
+
     pub(super) fn write(
         self,
         row: &mut GraphReceiptRecord<'_>,

@@ -453,19 +453,20 @@ fn append_spawn(
         });
         let render_error = |error| format!("{} {target}: {error}", spawn.mnemonic());
         #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
-        let mut call_ranges = [None, None];
+        let mut call_ranges = super::aquery_receipt::RustcObservedCallRanges::default();
         let observed = offset_storage
             .map(|ends| {
                 #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
-                if let Some((calls, len)) = selected_calls
+                if let Some(calls) = selected_calls
                     && let Some(fields) = fields.as_deref_mut()
                 {
+                    let calls = calls.as_slice();
                     return spawn.observe_unspilled_argv_mapped_calls(
                         args_context,
                         ends,
-                        &calls[..len],
-                        &mut call_ranges[..len],
-                        |slot, inputs, outputs| fields.rustc_mapped_batch(slot, inputs, outputs),
+                        calls,
+                        &mut call_ranges[..calls.len()],
+                        |slot, inputs, outputs| fields.rustc_mapped_batch(calls[slot], inputs, outputs),
                     );
                 }
                 spawn.observe_unspilled_argv(args_context, ends)

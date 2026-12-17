@@ -232,6 +232,7 @@ fn installed_bootstrap_cache_build_script_mapped_operand() {
             }),
         ),
     };
+    let mut rustc_auxiliary = None;
     if inspect_terminal {
         let terminal = accepted.terminal();
         let mut probe = cargo_ordinal.map(CargoCallbackProbe::new);
@@ -280,7 +281,11 @@ fn installed_bootstrap_cache_build_script_mapped_operand() {
             };
             report[field] = if render_succeeded {
                 rustc_range
-                    .map(|observation| observation.report)
+                    .map(|mut observation| {
+                        rustc_auxiliary = observation.report.as_object_mut()
+                            .and_then(|row| row.remove("auxiliary"));
+                        observation.report
+                    })
                     .unwrap_or_else(|reason| json!({"status": "refused", "reason": reason}))
             } else {
                 json!({"status": "refused", "reason": "terminal_render_refused"})
@@ -297,6 +302,14 @@ fn installed_bootstrap_cache_build_script_mapped_operand() {
         }
     }
     println!("\nSLUG_CARGO_MAPPED_OPERAND {report}");
+    if let Some(auxiliary) = rustc_auxiliary {
+        let encoded = auxiliary.to_string();
+        if encoded.len() <= 1536 {
+            println!("SLUG_CACHE_RUSTC_AUX {encoded}");
+        } else {
+            println!(r#"SLUG_CACHE_RUSTC_AUX {{"status":"refused","reason":"auxiliary_byte_limit"}}"#);
+        }
+    }
     assert!(matched, "pinned installed Cargo callback proof refused");
     if inspect_rustc_range {
         assert_eq!(

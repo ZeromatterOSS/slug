@@ -20,6 +20,8 @@ use slug_build_api_v2::RetainedCommandLineSegment;
 use slug_build_api_v2::RetainedVectorOptions;
 use slug_build_api_v2::RetainedVectorSource;
 use slug_build_api_v2::SpawnSpec;
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+use slug_build_api_v2::actions::ObservedSpawnArguments;
 use slug_build_api_v2::published_value::PublishedNode;
 use slug_build_api_v2::published_value::PublishedValueIdentity;
 use slug_build_api_v2::published_value::PublishedValueRef;
@@ -41,6 +43,8 @@ use super::rustc_mapper::pinned_file_mapper;
 
 pub(super) const SUPPLEMENT: u16 = 3;
 const MAX_SLOTS: usize = 128;
+const MAX_DESCRIPTORS: usize = 2 * (MAX_SLOTS + 1) + 1;
+type FileDescriptors = SmallMap<PublishedValueIdentity, ()>;
 const MAX_RECIPE_VISITS: usize = 4096;
 const SHAPE: GraphReceiptError = GraphReceiptError::Unsupported("Rust stdlib dirname shape");
 const BINDING: GraphReceiptError = GraphReceiptError::Unsupported("Rust stdlib dirname binding");
@@ -64,6 +68,8 @@ pub(in crate::runtime) fn selected_bootstrap_rustc(
 }
 
 pub(super) struct RustFileMapperOwner<'a> {
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    spawn: &'a SpawnSpec,
     files: FileOwnerFrame,
     route: PinnedStdlibInputRoute,
     toolchain: &'a ConfiguredToolchainContextRow,
@@ -324,6 +330,8 @@ pub(super) fn admit<'a>(
     let PinnedStdlibBinding { route, native_roots } = role.bind(mapped, remaining)?;
     let (toolchain_row, toolchain) = role.toolchain();
     Ok(RustFileMapperOwner {
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+        spawn: spawn.spec(),
         files: FileOwnerFrame::new(segment, call, mapped.node_identity()),
         route,
         toolchain,
@@ -382,14 +390,12 @@ impl RustFileMapperOwner<'_> {
         // By construction tag 3 denotes pinned _get_dirname and the exact
         // AddAll options above. Descriptor IDs are local to this proof and
         // include the original leaf aliases across both guarded roots.
-        type Descriptors = SmallMap<PublishedValueIdentity, ()>;
-        const MAX_DESCRIPTORS: usize = 2 * (MAX_SLOTS + 1) + 1;
-        if !Descriptors::storage_bytes_for_capacity(MAX_DESCRIPTORS)
+        if !FileDescriptors::storage_bytes_for_capacity(MAX_DESCRIPTORS)
             .is_some_and(|bytes| bytes <= 32 << 10)
         {
             return Err(GraphReceiptError::Limit(GraphReceiptLimit::Bytes));
         }
-        let mut descriptors = Descriptors::with_capacity(MAX_DESCRIPTORS);
+        let mut descriptors = FileDescriptors::with_capacity(MAX_DESCRIPTORS);
         row.field(7, |value| {
             write_descriptor(value, self.args_original, self.mapped, &mut descriptors)
         })?;
@@ -429,6 +435,168 @@ impl RustFileMapperOwner<'_> {
         })?;
         Ok(Some(operand.position))
     }
+}
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+impl<'a> RustFileMapperOwner<'a> {
+    /// The out-dir call is only a candidate until the body writer binds its
+    /// pinned mapper and exact primary producer.
+    pub(super) fn range_coordinates(&self) -> ([usize; 2], Option<[usize; 2]>) {
+        (self.files.coordinate(), self.out_dir.as_ref().map(|out| out.position.map(|i| i as usize)))
+    }
+
+    /// Write the shared File body once. The caller binds the action/declaration
+    /// and settles `out_dir_work` under the same contract as `write`.
+    /// Publish these roles only after the enclosing record and section finish.
+    pub(super) fn write_observed_bindings(
+        self,
+        row: &mut GraphReceiptRecord<'_>,
+        action: u32,
+        coordinate: &impl Fn(&AnalysisArtifact) -> Option<(u32, u32)>,
+        out_dir_work: &mut usize,
+    ) -> Result<BoundRustcFileRoles<'a>, GraphReceiptError> {
+        let spawn = self.spawn;
+        let stdlib = (self.files.coordinate(), self.mapped);
+        let out_dir = self.out_dir.as_ref().map(|out| (out.position, out.artifact));
+        let (file_setup, _) = super::plain_file_owner::definition_scratch()?;
+        let (descriptor_setup, _) = FileDescriptors::fresh_reservation_quote(MAX_DESCRIPTORS)
+            .ok_or(GraphReceiptError::Limit(GraphReceiptLimit::Bytes))?;
+        row.charge_shape_visits(file_setup + descriptor_setup)?;
+        let written = self.write(row, action, coordinate, out_dir_work)?;
+        let out_dir = out_dir.filter(|(position, _)| Some(*position) == written)
+            .map(|(position, artifact)| (position.map(|i| i as usize), artifact));
+        Ok(BoundRustcFileRoles { spawn, stdlib, out_dir })
+    }
+}
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+pub(super) struct BoundRustcFileRoles<'a> {
+    spawn: &'a SpawnSpec,
+    stdlib: ([usize; 2], &'a AnalysisDepset),
+    out_dir: Option<([usize; 2], &'a AnalysisArtifact)>,
+}
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+#[derive(Debug, Eq, PartialEq)]
+pub(super) enum RenderedRustcFileRole {
+    StdlibSpawnInput { files: usize, directories: usize },
+    PrimaryOutDir,
+}
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+const ROLE_RANGE: GraphReceiptError = GraphReceiptError::Unsupported("rustc_file_role_range");
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+impl BoundRustcFileRoles<'_> {
+    /// The caller supplies the ordinary observer's exact range for this
+    /// coordinate and binds its forced parameter interval to the File body.
+    pub(super) fn verify_range(
+        &self,
+        observed: &ObservedSpawnArguments<'_>,
+        coordinate: [usize; 2],
+        range: std::ops::Range<usize>,
+        work: &mut usize,
+    ) -> Result<RenderedRustcFileRole, GraphReceiptError> {
+        if !observed.execution_directories_for(self.spawn) {
+            return Err(ROLE_RANGE);
+        }
+        let segment = coordinate[0];
+        let next = segment.checked_add(1).ok_or(ROLE_RANGE)?;
+        let bounds = observed.segment_ends().get(segment).zip(observed.segment_ends().get(next));
+        if !bounds.is_some_and(|(&start, &end)| (start..end).contains(&range.start) && range.end <= end) {
+            return Err(ROLE_RANGE);
+        }
+        let words = observed.argv().get(range).ok_or(ROLE_RANGE)?;
+        if coordinate == self.stdlib.0 {
+            return verify_stdlib_words(self.stdlib.1, words, work);
+        }
+        let (position, artifact) = self.out_dir.ok_or(ROLE_RANGE)?;
+        if coordinate != position {
+            return Err(ROLE_RANGE);
+        }
+        verify_out_dir_words(artifact, words, work)
+    }
+}
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+fn checked_role_dirname(file: &AnalysisArtifact, work: &mut usize) -> Result<String, GraphReceiptError> {
+    let parts = file.path_parts();
+    let bytes = parts.as_slice().iter().try_fold(0usize, |total, part| {
+        total.checked_add(part.len()).filter(|&size| size <= super::MAX_PATH_BYTES)
+    }).ok_or(GraphReceiptError::Limit(GraphReceiptLimit::Bytes))?;
+    // The existing File dirname projection owns at most one path and one
+    // directory string, both bounded before either allocation.
+    charge(work, 1 + bytes.div_ceil(64))?;
+    let dirname = file.dirname();
+    if dirname.is_empty() || dirname.bytes().any(|byte| matches!(byte, 0 | b'\r' | b'\n')) {
+        return Err(ROLE_RANGE);
+    }
+    Ok(dirname)
+}
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+fn verify_stdlib_words(
+    files: &AnalysisDepset,
+    words: &[String],
+    work: &mut usize,
+) -> Result<RenderedRustcFileRole, GraphReceiptError> {
+    let slots = files.successors();
+    let file_count = slots.len();
+    if files.order() != slug_build_api_v2::DepsetOrder::Default
+        || !(1..=MAX_SLOTS).contains(&file_count)
+        || words.is_empty() || words.len() > 2 * file_count || words.len() % 2 != 0
+    {
+        return Err(ROLE_RANGE);
+    }
+    let mut consumed = 0;
+    for slot in slots {
+        let NativeFileSlot::Direct(file) = native_file_slot(slot, "Rust stdlib File")? else {
+            return Err(ROLE_RANGE);
+        };
+        let dirname = checked_role_dirname(file, work)?;
+        // The admitted default-order row has only direct Files. Removing a
+        // repeated File cannot change the first occurrence of its directory.
+        // The already verified output prefix supplies the deduplication keys.
+        let mut seen = false;
+        for pair in words[..consumed].chunks_exact(2) {
+            charge(work, 1 + dirname.len().min(pair[1].len()).div_ceil(64))?;
+            if pair[1] == dirname {
+                seen = true;
+                break;
+            }
+        }
+        if seen {
+            continue;
+        }
+        let [flag, operand] = words.get(consumed..consumed + 2).ok_or(ROLE_RANGE)? else {
+            return Err(ROLE_RANGE);
+        };
+        charge(work, 1 + dirname.len().min(operand.len()).div_ceil(64))?;
+        if flag != "-L" || operand != &dirname {
+            return Err(ROLE_RANGE);
+        }
+        consumed += 2;
+    }
+    if consumed != words.len() {
+        return Err(ROLE_RANGE);
+    }
+    Ok(RenderedRustcFileRole::StdlibSpawnInput { files: file_count, directories: consumed / 2 })
+}
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+fn verify_out_dir_words(
+    primary: &AnalysisArtifact,
+    words: &[String],
+    work: &mut usize,
+) -> Result<RenderedRustcFileRole, GraphReceiptError> {
+    let [word] = words else { return Err(ROLE_RANGE) };
+    let directory = word.strip_prefix("--out-dir=").ok_or(ROLE_RANGE)?;
+    let expected = checked_role_dirname(primary, work)?;
+    charge(work, 1 + expected.len().min(directory.len()).div_ceil(64))?;
+    if directory != expected {
+        return Err(ROLE_RANGE);
+    }
+    Ok(RenderedRustcFileRole::PrimaryOutDir)
 }
 
 fn write_key(
@@ -659,6 +827,53 @@ fn pinned_stdlib_role_uses_the_selected_type_and_exact_spawn_input() {
         wrong.bind(&foreign, &mut remaining).err(),
         Some(GraphReceiptError::Unsupported("input_occurrence_absent")),
     );
+}
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+#[test]
+fn rendered_rustc_file_roles_require_exact_order_and_primary_parent() {
+    use slug_build_api_v2::{AnalysisValue, DepsetOrder};
+    let file = |label| AnalysisValue::artifact(AnalysisArtifact::Source(
+        CanonicalLabel::parse(label).unwrap(),
+    ));
+    let members = [file("@@//z:first"), file("@@foreign+//a:one"), file("@@//z:other")];
+    let stdlib = AnalysisDepset::new(DepsetOrder::Default, members.to_vec(), vec![]).unwrap();
+    let valid = ["-L", "z", "-L", "external/foreign+/a"].map(str::to_owned);
+    let mut work = 1024;
+    let expected = Ok(RenderedRustcFileRole::StdlibSpawnInput { files: 3, directories: 2 });
+    assert_eq!(verify_stdlib_words(&stdlib, &valid, &mut work), expected);
+    let mut exact = 1024 - work;
+    assert_eq!(verify_stdlib_words(&stdlib, &valid, &mut exact), expected);
+    assert_eq!(exact, 0);
+    assert_eq!(verify_stdlib_words(&stdlib, &valid, &mut (1024 - work - 1)),
+        Err(GraphReceiptError::Limit(GraphReceiptLimit::Visits)));
+    for wrong in [
+        vec!["-L", "external/foreign+/a", "-L", "z"],
+        vec!["-L", "z", "-L", "z", "-L", "external/foreign+/a"],
+        vec!["-Ldependency=z", "-L", "external/foreign+/a"],
+        vec!["-L", "z"],
+    ] {
+        assert_eq!(verify_stdlib_words(&stdlib, &wrong.into_iter().map(str::to_owned).collect::<Vec<_>>(),
+            &mut 1024), Err(ROLE_RANGE));
+    }
+    let topological = AnalysisDepset::new(DepsetOrder::Topological, members.to_vec(), vec![]).unwrap();
+    assert_eq!(verify_stdlib_words(&topological, &valid, &mut 1024), Err(ROLE_RANGE));
+
+    let root = crate::runtime::configured_output::test_root();
+    let owner = AnalysisConfiguredTargetKey::new(
+        CanonicalLabel::parse("@@//:rustc").unwrap(), root.configuration().canonical_bytes(),
+    );
+    let primary = AnalysisArtifact::Derived {
+        owner,
+        output: ActionOutput::new(root, "same/primary.rlib", ActionOutputKind::File),
+    };
+    let directory = primary.dirname();
+    assert_eq!(verify_out_dir_words(&primary, &[format!("--out-dir={directory}")], &mut 1024),
+        Ok(RenderedRustcFileRole::PrimaryOutDir));
+    assert_eq!(verify_out_dir_words(&primary, &[format!("--out-dir={directory}/elsewhere")],
+        &mut 1024), Err(ROLE_RANGE));
+    assert_eq!(verify_out_dir_words(&primary, &["--out-dir".to_owned(), directory], &mut 1024),
+        Err(ROLE_RANGE));
 }
 
 #[test]
