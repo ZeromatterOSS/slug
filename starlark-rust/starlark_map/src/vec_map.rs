@@ -91,6 +91,10 @@ impl<K, V> VecMap<K, V> {
         self.buckets.capacity()
     }
 
+    pub(crate) fn stored_hashes(&self) -> &[StarlarkHashValue] {
+        self.buckets.bbb()
+    }
+
     #[inline]
     pub(crate) fn get_index_of_hashed_raw(
         &self,

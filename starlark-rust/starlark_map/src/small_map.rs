@@ -68,6 +68,9 @@ const NO_INDEX_THRESHOLD: usize = 32;
 #[cfg(not(rust_nightly))]
 const NO_INDEX_THRESHOLD: usize = 16;
 
+const ORDERED_HASH_BUCKETS: usize = 256;
+const ORDERED_HASHES_PER_VISIT: usize = 4;
+
 /// A bounded construction failure. No partial map is returned.
 #[derive(Debug, PartialEq, Eq)]
 pub enum BoundedMapError<E> {
@@ -406,6 +409,90 @@ impl<K, V> SmallMap<K, V> {
             Some(error) => Err(BoundedMapError::Operation(error)),
             None => Ok(slot),
         }
+    }
+
+    /// Fixed scratch for one exact scan of the existing ordered full hashes.
+    #[doc(hidden)]
+    pub const fn ordered_hash_batch_control_bytes<const N: usize>() -> usize {
+        mem::size_of::<[u32; ORDERED_HASH_BUCKETS]>() + mem::size_of::<[Option<usize>; N]>()
+            + mem::size_of::<[usize; 8]>()
+    }
+
+    /// Fixed work for a full ordered scan with at least one active hash.
+    /// Candidates sharing a bucket are charged separately as they are checked.
+    /// An empty map or zero-width batch only pays the key-count pass.
+    #[doc(hidden)]
+    pub fn ordered_hash_batch_scan_work<const N: usize>(&self) -> Option<usize> {
+        if N > u32::BITS as usize {
+            return None;
+        }
+        if N == 0 || self.is_empty() {
+            return Some(N);
+        }
+        Some(ORDERED_HASH_BUCKETS + 2 * N + self.len().div_ceil(ORDERED_HASHES_PER_VISIT))
+    }
+
+    /// Probe up to 32 keys using the existing insertion-order full-hash lane.
+    /// Pay before each fixed group of four hash words and each candidate
+    /// check. A returned miss proves absence from the entire borrowed map.
+    #[doc(hidden)]
+    pub fn find_hashed_ordered_batch<const N: usize, E>(
+        &self,
+        hashes: &[Option<StarlarkHashValue>; N],
+        mut keys_equal: impl FnMut(usize, &K) -> Result<bool, E>,
+        charge: &mut impl FnMut(usize, usize) -> Result<(), E>,
+    ) -> Result<[Option<usize>; N], BoundedMapError<E>> {
+        if N > u32::BITS as usize {
+            return Err(BoundedMapError::SizeOverflow);
+        }
+        charge(N, 0).map_err(BoundedMapError::Operation)?;
+        let mut result = [None; N];
+        let mut remaining = hashes.iter().flatten().count();
+        if remaining == 0 || self.is_empty() {
+            return Ok(result);
+        }
+        charge(ORDERED_HASH_BUCKETS + N, 0).map_err(BoundedMapError::Operation)?;
+        let mut buckets = [0u32; ORDERED_HASH_BUCKETS];
+        let bucket = |hash: StarlarkHashValue| {
+            hash.promote() as usize & (ORDERED_HASH_BUCKETS - 1)
+        };
+        for (position, hash) in hashes.iter().enumerate() {
+            if let Some(hash) = hash {
+                buckets[bucket(*hash)] |= 1 << position;
+            }
+        }
+        for (group, stored) in self
+            .entries
+            .stored_hashes()
+            .chunks(ORDERED_HASHES_PER_VISIT)
+            .enumerate()
+        {
+            charge(1, 0).map_err(BoundedMapError::Operation)?;
+            for (offset, &hash) in stored.iter().enumerate() {
+                let bucket = &mut buckets[bucket(hash)];
+                let mut candidates = *bucket;
+                while candidates != 0 {
+                    charge(1, 0).map_err(BoundedMapError::Operation)?;
+                    let candidate = candidates.trailing_zeros() as usize;
+                    let bit = 1 << candidate;
+                    candidates &= !bit;
+                    if hashes[candidate] != Some(hash) {
+                        continue;
+                    }
+                    let row = group * ORDERED_HASHES_PER_VISIT + offset;
+                    let (key, _) = self.entries.get_index(row).expect("ordered stored hash row");
+                    if keys_equal(candidate, key).map_err(BoundedMapError::Operation)? {
+                        result[candidate] = Some(row);
+                        *bucket &= !bit;
+                        remaining -= 1;
+                    }
+                }
+                if remaining == 0 {
+                    return Ok(result);
+                }
+            }
+        }
+        Ok(result)
     }
 
     /// Find a prehashed key after admitting control scans and candidate checks.

@@ -11,6 +11,46 @@ use crate::small_map::SmallMap;
 use crate::small_set::SmallSet;
 
 #[test]
+fn ordered_hash_batch_pays_one_scan_and_exact_collision_checks() {
+    const PRIMARY: usize = 4096;
+    const EXACT: usize = 3 + 256 + 3 + PRIMARY / 4 + 4;
+    let collision = StarlarkHashValue::new_unchecked(7);
+    let other = (8..1024).map(StarlarkHashValue::new_unchecked)
+        .find(|hash| hash.promote() as u8 != collision.promote() as u8)
+        .unwrap();
+    let mut map = SmallMap::with_capacity(PRIMARY);
+    for row in 0..PRIMARY {
+        let hash = if matches!(row, 10 | 3000) { collision } else { other };
+        map.insert_hashed_unique_unchecked(Hashed::new_unchecked(hash, row), ());
+    }
+    assert_eq!(map.ordered_hash_batch_scan_work::<3>(), Some(EXACT - 4));
+    assert_eq!(map.ordered_hash_batch_scan_work::<25>(), Some(1330));
+    assert_eq!(map.ordered_hash_batch_scan_work::<33>(), None);
+    assert_eq!(SmallMap::<u32, ()>::new().ordered_hash_batch_scan_work::<3>(), Some(3));
+    let hashes = [Some(collision), Some(collision), None];
+    let probe = |mut work: usize| {
+        let result = map.find_hashed_ordered_batch(
+            &hashes,
+            |query, key| Ok(*key == [3000, PRIMARY][query]),
+            &mut |cost, bytes| {
+                assert_eq!(bytes, 0);
+                work = work.checked_sub(cost).ok_or("ordered hash work")?;
+                Ok(())
+            },
+        );
+        (result, work)
+    };
+    assert_eq!(probe(4507), (Ok([Some(3000), None, None]), 4507 - EXACT));
+    assert_eq!(probe(EXACT), (Ok([Some(3000), None, None]), 0));
+    assert_eq!(
+        probe(EXACT - 1),
+        (Err(BoundedMapError::Operation("ordered hash work")), 0),
+    );
+    assert_eq!(map.len(), PRIMARY);
+    assert_eq!(map.get_index(3000).map(|(key, _)| *key), Some(3000));
+}
+
+#[test]
 fn fresh_index_forecast_covers_the_pinned_requested_capacity_layout() {
     for count in [1, 3, 7, 8, 17, 29, 56, 57, 65, 128] {
         let actual = RawTable::<usize>::try_with_capacity(count).unwrap();
