@@ -180,6 +180,89 @@ impl Drop for FrozenOrdinalTrial<'_> {
     }
 }
 
+/// One source writer borrows the resolver and its reversible cleanup reserve.
+/// Failed frames keep the reserve charged and remove only their own ordinals.
+#[doc(hidden)]
+pub struct SourceFrozenOrdinalFrame<'a> {
+    resolver: &'a mut SealedOccurrenceResolver,
+    checkpoint: u32,
+    sibling_checkpoint: u32,
+}
+
+impl SourceFrozenOrdinalFrame<'_> {
+    const TERMINAL: u32 = 1 << 31;
+    const COMMITTED: u32 = u32::MAX;
+
+    pub fn checkpoint(&self) -> usize {
+        (self.checkpoint & !Self::TERMINAL) as usize
+    }
+
+    pub fn sibling_checkpoint(&self) -> usize {
+        self.sibling_checkpoint as usize
+    }
+
+    pub fn remaining_work(&self) -> usize {
+        self.resolver.remaining_work()
+    }
+
+    pub fn charge_work(&mut self, work: usize) -> Result<(), PublishedValueError> {
+        self.resolver.charge_terminal_work(work)
+    }
+
+    pub fn identify(
+        &mut self,
+        value: &PublishedValueRef,
+    ) -> (Result<Option<SealedOccurrenceOrdinal>, PublishedValueError>, [usize; 3]) {
+        if self.checkpoint & Self::TERMINAL != 0 {
+            self.resolver.identify_with_terminal_work(value)
+        } else {
+            (self.resolver.identify(value), [0; 3])
+        }
+    }
+
+    pub fn reserve_sibling<K: Eq + std::hash::Hash, V>(
+        &mut self,
+        count: usize,
+    ) -> Result<SmallMap<K, V>, PublishedValueError> {
+        self.resolver.reserve_sibling_index(count)
+    }
+
+    pub fn append_sibling<K: Eq + std::hash::Hash>(
+        &mut self,
+        index: &mut SmallMap<K, ()>,
+        key: K,
+    ) -> Result<usize, PublishedValueError> {
+        self.resolver.append_sibling_ordinal(index, key)
+    }
+
+    /// The caller has committed the complete writer frame. Existing terminal
+    /// rows imply a full, immutable base and suffix. A new prefix row never
+    /// contributes to the reversible reserve returned here.
+    pub fn commit(mut self) -> usize {
+        let [base, suffix, tail] = self.resolver.committed_frozen_counts();
+        let prior_tail = self.checkpoint().saturating_sub(base + suffix);
+        let returned = if self.checkpoint & Self::TERMINAL != 0 {
+            tail - prior_tail
+        } else {
+            0
+        };
+        self.resolver.remaining_work += returned;
+        self.checkpoint = Self::COMMITTED;
+        returned
+    }
+}
+
+impl Drop for SourceFrozenOrdinalFrame<'_> {
+    fn drop(&mut self) {
+        if self.checkpoint != Self::COMMITTED {
+            let checkpoint = self.checkpoint();
+            self.resolver.discard_ordinals_after(checkpoint);
+        }
+    }
+}
+
+const _: () = assert!(RETAINED_FACT_LIMIT < SourceFrozenOrdinalFrame::TERMINAL as usize);
+
 /// Resolves frozen alias identity independently from descriptor body proof.
 /// Keep one instance for all covered roots of an accepted command receipt.
 /// Only first-encounter ordinals leave this table.
@@ -1060,6 +1143,18 @@ impl SealedOccurrenceResolver {
             .transpose()
     }
 
+    /// Borrow the same frozen resolver until one Source supplement settles.
+    #[doc(hidden)]
+    pub fn open_source_ordinal_frame(
+        &mut self,
+        sibling_checkpoint: u32,
+        terminal: bool,
+    ) -> SourceFrozenOrdinalFrame<'_> {
+        let checkpoint = self.ordinal_checkpoint() as u32
+            | if terminal { SourceFrozenOrdinalFrame::TERMINAL } else { 0 };
+        SourceFrozenOrdinalFrame { resolver: self, checkpoint, sibling_checkpoint }
+    }
+
     /// Resolve once and report charged slot and ordinal work alongside the
     /// number of terminal index buckets actually inspected.
     #[doc(hidden)]
@@ -1861,6 +1956,73 @@ mod tests {
                 imports,
             }))
             .unwrap()
+    }
+
+    #[test]
+    fn source_frozen_frame_returns_only_committed_tail_cleanup() {
+        let value = |key| {
+            let mut builder = PublishedValueArenaBuilder::new();
+            let leaf = builder.string_leaf("equal body").unwrap();
+            let node = append(&mut builder, leaf);
+            seal(builder, &[key]).value(node).unwrap()
+        };
+        let [first, suffix, source, foreign] = [1, 2, 3, 4].map(value);
+        let mut resolver = SealedOccurrenceResolver::new(8, 128, 65_536).unwrap();
+        resolver.ordinal_limit = 1;
+        resolver.suffix_limit = 1;
+        assert_eq!(resolver.identify(&first).unwrap().unwrap().ordinal(), 0);
+        {
+            let mut frame = resolver.open_source_ordinal_frame(15, true);
+            assert_eq!(frame.sibling_checkpoint(), 15);
+            assert_eq!(frame.identify(&suffix).0.unwrap().unwrap().ordinal(), 1);
+            assert_eq!(frame.commit(), 0);
+        }
+        // Install a paid terminal table with the same full prefix as
+        // the ordinary terminal Source frontier.
+        let (init, bytes) = TerminalOrdinals::quote(8).unwrap();
+        resolver.charge_terminal_work(init).unwrap();
+        resolver.remaining_bytes -= bytes;
+        resolver.terminal_ordinals = Some(TerminalOrdinals::try_new(8).unwrap());
+
+        resolver.remaining_work = 4;
+        {
+            let mut frame = resolver.open_source_ordinal_frame(15, true);
+            let (result, used) = frame.identify(&source);
+            assert_eq!(result, Err(PublishedValueError::Limit("receipt original occurrence work")));
+            assert_eq!(used, [1, 2, 1]);
+        }
+        assert_eq!(resolver.remaining_work(), 1);
+        assert_eq!(resolver.ordinal_checkpoint(), 2);
+
+        resolver.remaining_work = 5;
+        {
+            let mut frame = resolver.open_source_ordinal_frame(15, true);
+            assert_eq!(frame.identify(&source).0.unwrap().unwrap().ordinal(), 2);
+            assert_eq!(frame.remaining_work(), 0);
+            assert_eq!(frame.commit(), 1);
+        }
+        assert_eq!(resolver.remaining_work(), 1);
+        assert_eq!(resolver.ordinal_checkpoint(), 3);
+
+        resolver.remaining_work = 8;
+        {
+            let mut frame = resolver.open_source_ordinal_frame(15, true);
+            assert_eq!(frame.identify(&source).0.unwrap().unwrap().ordinal(), 2);
+            assert_eq!(frame.identify(&foreign).0.unwrap().unwrap().ordinal(), 3);
+            assert_eq!(frame.remaining_work(), 0);
+            // The recorded writer refusal drops the whole tentative frame.
+        }
+        assert_eq!(resolver.remaining_work(), 0);
+        assert_eq!(resolver.ordinal_checkpoint(), 3);
+
+        resolver.remaining_work = 5;
+        {
+            let mut frame = resolver.open_source_ordinal_frame(15, false);
+            assert_eq!(frame.identify(&foreign).0.unwrap().unwrap().ordinal(), 3);
+            assert_eq!(frame.commit(), 0);
+        }
+        assert_eq!(resolver.remaining_work(), 0);
+        assert_eq!(resolver.ordinal_checkpoint(), 4);
     }
 
     fn mixed(imported_payload: i64) -> PublishedValueRef {

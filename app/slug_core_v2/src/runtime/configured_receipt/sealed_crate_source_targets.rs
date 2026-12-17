@@ -12,6 +12,8 @@ use slug_build_api_v2::ProviderValue;
 use slug_build_api_v2::published_value::PublishedNode;
 use slug_build_api_v2::published_value::PublishedValueError;
 use slug_build_api_v2::published_value::PublishedValueRef;
+use slug_build_api_v2::published_value::SealedOccurrenceOrdinal;
+use slug_build_api_v2::published_value::SourceFrozenOrdinalFrame;
 use slug_query_v2::receipt::GraphReceiptError;
 use slug_query_v2::receipt::GraphReceiptRecord;
 use slug_query_v2::receipt::GraphReceiptWriter;
@@ -20,11 +22,17 @@ use super::super::CqueryCommandEvaluation;
 use super::super::TerminalSourceWork;
 use super::super::artifact_depsets::SealedSourceArtifacts;
 use super::super::native_payloads::write_slot_fields;
+use super::DepsetOrdinalSuffix;
+use super::Depsets;
+use super::FileNodes;
 use super::Originals;
 use super::SealedCrateFields;
 use super::cc_info;
+use super::depset_ordinal;
 use super::descriptor_error;
+use super::discard_depset_ordinals_after;
 use super::order_tag;
+use super::source_target_file_aliases;
 use super::source_target_parts;
 
 const FRAME_TAG: u16 = 16;
@@ -67,14 +75,29 @@ const SOURCE_CHUNK_BYTES: usize = std::mem::size_of::<[[[u8; 4]; WORDS]; CHUNK]>
 pub(super) fn terminal_wire_reserve(candidates: usize, work: usize) -> (usize, usize) {
     (11 * candidates + work / 8, 185 * candidates + 21 * work)
 }
+struct SourceAliasSlots<'a> {
+    depsets: &'a mut Depsets,
+    suffix: &'a mut DepsetOrdinalSuffix,
+    files: &'a FileNodes,
+}
+
+// The scoped loan and its sibling borrows replace the old ordinal checkpoint
+// and optional root-charge snapshot, inside the unchanged Source frame.
+const _: () = assert!(
+    std::mem::size_of::<SourceFrozenOrdinalFrame<'_>>()
+        + std::mem::size_of::<SourceAliasSlots<'_>>()
+        <= std::mem::size_of::<super::OriginalOrdinalCheckpoint>()
+            + std::mem::size_of::<Option<usize>>()
+);
+
 pub(super) const TERMINAL_FRAME_BYTES: usize = SOURCE_CHUNK_BYTES
         + std::mem::size_of::<[[u32; 6]; 2]>()
         + std::mem::size_of::<[[u32; WORDS]; 2]>()
         + std::mem::size_of::<super::OriginalOrdinalCheckpoint>()
+        + std::mem::size_of::<Option<usize>>()
         + std::mem::size_of::<SourceOriginalGate>()
         + std::mem::size_of::<GraphReceiptWriter>()
-        + std::mem::size_of::<[usize; 3]>()
-        + std::mem::size_of::<Option<usize>>();
+        + std::mem::size_of::<[usize; 3]>();
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(usize)]
@@ -301,22 +324,32 @@ impl SealedCrateFields {
             .0
             .as_mut()
             .expect("the required CrateInfo original was visited");
-        let checkpoint = originals.ordinal_checkpoint();
         let usage = writer.finished_usage()?;
+        let checkpoint = u32::try_from(originals.ordinal_checkpoint().depsets)
+            .expect("bounded Source depset ordinals");
+        let mut frozen = originals.resolver.open_source_ordinal_frame(checkpoint, terminal);
+        let aliases = SourceAliasSlots {
+            depsets: &mut originals.depsets,
+            suffix: &mut originals.depset_suffix,
+            files: &originals.file_nodes,
+        };
         let mut original_gate = SourceOriginalGate::RootOriginal;
         let write = |row: &mut GraphReceiptRecord<'_>| {
             write_slot_fields(row, node, provider_slot, |value| {
-                let frozen = source_frozen_ordinal(
-                    originals,
+                let frozen_root = source_frame_ordinal(
+                    &mut frozen,
                     &root,
                     SourceOriginalGate::RootOriginal,
                     &mut original_gate,
-                    work.as_deref_mut().map(|work| (work, checkpoint.frozen)),
+                    work.as_deref_mut(),
                 )?;
-                let before = terminal.then(|| originals.resolver.remaining_work());
-                let occurrence = originals.depset_ordinal(&set.occurrence);
-                if let (Some(work), Some(before)) = (work.as_deref_mut(), before) {
-                    work.depset += before - originals.resolver.remaining_work();
+                if let Some(work) = work.as_deref_mut() {
+                    work.depset += frozen.remaining_work();
+                }
+                let occurrence =
+                    depset_ordinal(&mut frozen, aliases.depsets, aliases.suffix, &set.occurrence);
+                if let Some(work) = work.as_deref_mut() {
+                    work.depset -= frozen.remaining_work();
                 }
                 let Some(occurrence) = occurrence else {
                     original_gate = SourceOriginalGate::DepsetOrdinal;
@@ -324,7 +357,7 @@ impl SealedCrateFields {
                 };
                 let coordinates = [
                     slot as u32,
-                    frozen,
+                    frozen_root,
                     occurrence,
                     order_tag(set.order),
                     set.depth as u32,
@@ -345,7 +378,7 @@ impl SealedCrateFields {
                                     chunk[..count].iter_mut().zip(inputs.by_ref().take(count))
                                 {
                                     if let Some(work) = work.as_deref_mut() {
-                                        if originals.resolver.charge_terminal_work(1).is_err() {
+                                        if frozen.charge_work(1).is_err() {
                                             original_gate = SourceOriginalGate::FrozenWork;
                                             return Err(UNPROVED_ORIGINAL);
                                         }
@@ -358,12 +391,12 @@ impl SealedCrateFields {
                                         .arena()
                                         .resolve(input.edge())
                                         .map_err(descriptor_error)?;
-                                    let alias = source_frozen_ordinal(
-                                        originals,
+                                    let alias = source_frame_ordinal(
+                                        &mut frozen,
                                         &target,
                                         SourceOriginalGate::TargetOriginal,
                                         &mut original_gate,
-                                        work.as_deref_mut().map(|work| (work, checkpoint.frozen)),
+                                        work.as_deref_mut(),
                                     )?;
                                     let (_, files) =
                                         source_target_parts(&target).ok_or(NATIVE_CANDIDATE)?;
@@ -371,8 +404,9 @@ impl SealedCrateFields {
                                         sources.selected_id(files).ok_or(UNPROVED_SELECTED_FILE)?;
                                     // Preserve aliases in the existing occurrence domains
                                     // used by required fields and optional providers.
-                                    let [occurrence, backing] =
-                                        originals.source_target_file_aliases(files);
+                                    let [occurrence, backing] = source_target_file_aliases(
+                                        aliases.depsets, aliases.suffix, aliases.files, files,
+                                    );
                                     *entry = [
                                         alias,
                                         id,
@@ -398,8 +432,15 @@ impl SealedCrateFields {
             writer.try_record_within(FRAME_TAG, *budget, write)
                 .map(|outcome| outcome.map_err(GraphReceiptError::Limit))
         };
-        if !matches!(result, Ok(Ok(()))) {
-            originals.discard_ordinals_after(checkpoint);
+        if matches!(result, Ok(Ok(()))) {
+            let returned = frozen.commit();
+            if let Some(work) = work {
+                work.ordinal -= returned;
+            }
+        } else {
+            let checkpoint = frozen.sibling_checkpoint();
+            drop(frozen);
+            discard_depset_ordinals_after(aliases.depsets, aliases.suffix, checkpoint);
         }
         match result {
             Ok(Ok(())) => {
@@ -609,6 +650,18 @@ impl SealedCrateFields {
     }
 }
 
+fn source_frame_ordinal(
+    frozen: &mut SourceFrozenOrdinalFrame<'_>,
+    value: &PublishedValueRef,
+    unavailable: SourceOriginalGate,
+    refusal: &mut SourceOriginalGate,
+    terminal: Option<&mut TerminalSourceWork>,
+) -> Result<u32, GraphReceiptError> {
+    let checkpoint = frozen.checkpoint();
+    let (result, charge) = frozen.identify(value);
+    source_ordinal_result(result, unavailable, refusal, terminal.map(|work| (work, checkpoint, charge)))
+}
+
 pub(super) fn source_frozen_ordinal(
     originals: &mut Originals,
     value: &PublishedValueRef,
@@ -616,9 +669,23 @@ pub(super) fn source_frozen_ordinal(
     refusal: &mut SourceOriginalGate,
     terminal: Option<(&mut TerminalSourceWork, usize)>,
 ) -> Result<u32, GraphReceiptError> {
-    let result = if let Some((work, checkpoint)) = terminal {
-        let (result, [slot, ordinal, probes]) =
-            originals.resolver.identify_with_terminal_work(value);
+    let (result, charge) = if terminal.is_some() {
+        originals.resolver.identify_with_terminal_work(value)
+    } else {
+        (originals.resolver.identify(value), [0; 3])
+    };
+    source_ordinal_result(
+        result, unavailable, refusal, terminal.map(|(work, checkpoint)| (work, checkpoint, charge)),
+    )
+}
+
+fn source_ordinal_result(
+    result: Result<Option<SealedOccurrenceOrdinal>, PublishedValueError>,
+    unavailable: SourceOriginalGate,
+    refusal: &mut SourceOriginalGate,
+    terminal: Option<(&mut TerminalSourceWork, usize, [usize; 3])>,
+) -> Result<u32, GraphReceiptError> {
+    if let Some((work, checkpoint, [slot, ordinal, probes])) = terminal {
         work.slot += slot;
         work.ordinal += ordinal;
         work.probes += probes;
@@ -627,10 +694,7 @@ pub(super) fn source_frozen_ordinal(
         if matches!(&result, Ok(Some(ordinal)) if (ordinal.ordinal() as usize) < checkpoint) {
             work.committed_hits += 1;
         }
-        result
-    } else {
-        originals.resolver.identify(value)
-    };
+    }
     *refusal = match result {
         Ok(Some(ordinal)) => return Ok(ordinal.ordinal()),
         Ok(None) => unavailable,

@@ -900,6 +900,126 @@ impl SealedCrateFields {
     }
 }
 
+trait DepsetOrdinalBank {
+    fn reserve(&mut self, count: usize) -> Result<Depsets, PublishedValueError>;
+    fn append(
+        &mut self,
+        index: &mut Depsets,
+        key: AnalysisDepsetOccurrence,
+    ) -> Result<usize, PublishedValueError>;
+}
+
+impl DepsetOrdinalBank for SealedOccurrenceResolver {
+    fn reserve(&mut self, count: usize) -> Result<Depsets, PublishedValueError> {
+        self.reserve_sibling_index(count)
+    }
+
+    fn append(
+        &mut self,
+        index: &mut Depsets,
+        key: AnalysisDepsetOccurrence,
+    ) -> Result<usize, PublishedValueError> {
+        self.append_sibling_ordinal(index, key)
+    }
+}
+
+impl DepsetOrdinalBank for slug_build_api_v2::published_value::SourceFrozenOrdinalFrame<'_> {
+    fn reserve(&mut self, count: usize) -> Result<Depsets, PublishedValueError> {
+        self.reserve_sibling(count)
+    }
+
+    fn append(
+        &mut self,
+        index: &mut Depsets,
+        key: AnalysisDepsetOccurrence,
+    ) -> Result<usize, PublishedValueError> {
+        self.append_sibling(index, key)
+    }
+}
+
+fn discard_depset_ordinals_after(
+    depsets: &mut Depsets,
+    depset_suffix: &mut DepsetOrdinalSuffix,
+    checkpoint: usize,
+) {
+    if let DepsetOrdinalSuffix::Open(suffix) = depset_suffix {
+        let keep = checkpoint.saturating_sub(depsets.len());
+        while suffix.len() > keep {
+            let _ = suffix.pop();
+        }
+    }
+    while depsets.len() > checkpoint {
+        let _ = depsets.pop();
+    }
+}
+
+fn existing_depset_ordinal(
+    depsets: &Depsets,
+    depset_suffix: &DepsetOrdinalSuffix,
+    key: &AnalysisDepsetOccurrence,
+) -> Option<u32> {
+    if let Some(ordinal) = depsets.get_index_of(key) {
+        return Some(ordinal as u32);
+    }
+    let DepsetOrdinalSuffix::Open(suffix) = depset_suffix else {
+        return None;
+    };
+    suffix
+        .get_index_of(key)
+        .map(|ordinal| (MAX_DEPSET_OCCURRENCES + ordinal) as u32)
+}
+
+fn source_target_file_aliases(
+    depsets: &Depsets,
+    depset_suffix: &DepsetOrdinalSuffix,
+    file_nodes: &FileNodes,
+    files: &slug_build_api_v2::AnalysisDepset,
+) -> [u32; 2] {
+    [
+        existing_depset_ordinal(depsets, depset_suffix, &files.occurrence()).unwrap_or(u32::MAX),
+        file_nodes
+            .get_index_of(&files.node_identity())
+            .map_or(u32::MAX, |index| index as u32),
+    ]
+}
+
+fn depset_ordinal(
+    bank: &mut impl DepsetOrdinalBank,
+    depsets: &mut Depsets,
+    depset_suffix: &mut DepsetOrdinalSuffix,
+    key: &AnalysisDepsetOccurrence,
+) -> Option<u32> {
+    if let Some(id) = depsets.get_index_of(key) {
+        return Some(id as u32);
+    }
+    let id = depsets.len();
+    if id < MAX_DEPSET_OCCURRENCES {
+        return bank
+            .append(depsets, key.clone())
+            .ok()
+            .map(|index| index as u32);
+    }
+    if matches!(*depset_suffix, DepsetOrdinalSuffix::Ready) {
+        *depset_suffix = match bank.reserve(LATE_DEPSET_OCCURRENCES) {
+            Ok(suffix) => DepsetOrdinalSuffix::Open(suffix),
+            Err(_) => DepsetOrdinalSuffix::Refused,
+        };
+    }
+    let DepsetOrdinalSuffix::Open(suffix) = depset_suffix else {
+        return None;
+    };
+    if let Some(ordinal) = suffix.get_index_of(key) {
+        return Some((MAX_DEPSET_OCCURRENCES + ordinal) as u32);
+    }
+    let ordinal = suffix.len();
+    if ordinal == LATE_DEPSET_OCCURRENCES {
+        return None;
+    }
+    bank.append(suffix, key.clone())
+        .ok()
+        .map(|index| (MAX_DEPSET_OCCURRENCES + index) as u32)
+}
+
 impl Originals {
     fn ordinal_checkpoint(&self) -> OriginalOrdinalCheckpoint {
         OriginalOrdinalCheckpoint {
@@ -916,15 +1036,7 @@ impl Originals {
     fn discard_ordinals_after(&mut self, checkpoint: OriginalOrdinalCheckpoint) {
         self.resolver.discard_ordinals_after(checkpoint.frozen);
         self.build_info.discard_synthetic_after(checkpoint.synthetic);
-        if let DepsetOrdinalSuffix::Open(suffix) = &mut self.depset_suffix {
-            let keep = checkpoint.depsets.saturating_sub(self.depsets.len());
-            while suffix.len() > keep {
-                let _ = suffix.pop();
-            }
-        }
-        while self.depsets.len() > checkpoint.depsets {
-            let _ = self.depsets.pop();
-        }
+        discard_depset_ordinals_after(&mut self.depsets, &mut self.depset_suffix, checkpoint.depsets);
         while self.file_nodes.len() > checkpoint.file_nodes {
             let _ = self.file_nodes.pop();
         }
@@ -1044,51 +1156,17 @@ impl Originals {
         }
     }
 
+    #[cfg(test)]
     fn existing_depset_ordinal(&self, key: &AnalysisDepsetOccurrence) -> Option<u32> {
-        if let Some(ordinal) = self.depsets.get_index_of(key) {
-            return Some(ordinal as u32);
-        }
-        let DepsetOrdinalSuffix::Open(suffix) = &self.depset_suffix else {
-            return None;
-        };
-        suffix.get_index_of(key).map(|ordinal| (MAX_DEPSET_OCCURRENCES + ordinal) as u32)
+        existing_depset_ordinal(&self.depsets, &self.depset_suffix, key)
     }
 
     fn source_target_file_aliases(&self, files: &slug_build_api_v2::AnalysisDepset) -> [u32; 2] {
-        [
-            self.existing_depset_ordinal(&files.occurrence()).unwrap_or(u32::MAX),
-            self.file_nodes.get_index_of(&files.node_identity())
-                .map_or(u32::MAX, |index| index as u32),
-        ]
+        source_target_file_aliases(&self.depsets, &self.depset_suffix, &self.file_nodes, files)
     }
 
     fn depset_ordinal(&mut self, key: &AnalysisDepsetOccurrence) -> Option<u32> {
-        if let Some(id) = self.depsets.get_index_of(key) {
-            return Some(id as u32);
-        }
-        let id = self.depsets.len();
-        if id < MAX_DEPSET_OCCURRENCES {
-            return self.resolver.append_sibling_ordinal(&mut self.depsets, key.clone())
-                .ok().map(|index| index as u32);
-        }
-        if matches!(self.depset_suffix, DepsetOrdinalSuffix::Ready) {
-            self.depset_suffix = match self.resolver.reserve_sibling_index(LATE_DEPSET_OCCURRENCES) {
-                Ok(suffix) => DepsetOrdinalSuffix::Open(suffix),
-                Err(_) => DepsetOrdinalSuffix::Refused,
-            };
-        }
-        let DepsetOrdinalSuffix::Open(suffix) = &mut self.depset_suffix else {
-            return None;
-        };
-        if let Some(ordinal) = suffix.get_index_of(key) {
-            return Some((MAX_DEPSET_OCCURRENCES + ordinal) as u32);
-        }
-        let ordinal = suffix.len();
-        if ordinal == LATE_DEPSET_OCCURRENCES {
-            return None;
-        }
-        self.resolver.append_sibling_ordinal(suffix, key.clone()).ok()
-            .map(|index| (MAX_DEPSET_OCCURRENCES + index) as u32)
+        depset_ordinal(&mut self.resolver, &mut self.depsets, &mut self.depset_suffix, key)
     }
 
     fn file_node_ordinal(&mut self, key: AnalysisDepsetNodeIdentity) -> Option<u32> {

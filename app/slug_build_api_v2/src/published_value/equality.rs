@@ -8,6 +8,7 @@ pub use occurrences::PreparedFrozenOrdinals;
 pub use occurrences::PreparedFrozenPrefixIndex;
 pub use occurrences::SealedOccurrenceOrdinal;
 pub use occurrences::SealedOccurrenceResolver;
+pub use occurrences::SourceFrozenOrdinalFrame;
 
 pub(super) fn equal(
     left: &PublishedValueRef,

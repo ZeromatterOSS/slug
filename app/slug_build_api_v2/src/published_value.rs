@@ -82,6 +82,8 @@ pub use equality::PreparedFrozenPrefixIndex;
 pub use equality::SealedOccurrenceOrdinal;
 #[doc(hidden)]
 pub use equality::SealedOccurrenceResolver;
+#[doc(hidden)]
+pub use equality::SourceFrozenOrdinalFrame;
 pub use ids::*;
 pub use leaf::PublishedLeaf;
 pub use leaf::PublishedScalar;
