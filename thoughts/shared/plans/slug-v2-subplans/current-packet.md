@@ -47,8 +47,8 @@ Typed Cquery omits 2,706 providers: 965 CrateInfo, 815 CcInfo, 811 DepInfo
 and 115 BuildInfo. Terminal DepInfo admitted 76 of 885 attempts. The 140
 depset occurrence refusals accounted for 552,415 charged shape visits in the
 retained trial. The late CcInfo turn received zero shape work. Aquery omits
-1,073 spawn recipes and eight other action fields. Its eligible Cargo cohort
-proved 126 operands and one callback, with whole recipes still open.
+1,073 spawn recipes and eight other action fields. The Cargo pass attempted
+126 operand proofs and committed one. Whole recipes remain open.
 
 The independent combined comparison at `c63a0ff42` with overlay `7c605711…`
 paired 4,027 actions and verified seven DepInfo fields for
