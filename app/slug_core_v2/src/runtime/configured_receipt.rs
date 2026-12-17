@@ -24,6 +24,7 @@ use slug_build_api_v2::AnalysisValue;
 use slug_build_api_v2::AnalysisValueKind;
 use slug_build_api_v2::AnalysisValueType;
 use slug_build_api_v2::OutputGroupInfo;
+use slug_build_api_v2::ProviderCollection;
 use slug_build_api_v2::ProviderId;
 use slug_build_api_v2::ProviderIdentity;
 use slug_build_api_v2::ProviderOccurrence;
@@ -3327,6 +3328,71 @@ impl NativeTargetRetries {
     }
 }
 
+// The provider collection is ordered and immutable. The receipt needs the
+// original slot as well as exact identity. Pay for each row before reading it;
+// the suffix after the first exact match is outside this proof.
+fn terminal_source_provider<'a>(
+    providers: &'a ProviderCollection,
+    identity: &ProviderIdentity,
+    mut charge: impl FnMut() -> bool,
+) -> Result<Option<(usize, &'a ProviderValue)>, ()> {
+    let mut rows = providers.iter();
+    for slot in 0..providers.len() {
+        if !charge() {
+            return Err(());
+        }
+        let (candidate, provider) = rows.next().expect("provider collection length");
+        if candidate == identity {
+            return Ok(Some((slot, provider)));
+        }
+    }
+    Ok(None)
+}
+
+#[test]
+fn terminal_source_provider_pays_only_through_the_exact_ordered_match() {
+    let identity = |source| ProviderIdentity::user(ProviderId::new(source, "CrateInfo").unwrap());
+    let required = identity("@@rules_rust//rust:providers.bzl");
+    let absent = identity("@@other//rust:providers.bzl");
+    let providers = ProviderCollection::from_values(
+        [
+            absent.clone(),
+            ProviderIdentity::builtin("DefaultInfo"),
+            required.clone(),
+            ProviderIdentity::builtin("OutputGroupInfo"),
+            ProviderIdentity::builtin("SuffixProvider"),
+        ]
+        .into_iter()
+        .map(|identity| {
+            ProviderValue::Occurrence(ProviderOccurrence::new(
+                identity,
+                std::iter::empty::<(&str, AnalysisValue)>(),
+            ))
+        })
+        .collect(),
+        false,
+    )
+    .unwrap();
+    let probe = |identity: &ProviderIdentity, mut remaining: usize| {
+        let found = terminal_source_provider(&providers, identity, || {
+            let Some(next) = remaining.checked_sub(1) else {
+                return false;
+            };
+            remaining = next;
+            true
+        });
+        (found, remaining)
+    };
+    assert!(matches!(probe(&required, 2), (Err(()), 0)));
+    let (Ok(Some((2, ProviderValue::Occurrence(found)))), 0) = probe(&required, 3) else {
+        panic!("only the exact provider and its original slot should be selected");
+    };
+    assert_eq!(found.identity(), &required);
+    let unlisted = identity("@@unlisted//rust:providers.bzl");
+    assert!(matches!(probe(&unlisted, 4), (Err(()), 0)));
+    assert!(matches!(probe(&unlisted, 5), (Ok(None), 0)));
+}
+
 #[allow(clippy::too_many_arguments)]
 fn finish_terminal_source_targets(
     pending: &[u64],
@@ -3370,13 +3436,13 @@ fn finish_terminal_source_targets(
             let analysis = evaluation.analysis_at(node).ok_or_else(|| {
                 failure(GraphReceiptError::Unsupported("invalid terminal source target coordinate"))
             })?;
-            if !fields.charge_terminal_source_work(analysis.providers().len()) {
+            let Ok(selected) = terminal_source_provider(analysis.providers(), identity, || {
+                fields.charge_terminal_source_work(1)
+            }) else {
                 retry.stop = SourceRetryStop::ScanWork;
                 break 'scan;
-            }
-            let Some((slot, (_, ProviderValue::Occurrence(provider)))) = analysis.providers()
-                .iter().enumerate().find(|(_, (candidate, _))| *candidate == identity)
-            else {
+            };
+            let Some((slot, ProviderValue::Occurrence(provider))) = selected else {
                 return Err(failure(GraphReceiptError::Unsupported("missing terminal source target provider")));
             };
             let outcome = writer.write(|writer| {
@@ -3430,15 +3496,12 @@ fn finish_terminal_source_targets(
                     "invalid native target coordinate",
                 ))
             })?;
-            if !fields.charge_terminal_source_work(analysis.providers().len()) {
+            let Ok(selected) = terminal_source_provider(analysis.providers(), identity, || {
+                fields.charge_terminal_source_work(1)
+            }) else {
                 break;
-            }
-            let Some((slot, (_, ProviderValue::Occurrence(provider)))) = analysis
-                .providers()
-                .iter()
-                .enumerate()
-                .find(|(_, (candidate, _))| *candidate == identity)
-            else {
+            };
+            let Some((slot, ProviderValue::Occurrence(provider))) = selected else {
                 return Err(failure(GraphReceiptError::Unsupported(
                     "missing native target carrier",
                 )));

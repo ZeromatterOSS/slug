@@ -41,9 +41,10 @@ At `d712b0db7` with O3 overlay `8b1602e1…`, the cache Rustc mapper matched
 seven declared Spawn inputs and parameter lines `[20,27)`. The Rustc and
 symlink owner roster verified the runfiles invocation at `a6b486696` with O3
 overlay `0f0ce31f…`. Both toolchain contexts remain open. C++ reused its
-primary proof and refused in the configured callback's original registry with
-365 visits left. Cargo, tag 7 and all 2,571 prerequisites matched. The clean
-O3 slice `7c8a6390…` repeated the seven exact extern input and parameter matches.
+primary proof. At `6c2ef8b1` with O3 overlay `8b0d0626…`, that callback's
+registry initialization needed 2,065 visits with 364 available. Cargo, tag 7
+and all 2,571 prerequisites matched. The clean O3 slice `7c8a6390…` repeated
+the seven exact extern input and parameter matches.
 
 The installed O3 Cquery run at `07275cfc0` with overlay `ef4b2b88…` cleared
 64 `cfgs` root-alias refusals and raised SourceTarget proofs from 124 to 147.
@@ -54,10 +55,11 @@ At `822e496dd` with O3 overlay `d69a502c…`, all three installed passes proved
 147 SourceTargets at the same intrinsic cutoff. Tag 24 and three tag 26
 `compile_data` pairs committed. Whole CrateInfo coverage has 965 omissions.
 Seven O3 controls passed for the clean tag 26 slice plus the preserved user
-probe at `822e496dd` with overlay `1d76149d…`. The retained run with overlay
-`0f0ce31f…` committed four pairs and proved 146 SourceTargets across all
-three paths. The Source floor of 147 and whole-provider coverage remain open.
-The clean delayed insertion in `7c8a6390…` passed both ordinal rollback checks.
+probe at `822e496dd` with overlay `1d76149d…`. The clean delayed insertion in
+`7c8a6390…` passed both ordinal rollback checks. In `8b0d0626…`, charging
+Source work for each inspected provider raised all three paths to 148.
+The ordinary and diagnostic paths committed two and one pairs, respectively.
+The first whole-provider attempt still lacks exact `rustc_env` alias custody.
 
 Installed O3 qualification at `7e4edac6e` used Stage 0 image
 `a3a27e3b…/98651392` and the verified 39-file source overlay `b4226769…`.
