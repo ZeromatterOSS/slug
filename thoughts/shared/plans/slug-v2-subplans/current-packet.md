@@ -31,11 +31,18 @@ provider bodies reached their work limits. The C++ callback moved from
 registry initialization to body prefix replay at action 957, definition 205.
 It needed 44 visits with 13 available. Eight required action fields remain.
 
-Pinned Bazel rebuilt Stage 0 at `bacb0f6ae` with the isolated DepInfo overlay
-`d48aca4f…` and captured 4,039 actions. Ordinary Slug Cquery exited zero. The
-selected Bazel DepInfo capture failed before field comparison. The next
-guarded scout collects the broad graph rosters and the corrected selected
-DepInfo check under the same source and producer pins.
+The broad Stage 0 scout at `f7af545c1` with overlay `a111228f…` matched
+20,807 Query nodes and 50,333 edges. The independent action comparison paired
+4,027 logical actions and four configurations. Generated edges, source
+memberships, owner platforms, RepoMappingManifest, 130 scalar FileWrites and
+284 Rustc dirname contributors matched. The Rustc crate-root field was open.
+
+Cquery and Aquery after Query on the same daemon both refused the same Rustfmt
+XZ allocation under the 512 MiB retained cap. The configured comparison stays
+open. Bazel's selected DepInfo formatter reached its step limit before field
+comparison. The slot retired. Retest parity with a separately retired Query
+lane and retained Cquery then Aquery on the same pinned inputs. Attribute the
+retained Query→configured refusal independently.
 
 Installed O3 qualification at `7e4edac6e` used Stage 0 image
 `a3a27e3b…/98651392` and the verified 39-file source overlay `b4226769…`.
