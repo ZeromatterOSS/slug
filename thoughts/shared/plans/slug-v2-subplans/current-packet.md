@@ -10,10 +10,11 @@ Typed parity against pinned Bazel 9.2 and the independently repeated REAPI
 fixed point remain open.
 
 The protected O3 Rustc comparison at `03be6a750` with overlay `1cdebccf…`
-matched 284 ordered contributors, paired producer output slots and input
-memberships in Bazel and Slug. The dirname digest was `9c5a5024…`. The clean
-O3 slice `7c8a6390…` repeated the seven cache Rustc extern input and parameter
-matches. The ordinary action graph still had 1,073 spawn recipe omissions.
+matched 284 ordered dirname contributors across Bazel and Slug. At
+`1aaca1a1c` with overlay `dc69e504…`, one installed render proved seven
+cache extern inputs, 106 dirname contributors and the declared Source crate
+root against one declaration and parameter file. Cargo tag 7 and all 2,571
+Build/Aquery prerequisite memberships matched in the same fixture.
 
 The retained O3 run at `bacb0f6ae` with overlay `abe23989…` passed 13 controls
 and both ordinary graph commands in the same runtime. Reference, skipped and
@@ -45,6 +46,8 @@ retired.
 Typed Cquery still omits 2,706 providers: 965 CrateInfo, 815 CcInfo, 811
 DepInfo and 115 BuildInfo. The late CcInfo turn received zero work. Earlier
 CcInfo attempts recorded 410 definition and 405 traversal-work refusals.
+A same-evaluation O3 trial after the existing proofs settled had six visits
+available and committed no additional CcInfo row.
 Aquery still omits 1,073 spawn recipes and eight other action fields.
 
 The independent combined comparison at `c63a0ff42` with overlay `7c605711…`

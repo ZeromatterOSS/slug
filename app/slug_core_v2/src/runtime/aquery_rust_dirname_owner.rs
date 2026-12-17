@@ -13,6 +13,7 @@ use slug_build_api_v2::AnalysisConfiguredTargetKey;
 use slug_build_api_v2::AnalysisDepset;
 use slug_build_api_v2::AnalysisValueKind;
 use slug_build_api_v2::AnalysisValueType;
+use slug_build_api_v2::ArtifactInputs;
 use slug_build_api_v2::RetainedArgCall;
 use slug_build_api_v2::RetainedArgsInputs;
 use slug_build_api_v2::RetainedCommandLineSegment;
@@ -145,31 +146,116 @@ fn charge(remaining: &mut usize, amount: usize) -> Result<(), GraphReceiptError>
     Ok(())
 }
 
+/// The selected rust_std field and the ordinary input source belong to the
+/// same admitted action. The caller independently authenticates the exact Args
+/// call and retains all participating roots in its publication registry.
+pub(super) struct PinnedStdlibRole<'a> {
+    toolchain: &'a ConfiguredToolchainContextRow,
+    toolchain_row: u32,
+    provider_files: &'a AnalysisDepset,
+    provider_original: Option<&'a PublishedValueRef>,
+    inputs: &'a ArtifactInputs,
+}
+
+pub(super) struct PinnedStdlibBinding {
+    pub(super) route: PinnedStdlibInputRoute,
+    pub(super) native_roots: [u8; 3],
+}
+
+impl<'a> PinnedStdlibRole<'a> {
+    pub(super) fn for_spawn(
+        spawn: &ConfiguredSpawnActionView<'a>,
+        remaining: &mut usize,
+    ) -> Result<Self, GraphReceiptError> {
+        Self::select(
+            spawn.context().toolchain().ok_or(BINDING)?.rows(),
+            spawn.spec().inputs(),
+            remaining,
+        )
+    }
+
+    fn select(
+        toolchains: &'a [ConfiguredToolchainContextRow],
+        inputs: &'a ArtifactInputs,
+        remaining: &mut usize,
+    ) -> Result<Self, GraphReceiptError> {
+        charge(remaining, toolchains.len())?;
+        let mut requested = toolchains.iter().enumerate().filter(|(_, row)| {
+            let label = row.requested().label();
+            label.package() == TOOLCHAIN.package() && label.target() == TOOLCHAIN.target()
+        });
+        let (toolchain_row, toolchain) = requested.next().ok_or(BINDING)?;
+        if requested.next().is_some() {
+            return Err(BINDING);
+        }
+        let selected = toolchain.selected().ok_or(BINDING)?;
+        let provider = selected.info();
+        if !provider.identity().is_builtin("ToolchainInfo") {
+            return Err(BINDING);
+        }
+        let std = provider.field("rust_std").ok_or(BINDING)?;
+        let AnalysisValueKind::Depset(provider_files) = std.kind() else {
+            return Err(BINDING);
+        };
+        Ok(Self {
+            toolchain,
+            toolchain_row: toolchain_row as u32,
+            provider_files,
+            provider_original: std.original_origin(),
+            inputs,
+        })
+    }
+
+    pub(super) fn toolchain(&self) -> (u32, &'a ConfiguredToolchainContextRow) {
+        (self.toolchain_row, self.toolchain)
+    }
+
+    pub(super) fn provider(&self) -> (&'a AnalysisDepset, Option<&'a PublishedValueRef>) {
+        (self.provider_files, self.provider_original)
+    }
+
+    pub(super) fn bind(
+        &self,
+        mapped: &AnalysisDepset,
+        remaining: &mut usize,
+    ) -> Result<PinnedStdlibBinding, GraphReceiptError> {
+        charge(remaining, MAX_SLOTS * 3)?;
+        if !exact_stdlib_binding(mapped, self.provider_files) {
+            return Err(BINDING);
+        }
+        let (route, declared) = pinned_stdlib_declared_input(self.inputs, mapped, remaining)
+            .map_err(GraphReceiptError::Unsupported)?;
+        if !exact_stdlib_binding(mapped, &declared) {
+            return Err(BINDING);
+        }
+
+        // One guarded occurrence has three roles. The raw native node keys may
+        // differ, and neither equals a sealed descriptor key.
+        let args_key = mapped.node_identity();
+        let input_key = declared.node_identity();
+        let provider_key = self.provider_files.node_identity();
+        let input_id = u8::from(input_key != args_key);
+        let provider_id = if provider_key == args_key {
+            0
+        } else if provider_key == input_key {
+            input_id
+        } else {
+            input_id + 1
+        };
+        Ok(PinnedStdlibBinding {
+            route,
+            native_roots: [0, input_id, provider_id],
+        })
+    }
+}
+
 pub(super) fn admit<'a>(
     spawn: &ConfiguredSpawnActionView<'a>,
     owner: &AnalysisConfiguredTargetKey,
     remaining: &mut usize,
 ) -> Result<RustFileMapperOwner<'a>, GraphReceiptError> {
-    let toolchains = spawn.context().toolchain().ok_or(BINDING)?.rows();
-    charge(remaining, toolchains.len())?;
-    let mut requested = toolchains.iter().enumerate().filter(|(_, row)| {
-        let label = row.requested().label();
-        label.package() == TOOLCHAIN.package() && label.target() == TOOLCHAIN.target()
-    });
-    let (toolchain_row, toolchain) = requested.next().ok_or(BINDING)?;
-    if requested.next().is_some() {
-        return Err(BINDING);
-    }
-    let selected = toolchain.selected().ok_or(BINDING)?;
-    let provider = selected.info();
-    if !provider.identity().is_builtin("ToolchainInfo") {
-        return Err(BINDING);
-    }
-    let std = provider.field("rust_std").ok_or(BINDING)?;
-    let AnalysisValueKind::Depset(provider_files) = std.kind() else {
-        return Err(BINDING);
-    };
-
+    let role = PinnedStdlibRole::for_spawn(spawn, remaining)?;
+    let (provider_files, provider_original) = role.provider();
     let mut call_budget = MAX_RECIPE_VISITS;
     let mut bound = None;
     let mut out_dir = None;
@@ -235,38 +321,17 @@ pub(super) fn admit<'a>(
     }
     let (segment, call, input) = bound.ok_or(SHAPE)?;
     let mapped = input.depset();
-    charge(remaining, MAX_SLOTS * 3)?;
-    if !exact_stdlib_binding(mapped, provider_files) {
-        return Err(BINDING);
-    }
-    let (route, declared) = pinned_stdlib_declared_input(spawn.spec().inputs(), mapped, remaining)
-        .map_err(GraphReceiptError::Unsupported)?;
-    if !exact_stdlib_binding(mapped, &declared) {
-        return Err(BINDING);
-    }
-
-    // One guarded occurrence has three roles. The raw native node keys may
-    // differ, and neither equals a sealed descriptor key.
-    let args_key = mapped.node_identity();
-    let input_key = declared.node_identity();
-    let provider_key = provider_files.node_identity();
-    let input_id = u8::from(input_key != args_key);
-    let provider_id = if provider_key == args_key {
-        0
-    } else if provider_key == input_key {
-        input_id
-    } else {
-        input_id + 1
-    };
+    let PinnedStdlibBinding { route, native_roots } = role.bind(mapped, remaining)?;
+    let (toolchain_row, toolchain) = role.toolchain();
     Ok(RustFileMapperOwner {
-        files: FileOwnerFrame::new(segment, call, args_key),
+        files: FileOwnerFrame::new(segment, call, mapped.node_identity()),
         route,
         toolchain,
-        toolchain_row: toolchain_row as u32,
-        native_roots: [0, input_id, provider_id],
+        toolchain_row,
+        native_roots,
         mapped,
         args_original: input.original(),
-        provider_original: std.original_origin(),
+        provider_original,
         out_dir: if ambiguous_out_dir { None } else { out_dir },
     })
 }
@@ -507,6 +572,93 @@ fn pinned_out_dir_requires_exact_options_and_primary_file() {
         format_each: Some("--out-dir %s".into()),
         ..options
     }));
+}
+
+#[test]
+fn pinned_stdlib_role_uses_the_selected_type_and_exact_spawn_input() {
+    use slug_analysis_v2::{ConfigurationKey, ConfiguredToolchainSelection};
+    use slug_build_api_v2::{
+        AnalysisDepsetSuccessor, AnalysisValue, DepsetOrder, ProviderIdentity, ProviderOccurrence,
+        RetainedArtifactInputs,
+    };
+
+    let output = crate::runtime::configured_output::test_root();
+    let config = ConfigurationKey::from_slug(output.configuration().clone());
+    let key = |label| ConfiguredTargetKey::new(CanonicalLabel::parse(label).unwrap(), config.clone());
+    let leaves = || {
+        ["@@//:stdlib.rlib", "@@//:stdlib_metadata.rlib"]
+            .into_iter()
+            .map(|label| {
+                AnalysisValue::artifact(AnalysisArtifact::Source(
+                    CanonicalLabel::parse(label).unwrap(),
+                ))
+            })
+            .collect()
+    };
+    let provider_files = AnalysisDepset::new(DepsetOrder::Default, leaves(), vec![]).unwrap();
+    let foreign = AnalysisDepset::new(DepsetOrder::Default, leaves(), vec![]).unwrap();
+    let input = AnalysisDepset::new_with_occurrence(
+        provider_files.occurrence(), DepsetOrder::Default, leaves(), vec![],
+    ).unwrap();
+    let rows = |files: &AnalysisDepset| {
+        let row = |name, fields| {
+            ConfiguredToolchainContextRow::new(
+                key(name),
+                key(name),
+                true,
+                Some(ConfiguredToolchainSelection::new(
+                    key("@@//:rust_toolchain").label().clone(),
+                    key("@@//:rust_impl"),
+                    key("@@//:rust_impl"),
+                    ProviderOccurrence::new(
+                        ProviderIdentity::builtin("ToolchainInfo"),
+                        [("rust_std", AnalysisValue::depset(fields))],
+                    ),
+                )),
+            )
+        };
+        [
+            row("@@foreign+//rust:toolchain_type", foreign.clone()),
+            row("@@rules_rust+//rust:toolchain_type", files.clone()),
+        ]
+    };
+    let spawn_inputs = |file_set| ArtifactInputs::new(vec![
+        slug_build_api_v2::ArtifactInputSource::Depset(RetainedArtifactInputs::new(file_set).unwrap()),
+    ]);
+    let containing = AnalysisDepset::new(
+        DepsetOrder::Default,
+        vec![AnalysisValue::artifact(AnalysisArtifact::Source(
+            CanonicalLabel::parse("@@//:extra.rlib").unwrap(),
+        ))],
+        vec![input.clone()],
+    ).unwrap();
+    let slot = containing.successors().position(|successor| {
+        matches!(successor, AnalysisDepsetSuccessor::Transitive(child)
+            if child.node_identity() == input.node_identity())
+    }).unwrap() as u32;
+    let input = spawn_inputs(containing);
+    let correct = rows(&provider_files);
+    let mut remaining = 8192;
+    let exact = PinnedStdlibRole::select(&correct, &input, &mut remaining).unwrap();
+    assert_eq!(exact.toolchain().0, 1);
+    assert!(std::ptr::eq(exact.toolchain().1, &correct[1]));
+    let role = exact.bind(&provider_files, &mut remaining).unwrap();
+    assert_eq!(role.route.source, 0);
+    assert_eq!(role.route.path(), &[slot]);
+    assert_eq!(role.native_roots, [0, 1, 0]);
+    assert_eq!(
+        exact.bind(&foreign, &mut remaining).err(),
+        Some(BINDING),
+    );
+    assert!(PinnedStdlibRole::select(&correct[..1], &input, &mut remaining).is_err());
+    let wrong = rows(&foreign);
+    let wrong = PinnedStdlibRole::select(&wrong, &input, &mut remaining).unwrap();
+    // The equally spelled File in the selected field cannot substitute for
+    // its independently allocated occurrence in the action's SpawnInput.
+    assert_eq!(
+        wrong.bind(&foreign, &mut remaining).err(),
+        Some(GraphReceiptError::Unsupported("input_occurrence_absent")),
+    );
 }
 
 #[test]
