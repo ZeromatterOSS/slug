@@ -32,6 +32,12 @@ mod xz_decoder;
     target_pointer_width = "64"
 ))]
 pub(in crate::runtime) use xz_decoder::SourceXzDecoder;
+#[cfg(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+pub(in crate::runtime) use xz_decoder::XZ_DECODER_MEMORY_LIMIT;
 
 enum DecoderReservationKind {
     #[cfg(any(

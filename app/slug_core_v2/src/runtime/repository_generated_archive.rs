@@ -45,6 +45,12 @@ use crate::runtime::dice::source_service::SourceBufferReservation;
 use crate::runtime::dice::source_service::SourceXzDecoder;
 
 mod destination;
+#[cfg(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+mod indexed_xz;
 use destination::ArchiveDestination;
 use destination::PathDestination;
 #[cfg(target_os = "linux")]
@@ -326,14 +332,62 @@ fn extract_with_format_and_limits(
     )
 }
 
+/// The optional length belongs to the same sealed and SHA-matched file.
+pub(super) struct GeneratedArchiveCapture<'a> {
+    file: &'a File,
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    pinned_bytes: Option<u64>,
+}
+
+impl<'a> From<&'a File> for GeneratedArchiveCapture<'a> {
+    fn from(file: &'a File) -> Self {
+        Self {
+            file,
+            #[cfg(all(
+                target_os = "linux",
+                target_arch = "x86_64",
+                target_pointer_width = "64"
+            ))]
+            pinned_bytes: None,
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl<'a> GeneratedArchiveCapture<'a> {
+    pub(super) fn pinned(
+        file: &'a File,
+        #[cfg(all(
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_pointer_width = "64"
+        ))]
+        bytes: u64,
+    ) -> Self {
+        Self {
+            file,
+            #[cfg(all(
+                target_os = "linux",
+                target_arch = "x86_64",
+                target_pointer_width = "64"
+            ))]
+            pinned_bytes: Some(bytes),
+        }
+    }
+}
+
 /// The decoder and decoded-byte limits are shared with the legacy archive lane.
 /// This entrypoint never interprets a display path as ambient Host authority.
 /// The write observer sees regular-file opens and the completed descriptor after
 /// metadata updates. Its observations are usable only after extraction succeeds.
 #[cfg(target_os = "linux")]
 #[allow(dead_code)] // Activated only with the complete general-workspace owner.
-pub(super) fn extract_generated_archive_at(
-    capture: &File,
+pub(super) fn extract_generated_archive_at<'a>(
+    capture: impl Into<GeneratedArchiveCapture<'a>>,
     root: &super::repository_root_io::RootIo<'_>,
     strip_prefix: &str,
     format: GeneratedRepositoryArchiveFormat,
@@ -387,8 +441,8 @@ pub(super) fn extract_replayed_archive_at(
     )
 }
 
-fn extract_with_destination_and_limits(
-    capture: &File,
+fn extract_with_destination_and_limits<'a>(
+    capture: impl Into<GeneratedArchiveCapture<'a>>,
     root: &dyn ArchiveDestination,
     strip_prefix: &str,
     format: GeneratedRepositoryArchiveFormat,
@@ -400,78 +454,84 @@ fn extract_with_destination_and_limits(
 ) -> Result<(), ArchiveMaterializationError> {
     check_extraction(root, strip_prefix, active, *aggregate_decoded, limits)?;
 
-    let capture =
-        source_service::archive_reader(capture, "generated archive").map_err(materialization)?;
+    let capture = capture.into();
+    let reader = source_service::archive_reader(capture.file, "generated archive")
+        .map_err(materialization)?;
     match format {
         GeneratedRepositoryArchiveFormat::TarXz => {
-            // Bound XZ dictionary allocation and consume every concatenated stream.
+            // The stock decoder still checks the complete stream and every
+            // original Check, including EOF after the Index and Footer.
             #[cfg(all(
                 target_os = "linux",
                 target_arch = "x86_64",
                 target_pointer_width = "64"
             ))]
-            let mut decoder = {
-                let mut initialization_refusal = None;
-                SourceXzDecoder::new_observed(capture, scope, &mut initialization_refusal).map_err(
-                    |error| {
-                        let mut failure =
-                            materialization(format!("initializing bounded xz decoder: {error}"));
-                        failure.xz_library_retained = initialization_refusal;
-                        failure
-                    },
-                )?
-            };
+            {
+                let remaining = limits.per_call.min(limits.aggregate - *aggregate_decoded);
+                let overlay = capture.pinned_bytes.and_then(|length| {
+                    indexed_xz::HeaderOverlay::from_verified_file(
+                        capture.file,
+                        length,
+                        remaining,
+                        active,
+                    )
+                });
+                if capture.pinned_bytes.is_some() && !active() {
+                    return Err(materialization("repository session is no longer active"));
+                }
+                if let Some(overlay) = overlay {
+                    return extract_bounded_xz(
+                        overlay.reader(reader),
+                        root,
+                        strip_prefix,
+                        active,
+                        aggregate_decoded,
+                        limits,
+                        scope,
+                        record_decoded,
+                    );
+                }
+                extract_bounded_xz(
+                    reader,
+                    root,
+                    strip_prefix,
+                    active,
+                    aggregate_decoded,
+                    limits,
+                    scope,
+                    record_decoded,
+                )
+            }
             #[cfg(not(all(
                 target_os = "linux",
                 target_arch = "x86_64",
                 target_pointer_width = "64"
             )))]
-            let (_decoder_credit, decoder) = {
-                let credit = source_service::decoder(scope, XZ_DECODER_MEMORY_LIMIT as usize)
-                    .map_err(materialization)?;
+            {
+                let _decoder_credit =
+                    source_service::decoder(scope, XZ_DECODER_MEMORY_LIMIT as usize)
+                        .map_err(materialization)?;
                 let stream = Stream::new_stream_decoder(XZ_DECODER_MEMORY_LIMIT, CONCATENATED)
                     .map_err(|error| {
                         materialization(format!("initializing bounded xz decoder: {error}"))
                     })?;
-                (credit, XzDecoder::new_stream(capture, stream))
-            };
-            let result = extract_tar(
-                RecordedReader {
-                    #[cfg(all(
-                        target_os = "linux",
-                        target_arch = "x86_64",
-                        target_pointer_width = "64"
-                    ))]
-                    decoder: &mut decoder,
-                    #[cfg(not(all(
-                        target_os = "linux",
-                        target_arch = "x86_64",
-                        target_pointer_width = "64"
-                    )))]
-                    decoder,
-                    record: record_decoded,
-                },
-                root,
-                strip_prefix,
-                active,
-                aggregate_decoded,
-                limits,
-                scope,
-                None,
-            );
-            #[cfg(all(
-                target_os = "linux",
-                target_arch = "x86_64",
-                target_pointer_width = "64"
-            ))]
-            let result = result.map_err(|mut failure| {
-                failure.xz_library_retained = decoder.library_retained_refusal();
-                failure
-            });
-            result
+                extract_tar(
+                    RecordedReader {
+                        decoder: XzDecoder::new_stream(reader, stream),
+                        record: record_decoded,
+                    },
+                    root,
+                    strip_prefix,
+                    active,
+                    aggregate_decoded,
+                    limits,
+                    scope,
+                    None,
+                )
+            }
         }
         GeneratedRepositoryArchiveFormat::TarGz => {
-            let decoder = source_service::gzip_decoder(capture, scope).map_err(materialization)?;
+            let decoder = source_service::gzip_decoder(reader, scope).map_err(materialization)?;
             extract_tar(
                 decoder,
                 root,
@@ -484,6 +544,47 @@ fn extract_with_destination_and_limits(
             )
         }
     }
+}
+
+#[cfg(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+fn extract_bounded_xz(
+    reader: impl Read,
+    root: &dyn ArchiveDestination,
+    strip_prefix: &str,
+    active: &dyn Fn() -> bool,
+    aggregate_decoded: &mut u64,
+    limits: DecodeLimits,
+    scope: Option<&Arc<SourceServiceScope>>,
+    record_decoded: Option<&mut dyn FnMut(&[u8])>,
+) -> Result<(), ArchiveMaterializationError> {
+    let mut initialization_refusal = None;
+    let mut decoder = SourceXzDecoder::new_observed(reader, scope, &mut initialization_refusal)
+        .map_err(|error| {
+            let mut failure = materialization(format!("initializing bounded xz decoder: {error}"));
+            failure.xz_library_retained = initialization_refusal;
+            failure
+        })?;
+    extract_tar(
+        RecordedReader {
+            decoder: &mut decoder,
+            record: record_decoded,
+        },
+        root,
+        strip_prefix,
+        active,
+        aggregate_decoded,
+        limits,
+        scope,
+        None,
+    )
+    .map_err(|mut failure| {
+        failure.xz_library_retained = decoder.library_retained_refusal();
+        failure
+    })
 }
 
 fn check_extraction(

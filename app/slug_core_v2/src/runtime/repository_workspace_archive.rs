@@ -548,6 +548,7 @@ impl<'request> VerifiedWorkspaceArchiveCapture<'request> {
         if replay.is_some_and(|owner| !owner.belongs_to(&self.resources)) {
             return Err(PhysicalRootError::Resource);
         }
+        use crate::runtime::repository_generated_archive as generated;
         let late_hit;
         let (file, tar, compressed_bytes) = match &self.capture {
             ArchiveInput::Compressed(capture) => {
@@ -561,11 +562,20 @@ impl<'request> VerifiedWorkspaceArchiveCapture<'request> {
                 let admitted = late_hit
                     .as_ref()
                     .map(|(tar, watched, admission)| (tar.as_ref(), *watched, admission));
-                (
-                    Some(file),
-                    admitted,
-                    (!already_parked).then(|| capture.len()),
-                )
+                let input = if self.archive().expected_sha256() == Some(capture.digest()) {
+                    generated::GeneratedArchiveCapture::pinned(
+                        file,
+                        #[cfg(all(
+                            target_os = "linux",
+                            target_arch = "x86_64",
+                            target_pointer_width = "64"
+                        ))]
+                        capture.len(),
+                    )
+                } else {
+                    file.into()
+                };
+                (Some(input), admitted, (!already_parked).then(|| capture.len()))
             }
             ArchiveInput::Replayed {
                 tar, watched, read, ..
@@ -574,7 +584,6 @@ impl<'request> VerifiedWorkspaceArchiveCapture<'request> {
         let digest = self.capture.digest();
         let watched_hit = tar.is_some_and(|(_, watched, _)| watched);
         let running = || active() && scope.check().is_ok();
-        use crate::runtime::repository_generated_archive as generated;
         let mut writer = None;
         let result = if let Some((tar, _, admission)) = tar {
             generated::extract_replayed_archive_at(
