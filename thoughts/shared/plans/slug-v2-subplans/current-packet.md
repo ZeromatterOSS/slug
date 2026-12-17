@@ -9,27 +9,31 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 Typed parity against pinned Bazel 9.2 and the independently repeated REAPI
 fixed point remain open.
 
-The protected O3 Rustc comparison matched 284 ordered dirname contributors
-across Bazel and Slug. The clean `b7b0bff20` and `e9278b4be` sources, with the
-protected probe, passed nine O3 controls and installed Aquery. One render proved
-seven cache extern inputs, 106 dirname contributors and the declared Source
-crate root. The follow-up clean O3 run bound the wrapper `--arg-file` File
-to the same declaration and preserved the pair, tag 7, Cargo action 519
-and all 2,571 Build/Aquery prerequisites. A further clean render proved
-36 standard-library Files in one `-L` directory and the primary `--out-dir`,
-using the same declaration and parameter file.
+The protected O3 comparison matched 284 ordered Rustc dirname contributors
+across Bazel and Slug. Clean Aquery checks proved seven cache `--extern`
+inputs, 106 dirname contributors, the declared crate root, the wrapper
+`--arg-file`, 36 standard-library Files in one `-L` directory and the primary
+`--out-dir`.
 
-The installed O3 Cquery at `c5de05e3d` with overlay `e4d96e62…` proved
-148 SourceTargets in each comparison. Batching preserved the exact two-row
-tag 26 `compile_data` prefix, saved 27,011 charged visits on it and committed
-five additional pairs. Whole CrateInfo still has 965 omissions.
+The clean `f76931f5e` candidate `29ea8e23…` passed eleven O3 controls and
+installed Aquery. One render placed the declared Source crate root at
+parameter lines `[0,1)` and the selected ToolchainInfo sysroot donor at
+`[133,134)`, with FileWrite producer slot `[70,0]`. Cargo action 519
+(`e05c031c…`), tag 7 and all 2,571 Build/Aquery prerequisites matched.
+The original checkout and output root were restored.
 
-Aquery preserved Cargo action 519 (`e05c031c…`), tag 7 and all 2,571
-prerequisites (`c80ccc2c…`). Both declaration-bound Rustc and symlink actions
-proved toolchain metadata `f11653cd…` with two selected rows apiece. Both
-provider bodies reached their work limits. The C++ callback moved from
-registry initialization to body prefix replay at action 957, definition 205.
-It needed 44 visits with 13 available. Eight required action fields remain.
+The wider Aquery candidate `a3834568…` matched ToolchainInfo metadata
+`f11653cd…` across the Rustc and symlink actions, with two selected rows
+each. The payload reached an unproved dictionary at definition 13.
+The C++ callback reached dense child prefix replay at action 957, definition 205.
+
+Installed O3 Cquery proved 148 SourceTargets on `e6a809b9…` and 147 on
+`51700930…`. The latter adds the sysroot file through the Core source glob.
+All three lanes agreed on the Source cutoff. The last previously proved
+owner moved one coordinate and hit the work limit. The shell trial kept the
+two-row tag 26 prefix and committed four more pairs. Whole CrateInfo
+committed no tag 27 rows and reached an unresolved `edition` alias.
+Keep the 148 SourceTarget gate on the new graph.
 
 The broad Stage 0 scout at `f7af545c1` with overlay `a111228f…` matched
 20,807 Query nodes and 50,333 edges. The independent action comparison paired

@@ -139,6 +139,9 @@ mod rustc_contributors;
 #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
 #[path = "aquery_rustc_extern.rs"]
 mod rustc_extern;
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+#[path = "aquery_rustc_sysroot.rs"]
+mod rustc_sysroot;
 #[path = "aquery_rust_dirname_owner.rs"]
 mod rust_dirname_owner;
 #[cfg(all(
@@ -1544,7 +1547,7 @@ pub(in crate::runtime) struct RustcCallRangeRequest<'a> {
     primary: RustcSelectedCall,
     paired_dirname: Option<RustcSelectedCall>,
     observed_calls: RustcObservedCalls,
-    source_crate_root: Option<&'a CanonicalLabel>,
+    source_crate_root: Option<RustcSourceCrateRoot<'a>>,
 }
 
 #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
@@ -1679,6 +1682,9 @@ impl<'a> RustcCallRangeRequest<'a> {
         });
         request.observe_range(binding.call)?;
         request.source_crate_root = pinned_rustc_source_crate_root(spawn, providers);
+        if let Some(root) = request.source_crate_root {
+            let _ = request.observe_range(root.call);
+        }
         Ok(request)
     }
 
@@ -1706,6 +1712,7 @@ pub(super) struct RustcCallRangeProbe<'a> {
     mapped_batches: [Option<Result<RustcMappedProjection, &'static str>>; 2],
     cache_inputs: Option<Result<rustc_contributors::InputRoles, &'static str>>,
     file_roles: Option<Result<PreparedRustcFileRoles<'a>, GraphReceiptError>>,
+    sysroot: Option<Result<rustc_sysroot::SysrootDonor<'a>, &'static str>>,
     result: Option<Result<RustcCallRangeObservation, &'static str>>,
 }
 
@@ -1718,6 +1725,11 @@ impl<'a> RustcCallRangeProbe<'a> {
     ) -> Self {
         let file_roles = request.paired_dirname
             .map(|_| PreparedRustcFileRoles::admit(&mut request));
+        let sysroot = request.paired_dirname.map(|_| {
+            let donor = rustc_sysroot::SysrootDonor::admit(request.action)?;
+            request.observe_range(donor.call)?;
+            Ok(donor)
+        });
         Self {
             request,
             declarations_sha256,
@@ -1725,6 +1737,7 @@ impl<'a> RustcCallRangeProbe<'a> {
             result: None,
             cache_inputs,
             file_roles,
+            sysroot,
         }
     }
 
@@ -1804,6 +1817,33 @@ impl<'a> RustcCallRangeProbe<'a> {
             let first = captured.prove(self.request.primary, first_range, first_batch)?;
             if let Some(dirname) = self.request.paired_dirname {
                 let second = captured.prove(dirname, second_range, second_batch)?;
+                let source_declared = self.request.source_crate_root.is_some()
+                    && cache_inputs.as_ref().is_some_and(Result::is_ok);
+                let source_range = self
+                    .request
+                    .source_crate_root
+                    .ok_or("rustc_source_root_registration")
+                    .and_then(|root| {
+                        captured.prove_source_root(
+                            root,
+                            self.request.observed_calls.range(&ranges, root.call),
+                            source_declared,
+                        )
+                    })
+                    .unwrap_or_else(
+                        |reason| serde_json::json!({"status": "refused", "reason": reason}),
+                    );
+                let sysroot = self
+                    .sysroot
+                    .take()
+                    .unwrap_or(Err("rustc_sysroot_registration"))
+                    .and_then(|donor| {
+                        let range = self.request.observed_calls.range(&ranges, donor.call);
+                        donor.prove(&captured, range, producers)
+                    })
+                    .unwrap_or_else(
+                        |reason| serde_json::json!({"status": "refused", "reason": reason}),
+                    );
                 let file_roles = self.file_roles.take()
                     .unwrap_or(Err(GraphReceiptError::Unsupported("rustc_file_role_unavailable")))
                     .and_then(|roles| roles.prove(
@@ -1857,8 +1897,10 @@ impl<'a> RustcCallRangeProbe<'a> {
                             "action": ordinal,
                             "declarations_sha256": hex::encode(self.declarations_sha256),
                             "file_roles": file_roles,
+                            "source_crate_root_range": source_range,
+                            "sysroot_path_donor": sysroot,
                         },
-                        "source_crate_root_declared_input": self.request.source_crate_root.is_some(),
+                        "source_crate_root_declared_input": source_declared,
                     }),
                     contributors: second.contributors,
                 })
@@ -2029,6 +2071,51 @@ struct RustcRenderedCalls<'a> {
 
 #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
 impl RustcRenderedCalls<'_> {
+    fn prove_source_root(
+        &self,
+        root: RustcSourceCrateRoot<'_>,
+        range: Option<std::ops::Range<usize>>,
+        declared: bool,
+    ) -> Result<serde_json::Value, &'static str> {
+        let range = range.ok_or("rustc_source_root_range")?;
+        let word = rustc_source_root_word(
+            self.observed.argv(),
+            self.observed.segment_ends(),
+            self.parameter,
+            root,
+            range.clone(),
+            declared,
+        )?;
+        let mut budget = WitnessBudget::new(24, 16 << 10);
+        let digest = (|| {
+            let mut writer =
+                WitnessWriter::new(&mut budget, b"slug-rustc-crate-root-spawn-source-v1")?;
+            writer.bytes(self.declarations)?;
+            writer.count(self.ordinal as usize)?;
+            writer.count(0)?; // Bound primary output slot.
+            writer.label(root.label)?;
+            writer.tag(u8::from(root.registration.is_some()))?;
+            if let Some(location) = root.registration {
+                writer.text(location)?;
+            }
+            for position in [root.call[0], root.call[1], range.start, range.end, 0, 1] {
+                writer.count(position)?;
+            }
+            writer.text(&self.parameter.path)?;
+            writer.text(&self.parameter.digest)?;
+            writer.text(&self.parameter.argv_sha256)?;
+            writer.text(word)?;
+            Ok::<_, WitnessError>(writer.finish())
+        })()
+        .map_err(|_| "rustc_source_root_receipt_limit")?;
+        Ok(serde_json::json!({
+            "status": "proved",
+            "role": "spawn_input_source",
+            "positions": [root.call[0], root.call[1], range.start, range.end, 0, 1],
+            "sha256": hex::encode(digest),
+        }))
+    }
+
     fn prove(
         &self,
         call: RustcSelectedCall,
@@ -2239,6 +2326,47 @@ fn rustc_parameter_words<'a>(
 }
 
 #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+fn rustc_source_root_word<'a>(
+    argv: &'a [String],
+    ends: &[usize],
+    parameter: &ForcedMultilineParamCommitment,
+    root: RustcSourceCrateRoot<'_>,
+    range: std::ops::Range<usize>,
+    declared: bool,
+) -> Result<&'a str, &'static str> {
+    if !declared {
+        return Err("rustc_cache_crate_root_missing_declared_source");
+    }
+    let (lines, words) = rustc_parameter_words(argv, ends, parameter, root.call[0], range)?;
+    let [word] = words else {
+        return Err("rustc_source_root_range");
+    };
+    if root.call[1] != 0 || lines != (0..1) {
+        return Err("rustc_source_root_range");
+    }
+    if word.is_empty()
+        || word.len() > MAX_PATH_BYTES
+        || word.bytes().any(|byte| matches!(byte, 0 | b'\r' | b'\n'))
+    {
+        return Err("rustc_source_root_word");
+    }
+    // Exact label membership was authenticated before rendering. Borrow the
+    // canonical exec path components for the non-directory File branch.
+    if !matches!(root.artifact, AnalysisArtifact::Source(label) if label == root.label) {
+        return Err("rustc_source_root_registration");
+    }
+    let parts = root.artifact.path_parts();
+    let mut suffix = word.as_str();
+    for &part in parts.as_slice() {
+        suffix = suffix.strip_prefix(part).ok_or("rustc_source_root_word")?;
+    }
+    if !suffix.is_empty() {
+        return Err("rustc_source_root_word");
+    }
+    Ok(word)
+}
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
 fn rustc_mapped_parameter_range(
     argv: &[String],
     ends: &[usize],
@@ -2301,6 +2429,44 @@ fn rustc_observed_call_ranges_keep_pair_coordinates_across_sorted_insertion() {
     assert_eq!(calls.range(&ranges, [3, 0]), Some(221..221));
     assert_eq!(calls.range(&ranges, [4, 0]), None);
     assert_eq!(calls.range(&ranges, [1, 0]), None);
+}
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+#[test]
+fn rustc_source_root_range_is_the_first_declared_parameter_word() {
+    let label = CanonicalLabel::parse("@@//pkg:sub/lib.rs").unwrap();
+    let artifact = AnalysisArtifact::Source(label.clone());
+    let root = RustcSourceCrateRoot {
+        label: &label,
+        artifact: &artifact,
+        registration: None,
+        call: [1, 0],
+    };
+    let words = ["wrapper", "pkg/sub/lib.rs", "pkg/sub/lib.rs"].map(str::to_owned);
+    let ends = [0, 1, 3];
+    let parameter = ForcedMultilineParamCommitment {
+        primary: "crate".into(),
+        path: "crate-0.params".into(),
+        argument: 1,
+        digest: String::new(),
+        lines: 2,
+        argv_sha256: String::new(),
+    };
+    let check = |argv: &[String], range, declared| {
+        rustc_source_root_word(argv, &ends, &parameter, root, range, declared).map(str::len)
+    };
+    assert_eq!(check(&words, 1..2, true), Ok("pkg/sub/lib.rs".len()));
+    assert_eq!(
+        check(&words, 1..2, false),
+        Err("rustc_cache_crate_root_missing_declared_source")
+    );
+    assert_eq!(check(&words, 2..3, true), Err("rustc_source_root_range"));
+    let mut foreign_path = words;
+    foreign_path[1].push('x');
+    assert_eq!(
+        check(&foreign_path, 1..2, true),
+        Err("rustc_source_root_word")
+    );
 }
 
 #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
@@ -2545,10 +2711,19 @@ fn retained_rustc_crate_root(
 }
 
 #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+#[derive(Clone, Copy)]
+struct RustcSourceCrateRoot<'a> {
+    label: &'a CanonicalLabel,
+    artifact: &'a AnalysisArtifact,
+    registration: Option<&'a str>,
+    call: [usize; 2],
+}
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
 fn pinned_rustc_source_crate_root<'a>(
     spawn: &'a SpawnSpec,
     providers: &slug_build_api_v2::ProviderCollection,
-) -> Option<&'a CanonicalLabel> {
+) -> Option<RustcSourceCrateRoot<'a>> {
     use slug_build_api_v2::ProviderId;
     use slug_build_api_v2::RetainedParamFileFormat;
 
@@ -2556,13 +2731,17 @@ fn pinned_rustc_source_crate_root<'a>(
     if segments.len() > 4096 {
         return None;
     }
-    let mut parameterized = segments.iter().filter_map(|segment| match segment {
-        RetainedCommandLineSegment::ArgsSnapshot(snapshot) => {
-            snapshot.param_file().map(|policy| (snapshot, policy))
-        }
-        RetainedCommandLineSegment::LiteralRun(_) => None,
-    });
-    let (snapshot, policy) = parameterized.next()?;
+    let mut parameterized =
+        segments
+            .iter()
+            .enumerate()
+            .filter_map(|(index, segment)| match segment {
+                RetainedCommandLineSegment::ArgsSnapshot(snapshot) => snapshot
+                    .param_file()
+                    .map(|policy| (index, snapshot, policy)),
+                RetainedCommandLineSegment::LiteralRun(_) => None,
+            });
+    let (segment, snapshot, policy) = parameterized.next()?;
     if parameterized.next().is_some()
         || policy.flag_format() != "@%s"
         || !policy.use_always()
@@ -2570,7 +2749,18 @@ fn pinned_rustc_source_crate_root<'a>(
     {
         return None;
     }
-    let (file, code) = retained_rustc_crate_root(snapshot.recipe().calls().first()?)?;
+    let call = snapshot.recipe().calls().first()?;
+    let (file, code) = retained_rustc_crate_root(call)?;
+    let RetainedArgCall::AddAll(vector) = call else {
+        return None;
+    };
+    let RetainedVectorSource::Mapped {
+        registration_location,
+        ..
+    } = vector.source()
+    else {
+        return None;
+    };
     let AnalysisArtifact::Source(label) = file else {
         return None;
     };
@@ -2583,7 +2773,12 @@ fn pinned_rustc_source_crate_root<'a>(
     let root = providers.user(&id)?.field("root")?;
     matches!(root.kind(), AnalysisValueKind::Artifact(AnalysisArtifact::Source(declared))
         if declared == label)
-    .then_some(label)
+    .then_some(RustcSourceCrateRoot {
+        label,
+        artifact: file,
+        registration: registration_location.as_deref(),
+        call: [segment, 0],
+    })
 }
 
 fn pinned_rustc_crate_root_mapper(code: &slug_build_api_v2::CallableCode) -> bool {
@@ -3321,7 +3516,7 @@ pub(super) fn declarations_with_rustc_range<'a>(
             action: request.action,
             ordinal: request.ordinal,
             roles: None,
-            source_root: request.source_crate_root.map(|label| (label, false)),
+            source_root: request.source_crate_root.map(|root| (root.label, false)),
             admitted: false,
         });
     let receipt = declarations_inner(evaluation, Some(MAX_DECLARATION_ROWS), inputs.as_mut())?;

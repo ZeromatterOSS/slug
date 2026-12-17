@@ -152,6 +152,22 @@ fn charge(remaining: &mut usize, amount: usize) -> Result<(), GraphReceiptError>
     Ok(())
 }
 
+pub(super) fn selected_rust_toolchain<'a>(
+    toolchains: &'a [ConfiguredToolchainContextRow],
+    remaining: &mut usize,
+) -> Result<(usize, &'a ConfiguredToolchainContextRow), GraphReceiptError> {
+    charge(remaining, toolchains.len())?;
+    let mut requested = toolchains.iter().enumerate().filter(|(_, row)| {
+        let label = row.requested().label();
+        label.package() == TOOLCHAIN.package() && label.target() == TOOLCHAIN.target()
+    });
+    let (toolchain_row, toolchain) = requested.next().ok_or(BINDING)?;
+    if requested.next().is_some() {
+        return Err(BINDING);
+    }
+    Ok((toolchain_row, toolchain))
+}
+
 /// The selected rust_std field and the ordinary input source belong to the
 /// same admitted action. The caller independently authenticates the exact Args
 /// call and retains all participating roots in its publication registry.
@@ -185,15 +201,7 @@ impl<'a> PinnedStdlibRole<'a> {
         inputs: &'a ArtifactInputs,
         remaining: &mut usize,
     ) -> Result<Self, GraphReceiptError> {
-        charge(remaining, toolchains.len())?;
-        let mut requested = toolchains.iter().enumerate().filter(|(_, row)| {
-            let label = row.requested().label();
-            label.package() == TOOLCHAIN.package() && label.target() == TOOLCHAIN.target()
-        });
-        let (toolchain_row, toolchain) = requested.next().ok_or(BINDING)?;
-        if requested.next().is_some() {
-            return Err(BINDING);
-        }
+        let (toolchain_row, toolchain) = selected_rust_toolchain(toolchains, remaining)?;
         let selected = toolchain.selected().ok_or(BINDING)?;
         let provider = selected.info();
         if !provider.identity().is_builtin("ToolchainInfo") {
