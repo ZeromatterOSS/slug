@@ -38,11 +38,17 @@ memberships, owner platforms, RepoMappingManifest, 130 scalar FileWrites and
 284 Rustc dirname contributors matched. The Rustc crate-root field was open.
 
 Cquery and Aquery after Query on the same daemon both refused the same Rustfmt
-XZ allocation under the 512 MiB retained cap. The configured comparison stays
-open. Bazel's selected DepInfo formatter reached its step limit before field
-comparison. The slot retired. Retest parity with a separately retired Query
-lane and retained Cquery then Aquery on the same pinned inputs. Attribute the
-retained Query→configured refusal independently.
+XZ allocation under the 512 MiB retained cap. The split run at `f164d012b`
+with overlay `b6840ef4…` retired Query before Cquery and Aquery on a separate
+daemon. All three commands exited zero. Cquery has 2,706 provider payload
+omissions. Aquery has 1,073 recipe and eight other action field omissions.
+
+The revised pinned Bazel DepInfo formatter captured 1,629 Source and 241
+generated File candidates on the selected owner. Three nested fields remain
+unprojected. The combined comparison refused a redundant child supervisor
+before launch, leaving action pairing and selected File joins open in this
+run. The slot retired. Reuse the output stage supervisor and recheck the
+retained Query→configured sequence with the bounded XZ decoder.
 
 Installed O3 qualification at `7e4edac6e` used Stage 0 image
 `a3a27e3b…/98651392` and the verified 39-file source overlay `b4226769…`.
