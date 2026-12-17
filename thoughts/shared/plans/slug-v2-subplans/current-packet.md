@@ -11,55 +11,31 @@ and action topology, RepoMappingManifest, literal writes and the Rustc crate
 root have matching historical receipts. Current complete typed coverage and
 the independently repeated REAPI fixed point remain open.
 
-The installed O3 typed run at `f620c9e91` with overlay `2b22f9f5…` matched
-all 2,571 Aquery prerequisites to the Build producer digest `c80ccc2c…`,
-with 119 coupled Runfiles reuses. The mapping memo in `5a8bd44ce` preserved
-the exact Cargo action 519 witness `e05c031c…` and reduced its work from
-40,836 to 21,903 visits in the O3 overlay `b3f1848b…`. The canonical owner
-proof reached `topology_toolchain` with 18,785 visits left. C++ replay
-reached row 464 of 1,039. The O3 overlay `dd714550…` located the exact
-supplier at local row 1,039, one Provider edge from the root. Complete
-Cargo and C++ fields remain open.
-
 The protected O3 Rustc comparison at `03be6a750` with overlay `1cdebccf…`
-matched all 284 ordered contributors, exact paired producer output slots and
-selected input memberships in Bazel and Slug. The dirname grouping digest was
-`9c5a5024…`. The edge verifier exited zero and scratch retired. The outer
-runner's cleanup-event name was corrected and checked against the run's events.
-Ordinary Slug retained Cquery and Aquery exited zero from the Bazel-built image.
-The Slug parameter and argv digests matched the earlier CAS witness. Ordinary
-coverage still omitted 1,073 spawn recipes and eight other action fields.
-The compact mapped-source encoding saved 12,916 visits and 38,101 bytes in
-the O3 overlay `b3f1848b…`. The exact Rustc action 1 binding committed for
-120 visits and 96 bytes after the earlier proofs. The mixed Rustc census found
-406 certified File-operand rows among 943 mixed recipes. The literal encoding
-in `dd714550…` freed a separate 81,286 visits and 254,003 bytes, preserving
-the exact Cargo and dirname proofs and all 2,571 matched prerequisites.
-At `d712b0db7` with O3 overlay `8b1602e1…`, the cache Rustc mapper matched
-106 ordered declared input slots and parameter lines `[27,133)`. At
-`514e9fcae` with O3 overlay `17b50b98…`, seven cache `--extern` words matched
-seven declared Spawn inputs and parameter lines `[20,27)`. The Rustc and
-symlink owner roster verified the runfiles invocation at `a6b486696` with O3
-overlay `0f0ce31f…`. Both toolchain contexts remain open. C++ reused its
-primary proof. At `6c2ef8b1` with O3 overlay `8b0d0626…`, that callback's
-registry initialization needed 2,065 visits with 364 available. Cargo, tag 7
-and all 2,571 prerequisites matched. The clean O3 slice `7c8a6390…` repeated
-the seven exact extern input and parameter matches.
+matched 284 ordered contributors, paired producer output slots and input
+memberships in Bazel and Slug. The dirname digest was `9c5a5024…`. The clean
+O3 slice `7c8a6390…` repeated the seven cache Rustc extern input and parameter
+matches. The ordinary action graph still had 1,073 spawn recipe omissions.
 
-The installed O3 Cquery run at `07275cfc0` with overlay `ef4b2b88…` cleared
-64 `cfgs` root-alias refusals and raised SourceTarget proofs from 124 to 147.
-The exact `compile_data` field and eight frozen ordinals committed at
-`94d4b1acc` with overlay `001e4182…`. A packed cursor later reduced Source
-coverage to 125, so ordinary shared receipts use the established cursor.
-At `822e496dd` with O3 overlay `d69a502c…`, all three installed passes proved
-147 SourceTargets at the same intrinsic cutoff. Tag 24 and three tag 26
-`compile_data` pairs committed. Whole CrateInfo coverage has 965 omissions.
-Seven O3 controls passed for the clean tag 26 slice plus the preserved user
-probe at `822e496dd` with overlay `1d76149d…`. The clean delayed insertion in
-`7c8a6390…` passed both ordinal rollback checks. In `8b0d0626…`, charging
-Source work for each inspected provider raised all three paths to 148.
-The ordinary and diagnostic paths committed two and one pairs, respectively.
-The first whole-provider attempt still lacks exact `rustc_env` alias custody.
+The retained O3 run at `bacb0f6ae` with overlay `abe23989…` passed 13 controls
+and both ordinary graph commands in the same runtime. Reference, skipped and
+candidate Cquery each proved 147 SourceTargets. The ordinary and diagnostic
+paths each committed five exact tag 26 `compile_data` pairs. Whole CrateInfo
+still has 965 omissions. The completion work quote refused before dictionary
+custody could be checked in this run.
+
+Aquery preserved Cargo action 519 (`e05c031c…`), tag 7 and all 2,571
+prerequisites (`c80ccc2c…`). Both declaration-bound Rustc and symlink actions
+proved toolchain metadata `f11653cd…` with two selected rows apiece. Both
+provider bodies reached their work limits. The C++ callback moved from
+registry initialization to body prefix replay at action 957, definition 205.
+It needed 44 visits with 13 available. Eight required action fields remain.
+
+Pinned Bazel rebuilt Stage 0 at `bacb0f6ae` with the isolated DepInfo overlay
+`d48aca4f…` and captured 4,039 actions. Ordinary Slug Cquery exited zero. The
+selected Bazel DepInfo capture failed before field comparison. The next
+guarded scout collects the broad graph rosters and the corrected selected
+DepInfo check under the same source and producer pins.
 
 Installed O3 qualification at `7e4edac6e` used Stage 0 image
 `a3a27e3b…/98651392` and the verified 39-file source overlay `b4226769…`.
