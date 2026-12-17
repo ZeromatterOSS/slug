@@ -12,6 +12,13 @@ use crate::callable_graph::CALLABLE_GRAPH_BYTE_LIMIT;
 use crate::callable_graph::CALLABLE_GRAPH_NODE_LIMIT;
 
 pub(super) type MappedBatchObserver<'a> = &'a mut dyn FnMut(&[AnalysisValue], &[CompactString]);
+pub(super) type IndexedMappedBatchObserver<'a> =
+    &'a mut dyn FnMut(usize, &[AnalysisValue], &[CompactString]);
+
+pub(super) struct SelectedMappedCalls<'coordinates, 'observer> {
+    pub(super) coordinates: &'coordinates [[usize; 2]],
+    pub(super) observe: IndexedMappedBatchObserver<'observer>,
+}
 
 pub(super) fn expand_mapped(
     inputs: &RetainedArgsInputs,

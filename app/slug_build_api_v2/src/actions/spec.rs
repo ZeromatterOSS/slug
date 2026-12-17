@@ -34,6 +34,7 @@ use super::args_expansion::ExpansionBudget;
 use super::args_expansion::FormatSize;
 use super::args_expansion::GroupSize;
 use super::args_expansion::MappedBatchObserver;
+use super::args_expansion::SelectedMappedCalls;
 use super::args_expansion::check_size;
 use super::args_expansion::checked_add;
 use super::args_expansion::checked_mul;
@@ -48,6 +49,7 @@ use crate::actions::runfiles_support::RunfilesSupportActionSpec;
 use crate::actions::solib_symlink::SolibSymlinkSpec;
 use crate::analysis_value::AnalysisArtifact;
 use crate::analysis_value::AnalysisDepset;
+use crate::analysis_value::AnalysisValue;
 use crate::analysis_value::AnalysisValueKind;
 use crate::analysis_value::AnalysisValueType;
 use crate::analysis_value::PublicationEqState;
@@ -1019,18 +1021,22 @@ impl RetainedArgsRecipe {
         context: &dyn ArgsDirectoryContext,
         budget: &mut ExpansionBudget,
         mut call_range: impl FnMut(usize, Range<usize>),
-        mut mapped_call: Option<(usize, MappedBatchObserver<'_>)>,
+        mut mapped_calls: Option<(usize, &mut SelectedMappedCalls<'_, '_>)>,
     ) -> Result<Vec<String>, ArgsExpansionError> {
         let mut argv = Vec::new();
         let flag_per_line = self.write_format == RetainedParamFileFormat::FlagPerLine;
         for (index, call) in self.calls.iter().enumerate() {
             let start = argv.len();
-            let observe = if mapped_call.as_ref().is_some_and(|(selected, _)| *selected == index) {
-                mapped_call.take().map(|(_, observe)| observe)
+            let group = if let Some((segment, selected)) = mapped_calls.as_mut()
+                && let Ok(slot) = selected.coordinates.binary_search(&[*segment, index])
+            {
+                let mut observe = |inputs: &[AnalysisValue], mapped: &[CompactString]| {
+                    (selected.observe)(slot, inputs, mapped);
+                };
+                call.render_group(context, budget, flag_per_line, Some(&mut observe))?
             } else {
-                None
+                call.render_group(context, budget, flag_per_line, None)?
             };
-            let group = call.render_group(context, budget, flag_per_line, observe)?;
             if flag_per_line {
                 argv.extend(flag_per_line_group(group));
             } else {
@@ -1198,7 +1204,7 @@ impl RetainedCommandLine {
         budget: &mut ExpansionBudget,
         mut segment_end: impl FnMut(usize),
         mut call_range: impl FnMut([usize; 2], Range<usize>),
-        mut mapped_call: Option<([usize; 2], MappedBatchObserver<'_>)>,
+        mut mapped_calls: Option<SelectedMappedCalls<'_, '_>>,
     ) -> Result<Vec<String>, ArgsExpansionError> {
         let mut argv = Vec::new();
         for (index, segment) in self.0.iter().enumerate() {
@@ -1210,11 +1216,7 @@ impl RetainedCommandLine {
                 }
                 RetainedCommandLineSegment::ArgsSnapshot(snapshot) => {
                     let start = argv.len();
-                    let observe = if mapped_call.as_ref().is_some_and(|([segment, _], _)| *segment == index) {
-                        mapped_call.take().map(|([_, call], observe)| (call, observe))
-                    } else {
-                        None
-                    };
+                    let observe = mapped_calls.as_mut().map(|selected| (index, selected));
                     argv.extend(snapshot.recipe.render_with_call_ranges(
                         context,
                         budget,
@@ -1559,7 +1561,7 @@ impl SpawnSpec {
         context: &dyn ArgsDirectoryContext,
         mut segment_end: impl FnMut(usize),
         mut call_range: impl FnMut([usize; 2], Range<usize>),
-        mapped_call: Option<([usize; 2], MappedBatchObserver<'_>)>,
+        mapped_calls: Option<SelectedMappedCalls<'_, '_>>,
     ) -> Result<Vec<String>, ArgsExpansionError> {
         let mut budget = ExpansionBudget::default();
         let mut argv = self.invocation.render_prefix_with_budget(&mut budget)?;
@@ -1570,7 +1572,7 @@ impl SpawnSpec {
             &mut budget,
             |end| segment_end(prefix + end),
             |coordinate, range| call_range(coordinate, prefix + range.start..prefix + range.end),
-            mapped_call,
+            mapped_calls,
         )?);
         Ok(argv)
     }

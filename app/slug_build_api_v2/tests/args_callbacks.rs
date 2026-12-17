@@ -477,6 +477,109 @@ fn observed_args_call_handles_lookalikes_and_postprocessing_in_one_render() {
 }
 
 #[test]
+fn observed_mapped_calls_share_one_render_and_publish_ranges_only_on_success() {
+    let runs = Arc::new(AtomicUsize::new(0));
+    let mapped = |word: &str, behavior| {
+        RetainedArgCall::AddAll(RetainedVectorArg::new(
+            source(
+                RetainedArgsInputs::Sequence(vec![AnalysisValue::string(word)].into()),
+                mapper(AnalysisValue::none(), behavior, runs.clone(), Arc::default()),
+            ),
+            options(),
+        ))
+    };
+    let snapshot = |calls| {
+        RetainedCommandLineSegment::ArgsSnapshot(RetainedSpawnArgsSnapshot::new(
+            RetainedArgsRecipe::new(calls, RetainedParamFileFormat::Multiline),
+            None,
+        ))
+    };
+    let spawn = quota_spawn(vec![
+        RetainedCommandLineSegment::LiteralRun(vec!["same".into()].into()),
+        snapshot(vec![
+            mapped("same", Behavior::Echo),
+            RetainedArgCall::AddAll(RetainedVectorArg::new(
+                RetainedVectorSource::Sequence(Arc::from([])),
+                options(),
+            )),
+            mapped("next", Behavior::Echo),
+        ]),
+        snapshot(vec![mapped("last", Behavior::Echo)]),
+    ]);
+    let mut batches = Vec::new();
+    let mut ranges = [None, None, None, None, None];
+    let observed = spawn
+        .observe_unspilled_argv_mapped_calls(
+            &NoopArgsDirectoryContext,
+            Vec::with_capacity(4),
+            &[[0, 0], [1, 0], [1, 1], [1, 2], [2, 0]],
+            &mut ranges,
+            |slot, inputs, mapped| {
+                let [input] = inputs else { panic!("one callback operand") };
+                let [word] = mapped else { panic!("one mapped result") };
+                assert!(matches!(input.kind(), AnalysisValueKind::String(text) if text == word.as_str()));
+                batches.push((slot, word.to_string()));
+            },
+        )
+        .unwrap();
+    assert_eq!(observed.argv(), ["tool", "same", "same", "next", "last"]);
+    assert_eq!(observed.segment_ends(), &[1, 2, 4, 5]);
+    assert_eq!(ranges, [None, Some(2..3), Some(3..3), Some(3..4), Some(4..5)]);
+    assert_eq!(
+        batches,
+        [(1, String::from("same")), (3, String::from("next")), (4, String::from("last"))],
+    );
+    assert_eq!(runs.load(Ordering::SeqCst), 3);
+
+    let mut invalid = [None, None];
+    for calls in [[[1, 0], [1, 0]], [[2, 0], [1, 0]]] {
+        assert!(matches!(
+            spawn.observe_unspilled_argv_mapped_calls(
+                &NoopArgsDirectoryContext,
+                Vec::with_capacity(4),
+                &calls,
+                &mut invalid,
+                |_, _, _| panic!("invalid observation must precede mapper"),
+            ),
+            Err(ArgsExpansionError::Unsupported(_)),
+        ));
+    }
+    let too_many = [[0, 0]; 9];
+    let mut invalid = [const { None }; 9];
+    assert!(matches!(
+        spawn.observe_unspilled_argv_mapped_calls(
+            &NoopArgsDirectoryContext,
+            Vec::with_capacity(4),
+            &too_many,
+            &mut invalid,
+            |_, _, _| panic!("invalid observation must precede mapper"),
+        ),
+        Err(ArgsExpansionError::Limit(_)),
+    ));
+    assert_eq!(runs.load(Ordering::SeqCst), 3);
+
+    let spawn = quota_spawn(vec![snapshot(vec![
+        mapped("first", Behavior::Echo),
+        mapped("second", Behavior::Fail),
+    ])]);
+    let mut ranges = [Some(90..91), None];
+    let mut visited = Vec::new();
+    assert!(matches!(
+        spawn.observe_unspilled_argv_mapped_calls(
+            &NoopArgsDirectoryContext,
+            Vec::with_capacity(2),
+            &[[0, 0], [0, 1]],
+            &mut ranges,
+            |slot, _, _| visited.push(slot),
+        ),
+        Err(ArgsExpansionError::Callback(_)),
+    ));
+    assert_eq!(visited, [0]);
+    assert_eq!(ranges, [Some(90..91), None]);
+    assert_eq!(runs.load(Ordering::SeqCst), 5);
+}
+
+#[test]
 fn forced_spill_observation_uses_the_single_render_and_its_directory_context() {
     let calls = Arc::new(AtomicUsize::new(0));
     let tree = AnalysisArtifact::Derived {

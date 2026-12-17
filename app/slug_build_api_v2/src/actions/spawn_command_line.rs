@@ -20,7 +20,8 @@ use sha2::Sha256;
 
 use super::args_expansion::ExpansionBudget;
 use super::args_expansion::FormatSize;
-use super::args_expansion::MappedBatchObserver;
+use super::args_expansion::IndexedMappedBatchObserver;
+use super::args_expansion::SelectedMappedCalls;
 use super::args_expansion::checked_add;
 use super::args_expansion::param_lines_size;
 use super::args_expansion::strings_size;
@@ -39,6 +40,7 @@ use crate::args_mapper::UnsupportedTreeArgsDirectoryContext;
 
 // Bazel 9.2 CommandLines.expand reserves this much for every command fragment.
 const PARAM_FILE_ARG_LENGTH_ESTIMATE: usize = 512;
+const MAX_OBSERVED_ARGS_CALLS: usize = 8;
 
 /// Action-local expansion: replacement argv and its virtual inputs are produced together.
 #[derive(Debug, Clone, Eq, PartialEq)]
@@ -285,7 +287,11 @@ impl SpawnSpec {
         ends: Vec<usize>,
         call: [usize; 2],
     ) -> Result<(ObservedSpawnArguments<'_>, Option<Range<usize>>), ArgsExpansionError> {
-        self.observe_unspilled_argv_call_inner(context, ends, call, None)
+        let mut ranges = [None];
+        let observed =
+            self.observe_unspilled_argv_calls_inner(context, ends, &[call], &mut ranges, None)?;
+        let [range] = ranges;
+        Ok((observed, range))
     }
 
     /// Lend the selected mapped call's batch after ordinary output admission
@@ -299,28 +305,62 @@ impl SpawnSpec {
         call: [usize; 2],
         mut observe: impl FnMut(&[AnalysisValue], &[CompactString]),
     ) -> Result<(ObservedSpawnArguments<'_>, Option<Range<usize>>), ArgsExpansionError> {
-        self.observe_unspilled_argv_call_inner(context, ends, call, Some(&mut observe))
+        let mut ranges = [None];
+        let observed = self.observe_unspilled_argv_mapped_calls(
+            context,
+            ends,
+            &[call],
+            &mut ranges,
+            |_, inputs, mapped| observe(inputs, mapped),
+        )?;
+        let [range] = ranges;
+        Ok((observed, range))
     }
 
-    fn observe_unspilled_argv_call_inner(
+    /// Observe up to eight distinct, sorted Args call coordinates in one ordinary
+    /// render. The batch observer receives the index in `calls`. Missing calls
+    /// have no range, while existing calls may have an empty range. Ranges
+    /// publish only on successful render. Discard prior callback observations
+    /// on any error.
+    #[doc(hidden)]
+    pub fn observe_unspilled_argv_mapped_calls(
         &self,
         context: &dyn ArgsDirectoryContext,
         ends: Vec<usize>,
-        call: [usize; 2],
-        observe: Option<MappedBatchObserver<'_>>,
-    ) -> Result<(ObservedSpawnArguments<'_>, Option<Range<usize>>), ArgsExpansionError> {
-        let mut selected = None;
+        calls: &[[usize; 2]],
+        ranges: &mut [Option<Range<usize>>],
+        mut observe: impl FnMut(usize, &[AnalysisValue], &[CompactString]),
+    ) -> Result<ObservedSpawnArguments<'_>, ArgsExpansionError> {
+        self.observe_unspilled_argv_calls_inner(context, ends, calls, ranges, Some(&mut observe))
+    }
+
+    fn observe_unspilled_argv_calls_inner(
+        &self,
+        context: &dyn ArgsDirectoryContext,
+        ends: Vec<usize>,
+        calls: &[[usize; 2]],
+        ranges: &mut [Option<Range<usize>>],
+        observe: Option<IndexedMappedBatchObserver<'_>>,
+    ) -> Result<ObservedSpawnArguments<'_>, ArgsExpansionError> {
+        if calls.len() > MAX_OBSERVED_ARGS_CALLS {
+            return Err(ArgsExpansionError::Limit("observed Args calls".into()));
+        }
+        if ranges.len() != calls.len() || calls.windows(2).any(|pair| pair[0] >= pair[1]) {
+            return Err(ArgsExpansionError::Unsupported("invalid observed Args calls".into()));
+        }
+        let mut selected: [Option<Range<usize>>; MAX_OBSERVED_ARGS_CALLS] = Default::default();
         let observed = self.observe_unspilled_argv_with_ranges(
             context,
             ends,
             |coordinate, range| {
-                if coordinate == call {
-                    selected = Some(range);
+                if let Ok(slot) = calls.binary_search(&coordinate) {
+                    selected[slot] = Some(range);
                 }
             },
-            observe.map(|observe| (call, observe)),
+            observe.map(|observe| SelectedMappedCalls { coordinates: calls, observe }),
         )?;
-        Ok((observed, selected))
+        ranges.swap_with_slice(&mut selected[..calls.len()]);
+        Ok(observed)
     }
 
     fn observe_unspilled_argv_with_ranges(
@@ -328,7 +368,7 @@ impl SpawnSpec {
         context: &dyn ArgsDirectoryContext,
         mut ends: Vec<usize>,
         call_range: impl FnMut([usize; 2], Range<usize>),
-        mapped_call: Option<([usize; 2], MappedBatchObserver<'_>)>,
+        mapped_calls: Option<SelectedMappedCalls<'_, '_>>,
     ) -> Result<ObservedSpawnArguments<'_>, ArgsExpansionError> {
         let count = checked_add(self.command_line().segments().len(), 1)?;
         if !ends.is_empty() || ends.capacity() < count || count > 4096 {
@@ -344,7 +384,7 @@ impl SpawnSpec {
             &context,
             |end| ends.push(end),
             call_range,
-            mapped_call,
+            mapped_calls,
         )?;
         Ok(ObservedSpawnArguments {
             spawn: self,
