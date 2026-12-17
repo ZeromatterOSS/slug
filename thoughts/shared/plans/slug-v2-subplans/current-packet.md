@@ -9,19 +9,17 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 Typed parity against pinned Bazel 9.2 and the independently repeated REAPI
 fixed point remain open.
 
-The protected O3 Rustc comparison at `03be6a750` with overlay `1cdebccf…`
-matched 284 ordered dirname contributors across Bazel and Slug. At
-`1aaca1a1c` with overlay `dc69e504…`, one installed render proved seven
+The protected O3 Rustc comparison matched 284 ordered dirname contributors
+across Bazel and Slug. The clean `b7b0bff20` and `e9278b4be` sources, with the
+protected probe, passed nine O3 controls and one installed Aquery. One render proved seven
 cache extern inputs, 106 dirname contributors and the declared Source crate
-root against one declaration and parameter file. Cargo tag 7 and all 2,571
-Build/Aquery prerequisite memberships matched in the same fixture.
+root against one declaration and parameter file. Independently selected
+tag 7, Cargo action 519 and all 2,571 Build/Aquery prerequisites matched.
 
-The retained O3 run at `bacb0f6ae` with overlay `abe23989…` passed 13 controls
-and both ordinary graph commands in the same runtime. Reference, skipped and
-candidate Cquery each proved 147 SourceTargets. The ordinary and diagnostic
-paths each committed five exact tag 26 `compile_data` pairs. Whole CrateInfo
-still has 965 omissions. The completion work quote refused before dictionary
-custody could be checked in this run.
+The installed O3 Cquery at `c5de05e3d` with overlay `e4d96e62…` proved
+148 SourceTargets in each comparison. Batching preserved the exact two-row
+tag 26 `compile_data` prefix, saved 27,011 charged visits on it and committed
+five additional pairs. Whole CrateInfo still has 965 omissions.
 
 Aquery preserved Cargo action 519 (`e05c031c…`), tag 7 and all 2,571
 prerequisites (`c80ccc2c…`). Both declaration-bound Rustc and symlink actions
@@ -46,8 +44,9 @@ retired.
 Typed Cquery still omits 2,706 providers: 965 CrateInfo, 815 CcInfo, 811
 DepInfo and 115 BuildInfo. The late CcInfo turn received zero work. Earlier
 CcInfo attempts recorded 410 definition and 405 traversal-work refusals.
-A same-evaluation O3 trial after the existing proofs settled had six visits
-available and committed no additional CcInfo row.
+The latest same-evaluation O3 trial after the existing proofs settled had
+five aggregate visits and 104,931 provider wire visits remaining. It
+committed no additional CcInfo row.
 Aquery still omits 1,073 spawn recipes and eight other action fields.
 
 The independent combined comparison at `c63a0ff42` with overlay `7c605711…`
