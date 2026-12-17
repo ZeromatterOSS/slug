@@ -51,6 +51,83 @@ fn ordered_hash_batch_pays_one_scan_and_exact_collision_checks() {
 }
 
 #[test]
+fn ordered_hash_batch_intersects_mask_partitions_before_paid_candidates() {
+    use crate::small_map::ORDERED_HASH_BUCKET_BITS;
+    use crate::small_map::ordered_hash_batch_partition;
+
+    const FIXED: usize = 5 + 256 + 5 + 3;
+    const CANDIDATES: usize = 4 + 4 + 3 + 1 + 1;
+    const EXACT: usize = FIXED + CANDIDATES;
+    let query = StarlarkHashValue::new_unchecked(7);
+    let low_only = StarlarkHashValue::new_unchecked(263);
+    let high_only = StarlarkHashValue::new_unchecked(206);
+    let both = StarlarkHashValue::new_unchecked(36615);
+    let partitions = |hash| {
+        let word = ordered_hash_batch_partition(hash);
+        (
+            word & ((1 << ORDERED_HASH_BUCKET_BITS) - 1),
+            word >> ORDERED_HASH_BUCKET_BITS,
+        )
+    };
+    let (low, high) = partitions(query);
+    assert_eq!(query.promote() as u8, low_only.promote() as u8);
+    assert_eq!(partitions(low_only).0, low);
+    assert_ne!(partitions(low_only).1, high);
+    assert_ne!(partitions(high_only).0, low);
+    assert_eq!(partitions(high_only).1, high);
+    assert_eq!(partitions(both), (low, high));
+    assert_ne!(both, query);
+
+    let mut map = SmallMap::new();
+    for (row, hash) in [
+        low_only, high_only, both, query, query, low_only, both, high_only, query,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        map.insert_hashed_unique_unchecked(Hashed::new_unchecked(hash, row), ());
+    }
+    assert_eq!(map.ordered_hash_batch_scan_work::<5>(), Some(FIXED));
+    let hashes = [Some(query), Some(query), Some(query), Some(query), None];
+
+    let probe = |mut work: usize| {
+        let mut checks = Vec::new();
+        let result = map.find_hashed_ordered_batch(
+            &hashes,
+            |position, key| {
+                checks.push((position, *key));
+                Ok(*key == [4, 4, 3, usize::MAX][position])
+            },
+            &mut |cost, bytes| {
+                assert_eq!(bytes, 0);
+                work = work.checked_sub(cost).ok_or("ordered hash work")?;
+                Ok(())
+            },
+        );
+        (result, work, checks)
+    };
+    let expected = [
+        (0, 3),
+        (1, 3),
+        (2, 3),
+        (3, 3),
+        (0, 4),
+        (1, 4),
+        (3, 4),
+        (3, 8),
+    ];
+    let (result, work, checks) = probe(EXACT);
+    assert_eq!(result, Ok([Some(4), Some(4), Some(3), None, None]));
+    assert_eq!(work, 0);
+    assert_eq!(checks.as_slice(), &expected);
+    let (result, work, checks) = probe(EXACT - 1);
+    assert_eq!(result, Err(BoundedMapError::Operation("ordered hash work")));
+    assert_eq!(work, 0);
+    assert_eq!(checks.as_slice(), &expected[..expected.len() - 1]);
+    assert!(map.keys().copied().eq(0..9));
+}
+
+#[test]
 fn fresh_index_forecast_covers_the_pinned_requested_capacity_layout() {
     for count in [1, 3, 7, 8, 17, 29, 56, 57, 65, 128] {
         let actual = RawTable::<usize>::try_with_capacity(count).unwrap();

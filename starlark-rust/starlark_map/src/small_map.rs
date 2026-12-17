@@ -68,8 +68,19 @@ const NO_INDEX_THRESHOLD: usize = 32;
 #[cfg(not(rust_nightly))]
 const NO_INDEX_THRESHOLD: usize = 16;
 
-const ORDERED_HASH_BUCKETS: usize = 256;
+const ORDERED_HASH_BUCKET_BITS: u32 = 7;
+const ORDERED_HASH_BUCKETS_PER_PARTITION: usize = 1 << ORDERED_HASH_BUCKET_BITS;
+const ORDERED_HASH_BUCKETS: usize = 2 * ORDERED_HASH_BUCKETS_PER_PARTITION;
 const ORDERED_HASHES_PER_VISIT: usize = 4;
+
+fn ordered_hash_batch_partition(hash: StarlarkHashValue) -> usize {
+    let promoted = hash.promote();
+    // Keep all eight bits of the old bucket across the two indices. The
+    // second index adds the six highest bits to bit seven of the old bucket.
+    let old_bucket = promoted as u8 as usize;
+    let high_bits = (promoted >> (u64::BITS - (ORDERED_HASH_BUCKET_BITS - 1))) as usize;
+    old_bucket | (high_bits << (ORDERED_HASH_BUCKET_BITS + 1))
+}
 
 /// A bounded construction failure. No partial map is returned.
 #[derive(Debug, PartialEq, Eq)]
@@ -419,7 +430,8 @@ impl<K, V> SmallMap<K, V> {
     }
 
     /// Fixed work for a full ordered scan with at least one active hash.
-    /// Candidates sharing a bucket are charged separately as they are checked.
+    /// Each four-word group covers two fixed mask probes per stored hash.
+    /// Surviving candidates are charged separately as they are checked.
     /// An empty map or zero-width batch only pays the key-count pass.
     #[doc(hidden)]
     pub fn ordered_hash_batch_scan_work<const N: usize>(&self) -> Option<usize> {
@@ -433,8 +445,9 @@ impl<K, V> SmallMap<K, V> {
     }
 
     /// Probe up to 32 keys using the existing insertion-order full-hash lane.
-    /// Pay before each fixed group of four hash words and each candidate
-    /// check. A returned miss proves absence from the entire borrowed map.
+    /// Pay before each fixed group of up to four stored hashes, including
+    /// two mask probes per hash, and before each surviving candidate check.
+    /// A returned miss proves absence from the entire borrowed map.
     #[doc(hidden)]
     pub fn find_hashed_ordered_batch<const N: usize, E>(
         &self,
@@ -447,18 +460,21 @@ impl<K, V> SmallMap<K, V> {
         }
         charge(N, 0).map_err(BoundedMapError::Operation)?;
         let mut result = [None; N];
-        let mut remaining = hashes.iter().flatten().count();
-        if remaining == 0 || self.is_empty() {
+        if self.is_empty() || hashes.iter().all(Option::is_none) {
             return Ok(result);
         }
+        // Initialization pays for the same 256 mask cells and the bounded
+        // request pass, which writes at most two cells per active request.
         charge(ORDERED_HASH_BUCKETS + N, 0).map_err(BoundedMapError::Operation)?;
-        let mut buckets = [0u32; ORDERED_HASH_BUCKETS];
-        let bucket = |hash: StarlarkHashValue| {
-            hash.promote() as usize & (ORDERED_HASH_BUCKETS - 1)
-        };
+        let mut buckets = [[0u32; ORDERED_HASH_BUCKETS_PER_PARTITION]; 2];
+        let mut active = 0u32;
         for (position, hash) in hashes.iter().enumerate() {
             if let Some(hash) = hash {
-                buckets[bucket(*hash)] |= 1 << position;
+                let partition = ordered_hash_batch_partition(*hash);
+                let bit = 1 << position;
+                buckets[0][partition & (ORDERED_HASH_BUCKETS_PER_PARTITION - 1)] |= bit;
+                buckets[1][partition >> ORDERED_HASH_BUCKET_BITS] |= bit;
+                active |= bit;
             }
         }
         for (group, stored) in self
@@ -469,8 +485,10 @@ impl<K, V> SmallMap<K, V> {
         {
             charge(1, 0).map_err(BoundedMapError::Operation)?;
             for (offset, &hash) in stored.iter().enumerate() {
-                let bucket = &mut buckets[bucket(hash)];
-                let mut candidates = *bucket;
+                let partition = ordered_hash_batch_partition(hash);
+                let mut candidates = buckets[0][partition & (ORDERED_HASH_BUCKETS_PER_PARTITION - 1)]
+                    & buckets[1][partition >> ORDERED_HASH_BUCKET_BITS]
+                    & active;
                 while candidates != 0 {
                     charge(1, 0).map_err(BoundedMapError::Operation)?;
                     let candidate = candidates.trailing_zeros() as usize;
@@ -483,11 +501,10 @@ impl<K, V> SmallMap<K, V> {
                     let (key, _) = self.entries.get_index(row).expect("ordered stored hash row");
                     if keys_equal(candidate, key).map_err(BoundedMapError::Operation)? {
                         result[candidate] = Some(row);
-                        *bucket &= !bit;
-                        remaining -= 1;
+                        active &= !bit;
                     }
                 }
-                if remaining == 0 {
+                if active == 0 {
                     return Ok(result);
                 }
             }
