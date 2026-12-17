@@ -422,6 +422,21 @@ impl<K, V> SmallMap<K, V> {
         }
     }
 
+    /// The control-probe debit of one bounded hash lookup, before any
+    /// candidate equality checks. Inspecting the quote does not probe the map.
+    #[doc(hidden)]
+    pub fn bounded_lookup_scan_work(&self) -> Option<usize> {
+        let Some(index) = &self.index else {
+            return Some(self.entries.len());
+        };
+        let mut visits = 0;
+        index.charge_lookup_probe(&mut |work, _| {
+            visits = work;
+            Ok::<(), std::convert::Infallible>(())
+        }).ok()?;
+        Some(visits)
+    }
+
     /// Fixed scratch for one exact scan of the existing ordered full hashes.
     #[doc(hidden)]
     pub const fn ordered_hash_batch_control_bytes<const N: usize>() -> usize {

@@ -3,6 +3,7 @@
 use std::num::NonZeroUsize;
 
 use slug_build_api_v2::AnalysisDepset;
+use slug_build_api_v2::AnalysisDepsetNodeIdentity;
 use slug_build_api_v2::AnalysisDepsetOccurrence;
 use slug_build_api_v2::AnalysisValueType;
 use slug_build_api_v2::published_value::PreparedFrozenPrefixIndex;
@@ -47,6 +48,20 @@ use super::write_slot_fields;
 const FIELD_PAIR_TAG: u16 = 26;
 const MAX_KEYS: usize = SealedOccurrenceResolver::MAX_FROZEN_BATCH;
 const TARGET_WORDS: usize = 5;
+// The raw File walk and the commit-time alias batches run in disjoint
+// phases. The staged raw facts are already part of the pair's row size.
+const FILE_PROOF_CONTROL_BYTES: usize = 2 * ReceiptDirectFileOccurrences::WORK_LIMIT;
+type FileAliasOrdinals = [Option<u32>; SOURCE_FILE_BATCH];
+const FILE_ALIAS_BATCH_BYTES: usize =
+    SmallMap::<(), ()>::ordered_hash_batch_control_bytes::<SOURCE_FILE_BATCH>()
+        + std::mem::size_of::<[Option<starlark_map::StarlarkHashValue>; SOURCE_FILE_BATCH]>()
+        + std::mem::size_of::<[Option<AnalysisDepsetOccurrence>; SOURCE_FILE_BATCH]>()
+        + std::mem::size_of::<[Option<AnalysisDepsetNodeIdentity>; SOURCE_FILE_BATCH]>()
+        + 3 * std::mem::size_of::<FileAliasOrdinals>()
+        + std::mem::size_of::<[[u32; TARGET_WORDS]; SOURCE_FILE_BATCH]>()
+        + std::mem::size_of::<[usize; 8]>();
+const _: () = assert!(FILE_ALIAS_BATCH_BYTES <= FILE_PROOF_CONTROL_BYTES);
+
 const WORK: PublishedValueError = PublishedValueError::Limit("receipt CrateInfo pair work");
 
 #[derive(Default)]
@@ -82,7 +97,7 @@ impl PreparedCompileDataPair<'_> {
     pub(in crate::runtime::configured_receipt) const CONTROL_BYTES: usize = 2
         * std::mem::size_of::<Option<Self>>()
         + PreparedFrozenOrdinals::TRIAL_CONTROL_BYTES
-        + 2 * ReceiptDirectFileOccurrences::WORK_LIMIT
+        + FILE_PROOF_CONTROL_BYTES
         + std::mem::size_of::<TargetSibling<'static>>()
         + std::mem::size_of::<PreparedCrateCohort<'static>>()
         + std::mem::size_of::<u8>();
@@ -115,6 +130,135 @@ fn existing_sibling(
         return Some(None);
     };
     Some(lookup(suffix, key, work)?.map(|row| MAX_DEPSET_OCCURRENCES as u32 + row))
+}
+
+fn prefers_file_alias_batch<K: Eq + std::hash::Hash>(map: &SmallMap<K, ()>, active: usize) -> bool {
+    if active <= 1 {
+        return false;
+    }
+    let individual = map
+        .bounded_lookup_scan_work()
+        .and_then(|work| work.checked_add(1))
+        .and_then(|work| work.checked_mul(active));
+    let batch = map
+        .ordered_hash_batch_scan_work::<SOURCE_FILE_BATCH>()
+        .and_then(|work| work.checked_add(2 * SOURCE_FILE_BATCH));
+    individual
+        .zip(batch)
+        .is_some_and(|(individual, batch)| batch < individual)
+}
+
+fn file_alias_ordinals<K: Eq + std::hash::Hash>(
+    map: &SmallMap<K, ()>,
+    keys: &[Option<K>; SOURCE_FILE_BATCH],
+    work: &mut usize,
+) -> Option<FileAliasOrdinals> {
+    spend(work, SOURCE_FILE_BATCH)?;
+    let active = keys.iter().flatten().count();
+    if !prefers_file_alias_batch(map, active) {
+        let mut ordinals = [None; SOURCE_FILE_BATCH];
+        for (ordinal, key) in ordinals.iter_mut().zip(keys) {
+            if let Some(key) = key {
+                *ordinal = lookup(map, key, work)?;
+            }
+        }
+        return Some(ordinals);
+    }
+    // Preparing hashes and converting the ordered result are separate from
+    // the map's own group and equality-probe debits.
+    spend(work, 2 * SOURCE_FILE_BATCH)?;
+    let hashes = keys
+        .each_ref()
+        .map(|key| key.as_ref().map(|key| Hashed::new(key).hash()));
+    map.find_hashed_ordered_batch(
+        &hashes,
+        |position, candidate| Ok(keys[position].as_ref() == Some(candidate)),
+        &mut |amount, _| spend(work, amount).ok_or(WORK),
+    )
+    .ok()
+    .map(|ordinals| ordinals.map(|ordinal| ordinal.map(|ordinal| ordinal as u32)))
+}
+
+fn target_file_aliases(
+    originals: &Originals,
+    files: &[Option<AnalysisDepset>],
+    wrapper: &AnalysisDepsetOccurrence,
+    work: &mut usize,
+) -> Option<(FileAliasOrdinals, FileAliasOrdinals, u8)> {
+    let (occurrences, wrapper_aliases) = {
+        let mut keys = [const { None }; SOURCE_FILE_BATCH];
+        let mut wrapper_aliases = 0u8;
+        for (index, (key, files)) in keys.iter_mut().zip(files).enumerate() {
+            spend(work, 1)?;
+            let occurrence = files.as_ref()?.occurrence();
+            if &occurrence == wrapper {
+                wrapper_aliases |= 1 << index;
+            } else {
+                *key = Some(occurrence);
+            }
+        }
+        let mut occurrences = file_alias_ordinals(&originals.depsets, &keys, work)?;
+        if let DepsetOrdinalSuffix::Open(suffix) = &originals.depset_suffix {
+            spend(work, SOURCE_FILE_BATCH)?;
+            let mut missing = false;
+            for (key, found) in keys.iter_mut().zip(occurrences) {
+                if found.is_some() {
+                    *key = None;
+                } else {
+                    missing |= key.is_some();
+                }
+            }
+            if missing {
+                let late = file_alias_ordinals(suffix, &keys, work)?;
+                spend(work, SOURCE_FILE_BATCH)?;
+                for (ordinal, found) in occurrences.iter_mut().zip(late) {
+                    if let Some(found) = found {
+                        *ordinal = Some(MAX_DEPSET_OCCURRENCES as u32 + found);
+                    }
+                }
+            }
+        }
+        (occurrences, wrapper_aliases)
+    };
+
+    let mut keys = [const { None }; SOURCE_FILE_BATCH];
+    for (key, files) in keys.iter_mut().zip(files) {
+        spend(work, 1)?;
+        *key = Some(files.as_ref()?.node_identity());
+    }
+    let backing = file_alias_ordinals(&originals.file_nodes, &keys, work)?;
+    Some((occurrences, backing, wrapper_aliases))
+}
+
+fn scalar_target_file_rows(
+    originals: &Originals,
+    fields: &PairedFields<'_>,
+    target_rows: &mut [[u32; TARGET_WORDS]],
+    work: &mut usize,
+) -> Option<u8> {
+    let mut target_aliases = 0u8;
+    for (index, row) in target_rows.iter_mut().enumerate() {
+        let files = fields.target_files[index].as_ref()?;
+        spend(work, 1)?;
+        let key = files.occurrence();
+        let occurrence = if key == fields.target_occurrence {
+            // Preserve the exact shared occurrence if the Target
+            // wrapper and this File backing acquire its first ordinal.
+            target_aliases |= 1 << index;
+            None
+        } else {
+            existing_sibling(originals, &key, work)?
+        };
+        let backing = lookup(&originals.file_nodes, &files.node_identity(), work)?;
+        *row = [
+            0,
+            fields.selected_ids[index]?,
+            occurrence.unwrap_or(u32::MAX),
+            backing.unwrap_or(u32::MAX),
+            files.depth() as u32,
+        ];
+    }
+    Some(target_aliases)
 }
 
 struct TargetSibling<'a> {
@@ -459,7 +603,6 @@ impl SealedCrateFields {
         };
         let mut work = available;
         let mut target_rows = [[0u32; TARGET_WORDS]; SOURCE_FILE_BATCH];
-        let mut target_aliases = 0u8;
         let ready = (|| {
             spend(&mut work, slot as usize + 1)?;
             let (_, ProviderValue::Occurrence(provider)) = evaluation
@@ -473,33 +616,39 @@ impl SealedCrateFields {
             if !std::ptr::eq(provider, fields.provider) {
                 return None;
             }
+            // Every Target member has a File backing key. When that map has
+            // no batch opportunity, keep the exact scalar turn and debit.
+            if !prefers_file_alias_batch(&originals.file_nodes, target_count) {
+                return scalar_target_file_rows(
+                    originals,
+                    &fields,
+                    &mut target_rows[..target_count],
+                    &mut work,
+                );
+            }
+            let (occurrences, backing, target_aliases) = target_file_aliases(
+                originals,
+                &fields.target_files[..target_count],
+                &fields.target_occurrence,
+                &mut work,
+            )?;
             for (index, row) in target_rows[..target_count].iter_mut().enumerate() {
-                let files = fields.target_files[index].as_ref()?;
                 spend(&mut work, 1)?;
-                let key = files.occurrence();
-                let occurrence = if key == fields.target_occurrence {
-                    // Preserve the exact shared occurrence if the Target
-                    // wrapper and this File backing acquire its first ordinal.
-                    target_aliases |= 1 << index;
-                    None
-                } else {
-                    existing_sibling(originals, &key, &mut work)?
-                };
-                let backing = lookup(&originals.file_nodes, &files.node_identity(), &mut work)?;
+                let files = fields.target_files[index].as_ref()?;
                 *row = [
                     0,
                     fields.selected_ids[index]?,
-                    occurrence.unwrap_or(u32::MAX),
-                    backing.unwrap_or(u32::MAX),
+                    occurrences[index].unwrap_or(u32::MAX),
+                    backing[index].unwrap_or(u32::MAX),
                     files.depth() as u32,
                 ];
             }
-            Some(())
+            Some(target_aliases)
         })();
-        if ready.is_none() {
+        let Some(target_aliases) = ready else {
             budget.0 -= available - work;
             return Ok(false);
-        }
+        };
 
         let Some(sibling) = target_sibling(
             &mut originals.depsets,
@@ -578,6 +727,127 @@ impl SealedCrateFields {
             Ok(Err(error)) => Err(error),
         }
     }
+}
+
+#[test]
+fn tag26_file_alias_batches_preserve_source_order_and_exact_identity() {
+    use slug_build_api_v2::AnalysisArtifact;
+    use slug_build_api_v2::AnalysisValue;
+    use slug_build_api_v2::DepsetOrder;
+    use slug_identity_v2::CanonicalLabel;
+
+    let file = |occurrence| {
+        let label = CanonicalLabel::parse("@@//pkg:one").unwrap();
+        AnalysisDepset::new_with_occurrence(
+            occurrence,
+            DepsetOrder::Default,
+            vec![AnalysisValue::artifact(AnalysisArtifact::Source(label))],
+            vec![],
+        )
+        .unwrap()
+    };
+    let wrapper = file(AnalysisDepsetOccurrence::new());
+    let base = file(AnalysisDepsetOccurrence::new());
+    let late = file(AnalysisDepsetOccurrence::new());
+    let same_occurrence = file(base.occurrence());
+    let different_occurrence = file(AnalysisDepsetOccurrence::new());
+    assert_eq!(base, same_occurrence);
+    assert_ne!(base.node_identity(), same_occurrence.node_identity());
+    assert!(
+        !base
+            .occurrence()
+            .shares_with(&different_occurrence.occurrence())
+    );
+
+    let mut originals = Originals::new().unwrap();
+    let mut suffix = Depsets::with_capacity(512);
+    for _ in 0..511 {
+        let filler = file(AnalysisDepsetOccurrence::new());
+        originals.depsets.insert(filler.occurrence(), ());
+        suffix.insert(AnalysisDepsetOccurrence::new(), ());
+        originals.file_nodes.insert(filler.node_identity(), ());
+    }
+    originals.depsets.insert(base.occurrence(), ());
+    originals.depsets.insert(wrapper.occurrence(), ());
+    suffix.insert(late.occurrence(), ());
+    originals.depset_suffix = DepsetOrdinalSuffix::Open(suffix);
+    originals.file_nodes.insert(base.node_identity(), ());
+    originals.file_nodes.insert(late.node_identity(), ());
+    originals.file_nodes.insert(wrapper.node_identity(), ());
+
+    let files = [
+        Some(late.clone()),
+        Some(base.clone()),
+        Some(same_occurrence),
+        Some(wrapper.clone()),
+        Some(different_occurrence),
+        Some(base),
+        Some(late.clone()),
+        Some(late),
+    ];
+    assert!(!prefers_file_alias_batch(&originals.file_nodes, 1));
+    assert!(prefers_file_alias_batch(&originals.file_nodes, files.len()));
+    assert!(!prefers_file_alias_batch(&Originals::new().unwrap().file_nodes, files.len()));
+    let (before, wrapper_key) = (originals.ordinal_checkpoint(), wrapper.occurrence());
+    let mut available = 1 << 16;
+    let got = target_file_aliases(&originals, &files, &wrapper_key, &mut available).unwrap();
+    let spent = (1 << 16) - available;
+    assert_eq!(got.2, 1 << 3);
+    let suffix_id = Some(MAX_DEPSET_OCCURRENCES as u32 + 511);
+    assert_eq!(
+        got.0,
+        [
+            suffix_id,
+            Some(511),
+            Some(511),
+            None,
+            None,
+            Some(511),
+            suffix_id,
+            suffix_id
+        ]
+    );
+    assert_eq!(
+        got.1,
+        [
+            Some(512),
+            Some(511),
+            None,
+            Some(513),
+            None,
+            Some(511),
+            Some(512),
+            Some(512)
+        ]
+    );
+
+    let mut scalar_work = 1 << 16;
+    for (slot, file) in files.iter().enumerate() {
+        let file = file.as_ref().unwrap();
+        let occurrence = if file.occurrence() == wrapper_key {
+            None
+        } else {
+            existing_sibling(&originals, &file.occurrence(), &mut scalar_work).unwrap()
+        };
+        let backing = lookup(
+            &originals.file_nodes,
+            &file.node_identity(),
+            &mut scalar_work,
+        )
+        .unwrap();
+        assert_eq!((got.0[slot], got.1[slot]), (occurrence, backing));
+    }
+    assert!(spent < (1 << 16) - scalar_work);
+
+    let mut exact = spent;
+    assert_eq!(
+        target_file_aliases(&originals, &files, &wrapper_key, &mut exact),
+        Some(got)
+    );
+    assert_eq!(exact, 0);
+    let mut short = spent - 1;
+    assert!(target_file_aliases(&originals, &files, &wrapper_key, &mut short).is_none());
+    assert_eq!(originals.ordinal_checkpoint(), before);
 }
 
 #[test]

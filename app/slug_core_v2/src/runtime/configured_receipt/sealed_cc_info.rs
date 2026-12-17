@@ -811,8 +811,12 @@ const _: () = assert!(
 );
 
 impl PrefixLinkProof {
+    const TAG_MASK: u8 = 0x3f;
+
     fn kind(lane: LinkLane, tag: u16) -> Option<u8> {
-        let tag = u8::try_from(tag).ok().filter(|&tag| tag < 64)?;
+        let tag = u8::try_from(tag)
+            .ok()
+            .filter(|&tag| tag <= Self::TAG_MASK)?;
         Some(tag | (u8::from(lane.rust) << 6) | (u8::from(lane.extended) << 7))
     }
 
@@ -1335,10 +1339,22 @@ impl CcInfos {
         start: usize,
     ) -> Option<&PrefixLinkCapture> {
         let proof = self.prefix_links.as_ref()?[PrefixLinkProof::bucket(key)].as_ref()?;
-        (proof.key == *key
-            && proof.kind == PrefixLinkProof::kind(lane, tag)?
-            && usize::from(proof.links.required_prefix) <= start)
-            .then_some(&proof.links)
+        if proof.key != *key || usize::from(proof.links.required_prefix) > start {
+            return None;
+        }
+        let kind = PrefixLinkProof::kind(lane, tag)?;
+        if proof.kind == kind {
+            return Some(&proof.links);
+        }
+        // Resolved depset links check the same child shape in either lane.
+        // Their committed ordinals and direct/transitive order belong to this
+        // exact descriptor. Provider slots and CrateGroup membership keep
+        // their own admission checks.
+        (self.terminal_shape_work
+            && tag == DEPSET_LINKS
+            && proof.kind & PrefixLinkProof::TAG_MASK == DEPSET_LINKS as u8
+            && matches!(key.value().node(), PublishedNode::Depset(_)))
+        .then_some(&proof.links)
     }
 
     fn committed_links(
@@ -3903,13 +3919,17 @@ fn committed_prefix_links_keep_order_across_parent_rollback_and_ordinal_reuse() 
     PrefixLinkCapture::remember(&mut trial, 1, 2, 2, true);
     assert_eq!(trial.unwrap().saved(), 0);
 
-    let run = |memo: bool, partial: bool| {
+    let run = |memo: bool, partial: bool, terminal: bool| {
         let (shared, failed, reuse, saved) = if partial {
             (mixed, failed_mixed, reuse_mixed, 2)
         } else {
             (shared, failed, reuse, 3)
         };
-        let mut joint = CcInfos::new().unwrap();
+        let mut joint = if terminal {
+            CcInfos::with_definition_frontier(MAX_NODES, MAX_NODES + 64).unwrap()
+        } else {
+            CcInfos::new().unwrap()
+        };
         assert!(joint.prefix_links.is_some());
         if !memo {
             joint.prefix_links = None;
@@ -4021,6 +4041,79 @@ fn committed_prefix_links_keep_order_across_parent_rollback_and_ordinal_reuse() 
                 .unwrap(),
             Some(start)
         );
+        let mut retry_lane = lane;
+        let terminal_work = if terminal {
+            joint.open_rust_definition_suffix().unwrap();
+            retry_lane.extended = true;
+            assert!(
+                joint
+                    .prefix_link_proof(&key(shared), retry_lane, DEPSET_LINKS, start)
+                    .is_none()
+            );
+            let previous = joint.begin_terminal_shape_work(MAX_WORK);
+            if memo {
+                let identity = key(shared);
+                let proof = joint
+                    .prefix_link_proof(&identity, retry_lane, DEPSET_LINKS, start)
+                    .expect("terminal retry reuses the exact baseline depset");
+                let links = *proof;
+                let short = usize::from(links.required_prefix) - 1;
+                assert_eq!(links.saved(), saved);
+                assert!(
+                    joint
+                        .prefix_link_proof(&identity, retry_lane, DEPSET_LINKS, short)
+                        .is_none()
+                );
+                assert!(
+                    joint
+                        .prefix_link_proof(&key(reordered), retry_lane, DEPSET_LINKS, start)
+                        .is_none()
+                );
+                let bucket = PrefixLinkProof::bucket(&identity);
+                let provider_kind = PrefixLinkProof::kind(lane, RUST_DEP_INFO).unwrap();
+                let entry = joint.prefix_links.as_mut().unwrap()[bucket]
+                    .as_mut()
+                    .unwrap();
+                let depset_kind = std::mem::replace(&mut entry.kind, provider_kind);
+                assert!(
+                    joint
+                        .prefix_link_proof(&identity, retry_lane, DEPSET_LINKS, start)
+                        .is_none()
+                );
+                assert!(
+                    joint
+                        .prefix_link_proof(&identity, retry_lane, RUST_DEP_INFO, start)
+                        .is_none()
+                );
+                joint.prefix_links.as_mut().unwrap()[bucket]
+                    .as_mut()
+                    .unwrap()
+                    .kind = depset_kind;
+
+                // Even a depset-tagged entry with an exact provider key
+                // cannot stand in for that provider's field proof.
+                let provider = key(replacement);
+                let provider_bucket = PrefixLinkProof::bucket(&provider);
+                let prior = joint.prefix_links.as_mut().unwrap()[provider_bucket].replace(
+                    PrefixLinkProof {
+                        key: provider.clone(),
+                        links,
+                        kind: depset_kind,
+                    },
+                );
+                assert!(
+                    joint
+                        .prefix_link_proof(&provider, retry_lane, DEPSET_LINKS, start)
+                        .is_none()
+                );
+                joint.prefix_links.as_mut().unwrap()[provider_bucket] = prior;
+            } else {
+                joint.prefix_links = None;
+            }
+            Some(previous)
+        } else {
+            None
+        };
         assert_eq!(
             write(&mut joint, &mut originals, &mut writer, reuse),
             Ok(())
@@ -4029,26 +4122,43 @@ fn committed_prefix_links_keep_order_across_parent_rollback_and_ordinal_reuse() 
         if memo {
             let prior = joint.work.replace(0);
             assert!(matches!(
-                joint.use_prefix_link_proof(&key(shared), lane, DEPSET_LINKS, start),
+                joint.use_prefix_link_proof(&key(shared), retry_lane, DEPSET_LINKS, start),
                 Err(WALK_WORK),
             ));
             joint.work.set(prior);
             assert_eq!(joint.prefix_link_reuse, [1, saved]);
         }
-        joint.definition_limit = MAX_NODES;
+        if !terminal {
+            joint.definition_limit = MAX_NODES;
+        }
         assert_eq!(
             write(&mut joint, &mut originals, &mut writer, swapped),
             Ok(())
         );
         assert_eq!(joint.prefix_link_reuse, if memo { [1, saved] } else { [0, 0] });
-        (writer.finish().unwrap(), joint.proof_work()[0])
+        let spent = match terminal_work {
+            Some(previous) => joint.finish_terminal_shape_work(MAX_WORK, previous),
+            None => joint.proof_work()[0],
+        };
+        (
+            writer.finish().unwrap(),
+            originals.ordinal_checkpoint(),
+            joint.definition_count(),
+            spent,
+        )
     };
 
-    for (partial, saved) in [(false, 3), (true, 2)] {
-        let (cached, spent) = run(true, partial);
-        let (uncached, full) = run(false, partial);
-        assert_eq!(cached, uncached);
-        assert_eq!(full - spent, saved);
+    for terminal in [false, true] {
+        for (partial, saved) in [(false, 3), (true, 2)] {
+            let (cached, aliases, definitions, spent) = run(true, partial, terminal);
+            let (uncached, no_memo_aliases, no_memo_definitions, full) =
+                run(false, partial, terminal);
+            assert_eq!(
+                (cached, aliases, definitions),
+                (uncached, no_memo_aliases, no_memo_definitions)
+            );
+            assert_eq!(full - spent, saved);
+        }
     }
 }
 
