@@ -11,10 +11,11 @@ fixed point remain open.
 
 The protected O3 Rustc comparison matched 284 ordered dirname contributors
 across Bazel and Slug. The clean `b7b0bff20` and `e9278b4be` sources, with the
-protected probe, passed nine O3 controls and one installed Aquery. One render proved seven
-cache extern inputs, 106 dirname contributors and the declared Source crate
-root against one declaration and parameter file. Independently selected
-tag 7, Cargo action 519 and all 2,571 Build/Aquery prerequisites matched.
+protected probe, passed nine O3 controls and installed Aquery. One render proved
+seven cache extern inputs, 106 dirname contributors and the declared Source
+crate root. The follow-up clean O3 run bound the wrapper `--arg-file` File
+to the same declaration and preserved the pair, tag 7, Cargo action 519
+and all 2,571 Build/Aquery prerequisite memberships.
 
 The installed O3 Cquery at `c5de05e3d` with overlay `e4d96e62…` proved
 148 SourceTargets in each comparison. Batching preserved the exact two-row

@@ -197,7 +197,7 @@ pub(super) fn definition_scratch() -> Result<(usize, usize), GraphReceiptError> 
 pub(super) fn write_definitions(
     value: GraphReceiptValue<'_>,
     binding: AnalysisDepsetNodeIdentity,
-    write_file: impl Fn(GraphReceiptValue<'_>, &AnalysisArtifact) -> Written,
+    mut write_file: impl FnMut(GraphReceiptValue<'_>, &AnalysisArtifact) -> Written,
 ) -> Written {
     definition_scratch()?;
     let mut nodes = Nodes::with_capacity(MAX_NODES);

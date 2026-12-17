@@ -1685,7 +1685,7 @@ impl<'a> RustcCallRangeProbe<'a> {
         &mut self,
         action: &ConfiguredAction,
         ordinal: u32,
-        declared: bool,
+        producers: &Producers<'_>,
         observed: Option<&ObservedSpawnArguments<'_>>,
         ranges: [Option<std::ops::Range<usize>>; 2],
         parameter: &RustcParameterProjection,
@@ -1695,9 +1695,18 @@ impl<'a> RustcCallRangeProbe<'a> {
             return;
         }
         self.result = Some((|| {
-            if !declared
-                || ordinal as usize != self.request.ordinal
+            if ordinal as usize != self.request.ordinal
                 || !std::ptr::eq(action, self.request.action)
+                || !action.outputs().first().is_some_and(|output| {
+                    output.kind() == ActionOutputKind::File
+                        && producers
+                            .get(&(action.context().owner().artifact_owner(), output))
+                            .is_some_and(|producer| {
+                                producer.ordinal == ordinal
+                                    && producer.slot == 0
+                                    && std::ptr::eq(producer.declaration, action)
+                            })
+                })
             {
                 return Err("rustc_call_declaration");
             }
@@ -1726,7 +1735,7 @@ impl<'a> RustcCallRangeProbe<'a> {
                 declarations: &self.declarations_sha256,
                 ordinal,
             };
-            self.cache_inputs = None;
+            let cache_inputs = self.cache_inputs.take();
             let [first_range, second_range] = ranges;
             let [first_batch, second_batch] = std::mem::take(&mut self.mapped_batches);
             if self.request.paired_dirname.is_some()
@@ -1740,11 +1749,42 @@ impl<'a> RustcCallRangeProbe<'a> {
             let first = captured.prove(self.request.primary, first_range, first_batch)?;
             if let Some(dirname) = self.request.paired_dirname {
                 let second = captured.prove(dirname, second_range, second_batch)?;
+                let arg_files = (|| {
+                    let mut inputs = cache_inputs
+                        .ok_or(GraphReceiptError::Unsupported("rustc_arg_file_input_rows"))?
+                        .map_err(GraphReceiptError::Unsupported)?;
+                    let spawn = action
+                        .spawn_spec()
+                        .ok_or(GraphReceiptError::Unsupported("rustc_arg_file_spawn"))?;
+                    rustc_contributors::wrapper_arg_files(
+                        spawn.command_line(),
+                        ordinal,
+                        &self.declarations_sha256,
+                        producers,
+                        &mut inputs,
+                    )
+                })();
+                let arg_files = match arg_files {
+                    Ok((coordinate, digest)) => serde_json::json!({
+                        "status": "proved",
+                        "coordinate": coordinate,
+                        "declarations_sha256": hex::encode(self.declarations_sha256),
+                        "sha256": hex::encode(digest.sha256),
+                    }),
+                    Err(error) => serde_json::json!({
+                        "status": "refused",
+                        "reason": match error {
+                            GraphReceiptError::Unsupported(reason) => reason,
+                            error => refusal_reason(error),
+                        },
+                    }),
+                };
                 Ok(RustcCallRangeObservation {
                     report: serde_json::json!({
                         "status": "observed",
                         "extern": first.report,
                         "dirname": second.report,
+                        "wrapper_arg_files": arg_files,
                         "source_crate_root_declared_input": self.request.source_crate_root.is_some(),
                     }),
                     contributors: second.contributors,
@@ -2594,20 +2634,10 @@ impl ActionFields<'_> {
         if let Some((action, ranges)) = call_range
             && let Some(probe) = &mut self.rustc_call_range
         {
-            let declared = action.outputs().first().is_some_and(|output| {
-                output.kind() == ActionOutputKind::File
-                    && self.producers
-                        .get(&(action.context().owner().artifact_owner(), output))
-                        .is_some_and(|producer| {
-                            producer.ordinal == self.ordinal
-                                && producer.slot == 0
-                                && std::ptr::eq(producer.declaration, action)
-                        })
-            });
             probe.capture(
                 action,
                 self.ordinal,
-                declared,
+                &self.producers,
                 observed.filter(|value| value.execution_directories_for(spec)),
                 ranges,
                 &self.rustc_parameter,

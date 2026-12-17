@@ -16,7 +16,16 @@ use slug_build_api_v2::AnalysisValue;
 use slug_build_api_v2::AnalysisValueKind;
 use slug_build_api_v2::ProviderOccurrence;
 use slug_build_api_v2::PublishedNode;
+use slug_build_api_v2::RetainedArgCall;
+use slug_build_api_v2::RetainedCommandLine;
+use slug_build_api_v2::RetainedCommandLineSegment;
 use slug_identity_v2::CanonicalLabel;
+use slug_query_v2::receipt::GraphReceiptDigest;
+use slug_query_v2::receipt::GraphReceiptError;
+use slug_query_v2::receipt::GraphReceiptLimit;
+use slug_query_v2::receipt::GraphReceiptLimits;
+use slug_query_v2::receipt::GraphReceiptVerb;
+use slug_query_v2::receipt::GraphReceiptWriter;
 
 use super::DeclaredSpawnRole;
 use super::MAX_ACTIONS;
@@ -155,6 +164,88 @@ impl InputRoles {
             .then_some(())
             .ok_or("rustc_cache_contributor_missing_spawn_input")
     }
+}
+
+/// Prove the ordered File DAG in the pinned Rustc process-wrapper segment.
+pub(super) fn wrapper_arg_files(
+    command: &RetainedCommandLine,
+    action: u32,
+    declarations: &[u8; 32],
+    producers: &Producers<'_>,
+    inputs: &mut InputRoles,
+) -> Result<([u32; 2], GraphReceiptDigest), GraphReceiptError> {
+    use GraphReceiptError::Unsupported;
+
+    const MAX_WRAPPER_CALLS: usize = 128;
+    const SHAPE: GraphReceiptError = Unsupported("rustc_arg_file_shape");
+    let Some(RetainedCommandLineSegment::ArgsSnapshot(wrapper)) = command.segments().first() else {
+        return Err(SHAPE);
+    };
+    let calls = wrapper.recipe().calls();
+    if wrapper.param_file().is_some() || calls.len() > MAX_WRAPPER_CALLS {
+        return Err(SHAPE);
+    }
+    let mut selected = None;
+    for (call, operation) in calls.iter().enumerate() {
+        let vector = match operation {
+            RetainedArgCall::AddAll(vector) | RetainedArgCall::AddJoined(vector) => vector,
+            RetainedArgCall::Scalar(_) => continue,
+        };
+        let options = vector.options();
+        if options.before_each.as_deref() != Some("--arg-file") {
+            continue;
+        }
+        if selected.is_some()
+            || !matches!(operation, RetainedArgCall::AddAll(_))
+            || options.arg_name.is_some()
+            || options.format_each.is_some()
+            || options.join_with.is_some()
+            || options.format_joined.is_some()
+            || options.terminate_with.is_some()
+            || options.uniquify
+            || !options.omit_if_empty
+            || !options.expand_directories
+        {
+            return Err(SHAPE);
+        }
+        let files = vector
+            .source()
+            .authored_file_depset()
+            .ok_or(Unsupported("rustc_arg_file_origin"))?;
+        selected = Some((call as u32, files));
+    }
+    let (call, files) = selected.ok_or(SHAPE)?;
+    let (definition_setup, _) = super::plain_file_owner::definition_scratch()?;
+    let mut writer = GraphReceiptWriter::new(
+        GraphReceiptVerb::Aquery,
+        "rustc_wrapper_arg_files_v1",
+        GraphReceiptLimits::new(1, 8192, 128 << 10, 16),
+    )?;
+    writer.record(1, |row| {
+        row.charge_shape_visits(calls.len() + definition_setup)?;
+        row.field(1, |value| value.bytes(declarations))?;
+        row.field(2, |value| value.u32(action))?;
+        row.field(3, |value| value.bytes_parts([&0u32.to_be_bytes(), &call.to_be_bytes()]))?;
+        row.field(4, |value| {
+            super::plain_file_owner::write_definitions(value, files.node_identity(), |value, file| {
+                let AnalysisArtifact::Derived { output, .. } = file else {
+                    return Err(Unsupported("rustc_arg_file_not_generated_file"));
+                };
+                if output.kind() != ActionOutputKind::File {
+                    return Err(Unsupported("rustc_arg_file_not_generated_file"));
+                }
+                let (producer, cooutput) = super::declared_artifact_coordinate(producers, file)
+                    .ok_or(Unsupported("rustc_arg_file_producer"))?;
+                let producer = u16::try_from(producer)
+                    .map_err(|_| GraphReceiptError::Limit(GraphReceiptLimit::Rows))?;
+                let cooutput = u16::try_from(cooutput)
+                    .map_err(|_| GraphReceiptError::Limit(GraphReceiptLimit::Rows))?;
+                inputs.require([producer, cooutput]).map_err(Unsupported)?;
+                value.bytes_parts([&producer.to_be_bytes(), &cooutput.to_be_bytes()])
+            })
+        })
+    })?;
+    Ok(([0, call], writer.finish()?))
 }
 
 #[test]
@@ -507,17 +598,78 @@ fn cache_metadata_cooutput_requires_its_exact_declared_input() {
         )
     };
     let provider = crate_info(metadata.clone());
+    let check_wrapper = |roles: &mut InputRoles| {
+        use slug_build_api_v2::AnalysisDepset;
+        use slug_build_api_v2::AnalysisDepsetGraphInput;
+        use slug_build_api_v2::AnalysisDepsetGraphNode;
+        use slug_build_api_v2::AnalysisDepsetGraphRow;
+        use slug_build_api_v2::AnalysisDepsetOccurrence;
+        use slug_build_api_v2::DepsetOrder;
+        use slug_build_api_v2::RetainedArgsDepset;
+        use slug_build_api_v2::RetainedArgsRecipe;
+        use slug_build_api_v2::RetainedParamFileFormat;
+        use slug_build_api_v2::RetainedSpawnArgsSnapshot;
+        use slug_build_api_v2::RetainedVectorArg;
+        use slug_build_api_v2::RetainedVectorOptions;
+        use slug_build_api_v2::RetainedVectorSource;
+
+        let node = |depth, slot| {
+            AnalysisDepsetGraphNode::new(
+                AnalysisDepsetOccurrence::new(),
+                DepsetOrder::Default,
+                depth,
+                AnalysisDepsetGraphRow::Successors(vec![slot]),
+            )
+            .with_evaluator_file_successors(true)
+        };
+        let file = AnalysisArtifact::Derived {
+            owner: owner.clone(),
+            output: metadata.clone(),
+        };
+        let root = AnalysisDepset::from_local_graph(vec![
+            node(1, AnalysisDepsetGraphInput::Direct(AnalysisValue::artifact(file))),
+            node(2, AnalysisDepsetGraphInput::Local(0)),
+        ]).unwrap().pop().unwrap();
+        let source = RetainedVectorSource::from_evaluator_depset(
+            RetainedArgsDepset::new(root).unwrap(),
+            true,
+        );
+        let vector = RetainedVectorArg::new(source, RetainedVectorOptions {
+            arg_name: None,
+            format_each: None,
+            before_each: Some("--arg-file".into()),
+            join_with: None,
+            format_joined: None,
+            omit_if_empty: true,
+            uniquify: false,
+            expand_directories: true,
+            terminate_with: None,
+        });
+        let calls = vec![RetainedArgCall::AddAll(vector)];
+        let recipe = RetainedArgsRecipe::new(calls, RetainedParamFileFormat::Shell);
+        let wrapper = RetainedSpawnArgsSnapshot::new(recipe, None);
+        let command = RetainedCommandLine::new(vec![RetainedCommandLineSegment::ArgsSnapshot(wrapper)]);
+        wrapper_arg_files(&command, ordinal, &[0x42; 32], &producers, roles)
+    };
     let mut roles = InputRoles::new().unwrap();
     let mut work = 4096;
     let object = [37, 0];
     let selected = [37, 1];
     roles.record(DeclaredSpawnRole::Input, object).unwrap();
     roles.record(DeclaredSpawnRole::Tool, selected).unwrap();
+    assert_eq!(
+        check_wrapper(&mut roles),
+        Err(GraphReceiptError::Unsupported("rustc_cache_contributor_missing_spawn_input")),
+    );
     assert!(matches!(
         cache_metadata_input(&provider, &owner, object, &producers, &mut roles, &mut work),
         Err("rustc_cache_metadata_missing_spawn_input"),
     ));
     roles.record(DeclaredSpawnRole::Input, selected).unwrap();
+    let (coordinate, proof) = check_wrapper(&mut roles).unwrap();
+    assert_eq!(coordinate, [0, 0]);
+    assert_eq!(proof.rows, 1);
+    assert_eq!(check_wrapper(&mut roles).unwrap().1, proof);
     assert!(matches!(
         cache_metadata_input(&provider, &owner, object, &producers, &mut roles, &mut work),
         Ok((path, [37, 1], CrateInputRole::MetadataCooutput)) if path == metadata.path(),
