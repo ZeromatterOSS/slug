@@ -1,0 +1,958 @@
+//! Paired observable DepInfo fields from the ordinary installed commands.
+
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::path::Path;
+
+use serde_json::Value;
+use serde_json::json;
+use slug_analysis_v2::ConfiguredNodeKind;
+use slug_analysis_v2::ConfiguredTargetKey;
+use slug_build_api_v2::ActionOutputKind;
+use slug_build_api_v2::AnalysisArtifact;
+use slug_build_api_v2::AnalysisValue;
+use slug_build_api_v2::AnalysisValueKind;
+use slug_build_api_v2::AnalysisValueType;
+use slug_build_api_v2::DepsetOrder;
+use slug_build_api_v2::ProviderId;
+use slug_identity_v2::CanonicalLabel;
+
+use crate::runtime::CqueryCommandError;
+
+use super::BuildCommandEvaluation;
+use super::bazel;
+use super::edges;
+use super::fixture;
+use super::inventory::OutputPath;
+use super::slug_edges;
+
+const PROVIDER_SOURCE: &str = "@@rules_rust+//rust/private:providers.bzl";
+const PROVIDER: &str = "@@rules_rust+//rust/private:providers.bzl%DepInfo";
+const SECTION: &str = "slug-dep-info-observable-v1";
+const MAX_WIRE: usize = 1 << 20;
+const FORMATTER_SHA256: &str = "df10f1034b6108a2d4d7f5c67a4630edaeddcc50a5bb07bbfa9abea9d39ef5aa";
+const MAX_LABELS: usize = 128;
+const MAX_MEMBERS: usize = 4096;
+const MAX_COORDINATE: usize = 4096;
+const FIELDS: [&str; 10] = [
+    "dep_env",
+    "direct_crates",
+    "link_search_path_files",
+    "transitive_build_infos",
+    "transitive_crate_outputs",
+    "transitive_crates",
+    "transitive_data",
+    "transitive_metadata_outputs",
+    "transitive_noncrates",
+    "transitive_proc_macro_data",
+];
+
+fn nested(field: usize) -> bool {
+    matches!(field, 1 | 3 | 5 | 8)
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Verdict {
+    Matched = 0,
+    Different = 1,
+    Open = 2,
+}
+
+#[derive(Debug, Eq, Ord, PartialEq, PartialOrd)]
+struct File<'a> {
+    owner: &'a str,
+    root: &'a str,
+    path: &'a str,
+    source: bool,
+    directory: bool,
+    symlink: bool,
+}
+
+fn relative(path: &str, empty: bool) -> bool {
+    path.len() <= MAX_COORDINATE
+        && ((empty && path.is_empty())
+            || path.split('/').all(|part| {
+                !matches!(part, "" | "." | "..")
+                    && part
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || b"_+-.".contains(&byte))
+            }))
+}
+
+fn label(value: &str) -> bool {
+    value.len() <= MAX_COORDINATE
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"_+-.@/:".contains(&byte))
+        && CanonicalLabel::parse(value).is_ok_and(|label| label.to_string() == value)
+}
+
+fn items(value: &Value) -> Result<&[Value], &'static str> {
+    value.as_array().map(Vec::as_slice).ok_or("DepInfo array")
+}
+
+fn text(value: &Value) -> Result<&str, &'static str> {
+    value.as_str().ok_or("DepInfo string")
+}
+
+fn flag(value: &Value) -> Result<bool, &'static str> {
+    value.as_bool().ok_or("DepInfo boolean")
+}
+
+fn file(value: &Value) -> Result<File<'_>, &'static str> {
+    let [owner, root, path, source, directory, symlink] = items(value)? else {
+        return Err("DepInfo File row width");
+    };
+    let (owner, root, path) = (text(owner)?, text(root)?, text(path)?);
+    let (source, directory, symlink) = (flag(source)?, flag(directory)?, flag(symlink)?);
+    if !label(owner)
+        || !relative(root, source)
+        || !relative(path, false)
+        || (!root.is_empty()
+            && !path
+                .strip_prefix(root)
+                .is_some_and(|suffix| suffix.starts_with('/')))
+    {
+        return Err("DepInfo invalid File coordinate");
+    }
+    Ok(File {
+        owner,
+        root,
+        path,
+        source,
+        directory,
+        symlink,
+    })
+}
+
+fn order(value: &Value) -> Result<DepsetOrder, &'static str> {
+    match text(value)? {
+        "default" => Ok(DepsetOrder::Default),
+        "postorder" => Ok(DepsetOrder::Postorder),
+        "preorder" => Ok(DepsetOrder::Preorder),
+        "topological" => Ok(DepsetOrder::Topological),
+        _ => Err("DepInfo invalid order"),
+    }
+}
+
+enum Field<'a> {
+    Open,
+    None,
+    File(File<'a>),
+    Depset(DepsetOrder, Vec<File<'a>>),
+}
+
+fn count(value: &Value) -> Result<u64, &'static str> {
+    value.as_u64().ok_or("DepInfo invalid refusal count")
+}
+
+fn field(index: usize, value: &Value) -> Result<Field<'_>, &'static str> {
+    match items(value)? {
+        [tag] if tag == "none" && index == 0 => Ok(Field::None),
+        [tag, value] if tag == "file" && index == 0 => Ok(Field::File(file(value)?)),
+        [tag, mode, values] if tag == "depset" && index != 0 => {
+            let values = items(values)?;
+            if values.len() > MAX_MEMBERS || (nested(index) && !values.is_empty()) {
+                return Err("DepInfo invalid depset evidence");
+            }
+            Ok(Field::Depset(
+                order(mode)?,
+                values.iter().map(file).collect::<Result<_, _>>()?,
+            ))
+        }
+        [tag, reason, members, first] if tag == "open" => {
+            let reason = text(reason)?;
+            let valid = match reason {
+                "nested_identity_unavailable" if nested(index) => {
+                    (1..=MAX_MEMBERS as u64).contains(&count(members)?) && count(first)? == 0
+                }
+                "unsupported_file" if index != 0 && !nested(index) => {
+                    let members = count(members)?;
+                    (1..=MAX_MEMBERS as u64).contains(&members) && count(first)? < members
+                }
+                "unsupported_file" if index == 0 => members.is_null() && first.is_null(),
+                "field_absent" | "wire_limit" => members.is_null() && first.is_null(),
+                "expected_depset" | "member_limit" | "depset_order_unavailable" if index != 0 => {
+                    members.is_null() && first.is_null()
+                }
+                _ => false,
+            };
+            valid
+                .then_some(Field::Open)
+                .ok_or("DepInfo invalid refusal")
+        }
+        _ => Err("DepInfo invalid field evidence"),
+    }
+}
+
+type Rows<'a> = BTreeMap<&'a str, Option<Vec<Field<'a>>>>;
+
+fn read_rows<'a>(records: &'a [Value], labels: &BTreeSet<&str>) -> Result<Rows<'a>, &'static str> {
+    if records.len() != labels.len() {
+        return Err("DepInfo selected row count differs");
+    }
+    let mut rows = BTreeMap::new();
+    let mut file_rows = 0usize;
+    for record in records {
+        let [section, selected, provider, schema, fields] = items(record)? else {
+            return Err("DepInfo invalid outer row");
+        };
+        let selected = text(selected)?;
+        let schema = flag(schema)?;
+        let fields = items(fields)?;
+        if section != SECTION || !labels.contains(selected) {
+            return Err("DepInfo unexpected selected label");
+        }
+        let fields = if provider.is_null() && !schema && fields.is_empty() {
+            None
+        } else {
+            if provider != PROVIDER || fields.len() != FIELDS.len() {
+                return Err("DepInfo wrong provider or schema");
+            }
+            let mut parsed = Vec::with_capacity(FIELDS.len());
+            for (index, (field_name, row)) in FIELDS.iter().zip(fields).enumerate() {
+                let [name, value] = items(row)? else {
+                    return Err("DepInfo invalid field width");
+                };
+                if name != *field_name
+                    || (schema && value.get(1).is_some_and(|v| v == "field_absent"))
+                {
+                    return Err("DepInfo field order or schema differs");
+                }
+                let evidence = field(index, value)?;
+                file_rows += files(&evidence).len();
+                if file_rows > MAX_MEMBERS {
+                    return Err("DepInfo selected File coordinate limit");
+                }
+                parsed.push(evidence);
+            }
+            schema.then_some(parsed)
+        };
+        if rows.insert(selected, fields).is_some() {
+            return Err("DepInfo duplicate selected row");
+        }
+    }
+    Ok(rows)
+}
+
+fn files<'a, 'b>(field: &'a Field<'b>) -> &'a [File<'b>] {
+    match field {
+        Field::File(file) => std::slice::from_ref(file),
+        Field::Depset(_, files) => files,
+        Field::Open | Field::None => &[],
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Declaration {
+    action: usize,
+    slot: usize,
+    directory: bool,
+}
+
+enum FileSlot {
+    Missing,
+    Unique(Declaration),
+    Ambiguous,
+}
+
+/// Receives exact generated coordinates from the original Bazel output-ID pass.
+pub(super) struct BazelFiles<'a> {
+    paths: BTreeMap<&'a str, FileSlot>,
+    bin_names: BTreeSet<&'a str>,
+    path_bytes_left: usize,
+    path_limit: bool,
+}
+
+impl<'a> BazelFiles<'a> {
+    fn from_rows(rows: &Rows<'a>) -> Self {
+        let paths = rows
+            .values()
+            .flatten()
+            .flatten()
+            .flat_map(files)
+            .filter(|file| !file.source)
+            .map(|file| (file.path, FileSlot::Missing))
+            .collect();
+        let bin_names = rows
+            .values()
+            .flatten()
+            .flatten()
+            .flat_map(files)
+            .filter(|file| !file.source)
+            .filter_map(|file| file.path.strip_prefix(file.root)?.strip_prefix('/'))
+            .collect();
+        Self {
+            paths,
+            bin_names,
+            path_bytes_left: MAX_WIRE,
+        path_limit: false,
+        }
+    }
+
+    pub(super) fn requests(&self, output: &OutputPath) -> bool {
+        !self.path_limit
+            && matches!(output, OutputPath::Bin(path) if self.bin_names.contains(path.as_str()))
+    }
+
+    pub(super) fn record_components(
+        &mut self,
+        parts: &[&str],
+        action: usize,
+        slot: usize,
+        directory: bool,
+    ) {
+        let bytes =
+            parts.iter().map(|part| part.len()).sum::<usize>() + parts.len().saturating_sub(1);
+        let Some(left) = self.path_bytes_left.checked_sub(bytes) else {
+            self.path_limit = true;
+            return;
+        };
+        self.path_bytes_left = left;
+        self.record(&parts.join("/"), action, slot, directory);
+    }
+
+    fn record(&mut self, path: &str, action: usize, slot: usize, directory: bool) {
+        let Some(entry) = self.paths.get_mut(path) else {
+            return;
+        };
+        *entry = match entry {
+            FileSlot::Missing => FileSlot::Unique(Declaration {
+                action,
+                slot,
+                directory,
+            }),
+            FileSlot::Unique(_) | FileSlot::Ambiguous => FileSlot::Ambiguous,
+        };
+    }
+}
+
+/// This temporary view never outlives the already accepted Aquery.
+struct FileJoins<'a> {
+    bazel: &'a edges::EdgeGraph,
+    slug: &'a edges::EdgeGraph,
+    counterparts: &'a [usize],
+    outputs: &'a BazelFiles<'a>,
+    actions: &'a [&'a slug_analysis_v2::ConfiguredAction],
+    sources: BTreeMap<&'a str, u8>,
+}
+
+impl FileJoins<'_> {
+    fn prove(&self, expected: &File<'_>, work: &mut usize) -> Option<AnalysisArtifact> {
+        if expected.source {
+            // Confirm that both exact graph inventories saw this source path.
+            // Only the empty source-root spelling is admitted.
+            if !expected.root.is_empty()
+                || expected.directory
+                || expected.symlink
+                || self.sources.get(expected.path) != Some(&3)
+            {
+                return None;
+            }
+            let source = AnalysisArtifact::Source(CanonicalLabel::parse(expected.owner).ok()?);
+            return (source.path().as_ref() == expected.path).then_some(source);
+        }
+        let FileSlot::Unique(declared) = self.outputs.paths.get(expected.path)? else {
+            return None;
+        };
+        let slug_action = *self.counterparts.get(declared.action)?;
+        let bazel_action = self.bazel.actions.get(declared.action)?;
+        let slug_row = self.slug.actions.get(slug_action)?;
+        let action = self.actions.get(slug_action)?;
+        let (Some(OutputPath::Bin(left)), Some(OutputPath::Bin(right))) = (
+            bazel_action.outputs.get(declared.slot),
+            slug_row.outputs.get(declared.slot),
+        ) else {
+            return None;
+        };
+        // The graph's portable Solib case is outside this File projection.
+        // Require the same exact sorted output slot.
+        if left != right
+            || expected
+                .path
+                .strip_prefix(expected.root)
+                .and_then(|p| p.strip_prefix('/'))
+                != Some(left.as_str())
+            || !expected.root.starts_with("bazel-out/")
+            || !expected.root.ends_with("/bin")
+            || expected.root.matches('/').count() != 2
+            || bazel_action.owner != expected.owner
+            || declared.directory != expected.directory
+        {
+            return None;
+        }
+        *work = work.checked_sub(action.outputs().len())?;
+        let mut declarations = action
+            .outputs()
+            .iter()
+            .filter(|o| o.root_relative_path() == right);
+        let output = declarations.next()?;
+        if declarations.next().is_some()
+            || expected.directory != (output.kind() == ActionOutputKind::Directory)
+            || expected.symlink != (output.kind() == ActionOutputKind::Symlink)
+            || output.kind() == ActionOutputKind::RunfilesTree
+        {
+            return None;
+        }
+        Some(AnalysisArtifact::Derived {
+            owner: action.context().owner().artifact_owner(),
+            output: output.clone(),
+        })
+    }
+}
+
+type FileProofs<'a> = BTreeMap<&'a File<'a>, Option<AnalysisArtifact>>;
+
+fn compare_file(expected: &File<'_>, observed: &AnalysisValue, proofs: &FileProofs<'_>) -> Verdict {
+    let AnalysisValueKind::Artifact(observed) = observed.kind() else {
+        return Verdict::Different;
+    };
+    if matches!(observed, AnalysisArtifact::WorkspaceStatus(_)) {
+        return Verdict::Open;
+    }
+    match proofs.get(expected) {
+        Some(Some(proved)) if proved == observed => Verdict::Matched,
+        Some(Some(_)) => Verdict::Different,
+        _ => Verdict::Open,
+    }
+}
+
+fn compare_field(
+    evidence: &Field<'_>,
+    observed: &AnalysisValue,
+    proofs: &FileProofs<'_>,
+    work: &mut usize,
+    scratch: &mut usize,
+    index: usize,
+) -> Verdict {
+    match (evidence, observed.kind()) {
+        (Field::Open, _) => Verdict::Open,
+        (Field::None, AnalysisValueKind::None) => Verdict::Matched,
+        (Field::File(expected), _) => compare_file(expected, observed, proofs),
+        (Field::Depset(order, expected), AnalysisValueKind::Depset(root)) => {
+            if root.order() != *order || root.is_empty() != expected.is_empty() {
+                return Verdict::Different;
+            }
+            if root.is_empty() {
+                return Verdict::Matched;
+            }
+            if nested(index) || root.element_type() != AnalysisValueType::Artifact {
+                return Verdict::Open;
+            }
+            let Ok(actual) = root.to_list_charged(|more_work, more_bytes| {
+                let remaining = work.checked_sub(more_work).ok_or(())?;
+                let bytes = scratch.checked_sub(more_bytes).ok_or(())?;
+                *work = remaining;
+                *scratch = bytes;
+                Ok::<(), ()>(())
+            }) else {
+                return Verdict::Open;
+            };
+            if expected.len() != actual.len() {
+                return Verdict::Different;
+            }
+            let mut verdict = Verdict::Matched;
+            for (expected, actual) in expected.iter().zip(&actual) {
+                match compare_file(expected, actual, proofs) {
+                    Verdict::Matched => {}
+                    Verdict::Different => return Verdict::Different,
+                    Verdict::Open => verdict = Verdict::Open,
+                }
+            }
+            verdict
+        }
+        _ => Verdict::Different,
+    }
+}
+
+fn checksum(value: &str) -> Result<[u8; 32], &'static str> {
+    let mut decoded = [0; 32];
+    if value.bytes().any(|byte| byte.is_ascii_uppercase()) {
+        return Err("DepInfo uppercase configuration checksum");
+    }
+    hex::decode_to_slice(value, &mut decoded)
+        .map_err(|_| "DepInfo invalid configuration checksum")?;
+    Ok(decoded)
+}
+
+fn records(bytes: &[u8]) -> Result<Vec<Value>, &'static str> {
+    let body = bytes
+        .strip_suffix(b"\n")
+        .ok_or("DepInfo missing final LF")?;
+    if !body.is_ascii() || body.is_empty() || bytes.len() > MAX_WIRE {
+        return Err("DepInfo invalid capture envelope");
+    }
+    let lines = body.split(|&byte| byte == b'\n');
+    lines
+        .take(MAX_LABELS + 1)
+        .map(|line| serde_json::from_slice(line).map_err(|_| "DepInfo invalid JSON row"))
+        .collect()
+}
+
+pub(super) struct DepInfoInputs<'a> {
+    configuration: &'a str,
+    graph_sha: &'a Value,
+    sidecar_sha: &'a Value,
+    labels: BTreeSet<&'a str>,
+    records: Vec<Value>,
+}
+
+pub(super) struct SelectedRows<'a>(Rows<'a>);
+
+impl<'a> SelectedRows<'a> {
+    pub(super) fn bazel_files(&self) -> BazelFiles<'a> {
+        BazelFiles::from_rows(&self.0)
+    }
+}
+
+pub(super) struct PairedAquery<'a> {
+    pub(super) evaluation: &'a BuildCommandEvaluation,
+    pub(super) bazel: &'a edges::EdgeGraph,
+    pub(super) slug: &'a edges::EdgeGraph,
+    pub(super) bazel_tokens: &'a edges::ConfigurationTokens,
+    pub(super) counterparts: &'a [usize],
+    pub(super) proof: &'a Value,
+    pub(super) bazel_files: &'a BazelFiles<'a>,
+}
+
+/// Owns the admitted native handles and borrows only the bounded DepInfo rows.
+pub(super) struct PairedDepInfo<'a> {
+    origin: &'a DepInfoInputs<'a>,
+    rows: &'a SelectedRows<'a>,
+    slug_configuration: String,
+    owners: BTreeMap<CanonicalLabel, (&'a str, ConfiguredTargetKey)>,
+    proofs: FileProofs<'a>,
+    work: usize,
+}
+
+impl<'a> DepInfoInputs<'a> {
+    pub(super) fn read(manifest: &'a Value) -> Self {
+        assert!(fixture::is_installed_bootstrap(manifest));
+        let sidecar = &manifest["dep_info_observable"];
+        assert_eq!(sidecar["scope"], SECTION);
+        assert_eq!(sidecar["formatter_sha256"], FORMATTER_SHA256);
+        assert_eq!(
+            sidecar["configuration_flags"],
+            manifest["configuration_flags"]
+        );
+        assert_eq!(
+            sidecar["bazel_graph_sha256"],
+            manifest["bazel_graph_sha256"]
+        );
+        let graph_path = Path::new(manifest["bazel_graph"].as_str().unwrap());
+        let dep_path = Path::new(sidecar["path"].as_str().unwrap());
+        assert_eq!(dep_path.parent(), graph_path.parent());
+        assert_eq!(
+            dep_path.file_name().unwrap(),
+            "bazel-dep-info-observable.jsonl"
+        );
+        let configuration = text(&sidecar["configuration"]).unwrap();
+        checksum(configuration).unwrap();
+        let selected = items(&sidecar["labels"]).unwrap();
+        assert!((1..=MAX_LABELS).contains(&selected.len()));
+        let labels: BTreeSet<_> = selected.iter().map(|label| text(label).unwrap()).collect();
+        assert_eq!(selected.len(), labels.len());
+        assert!(labels.iter().all(|selected| label(selected)));
+        let bytes = fixture::read_pinned(sidecar, "path", "sha256", MAX_WIRE as u64);
+        let records = records(&bytes).unwrap();
+        drop(bytes);
+        Self {
+            configuration,
+            graph_sha: &manifest["bazel_graph_sha256"],
+            sidecar_sha: &sidecar["sha256"],
+            labels,
+            records,
+        }
+    }
+
+    pub(super) fn rows(&self) -> SelectedRows<'_> {
+        SelectedRows(read_rows(&self.records, &self.labels).unwrap())
+    }
+
+    pub(super) fn pair<'r>(
+        &'r self,
+        rows: &'r SelectedRows<'r>,
+        aquery: PairedAquery<'_>,
+    ) -> Result<PairedDepInfo<'r>, &'static str> {
+        let PairedAquery {
+            evaluation,
+            bazel,
+            slug,
+            bazel_tokens,
+            counterparts,
+            proof,
+            bazel_files,
+        } = aquery;
+        if proof["edges_equal"] != true || proof["source_exec_paths"]["edges_equal"] != true {
+            return Err("incomplete_action_pairing");
+        }
+        if bazel_files.path_limit {
+            return Err("generated_file_path_limit");
+        }
+        let pairs = items(&proof["configuration_pairs"]).unwrap();
+        let slug_configuration = pairs
+            .iter()
+            .find_map(|pair| {
+                let [left, right] = pair.as_array()?.as_slice() else {
+                    return None;
+                };
+                (left.as_str()? == self.configuration)
+                    .then(|| right.as_str())
+                    .flatten()
+            })
+            .ok_or("missing_configuration_pair")?;
+        let bazel_checksum = checksum(self.configuration).unwrap();
+        assert_eq!(bazel.actions.len(), counterparts.len());
+        let actions: Vec<_> = evaluation
+            .analyses()
+            .flat_map(|node| node.actions())
+            .collect();
+        assert_eq!(actions.len(), slug.actions.len());
+        let mut owners = BTreeMap::<CanonicalLabel, (&str, ConfiguredTargetKey)>::new();
+        for (left, &right) in bazel.actions.iter().zip(counterparts) {
+            let Some((&selected, _)) = rows.0.get_key_value(left.owner.as_str()) else {
+                continue;
+            };
+            if bazel_tokens.token(left.config_id) != Some(&bazel_checksum) {
+                continue;
+            }
+            let owner = actions[right].context().owner();
+            let matches_configuration = owner
+                .configuration()
+                .slug_configuration()
+                .is_some_and(|config| config.projection().display_token() == slug_configuration);
+            if !matches_configuration || owner.label().to_string() != selected {
+                return Err("paired_owner_identity");
+            }
+            if let Some((_, prior)) = owners.get(owner.label()) {
+                if prior != owner {
+                    return Err("ambiguous_paired_owner");
+                }
+            } else {
+                owners.insert(owner.label().clone(), (selected, owner.clone()));
+            }
+        }
+        if owners.len() != rows.0.len() {
+            return Err("missing_paired_owner");
+        }
+
+        let expected_files: BTreeSet<_> = rows
+            .0
+            .values()
+            .flatten()
+            .flatten()
+            .flat_map(files)
+            .collect();
+        let mut sources: BTreeMap<_, _> = expected_files
+            .iter()
+            .filter(|file| file.source)
+            .map(|file| (file.path, 0))
+            .collect();
+        for (which, paths) in [(1, &bazel.source_paths), (2, &slug.source_paths)] {
+            for path in paths {
+                if let Some(mask) = sources.get_mut(path.as_str()) {
+                    *mask |= which;
+                }
+            }
+        }
+        let mut work = edges::MAX_INPUT_WORK;
+        let joins = FileJoins {
+            bazel,
+            slug,
+            counterparts,
+            outputs: bazel_files,
+            actions: &actions,
+            sources,
+        };
+        let proofs: FileProofs<'_> = expected_files
+            .into_iter()
+            .map(|file| (file, joins.prove(file, &mut work)))
+            .collect();
+        Ok(PairedDepInfo {
+            origin: self,
+            rows,
+            slug_configuration: slug_configuration.to_owned(),
+            owners,
+            proofs,
+            work,
+        })
+    }
+
+    pub(super) fn report_open(&self, reason: &'static str) {
+        println!(
+            "SLUG_CQUERY_DEP_INFO_REFUSAL {}",
+            json!({
+                "bazel_capture_sha256": self.sidecar_sha,
+                "bazel_graph_sha256": self.graph_sha,
+                "configuration": self.configuration,
+                "selected_rows": self.labels.len(),
+                "reason": reason,
+            })
+        );
+    }
+}
+
+impl PairedDepInfo<'_> {
+    pub(super) fn finish(self, inputs: &fixture::FixtureInputs) -> Result<(), &'static str> {
+        let Self {
+            origin,
+            rows,
+            slug_configuration,
+            owners,
+            proofs,
+            mut work,
+        } = self;
+        let cquery = inputs.try_prepare_bootstrap_cquery()?;
+        let evaluation = match cquery.terminal().as_ref().as_ref() {
+            Ok(evaluation) => evaluation,
+            Err(error @ CqueryCommandError::Infrastructure(_)) => {
+                panic!("protected Cquery terminal failed: {error}");
+            }
+            Err(_) => return Err("cquery_evaluation_refused"),
+        };
+        if evaluation.analyses().len() > 32_768 {
+            return Err("cquery_analysis_limit");
+        }
+        let provider_id = ProviderId::new(PROVIDER_SOURCE, "DepInfo").unwrap();
+        let mut seen = BTreeSet::new();
+        let mut counts = [[0usize; 3]; FIELDS.len()];
+        let mut scratch = MAX_WIRE;
+        for analysis in evaluation.analyses() {
+            let Some(key) = analysis.configured_target_key() else {
+                continue;
+            };
+            let Some(&(selected, ref paired)) = owners.get(key.label()) else {
+                continue;
+            };
+            if key != paired {
+                continue;
+            }
+            assert!(seen.insert(selected), "duplicate exact Slug DepInfo node");
+            let provider = analysis.providers().user(&provider_id).filter(|provider| {
+                analysis.kind() == &ConfiguredNodeKind::Rule
+                    && analysis.actual_configured_target() == Some(key)
+                    && provider.fields().len() == FIELDS.len()
+                    && FIELDS.iter().all(|name| provider.field(name).is_some())
+            });
+            let evidence = rows.0[selected].as_ref();
+            for (index, name) in FIELDS.iter().enumerate() {
+                let verdict = match (provider.and_then(|provider| provider.field(name)), evidence) {
+                    (Some(value), Some(fields)) => compare_field(
+                        &fields[index],
+                        value,
+                        &proofs,
+                        &mut work,
+                        &mut scratch,
+                        index,
+                    ),
+                    _ => Verdict::Open,
+                };
+                counts[index][verdict as usize] += 1;
+            }
+        }
+        if seen.len() != rows.0.len() || !seen.iter().all(|selected| rows.0.contains_key(selected))
+        {
+            return Err("missing_cquery_owner");
+        }
+        let matched = counts.iter().all(|field| field[0] == seen.len());
+        println!(
+            "SLUG_CQUERY_DEP_INFO_ACTION_PAIRING {}",
+            json!({
+                "production_edge_profile": "installed_bootstrap",
+                "bazel_graph_sha256": origin.graph_sha,
+                "edges_equal": true,
+                "source_exec_paths": {"edges_equal": true},
+                "configuration_pairs": [[origin.configuration, slug_configuration]],
+            }),
+        );
+        println!(
+            "SLUG_CQUERY_DEP_INFO_OBSERVABLE {}",
+            json!({
+                "matched": matched,
+                "bazel_capture_sha256": origin.sidecar_sha,
+                "bazel_graph_sha256": origin.graph_sha,
+                "configured_rows": seen.len(),
+                "configuration_pair": [origin.configuration, slug_configuration],
+                "fields": FIELDS.iter().zip(counts).map(|(name, [matched, different, open])|
+                    (name, json!({"matched": matched, "different": different, "open": open})))
+                    .collect::<BTreeMap<_, _>>(),
+            })
+        );
+        Ok(())
+    }
+}
+
+#[test]
+#[ignore = "requires the reviewed installed bootstrap and pinned Bazel Cquery and Aquery graphs"]
+fn installed_bootstrap_observable_dep_info_comparison() {
+    let manifest = fixture::manifest();
+    let dep_info = DepInfoInputs::read(&manifest);
+    let rows = dep_info.rows();
+    let mut bazel_files = rows.bazel_files();
+    let mut bazel_tokens = edges::ConfigurationTokens::default();
+    let bazel = bazel::collect_bazel_dep_info_edges(
+        &fixture::bazel_graph(&manifest),
+        &mut bazel_tokens,
+        &mut bazel_files,
+    )
+    .unwrap();
+    assert!(
+        !bazel_files.path_limit,
+        "DepInfo generated File proof path byte limit"
+    );
+    let inputs = fixture::bootstrap_inputs(&manifest);
+    let aquery = inputs.prepare_bootstrap_aquery(false);
+    let evaluation = aquery.terminal().evaluation.as_ref().as_ref().unwrap();
+    let mut slug_tokens = edges::ConfigurationTokens::default();
+    let slug = slug_edges::collect_slug_edges_with_roles(evaluation, Some(&mut slug_tokens), None)
+        .unwrap();
+    let (proof, counterparts) = edges::compare_generated_edges_with_configurations(
+        &bazel,
+        &slug,
+        &bazel_tokens,
+        &slug_tokens,
+    )
+    .unwrap();
+    let paired = dep_info
+        .pair(
+            &rows,
+            PairedAquery {
+                evaluation,
+                bazel: &bazel,
+                slug: &slug,
+                bazel_tokens: &bazel_tokens,
+                counterparts: &counterparts,
+                proof: &proof,
+                bazel_files: &bazel_files,
+            },
+        )
+        .unwrap();
+    drop((
+        aquery,
+        bazel,
+        slug,
+        bazel_tokens,
+        slug_tokens,
+        proof,
+        counterparts,
+        bazel_files,
+    ));
+    paired.finish(&inputs).unwrap();
+}
+
+#[test]
+fn observable_dep_info_refuses_nested_and_ambiguous_evidence() {
+    use crate::runtime::dice::NativeDemandSessionError as Demand;
+    use crate::runtime::dice::source_service::SourceServiceError as Source;
+
+    let pressure = Source::RetainedBytes { used: 9, requested: 2, limit: 10 };
+    assert!(fixture::cquery_preparation_capacity_refusal(&Demand::SourceService(pressure)));
+    let wrapped = anyhow::Error::new(Demand::SourceService(pressure)).context("redacted phase");
+    assert!(fixture::cquery_preparation_capacity_refusal(&Demand::Computation(wrapped)));
+    assert!(!fixture::cquery_preparation_capacity_refusal(&Demand::SourceService(Source::WorkDeadline)));
+    assert!(!fixture::cquery_preparation_capacity_refusal(&Demand::SourceService(Source::ForeignScope)));
+    assert!(!fixture::cquery_preparation_capacity_refusal(&Demand::Restoration(
+        anyhow::Error::new(pressure),
+    )));
+    let nonempty = json!([
+        "depset",
+        "default",
+        [["@@//:x", "", "x", true, false, false]]
+    ]);
+    assert!(field(5, &nonempty).is_err());
+    let refusal = json!(["open", "nested_identity_unavailable", 1, 0]);
+    assert!(matches!(field(5, &refusal), Ok(Field::Open)));
+    assert!(field(2, &refusal).is_err());
+    let empty = json!(["depset", "postorder", []]);
+    assert!(
+        matches!(field(5, &empty), Ok(Field::Depset(DepsetOrder::Postorder, files)) if files.is_empty())
+    );
+    let mut paths = BazelFiles {
+        paths: BTreeMap::from([("bazel-out/a/bin/file", FileSlot::Missing)]),
+        bin_names: BTreeSet::from(["file"]),
+        path_bytes_left: MAX_WIRE,
+        path_limit: false,
+    };
+    paths.record("bazel-out/b/bin/file", 2, 0, false);
+    assert!(matches!(
+        paths.paths["bazel-out/a/bin/file"],
+        FileSlot::Missing
+    ));
+    paths.record("bazel-out/a/bin/file", 1, 1, false);
+    assert!(matches!(
+        paths.paths["bazel-out/a/bin/file"],
+        FileSlot::Unique(Declaration {
+            action: 1,
+            slot: 1,
+            ..
+        })
+    ));
+    paths.path_bytes_left = 1;
+    paths.record_components(&["bazel-out", "a", "bin", "file"], 2, 0, false);
+    assert!(paths.path_limit);
+    assert!(!paths.requests(&OutputPath::Bin("file".into())));
+    assert_eq!(paths.path_bytes_left, 1);
+    assert!(matches!(
+        paths.paths["bazel-out/a/bin/file"],
+        FileSlot::Unique(_)
+    ));
+    paths.record("bazel-out/a/bin/file", 2, 0, false);
+    assert!(matches!(
+        paths.paths["bazel-out/a/bin/file"],
+        FileSlot::Ambiguous
+    ));
+}
+
+#[test]
+fn observable_dep_info_requires_structural_file_join_and_order() {
+    use slug_build_api_v2::AnalysisDepset;
+
+    let source = |name| AnalysisArtifact::Source(CanonicalLabel::parse(name).unwrap());
+    let a = source("@@//:a");
+    let b = source("@@//:b");
+    let row = |owner: &'static str, path: &'static str| File {
+        owner,
+        root: "",
+        path,
+        source: true,
+        directory: false,
+        symlink: false,
+    };
+    let other = row("@@//:a", "wrong");
+    let expected = Field::Depset(
+        DepsetOrder::Postorder,
+        vec![row("@@//:a", "a"), row("@@//:b", "b")],
+    );
+    let [left, right] = files(&expected) else {
+        unreachable!();
+    };
+    let proofs = BTreeMap::from([(left, Some(a.clone())), (right, Some(b.clone()))]);
+    assert_eq!(
+        compare_file(&other, &AnalysisValue::artifact(a.clone()), &proofs),
+        Verdict::Open
+    );
+    let projected = |order, inputs: [AnalysisArtifact; 2]| {
+        AnalysisValue::depset(
+            AnalysisDepset::new(
+                order,
+                inputs.into_iter().map(AnalysisValue::artifact).collect(),
+                Vec::new(),
+            )
+            .unwrap(),
+        )
+    };
+    let compare =
+        |value: &AnalysisValue| compare_field(&expected, value, &proofs, &mut 500, &mut 8192, 2);
+    assert_eq!(
+        compare(&projected(DepsetOrder::Postorder, [a.clone(), b.clone()])),
+        Verdict::Matched
+    );
+    assert_eq!(
+        compare(&projected(DepsetOrder::Postorder, [b.clone(), a.clone()])),
+        Verdict::Different
+    );
+    assert_eq!(
+        compare(&projected(DepsetOrder::Preorder, [a, b])),
+        Verdict::Different
+    );
+}

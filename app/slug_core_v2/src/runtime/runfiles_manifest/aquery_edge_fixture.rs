@@ -2,6 +2,7 @@ use std::fs::OpenOptions;
 use std::io::Read;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
+use std::sync::Arc;
 
 use serde_json::Value;
 use sha2::Digest;
@@ -12,6 +13,7 @@ use slug_bzlmod_v2::LockfileMode;
 use slug_bzlmod_v2::RepositoryEnvironmentEntry;
 use slug_bzlmod_v2::RepositoryEnvironmentSnapshot;
 use slug_configuration_v2::CommandConfigurationOccurrence;
+use slug_configuration_v2::CommandConfigurationOverlay;
 use slug_configuration_v2::NativeCommandOption;
 use slug_identity_v2::TargetPattern;
 use slug_query_v2::AqueryScope;
@@ -19,8 +21,14 @@ use slug_query_v2::AqueryScope;
 use crate::runtime::AcceptedCommand;
 use crate::runtime::AqueryTextOptions;
 use crate::runtime::ArchiveDistdirPolicy;
+use crate::runtime::CqueryCommandError;
+use crate::runtime::CqueryCommandEvaluation;
 use crate::runtime::PreparedAqueryText;
 use crate::runtime::WorkspaceRuntime;
+use crate::runtime::dice::NativeDemandSessionError;
+use crate::runtime::path_observation::PathObservationKernelError;
+use crate::runtime::repository_io::RepositorySessionError;
+use crate::runtime::dice::source_service::SourceServiceError;
 
 const MANIFEST_BYTES: u64 = 16 * 1024;
 const HELPER_BYTES: u64 = 1024 * 1024;
@@ -66,7 +74,7 @@ fn string<'a>(fixture: &'a Value, field: &str) -> &'a str {
         .unwrap_or_else(|| panic!("{field} must be a string"))
 }
 
-fn read_pinned(fixture: &Value, field: &str, digest_field: &str, limit: u64) -> Vec<u8> {
+pub(super) fn read_pinned(fixture: &Value, field: &str, digest_field: &str, limit: u64) -> Vec<u8> {
     let mut expected = [0; 32];
     hex::decode_to_slice(string(fixture, digest_field), &mut expected)
         .unwrap_or_else(|error| panic!("invalid {digest_field}: {error}"));
@@ -221,6 +229,14 @@ pub(super) fn prepared_bootstrap_aquery_with_terminal_receipt(
     fixture: &Value,
     graph_receipt: bool,
 ) -> AcceptedCommand<PreparedAqueryText<'static>> {
+    prepare(fixture, "//app/slug_cli_v2:slug", bootstrap_registries(fixture), true, graph_receipt)
+}
+
+pub(super) fn bootstrap_inputs(fixture: &Value) -> FixtureInputs {
+    fixture_inputs(fixture, bootstrap_registries(fixture), true)
+}
+
+fn bootstrap_registries(fixture: &Value) -> Vec<String> {
     let registries = fixture["registries"]
         .as_array()
         .expect("bootstrap registries must be the ordered Stage 0 registry pair");
@@ -235,7 +251,7 @@ pub(super) fn prepared_bootstrap_aquery_with_terminal_receipt(
         })
         .collect::<Vec<_>>();
     assert_ne!(registries[0], registries[1], "registry roles must differ");
-    prepare(fixture, "//app/slug_cli_v2:slug", registries, true, graph_receipt)
+    registries
 }
 
 fn prepare(
@@ -246,6 +262,18 @@ fn prepare(
     graph_receipt: bool,
 ) -> AcceptedCommand<PreparedAqueryText<'static>> {
     let target = TargetPattern::parse(target).expect("invalid qualification aquery target");
+    fixture_inputs(fixture, registries, bootstrap).prepare_aquery(&target, graph_receipt)
+}
+
+pub(super) struct FixtureInputs {
+    runtime: WorkspaceRuntime,
+    registries: Vec<String>,
+    environment: RepositoryEnvironmentSnapshot,
+    configuration: CommandConfigurationOverlay,
+    archive_policy: ArchiveDistdirPolicy,
+}
+
+fn fixture_inputs(fixture: &Value, registries: Vec<String>, bootstrap: bool) -> FixtureInputs {
     let workspace = Path::new(string(fixture, "workspace"));
     assert!(
         workspace.is_absolute(),
@@ -348,24 +376,150 @@ fn prepare(
             false,
         )]
     };
-    runtime
-        .prepare_aquery_terminal(
-            &target,
-            AqueryScope::Deps,
-            AqueryTextOptions {
-                include_file_write_contents: graph_receipt,
-                ..Default::default()
-            },
-            BzlmodCommandPolicyKey::from_flags(None, false)
-                .expect("invalid default command policy"),
-            BzlmodEnvironmentPolicyKey::from_bzlmod_allow_yanked_versions(None)
-                .expect("invalid default environment policy"),
-            LockfileMode::Off,
-            &registries,
-            environment,
-            configuration.into(),
-            archive_policy,
-            graph_receipt,
-        )
-        .expect("protected aquery preparation failed")
+    FixtureInputs {
+        runtime,
+        registries,
+        environment,
+        configuration: configuration.into(),
+        archive_policy,
+    }
+}
+
+fn cquery_source_capacity_refusal(error: &SourceServiceError) -> bool {
+    matches!(
+        error,
+        SourceServiceError::BootstrapActionPlanLimit { .. }
+            | SourceServiceError::Limit(_)
+            | SourceServiceError::BufferLimit
+            | SourceServiceError::DecoderLimit
+            | SourceServiceError::Allocation
+            | SourceServiceError::RetainedBytes { .. }
+    )
+}
+
+pub(super) fn cquery_preparation_capacity_refusal(mut error: &NativeDemandSessionError) -> bool {
+    use NativeDemandSessionError as Demand;
+    use RepositorySessionError as Repository;
+    #[cfg(all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"))]
+    use crate::runtime::repository_physical_root::PhysicalRootError as Physical;
+
+    // Inspect a bounded number of typed wrappers. Never descend through a
+    // cleanup error or decide custody from a formatted diagnostic.
+    for _ in 0..8 {
+        match error {
+            Demand::SourceService(error)
+            | Demand::Repository(
+                Repository::SourceService(error)
+                | Repository::NativeObservation(PathObservationKernelError::SourceService(error)),
+            ) => return cquery_source_capacity_refusal(error),
+            #[cfg(target_os = "linux")]
+            Demand::Repository(Repository::NativeStorageLimit { .. }) => return true,
+            #[cfg(all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"))]
+            Demand::RepositoryWorkspace(physical)
+            | Demand::RepositoryWorkspaceAt { error: physical, .. } => {
+                return match physical {
+                    Physical::ResourceLimit { .. } | Physical::ResourceLimitAt { .. } => true,
+                    Physical::SourceService(error) => cquery_source_capacity_refusal(error),
+                    Physical::XzArchiveRetained(error) => cquery_source_capacity_refusal(&error.error),
+                    _ => false,
+                };
+            }
+            #[cfg(all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"))]
+            Demand::RetainedSourceReservationAt { error: inner, .. } => error = inner,
+            Demand::Computation(inner) => {
+                if let Some(demand) = inner.downcast_ref::<NativeDemandSessionError>() {
+                    error = demand;
+                } else {
+                    return inner.downcast_ref::<SourceServiceError>()
+                        .is_some_and(cquery_source_capacity_refusal);
+                }
+            }
+            _ => return false,
+        }
+    }
+    false
+}
+
+pub(super) type PreparedBootstrapCquery =
+    AcceptedCommand<Arc<Result<CqueryCommandEvaluation, CqueryCommandError>>>;
+
+impl FixtureInputs {
+    pub(super) fn prepare_bootstrap_cquery(&self) -> PreparedBootstrapCquery {
+        self.prepare_bootstrap_cquery_observing(|_| {})
+            .expect("protected Cquery preparation failed")
+    }
+
+    pub(super) fn try_prepare_bootstrap_cquery(
+        &self,
+    ) -> Result<PreparedBootstrapCquery, &'static str> {
+        let mut capacity_refused = false;
+        let found = self.prepare_bootstrap_cquery_observing(|error| {
+            capacity_refused = cquery_preparation_capacity_refusal(error);
+        });
+        match found {
+            Ok(accepted) => Ok(accepted),
+            Err(CqueryCommandError::Request(_)) => Err("cquery_preparation_refused"),
+            Err(_) if capacity_refused => Err("cquery_preparation_refused"),
+            Err(error) => panic!("protected Cquery preparation failed: {error}"),
+        }
+    }
+
+    fn prepare_bootstrap_cquery_observing(
+        &self,
+        preparation_error: impl FnOnce(&NativeDemandSessionError),
+    ) -> Result<PreparedBootstrapCquery, CqueryCommandError> {
+        const EXPRESSION: &str = "deps(//app/slug_cli_v2:slug)";
+        self.runtime
+            .require_cquery_bootstrap_graph_receipt(EXPRESSION, false, true)
+            .unwrap();
+        self.runtime
+            .cquery_command_with_preparation_diagnostic(
+                EXPRESSION,
+                false,
+                true,
+                BzlmodCommandPolicyKey::from_flags(None, false).unwrap(),
+                BzlmodEnvironmentPolicyKey::from_bzlmod_allow_yanked_versions(None).unwrap(),
+                LockfileMode::Off,
+                &self.registries,
+                self.environment.clone(),
+                self.configuration.clone(),
+                self.archive_policy.clone(),
+                preparation_error,
+            )
+    }
+
+    pub(super) fn prepare_bootstrap_aquery(
+        &self,
+        graph_receipt: bool,
+    ) -> AcceptedCommand<PreparedAqueryText<'static>> {
+        let target = TargetPattern::parse("//app/slug_cli_v2:slug").expect("fixed Aquery target");
+        self.prepare_aquery(&target, graph_receipt)
+    }
+
+    fn prepare_aquery(
+        &self,
+        target: &TargetPattern,
+        graph_receipt: bool,
+    ) -> AcceptedCommand<PreparedAqueryText<'static>> {
+        self.runtime
+            .prepare_aquery_terminal(
+                target,
+                AqueryScope::Deps,
+                AqueryTextOptions {
+                    include_file_write_contents: graph_receipt,
+                    ..Default::default()
+                },
+                BzlmodCommandPolicyKey::from_flags(None, false)
+                    .expect("invalid default command policy"),
+                BzlmodEnvironmentPolicyKey::from_bzlmod_allow_yanked_versions(None)
+                    .expect("invalid default environment policy"),
+                LockfileMode::Off,
+                &self.registries,
+                self.environment.clone(),
+                self.configuration.clone(),
+                self.archive_policy.clone(),
+                graph_receipt,
+            )
+            .expect("protected aquery preparation failed")
+    }
 }

@@ -572,7 +572,17 @@ pub(super) fn collect_bazel_edges_with_configurations(
     bytes: &[u8],
     configuration_tokens: Option<&mut ConfigurationTokens>,
 ) -> Result<EdgeGraph, String> {
-    collect_bazel_projection(bytes, false, configuration_tokens, None, None, None, None)
+    collect_bazel_projection(bytes, false, configuration_tokens, None, None, None, None, None)
+        .map(|(graph, _)| graph)
+}
+
+#[cfg(feature = "installed-cquery-diagnostic")]
+pub(super) fn collect_bazel_dep_info_edges(
+    bytes: &[u8],
+    tokens: &mut ConfigurationTokens,
+    files: &mut super::dep_info::BazelFiles<'_>,
+) -> Result<EdgeGraph, String> {
+    collect_bazel_projection(bytes, false, Some(tokens), None, None, None, None, Some(files))
         .map(|(graph, _)| graph)
 }
 
@@ -580,7 +590,7 @@ pub(super) fn collect_bazel_edges_with_configurations(
 pub(super) fn collect_bazel_cargo_fields(
     bytes: &[u8],
 ) -> Result<(EdgeGraph, Result<cargo_fields::CapturedSpawnFields, String>), String> {
-    let (graph, capture) = collect_bazel_projection(bytes, true, None, None, None, None, None)?;
+    let (graph, capture) = collect_bazel_projection(bytes, true, None, None, None, None, None, None)?;
     Ok((
         graph,
         capture.unwrap_or_else(|| Err("Bazel cache-leaf target action is absent".into())),
@@ -669,7 +679,7 @@ pub(super) fn collect_bazel_file_fields(
     String,
 > {
     collect_bazel_file_fields_with_dirnames(
-        bytes, configuration_tokens, compare_manifest, compare_file_write, crate_root, file_write_text, None,
+        bytes, configuration_tokens, compare_manifest, compare_file_write, crate_root, file_write_text, None, None,
     )
 }
 
@@ -682,6 +692,7 @@ pub(super) fn collect_bazel_file_fields_with_dirnames(
     crate_root: Option<&mut rustc_crate_root::BazelCapture<'_>>,
     file_write_text: Option<Result<&[u8], &str>>,
     dirnames: Option<&mut super::rustc_dirname_pair::BazelCapture<'_>>,
+    dep_info: Option<&mut super::dep_info::BazelFiles<'_>>,
 ) -> Result<(EdgeGraph, Option<RepoMappingCapture>, Option<FileWriteCapture>), String> {
     let mut manifest = None;
     let mut file_write = (compare_file_write || file_write_text.is_some()).then(|| {
@@ -715,6 +726,7 @@ pub(super) fn collect_bazel_file_fields_with_dirnames(
         file_write.as_mut(),
         crate_root,
         dirnames,
+        dep_info,
     )?;
     let manifest = compare_manifest
         .then(|| manifest.unwrap_or_else(|| Err("Bazel root repository mapping is absent".into())));
@@ -899,6 +911,7 @@ fn collect_bazel_projection(
     mut file_write: Option<&mut FileWriteObservation<'_>>,
     mut crate_root: Option<&mut rustc_crate_root::BazelCapture<'_>>,
     mut dirnames: Option<&mut super::rustc_dirname_pair::BazelCapture<'_>>,
+    mut dep_info: Option<&mut super::dep_info::BazelFiles<'_>>,
 ) -> Result<
     (
         EdgeGraph,
@@ -1003,9 +1016,22 @@ fn collect_bazel_projection(
         if outputs.windows(2).any(|pair| pair[0].0 == pair[1].0) {
             return Err("Bazel action has duplicate output names".into());
         }
-        for (slot, (_, output)) in outputs.iter().enumerate() {
+        for (slot, (path, output)) in outputs.iter().enumerate() {
             if producers.insert(*output, (actions.len(), slot)).is_some() {
                 return Err("unproved repeated Bazel output declaration".into());
+            }
+            if let Some(files) = dep_info.as_deref_mut()
+                && files.requests(path)
+            {
+                let artifact = lookup(&index.artifacts, *output, "artifact")?;
+                let components = artifact_components(
+                    &index.fragments,
+                    id(&artifact["pathFragmentId"])?,
+                    inventory::MAX_PATH_BYTES,
+                )?;
+                files.record_components(
+                    &components, actions.len(), slot, flag(artifact, "isTreeArtifact")?,
+                );
             }
         }
         let next_owner = owners.len();

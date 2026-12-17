@@ -777,6 +777,10 @@ pub(super) struct ConfigurationTokens {
 }
 
 impl ConfigurationTokens {
+    pub(super) fn token(&self, id: usize) -> Option<&[u8; 32]> {
+        self.tokens.get(&id)
+    }
+
     pub(super) fn contains(&self, id: usize) -> bool {
         self.tokens.contains_key(&id)
     }

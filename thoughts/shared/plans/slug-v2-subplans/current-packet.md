@@ -6,10 +6,8 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 
 ## Current result and next checks
 
-Pinned Bazel 9.2 and Slug agree on installed Query topology. Paired configured
-and action topology, RepoMappingManifest, literal writes and the Rustc crate
-root have matching historical receipts. Current complete typed coverage and
-the independently repeated REAPI fixed point remain open.
+Typed parity against pinned Bazel 9.2 and the independently repeated REAPI
+fixed point remain open.
 
 The protected O3 Rustc comparison at `03be6a750` with overlay `1cdebccf…`
 matched 284 ordered contributors, paired producer output slots and input
@@ -37,18 +35,23 @@ The broad Stage 0 scout at `f7af545c1` with overlay `a111228f…` matched
 memberships, owner platforms, RepoMappingManifest, 130 scalar FileWrites and
 284 Rustc dirname contributors matched. The Rustc crate-root field was open.
 
-Cquery and Aquery after Query on the same daemon both refused the same Rustfmt
-XZ allocation under the 512 MiB retained cap. The split run at `f164d012b`
-with overlay `b6840ef4…` retired Query before Cquery and Aquery on a separate
-daemon. All three commands exited zero. Cquery has 2,706 provider payload
-omissions. Aquery has 1,073 recipe and eight other action field omissions.
+The split run at `f164d012b` with overlay `b6840ef4…` passed all three
+ordinary commands. Cquery had 2,706 provider payload omissions. Aquery had
+1,073 recipe and eight other action field omissions.
 
-The revised pinned Bazel DepInfo formatter captured 1,629 Source and 241
-generated File candidates on the selected owner. Three nested fields remain
-unprojected. The combined comparison refused a redundant child supervisor
-before launch, leaving action pairing and selected File joins open in this
-run. The slot retired. Reuse the output stage supervisor and recheck the
-retained Query→configured sequence with the bounded XZ decoder.
+The same-daemon run at `c63a0ff42` with overlay `7c605711…` matched 20,809
+Query nodes and 50,335 edges. The bounded XZ decoder passed five O3 controls
+and crossed the Rustfmt allocation refusal. Cquery then refused an owning
+physical observation reservation of 6,373,716 bytes with 2,504,441 available.
+Aquery ran against the previous Query generation and refused source
+selection. Recheck Query→Cquery→Aquery after qualifying streamed certificate
+reobservation under the retained cap.
+
+The independent combined comparison passed on the same source. It paired
+4,027 actions and verified seven DepInfo fields for
+`@@//app/slug_reapi_cache_v2:slug_reapi_cache_v2`, with 1,629 Source and 241
+generated File joins. Direct crates, transitive crates and transitive build
+infos remain open. The single scratch slot retired and restored output custody.
 
 Installed O3 qualification at `7e4edac6e` used Stage 0 image
 `a3a27e3b…/98651392` and the verified 39-file source overlay `b4226769…`.

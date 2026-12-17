@@ -14,6 +14,9 @@ mod cargo_build_script_qualification;
 #[path = "aquery_declared_args_tests.rs"]
 mod declared_args;
 #[cfg(feature = "installed-cquery-diagnostic")]
+#[path = "aquery_dep_info_probe.rs"]
+mod dep_info;
+#[cfg(feature = "installed-cquery-diagnostic")]
 #[path = "aquery_edges.rs"]
 mod edges;
 #[cfg(feature = "installed-cquery-diagnostic")]
@@ -463,6 +466,9 @@ fn installed_production_generated_edges() {
     const ROOT_OWNER: &str = "@@//app/slug_cli_v2:slug";
     let fixture = fixture::manifest();
     let bootstrap = fixture::is_installed_bootstrap(&fixture);
+    let dep_info = fixture.get("dep_info_observable").map(|_| dep_info::DepInfoInputs::read(&fixture));
+    let dep_rows = dep_info.as_ref().map(dep_info::DepInfoInputs::rows);
+    let mut dep_files = dep_rows.as_ref().map(dep_info::SelectedRows::bazel_files);
     let compare_manifest = fixture
         .get("compare_repo_mapping_manifest")
         .is_some_and(|value| {
@@ -520,8 +526,8 @@ fn installed_production_generated_edges() {
         Err(reason) => Some(Err(*reason)),
     };
     let mut bazel_tokens = edges::ConfigurationTokens::default();
-    let file_write_text = fixture::bazel_file_write_text(&fixture);
-    let file_write_text = file_write_text
+    let file_write_bytes = fixture::bazel_file_write_text(&fixture);
+    let file_write_text = file_write_bytes
         .as_ref()
         .map(|bytes| bytes.as_ref().map(Vec::as_slice).map_err(String::as_str));
     let (bazel_graph, manifest, file_writes) = bazel::collect_bazel_file_fields_with_dirnames(
@@ -532,13 +538,17 @@ fn installed_production_generated_edges() {
         bazel_crate_root.as_mut(),
         file_write_text,
         bazel_dirnames.as_mut().and_then(|capture| capture.as_mut().ok()),
+        dep_files.as_mut(),
     )
     .unwrap();
     assert!(
         bazel_graph.has_owner(ROOT_OWNER),
         "Bazel graph omits the production root"
     );
-    let accepted = if bootstrap {
+    let dep_fixture = dep_info.as_ref().map(|_| fixture::bootstrap_inputs(&fixture));
+    let accepted = if let Some(inputs) = &dep_fixture {
+        inputs.prepare_bootstrap_aquery(bazel_dirnames.as_ref().is_some_and(Result::is_ok))
+    } else if bootstrap {
         fixture::prepared_bootstrap_aquery_with_terminal_receipt(
             &fixture, bazel_dirnames.as_ref().is_some_and(Result::is_ok),
         )
@@ -683,6 +693,35 @@ fn installed_production_generated_edges() {
             Some(true),
             "pinned Cargo provider File join refused"
         );
+    }
+
+    if let Some(dep_info) = &dep_info {
+        let rows = dep_rows.as_ref().unwrap();
+        let paired = dep_info.pair(
+            rows,
+            dep_info::PairedAquery {
+                evaluation,
+                bazel: &bazel_graph,
+                slug: &slug_graph,
+                bazel_tokens: &bazel_tokens,
+                counterparts: &counterparts,
+                proof: &report,
+                bazel_files: dep_files.as_ref().unwrap(),
+            },
+        );
+        // Retire the accepted Aquery and the retained graph projections
+        // before starting the ordinary Cquery on the same protected inputs.
+        drop(rustc_inputs);
+        drop((
+            accepted, bazel_graph, slug_graph, bazel_tokens,
+            slug_tokens, counterparts, report, dep_files, dirname_stream,
+            file_write_bytes, crate_root,
+        ));
+        if let Err(reason) = paired.and_then(|paired| {
+            paired.finish(dep_fixture.as_ref().unwrap())
+        }) {
+            dep_info.report_open(reason);
+        }
     }
 }
 

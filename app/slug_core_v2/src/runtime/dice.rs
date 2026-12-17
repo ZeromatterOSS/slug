@@ -9332,6 +9332,41 @@ impl WorkspaceRuntime {
         AcceptedCommand<Arc<Result<CqueryCommandEvaluation, CqueryCommandError>>>,
         CqueryCommandError,
     > {
+        self.cquery_command_with_preparation_diagnostic(
+            expression,
+            include_implicit,
+            include_tool,
+            command_policy,
+            environment_policy,
+            lockfile_mode,
+            registry_urls,
+            repository_environment,
+            configuration_overlay,
+            archive_distdirs,
+            |_| {},
+        )
+    }
+
+    // Observe only the native preparation error before lowering its type into
+    // CqueryCommandError. Configuration and output-owner failures stay outside
+    // this diagnostic boundary.
+    pub(in crate::runtime) fn cquery_command_with_preparation_diagnostic(
+        &self,
+        expression: &str,
+        include_implicit: bool,
+        include_tool: bool,
+        command_policy: BzlmodCommandPolicyKey,
+        environment_policy: BzlmodEnvironmentPolicyKey,
+        lockfile_mode: LockfileMode,
+        registry_urls: &[String],
+        repository_environment: slug_bzlmod_v2::RepositoryEnvironmentSnapshot,
+        configuration_overlay: CommandConfigurationOverlay,
+        archive_distdirs: crate::runtime::ArchiveDistdirPolicy,
+        preparation_error: impl FnOnce(&NativeDemandSessionError),
+    ) -> Result<
+        AcceptedCommand<Arc<Result<CqueryCommandEvaluation, CqueryCommandError>>>,
+        CqueryCommandError,
+    > {
         let expression = QueryExpression::parse(expression)
             .map_err(|error| CqueryCommandError::request(error.to_string()))?;
         validate_cquery_query(&expression)
@@ -9422,6 +9457,7 @@ impl WorkspaceRuntime {
         )))]
         let driven = self.drive_command(request, root);
         let driven = driven.map_err(|error| {
+            preparation_error(&error);
             CqueryCommandError::infrastructure(format!("typed cquery command failed: {error}"))
         })?;
         if let Ok(evaluation) = driven.accepted.terminal().result.as_ref() {
