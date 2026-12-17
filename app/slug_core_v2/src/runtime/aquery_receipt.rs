@@ -137,6 +137,9 @@ pub(super) use requested_roots::publication_coordinate as requested_publication_
 #[path = "aquery_rustc_contributors.rs"]
 mod rustc_contributors;
 #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+#[path = "aquery_rustc_wrapper_observation.rs"]
+pub(in crate::runtime) mod rustc_wrapper;
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
 #[path = "aquery_rustc_extern.rs"]
 mod rustc_extern;
 #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
@@ -497,6 +500,8 @@ impl<'a> AqueryDeclarationReceipt<'a> {
             rustc_parameter: RustcParameterProjection::default(),
             #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
             rustc_call_range: None,
+            #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+            rustc_wrapper: None,
             manifest_layout: ManifestLayoutReceipt::default(),
             cpp_values: None,
         }
@@ -1520,6 +1525,8 @@ pub(super) struct ActionFields<'a> {
     rustc_parameter: RustcParameterProjection,
     #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
     pub(super) rustc_call_range: Option<RustcCallRangeProbe<'a>>,
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    pub(super) rustc_wrapper: Option<rustc_wrapper::Probe<'a>>,
     manifest_layout: ManifestLayoutReceipt,
     cpp_values: Option<cpp_values::CppValues>,
 }
@@ -3031,6 +3038,25 @@ impl ActionFields<'_> {
     }
 
     #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    pub(super) fn rustc_wrapper_file(&mut self, file: &AnalysisArtifact) {
+        if let Some(probe) = &mut self.rustc_wrapper {
+            probe.visit(file, &self.producers);
+        }
+    }
+
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    pub(super) fn capture_rustc_wrapper(
+        &mut self,
+        action: &ConfiguredAction,
+        observed: Option<&ObservedSpawnArguments<'_>>,
+        ranges: RustcObservedCallRanges,
+    ) {
+        if let Some(probe) = &mut self.rustc_wrapper {
+            probe.capture(action, self.ordinal, &self.producers, observed, ranges);
+        }
+    }
+
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
     pub(super) fn rustc_mapped_batch(
         &mut self,
         coordinate: [usize; 2],
@@ -3446,6 +3472,8 @@ struct DeclaredRustcInputs<'a> {
     ordinal: usize,
     roles: Option<Result<rustc_contributors::InputRoles, &'static str>>,
     source_root: Option<(&'a CanonicalLabel, bool)>,
+    separate_source: bool,
+    source_refusal: Option<&'static str>,
     admitted: bool,
 }
 
@@ -3483,49 +3511,77 @@ impl DeclaredRustcInputs<'_> {
         else {
             return;
         };
-        if *matched {
+        if *matched || self.source_refusal.is_some() {
             return;
         }
         match roles.matches_source(expected, actual) {
             Ok(equal) => *matched = equal,
+            Err(reason) if self.separate_source => self.source_refusal = Some(reason),
             Err(reason) => self.roles = Some(Err(reason)),
         }
+    }
+
+    fn source_status(&self) -> Result<(), &'static str> {
+        if let Some(reason) = self.source_refusal {
+            return Err(reason);
+        }
+        if self.source_root.is_some_and(|(_, matched)| !matched) {
+            return Err("rustc_cache_crate_root_missing_declared_source");
+        }
+        Ok(())
     }
 
     fn finish(self) -> Result<rustc_contributors::InputRoles, &'static str> {
         if !self.admitted {
             return Err("rustc_cache_input_declaration");
         }
+        let source = self.source_status();
         let roles = self.roles.ok_or("rustc_cache_input_declaration")??;
-        if self.source_root.is_some_and(|(_, matched)| !matched) {
-            return Err("rustc_cache_crate_root_missing_declared_source");
+        if !self.separate_source {
+            source?;
         }
         Ok(roles)
     }
 }
 
 #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
-pub(super) fn declarations_with_rustc_range<'a>(
+pub(super) fn declarations_with_rustc_ranges<'a>(
     evaluation: &'a BuildCommandEvaluation,
-    request: RustcCallRangeRequest<'a>,
-) -> anyhow::Result<(AqueryDeclarationReceipt<'a>, RustcCallRangeProbe<'a>)> {
-    let mut inputs = request
-        .primary
-        .cache_authority
-        .map(|_| DeclaredRustcInputs {
-            action: request.action,
-            ordinal: request.ordinal,
-            roles: None,
-            source_root: request.source_crate_root.map(|root| (root.label, false)),
+    request: Option<RustcCallRangeRequest<'a>>,
+    wrapper: Option<rustc_wrapper::Request<'a>>,
+) -> anyhow::Result<(
+    AqueryDeclarationReceipt<'a>,
+    Option<RustcCallRangeProbe<'a>>,
+    Option<rustc_wrapper::Probe<'a>>,
+)> {
+    let requested_roles = request.filter(|request| request.primary.cache_authority.is_some());
+    if wrapper.is_some_and(|wrapper| {
+        requested_roles.is_some()
+            || request.is_some_and(|request| std::ptr::eq(request.action, wrapper.action))
+    }) {
+        return Err(GraphReceiptError::Unsupported("competing cache Rustc role captures").into());
+    }
+    let mut inputs = requested_roles
+        .map(|request| (
+            request.action,
+            request.ordinal,
+            request.source_crate_root.map(|root| root.label),
+        ))
+        .or_else(|| wrapper.map(|request| (request.action, request.ordinal, request.source_label())))
+        .map(|(action, ordinal, source_root)| DeclaredRustcInputs {
+            action, ordinal, roles: None, source_root: source_root.map(|label| (label, false)),
+            separate_source: wrapper.is_some(),
+            source_refusal: None,
             admitted: false,
         });
     let receipt = declarations_inner(evaluation, Some(MAX_DECLARATION_ROWS), inputs.as_mut())?;
-    let probe = RustcCallRangeProbe::new(
-        request,
-        *receipt.identity().0,
-        inputs.map(DeclaredRustcInputs::finish),
-    );
-    Ok((receipt, probe))
+    let source = inputs.as_ref().map_or(Ok(()), DeclaredRustcInputs::source_status);
+    let mut roles = inputs.map(DeclaredRustcInputs::finish);
+    let wrapper = wrapper.map(|request| rustc_wrapper::Probe::new(
+        request, *receipt.identity().0, roles.take().expect("requested wrapper input roles"), source,
+    ));
+    let mapper = request.map(|request| RustcCallRangeProbe::new(request, *receipt.identity().0, roles));
+    Ok((receipt, mapper, wrapper))
 }
 
 fn declaration_producers(
@@ -4934,6 +4990,8 @@ fn aquery_rustc_parameter_survives_field_writer_refusal() {
         rustc_parameter: RustcParameterProjection::default(),
         #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
         rustc_call_range: None,
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+        rustc_wrapper: None,
         manifest_layout: ManifestLayoutReceipt::default(),
         cpp_values: None,
     };

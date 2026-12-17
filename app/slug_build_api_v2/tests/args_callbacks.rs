@@ -580,6 +580,104 @@ fn observed_mapped_calls_share_one_render_and_publish_ranges_only_on_success() {
 }
 
 #[test]
+fn observed_evaluator_file_call_keeps_exact_order_and_word_ranges() {
+    let output = ActionOutput::new(root_support::root(), "same-path", ActionOutputKind::File);
+    let file = |owner| AnalysisArtifact::Derived {
+        owner: AnalysisConfiguredTargetKey::new(CanonicalLabel::parse(owner).unwrap(), b"config".as_slice()),
+        output: output.clone(),
+    };
+    let (first, second) = (file("@@//:first"), file("@@//:second"));
+    assert_ne!(first, second);
+    let path = first.path().into_owned();
+    assert_eq!(path.as_str(), second.path().as_ref());
+    let direct = |file: &AnalysisArtifact| AnalysisDepsetGraphInput::Direct(AnalysisValue::artifact(file.clone()));
+    let row = |depth, slots| {
+        AnalysisDepsetGraphNode::new(
+            AnalysisDepsetOccurrence::new(), DepsetOrder::Default, depth,
+            AnalysisDepsetGraphRow::Successors(slots),
+        ).with_evaluator_file_successors(true)
+    };
+    let files = AnalysisDepset::from_local_graph(vec![
+        row(1, vec![direct(&first)]),
+        row(1, vec![direct(&first), direct(&second)]),
+        row(2, vec![AnalysisDepsetGraphInput::Local(0), AnalysisDepsetGraphInput::Local(1)]),
+    ]).unwrap().pop().unwrap();
+
+    let runs = Arc::new(AtomicUsize::new(0));
+    let make_spawn = |behavior| {
+        let arg_files = |evaluator| RetainedArgCall::AddAll(RetainedVectorArg::new(
+            RetainedVectorSource::from_evaluator_depset(RetainedArgsDepset::new(files.clone()).unwrap(), evaluator),
+            RetainedVectorOptions { before_each: Some("--arg-file".into()), ..options() },
+        ));
+        let terminal = RetainedArgCall::AddAll(RetainedVectorArg::new(
+            source(
+                RetainedArgsInputs::Sequence(vec![AnalysisValue::string("after")].into()),
+                mapper(AnalysisValue::none(), behavior, runs.clone(), Arc::default()),
+            ),
+            options(),
+        ));
+        quota_spawn(vec![RetainedCommandLineSegment::ArgsSnapshot(
+            RetainedSpawnArgsSnapshot::new(
+                RetainedArgsRecipe::new(
+                    vec![arg_files(false), arg_files(true), terminal],
+                    RetainedParamFileFormat::Multiline,
+                ),
+                None,
+            ),
+        )])
+    };
+    let spawn = make_spawn(Behavior::Echo);
+    let calls = [[0, 0], [0, 1], [0, 2]];
+    for slot in [0, 1] {
+        let mut files = Vec::new();
+        let mut ranges = [None, None, None];
+        let mut mapped_calls = 0;
+        let observed = spawn.observe_unspilled_argv_calls_with_files(
+            &NoopArgsDirectoryContext, Vec::with_capacity(2), &calls, &mut ranges,
+            |slot, _, words| {
+                assert_eq!(slot, 2);
+                assert_eq!(words.len(), 1);
+                assert_eq!(words[0].as_str(), "after");
+                mapped_calls += 1;
+            },
+            (slot, |file: &AnalysisArtifact| files.push(file.clone())),
+        ).unwrap();
+        assert_eq!(mapped_calls, 1);
+        assert_eq!(ranges, [Some(1..5), Some(5..9), Some(9..10)]);
+        assert_eq!(observed.segment_ends(), &[1, 10]);
+        assert!(observed.execution_directories_for(&spawn));
+        let expected = ["--arg-file", path.as_str(), "--arg-file", path.as_str()];
+        assert!(observed.argv()[5..9].iter().map(String::as_str).eq(expected));
+        if slot == 0 {
+            assert!(files.is_empty());
+        } else {
+            assert_eq!(files, [first.clone(), second.clone()]);
+        }
+        assert_eq!(observed.argv(), spawn.render_argv().unwrap().as_slice());
+    }
+    assert_eq!(runs.load(Ordering::SeqCst), 4);
+    let mut invalid_ranges = [None, None, None];
+    assert!(matches!(spawn.observe_unspilled_argv_calls_with_files(
+        &NoopArgsDirectoryContext, Vec::with_capacity(2), &calls, &mut invalid_ranges,
+        |_, _, _| unreachable!("invalid File slot must precede mapped invocation"),
+        (calls.len(), |_: &AnalysisArtifact| unreachable!("invalid File slot")),
+    ), Err(ArgsExpansionError::Unsupported(_))));
+    assert_eq!(invalid_ranges, [None, None, None]);
+    assert_eq!(runs.load(Ordering::SeqCst), 4);
+
+    let failure = make_spawn(Behavior::Fail);
+    let mut provisional = Vec::new();
+    let mut ranges = [Some(20..21), None, None];
+    assert!(matches!(failure.observe_unspilled_argv_calls_with_files(
+        &NoopArgsDirectoryContext, Vec::with_capacity(2), &calls, &mut ranges,
+        |_, _, _| unreachable!("failed callback has no result"),
+        (1, |file: &AnalysisArtifact| provisional.push(file.clone())),
+    ), Err(ArgsExpansionError::Callback(_))));
+    assert_eq!(provisional, [first, second]);
+    assert_eq!(ranges, [Some(20..21), None, None]);
+}
+
+#[test]
 fn forced_spill_observation_uses_the_single_render_and_its_directory_context() {
     let calls = Arc::new(AtomicUsize::new(0));
     let tree = AnalysisArtifact::Derived {

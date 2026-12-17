@@ -19,9 +19,10 @@ use sha2::Digest;
 use sha2::Sha256;
 
 use super::args_expansion::ExpansionBudget;
+use super::args_expansion::FileArgObserver;
 use super::args_expansion::FormatSize;
 use super::args_expansion::IndexedMappedBatchObserver;
-use super::args_expansion::SelectedMappedCalls;
+use super::args_expansion::SelectedArgsCalls;
 use super::args_expansion::checked_add;
 use super::args_expansion::param_lines_size;
 use super::args_expansion::strings_size;
@@ -292,7 +293,7 @@ impl SpawnSpec {
     ) -> Result<(ObservedSpawnArguments<'_>, Option<Range<usize>>), ArgsExpansionError> {
         let mut ranges = [None];
         let observed =
-            self.observe_unspilled_argv_calls_inner(context, ends, &[call], &mut ranges, None)?;
+            self.observe_unspilled_argv_calls_inner(context, ends, &[call], &mut ranges, None, None)?;
         let [range] = ranges;
         Ok((observed, range))
     }
@@ -334,7 +335,27 @@ impl SpawnSpec {
         ranges: &mut [Option<Range<usize>>],
         mut observe: impl FnMut(usize, &[AnalysisValue], &[CompactString]),
     ) -> Result<ObservedSpawnArguments<'_>, ArgsExpansionError> {
-        self.observe_unspilled_argv_calls_inner(context, ends, calls, ranges, Some(&mut observe))
+        self.observe_unspilled_argv_calls_inner(context, ends, calls, ranges, Some(&mut observe), None)
+    }
+
+    /// Lend the exact evaluator-owned File occurrences used to render one
+    /// selected unmapped AddAll, before its formatting and other word options.
+    /// The file slot indexes the same sorted call coordinates as the ranges.
+    /// A File callback can run before a later failure. Publish neither its
+    /// observations nor the range unless this ordinary render succeeds.
+    #[doc(hidden)]
+    pub fn observe_unspilled_argv_calls_with_files(
+        &self,
+        context: &dyn ArgsDirectoryContext,
+        ends: Vec<usize>,
+        calls: &[[usize; 2]],
+        ranges: &mut [Option<Range<usize>>],
+        mut observe_mapped: impl FnMut(usize, &[AnalysisValue], &[CompactString]),
+        (slot, mut observe_file): (usize, impl FnMut(&AnalysisArtifact)),
+    ) -> Result<ObservedSpawnArguments<'_>, ArgsExpansionError> {
+        self.observe_unspilled_argv_calls_inner(
+            context, ends, calls, ranges, Some(&mut observe_mapped), Some((slot, &mut observe_file)),
+        )
     }
 
     fn observe_unspilled_argv_calls_inner(
@@ -344,11 +365,15 @@ impl SpawnSpec {
         calls: &[[usize; 2]],
         ranges: &mut [Option<Range<usize>>],
         observe: Option<IndexedMappedBatchObserver<'_>>,
+        files: Option<(usize, FileArgObserver<'_>)>,
     ) -> Result<ObservedSpawnArguments<'_>, ArgsExpansionError> {
         if calls.len() > Self::MAX_OBSERVED_ARGS_CALLS {
             return Err(ArgsExpansionError::Limit("observed Args calls".into()));
         }
-        if ranges.len() != calls.len() || calls.windows(2).any(|pair| pair[0] >= pair[1]) {
+        if ranges.len() != calls.len()
+            || calls.windows(2).any(|pair| pair[0] >= pair[1])
+            || files.as_ref().is_some_and(|(slot, _)| *slot >= calls.len())
+        {
             return Err(ArgsExpansionError::Unsupported("invalid observed Args calls".into()));
         }
         let mut selected: [Option<Range<usize>>; Self::MAX_OBSERVED_ARGS_CALLS] = Default::default();
@@ -360,7 +385,7 @@ impl SpawnSpec {
                     selected[slot] = Some(range);
                 }
             },
-            observe.map(|observe| SelectedMappedCalls { coordinates: calls, observe }),
+            observe.map(|observe| SelectedArgsCalls { coordinates: calls, observe, files }),
         )?;
         ranges.swap_with_slice(&mut selected[..calls.len()]);
         Ok(observed)
@@ -371,7 +396,7 @@ impl SpawnSpec {
         context: &dyn ArgsDirectoryContext,
         mut ends: Vec<usize>,
         call_range: impl FnMut([usize; 2], Range<usize>),
-        mapped_calls: Option<SelectedMappedCalls<'_, '_>>,
+        mapped_calls: Option<SelectedArgsCalls<'_, '_, '_>>,
     ) -> Result<ObservedSpawnArguments<'_>, ArgsExpansionError> {
         let count = checked_add(self.command_line().segments().len(), 1)?;
         if !ends.is_empty() || ends.capacity() < count || count > 4096 {

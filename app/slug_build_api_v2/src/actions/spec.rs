@@ -31,10 +31,11 @@ use slug_configuration_v2::NormalizedBazelPath;
 use slug_configuration_v2::RetainedActionEnvironment;
 
 use super::args_expansion::ExpansionBudget;
+use super::args_expansion::FileArgObserver;
 use super::args_expansion::FormatSize;
 use super::args_expansion::GroupSize;
 use super::args_expansion::MappedBatchObserver;
-use super::args_expansion::SelectedMappedCalls;
+use super::args_expansion::SelectedArgsCalls;
 use super::args_expansion::check_size;
 use super::args_expansion::checked_add;
 use super::args_expansion::checked_mul;
@@ -634,7 +635,7 @@ impl RetainedArgsDepset {
         self.0.element_type()
     }
 
-    fn render(&self) -> Vec<String> {
+    fn render(&self, mut observe_file: Option<FileArgObserver<'_>>) -> Vec<String> {
         let mut values = Vec::new();
         self.0
             .visit(|value| {
@@ -643,7 +644,12 @@ impl RetainedArgsDepset {
                     AnalysisValueKind::Number(value) => {
                         render_analysis_integer(value.as_integer().expect("validated Args integer"))
                     }
-                    AnalysisValueKind::Artifact(artifact) => artifact.path().into_owned(),
+                    AnalysisValueKind::Artifact(artifact) => {
+                        if let Some(observe) = &mut observe_file {
+                            observe(artifact);
+                        }
+                        artifact.path().into_owned()
+                    }
                     _ => unreachable!("validated Args depset element type"),
                 });
                 Ok::<_, Infallible>(())
@@ -713,11 +719,12 @@ impl RetainedVectorSource {
         context: &dyn ArgsDirectoryContext,
         expand_directories: bool,
         observe: Option<MappedBatchObserver<'_>>,
+        observe_file: Option<FileArgObserver<'_>>,
     ) -> Result<Vec<String>, ArgsExpansionError> {
         match self {
             Self::Sequence(values) => Ok(values.iter().map(RetainedScalarValue::render).collect()),
-            Self::Depset(values)
-            | Self::EvaluatorFileDepset(RetainedEvaluatorFileDepset(values)) => Ok(values.render()),
+            Self::Depset(values) => Ok(values.render(None)),
+            Self::EvaluatorFileDepset(RetainedEvaluatorFileDepset(values)) => Ok(values.render(observe_file)),
             Self::Mapped {
                 inputs,
                 mapper,
@@ -797,10 +804,11 @@ impl RetainedVectorArg {
         &self,
         context: &dyn ArgsDirectoryContext,
         observe: Option<MappedBatchObserver<'_>>,
+        observe_file: Option<FileArgObserver<'_>>,
     ) -> Result<Vec<String>, ArgsExpansionError> {
         let mut values = self
             .source
-            .render(context, self.options.expand_directories, observe)?;
+            .render(context, self.options.expand_directories, observe, observe_file)?;
         if self.options.uniquify {
             let mut seen = FxHashSet::default();
             values.retain(|value| seen.insert(value.clone()));
@@ -842,8 +850,9 @@ impl RetainedVectorArg {
         budget: &mut ExpansionBudget,
         flag_per_line: bool,
         observe: Option<MappedBatchObserver<'_>>,
+        observe_file: Option<FileArgObserver<'_>>,
     ) -> Result<Vec<String>, ArgsExpansionError> {
-        let mut values = self.render_values(context, observe)?;
+        let mut values = self.render_values(context, observe, observe_file)?;
         if values.is_empty() && self.options.omit_if_empty {
             return Ok(Vec::new());
         }
@@ -886,7 +895,7 @@ impl RetainedVectorArg {
         flag_per_line: bool,
         observe: Option<MappedBatchObserver<'_>>,
     ) -> Result<Vec<String>, ArgsExpansionError> {
-        let mut values = self.render_values(context, observe)?;
+        let mut values = self.render_values(context, observe, None)?;
         if values.is_empty() && self.options.omit_if_empty {
             return Ok(Vec::new());
         }
@@ -945,10 +954,11 @@ impl RetainedArgCall {
         budget: &mut ExpansionBudget,
         flag_per_line: bool,
         observe: Option<MappedBatchObserver<'_>>,
+        observe_file: Option<FileArgObserver<'_>>,
     ) -> Result<Vec<String>, ArgsExpansionError> {
         match self {
             Self::Scalar(value) => value.render_group(budget, flag_per_line),
-            Self::AddAll(value) => value.render_add_all(context, budget, flag_per_line, observe),
+            Self::AddAll(value) => value.render_add_all(context, budget, flag_per_line, observe, observe_file),
             Self::AddJoined(value) => value.render_add_joined(context, budget, flag_per_line, observe),
         }
     }
@@ -1021,7 +1031,7 @@ impl RetainedArgsRecipe {
         context: &dyn ArgsDirectoryContext,
         budget: &mut ExpansionBudget,
         mut call_range: impl FnMut(usize, Range<usize>),
-        mut mapped_calls: Option<(usize, &mut SelectedMappedCalls<'_, '_>)>,
+        mut mapped_calls: Option<(usize, &mut SelectedArgsCalls<'_, '_, '_>)>,
     ) -> Result<Vec<String>, ArgsExpansionError> {
         let mut argv = Vec::new();
         let flag_per_line = self.write_format == RetainedParamFileFormat::FlagPerLine;
@@ -1030,12 +1040,19 @@ impl RetainedArgsRecipe {
             let group = if let Some((segment, selected)) = mapped_calls.as_mut()
                 && let Ok(slot) = selected.coordinates.binary_search(&[*segment, index])
             {
+                let observe_indexed = &mut selected.observe;
                 let mut observe = |inputs: &[AnalysisValue], mapped: &[CompactString]| {
-                    (selected.observe)(slot, inputs, mapped);
+                    observe_indexed(slot, inputs, mapped);
                 };
-                call.render_group(context, budget, flag_per_line, Some(&mut observe))?
+                let files = selected.files.as_mut().filter(|(selected, _)| *selected == slot);
+                if let Some((_, visit)) = files {
+                    let mut visit = |file: &AnalysisArtifact| visit(file);
+                    call.render_group(context, budget, flag_per_line, Some(&mut observe), Some(&mut visit))?
+                } else {
+                    call.render_group(context, budget, flag_per_line, Some(&mut observe), None)?
+                }
             } else {
-                call.render_group(context, budget, flag_per_line, None)?
+                call.render_group(context, budget, flag_per_line, None, None)?
             };
             if flag_per_line {
                 argv.extend(flag_per_line_group(group));
@@ -1204,7 +1221,7 @@ impl RetainedCommandLine {
         budget: &mut ExpansionBudget,
         mut segment_end: impl FnMut(usize),
         mut call_range: impl FnMut([usize; 2], Range<usize>),
-        mut mapped_calls: Option<SelectedMappedCalls<'_, '_>>,
+        mut mapped_calls: Option<SelectedArgsCalls<'_, '_, '_>>,
     ) -> Result<Vec<String>, ArgsExpansionError> {
         let mut argv = Vec::new();
         for (index, segment) in self.0.iter().enumerate() {
@@ -1561,7 +1578,7 @@ impl SpawnSpec {
         context: &dyn ArgsDirectoryContext,
         mut segment_end: impl FnMut(usize),
         mut call_range: impl FnMut([usize; 2], Range<usize>),
-        mapped_calls: Option<SelectedMappedCalls<'_, '_>>,
+        mapped_calls: Option<SelectedArgsCalls<'_, '_, '_>>,
     ) -> Result<Vec<String>, ArgsExpansionError> {
         let mut budget = ExpansionBudget::default();
         let mut argv = self.invocation.render_prefix_with_budget(&mut budget)?;

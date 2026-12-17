@@ -46,6 +46,36 @@ fn pinned_rustc_range_request(
     cache_extern: bool,
     paired_dirname: bool,
 ) -> Result<RustcCallRangeRequest<'_>, &'static str> {
+    let (ordinal, action, node) = pinned_rustc_owner_scope(evaluation, cache_extern)?;
+    let spawn = ConfiguredSpawnActionView::from_configured_action(action)?;
+    let mut work = if cache_extern { 65_536 } else { usize::MAX };
+    let binding = aquery_receipt::bind_crate_dirname(spawn.spec(), node.providers(), &mut work)
+        .map_err(|_| "rustc_dirname_call")?;
+    if paired_dirname {
+        RustcCallRangeRequest::cache_pair(action, ordinal, &binding, node.providers())
+    } else if cache_extern {
+        RustcCallRangeRequest::cache_extern(action, ordinal, &binding, node.providers())
+    } else {
+        Ok(RustcCallRangeRequest::bootstrap(
+            action,
+            ordinal,
+            binding.call,
+        ))
+    }
+}
+
+pub(super) fn pinned_cache_wrapper_request(
+    evaluation: &BuildCommandEvaluation,
+    path_roles: bool,
+) -> Result<aquery_receipt::rustc_wrapper::Request<'_>, &'static str> {
+    let (ordinal, action, node) = pinned_rustc_owner_scope(evaluation, true)?;
+    aquery_receipt::rustc_wrapper::Request::new(action, ordinal, path_roles.then(|| node.providers()))
+}
+
+fn pinned_rustc_owner_scope(
+    evaluation: &BuildCommandEvaluation,
+    cache_extern: bool,
+) -> Result<(usize, &slug_analysis_v2::ConfiguredAction, &slug_analysis_v2::ConfiguredNodeResult), &'static str> {
     let requested = evaluation.sole_requested_analysis()?;
     let requested_key = requested
         .configured_target_key()
@@ -101,20 +131,7 @@ fn pinned_rustc_range_request(
         return Err("rustc_selected_declaration");
     }
 
-    let mut work = if cache_extern { 65_536 } else { usize::MAX };
-    let binding = aquery_receipt::bind_crate_dirname(spawn.spec(), node.providers(), &mut work)
-        .map_err(|_| "rustc_dirname_call")?;
-    if paired_dirname {
-        RustcCallRangeRequest::cache_pair(action, ordinal, &binding, node.providers())
-    } else if cache_extern {
-        RustcCallRangeRequest::cache_extern(action, ordinal, &binding, node.providers())
-    } else {
-        Ok(RustcCallRangeRequest::bootstrap(
-            action,
-            ordinal,
-            binding.call,
-        ))
-    }
+    Ok((ordinal, action, node))
 }
 
 fn cache_primary(

@@ -124,6 +124,28 @@ pub(super) fn bazel_rustc_dirname_stream(fixture: &Value) -> Result<Option<(&str
     Ok(Some((primary, bytes)))
 }
 
+#[cfg(feature = "installed-cquery-diagnostic")]
+pub(super) fn bazel_rustc_wrapper(fixture: &Value) -> Option<Result<Vec<u8>, &'static str>> {
+    fixture.get("rustc_wrapper").map(|request| {
+        const INVALID: &str = "rustc_wrapper_fixture_custody";
+        if !is_installed_bootstrap(fixture) || request.as_object().is_none_or(|row| row.len() != 2) {
+            return Err(INVALID);
+        }
+        let path = Path::new(request["path"].as_str().ok_or(INVALID)?);
+        let graph = Path::new(fixture["bazel_graph"].as_str().ok_or(INVALID)?);
+        if path.parent() != graph.parent()
+            || path.file_name() != Some(std::ffi::OsStr::new("rustc-wrapper-args.json"))
+        {
+            return Err(INVALID);
+        }
+        let bytes = try_read_bounded(path, "Bazel Rustc wrapper roles", 8 << 10).map_err(|_| INVALID)?;
+        if request["sha256"].as_str() != Some(hex::encode(Sha256::digest(&bytes)).as_str()) {
+            return Err(INVALID);
+        }
+        Ok(bytes)
+    })
+}
+
 pub(super) fn bazel_graph(fixture: &Value) -> Vec<u8> {
     if is_installed_bootstrap(fixture) {
         return read_pinned(

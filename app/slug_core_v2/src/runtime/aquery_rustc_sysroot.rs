@@ -45,6 +45,14 @@ pub(super) struct SysrootDonor<'a> {
     work: usize,
 }
 
+pub(super) struct ProvedSysrootDonor<'a> {
+    pub(super) anchor: &'a AnalysisArtifact,
+    pub(super) producer: [u16; 2],
+    pub(super) positions: [usize; 6],
+    pub(super) digest: [u8; 32],
+    row: usize,
+}
+
 impl<'a> SysrootDonor<'a> {
     pub(super) fn admit(action: &'a ConfiguredAction) -> Result<Self, &'static str> {
         let spawn = action.spawn_spec().ok_or(SHAPE)?;
@@ -120,11 +128,25 @@ impl<'a> SysrootDonor<'a> {
     }
 
     pub(super) fn prove(
-        mut self,
+        self,
         rendered: &RustcRenderedCalls<'_>,
         range: Option<std::ops::Range<usize>>,
         producers: &Producers<'_>,
     ) -> Result<serde_json::Value, &'static str> {
+        let proof = self.prove_typed(rendered, range, producers)?;
+        Ok(serde_json::json!({
+            "status": "proved", "role": "selected_toolchain_path_donor",
+            "positions": proof.positions, "producer": proof.producer, "toolchain_row": proof.row,
+            "sha256": hex::encode(proof.digest),
+        }))
+    }
+
+    pub(super) fn prove_typed(
+        mut self,
+        rendered: &RustcRenderedCalls<'_>,
+        range: Option<std::ops::Range<usize>>,
+        producers: &Producers<'_>,
+    ) -> Result<ProvedSysrootDonor<'a>, &'static str> {
         let producer = anchor_coordinate(self.anchor, producers, &mut self.work)?;
         let range = range.ok_or(RANGE)?;
         let (lines, words) = rustc_parameter_words(
@@ -171,11 +193,7 @@ impl<'a> SysrootDonor<'a> {
             Ok::<_, WitnessError>(wire.finish())
         })()
         .map_err(|_| LIMIT)?;
-        Ok(serde_json::json!({
-            "status": "proved", "role": "selected_toolchain_path_donor",
-            "positions": positions, "producer": producer, "toolchain_row": self.row,
-            "sha256": hex::encode(digest),
-        }))
+        Ok(ProvedSysrootDonor { anchor: self.anchor, producer, positions, digest, row: self.row })
     }
 }
 

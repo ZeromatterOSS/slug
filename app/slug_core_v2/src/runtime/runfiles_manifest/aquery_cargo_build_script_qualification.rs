@@ -261,7 +261,7 @@ fn installed_bootstrap_cache_build_script_mapped_operand() {
         } else {
             None
         };
-        let rendered = terminal.render_terminal_inner(probe.as_mut(), rustc_probe);
+        let rendered = terminal.render_terminal_inner(probe.as_mut(), rustc_probe, None);
         let render_succeeded = rendered.is_ok();
         report["aquery_terminal"] = match rendered {
             Ok((stdout, stderr)) => {

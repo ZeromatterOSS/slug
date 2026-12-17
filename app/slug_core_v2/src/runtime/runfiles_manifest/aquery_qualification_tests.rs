@@ -38,6 +38,9 @@ mod rustc_crate_root;
 #[path = "aquery_rustc_dirname_pair.rs"]
 mod rustc_dirname_pair;
 #[cfg(feature = "installed-cquery-diagnostic")]
+#[path = "aquery_rustc_wrapper_pair.rs"]
+mod rustc_wrapper_pair;
+#[cfg(feature = "installed-cquery-diagnostic")]
 #[path = "aquery_slug_edges.rs"]
 mod slug_edges;
 
@@ -525,6 +528,9 @@ fn installed_production_generated_edges() {
         Ok(None) => None,
         Err(reason) => Some(Err(*reason)),
     };
+    let mut bazel_wrapper = fixture::bazel_rustc_wrapper(&fixture).map(|bytes| {
+        rustc_wrapper_pair::BazelCapture::read(&bytes?, fixture["bazel_graph_sha256"].as_str())
+    });
     let mut bazel_tokens = edges::ConfigurationTokens::default();
     let file_write_bytes = fixture::bazel_file_write_text(&fixture);
     let file_write_text = file_write_bytes
@@ -539,6 +545,7 @@ fn installed_production_generated_edges() {
         file_write_text,
         bazel_dirnames.as_mut().and_then(|capture| capture.as_mut().ok()),
         dep_files.as_mut(),
+        bazel_wrapper.as_mut().and_then(|capture| capture.as_mut().ok()),
     )
     .unwrap();
     assert!(
@@ -546,12 +553,12 @@ fn installed_production_generated_edges() {
         "Bazel graph omits the production root"
     );
     let dep_fixture = dep_info.as_ref().map(|_| fixture::bootstrap_inputs(&fixture));
+    let receipt_requested = bazel_dirnames.as_ref().is_some_and(Result::is_ok)
+        || (bazel_dirnames.is_none() && bazel_wrapper.as_ref().is_some_and(Result::is_ok));
     let accepted = if let Some(inputs) = &dep_fixture {
-        inputs.prepare_bootstrap_aquery(bazel_dirnames.as_ref().is_some_and(Result::is_ok))
+        inputs.prepare_bootstrap_aquery(receipt_requested)
     } else if bootstrap {
-        fixture::prepared_bootstrap_aquery_with_terminal_receipt(
-            &fixture, bazel_dirnames.as_ref().is_some_and(Result::is_ok),
-        )
+        fixture::prepared_bootstrap_aquery_with_terminal_receipt(&fixture, receipt_requested)
     } else {
         fixture::prepared_aquery_from_manifest(&fixture, TARGET)
     };
@@ -631,6 +638,11 @@ fn installed_production_generated_edges() {
             serde_json::json!({"matched": false, "error": "complete edge pairing unavailable"})
         };
     }
+    let wrapper_request = bazel_wrapper.as_ref().and_then(|result| result.as_ref().ok())
+        .map(|capture| rustc_crate_root::pinned_cache_wrapper_request(evaluation, capture.wants_path_roles()));
+    let path_roles_requested = bazel_wrapper.as_ref().and_then(|result| result.as_ref().ok())
+        .is_some_and(rustc_wrapper_pair::BazelCapture::wants_path_roles);
+    let mut wrapper_observed = Err("rustc_wrapper_existing_terminal_unavailable");
     if let Some(capture) = bazel_dirnames {
         let proof = (|| {
             let bazel = capture?.finish()?;
@@ -642,7 +654,9 @@ fn installed_production_generated_edges() {
             let request = request?;
             let input_roles = rustc_inputs.as_deref().ok_or("rustc_dirname_slug_input_role")?;
             let mut slug = Err("rustc_dirname_render_unavailable");
-            drop(accepted.terminal().render_terminal_inner(None, Some((request, &mut slug)))
+            let wrapper = wrapper_request.as_ref().and_then(|request| request.as_ref().ok().copied())
+                .map(|request| (request, &mut wrapper_observed));
+            drop(accepted.terminal().render_terminal_inner(None, Some((request, &mut slug)), wrapper)
                 .map_err(|_| "rustc_dirname_render_unavailable")?);
             let slug = slug?;
             report["rustc_dirname_slug_local"] = slug.report;
@@ -653,6 +667,40 @@ fn installed_production_generated_edges() {
         })();
         report["rustc_dirname_pair"] = proof.unwrap_or_else(|reason|
             serde_json::json!({"matched": false, "reason": reason}));
+    } else if error.is_none()
+        && report["configuration_pairs"].as_array().is_some()
+        && report["edges_equal"].as_bool() == Some(true)
+        && report["source_exec_paths"]["edges_equal"].as_bool() == Some(true)
+        && let Some(Ok(wrapper)) = &wrapper_request
+        && accepted
+            .terminal()
+            .render_terminal_inner(None, None, Some((*wrapper, &mut wrapper_observed)))
+            .is_err()
+    {
+        wrapper_observed = Err("rustc_wrapper_render_unavailable");
+    }
+    if let Some(capture) = bazel_wrapper {
+        let proof = (|| {
+            let capture = capture?;
+            if report["configuration_pairs"].as_array().is_none()
+                || report["edges_equal"].as_bool() != Some(true)
+                || report["source_exec_paths"]["edges_equal"].as_bool() != Some(true)
+            {
+                return Err("rustc_wrapper_edge_pairing");
+            }
+            wrapper_request.ok_or("rustc_wrapper_selected_action")??;
+            capture.compare(&bazel_graph, &slug_graph, &counterparts, wrapper_observed?)
+        })();
+        let mut proof = proof.unwrap_or_else(|reason|
+            serde_json::json!({"matched": false, "reason": reason}));
+        if let Some(paths) = proof.as_object_mut().and_then(|row| row.remove("path_roles")) {
+            report["cache_rustc_path_roles"] = paths;
+        } else if path_roles_requested {
+            report["cache_rustc_path_roles"] = serde_json::json!({
+                "matched": false, "reason": proof["reason"].as_str().unwrap_or("rustc_wrapper_path_roles_unavailable"),
+            });
+        }
+        report["cache_rustc_wrapper_arg_files"] = proof;
     }
     if inspect_pinned_mapper {
         report["pinned_rust_file_mapper_inventory"] =

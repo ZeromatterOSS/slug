@@ -1,6 +1,7 @@
 //! Consumer-local expansion of actual retained callback inputs.
 use compact_str::CompactString;
 
+use crate::AnalysisArtifact;
 use crate::AnalysisValue;
 use crate::AnalysisValueKind;
 use crate::args_mapper::ArgsDirectoryContext;
@@ -15,9 +16,12 @@ pub(super) type MappedBatchObserver<'a> = &'a mut dyn FnMut(&[AnalysisValue], &[
 pub(super) type IndexedMappedBatchObserver<'a> =
     &'a mut dyn FnMut(usize, &[AnalysisValue], &[CompactString]);
 
-pub(super) struct SelectedMappedCalls<'coordinates, 'observer> {
+pub(super) type FileArgObserver<'a> = &'a mut dyn FnMut(&AnalysisArtifact);
+
+pub(super) struct SelectedArgsCalls<'coordinates, 'mapped, 'files> {
     pub(super) coordinates: &'coordinates [[usize; 2]],
-    pub(super) observe: IndexedMappedBatchObserver<'observer>,
+    pub(super) observe: IndexedMappedBatchObserver<'mapped>,
+    pub(super) files: Option<(usize, FileArgObserver<'files>)>,
 }
 
 pub(super) fn expand_mapped(

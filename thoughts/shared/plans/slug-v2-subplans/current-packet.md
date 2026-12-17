@@ -22,39 +22,33 @@ parameter lines `[0,1)` and the selected ToolchainInfo sysroot donor at
 (`e05c031c…`), tag 7 and all 2,571 Build/Aquery prerequisites matched.
 The original checkout and output root were restored.
 
-The wider Aquery candidate `a3834568…` matched ToolchainInfo metadata
-`f11653cd…` across the Rustc and symlink actions, with two selected rows
-each. The payload reached an unproved dictionary at definition 13.
-The C++ callback reached dense child prefix replay at action 957, definition 205.
+The combined retained O3 candidate `ee8d4d76…` proved 165 SourceTargets
+in all three Cquery lanes. It preserved the five-row tag 26 prefix, saved
+21,043 charged visits and committed six more pairs. Whole CrateInfo remains
+open at an unresolved `is_test` alias. Rustc and symlink Toolchain metadata
+matched with two selected rows each. The compact File and dictionary proof
+reached a Struct at definition 17.
 
-Installed O3 Cquery proved 148 SourceTargets on `e6a809b9…` and 147 on
-`51700930…`. The latter adds the sysroot file through the Core source glob.
-All three lanes agreed on the Source cutoff. The last previously proved
-owner moved one coordinate and hit the work limit. The shell trial kept the
-two-row tag 26 prefix and committed four more pairs. Whole CrateInfo
-committed no tag 27 rows and reached an unresolved `edition` alias.
-Keep the 148 SourceTarget gate on the new graph.
+The protected broad scout on `bb7ee5406` with candidate `d176577e…` matched
+20,808 Query nodes and 50,334 edges, 18,041 configured nodes and 68,964
+configured edges, and 4,027 actions in four configurations. It matched
+generated edges, Source memberships, owner platforms, RepoMappingManifest,
+130 scalar FileWrites, the bootstrap Rustc crate root and 284 dirname
+contributors. The earlier same-daemon public sequence at `d945fa550` also
+exited zero through Query, Cquery and Aquery.
 
-The broad Stage 0 scout at `f7af545c1` with overlay `a111228f…` matched
-20,807 Query nodes and 50,333 edges. The independent action comparison paired
-4,027 logical actions and four configurations. Generated edges, source
-memberships, owner platforms, RepoMappingManifest, 130 scalar FileWrites and
-284 Rustc dirname contributors matched. The Rustc crate-root field was open.
+The focused candidate `cbc33f10…` matched 14 ordered cache Rustc wrapper
+File operands. Bazel and Slug agreed on the logical Source word at 75 and
+sysroot word at 208. The sysroot FileWrites paired at producer slots
+`[63,0]` and `[70,0]`, respectively. The scratch slot retired and restored
+the checkout. The executed cache Rustc parameter-byte comparison remains open.
 
-At `d945fa550` with overlay `12cf0eb7…`, the installed O3 image
-`fcb177bb…/98922624` passed ordinary Query→Cquery→Aquery on one daemon.
-Query produced 20,809 nodes and 50,335 edges, matching the pinned counts.
-The sequence crossed the previous retained-bank refusals. The original
-output root and checkout inventory verified after the single scratch slot
-retired.
-
-Typed Cquery still omits 2,706 providers: 965 CrateInfo, 815 CcInfo, 811
-DepInfo and 115 BuildInfo. The late CcInfo turn received zero work. Earlier
-CcInfo attempts recorded 410 definition and 405 traversal-work refusals.
-The latest same-evaluation O3 trial after the existing proofs settled had
-five aggregate visits and 104,931 provider wire visits remaining. It
-committed no additional CcInfo row.
-Aquery still omits 1,073 spawn recipes and eight other action fields.
+Typed Cquery omits 2,706 providers: 965 CrateInfo, 815 CcInfo, 811 DepInfo
+and 115 BuildInfo. Terminal DepInfo admitted 76 of 885 attempts. The 140
+depset occurrence refusals accounted for 552,415 charged shape visits in the
+retained trial. The late CcInfo turn received zero shape work. Aquery omits
+1,073 spawn recipes and eight other action fields. Its eligible Cargo cohort
+proved 126 operands and one callback, with whole recipes still open.
 
 The independent combined comparison at `c63a0ff42` with overlay `7c605711…`
 paired 4,027 actions and verified seven DepInfo fields for

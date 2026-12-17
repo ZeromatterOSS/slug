@@ -443,13 +443,20 @@ fn append_spawn(
         let selected_calls = fields
             .as_ref()
             .and_then(|fields| fields.rustc_call_range.as_ref()?.coordinates(action));
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+        let wrapper_calls = fields
+            .as_ref()
+            .and_then(|fields| fields.rustc_wrapper.as_ref()?.coordinates(action));
         let offset_storage = fields.as_ref().and_then(|fields| {
-            fields.spawn_segment_ends(
+            #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+            let ends = fields.spawn_segment_ends(
                 spawn,
                 selected_rustc,
-                #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
-                selected_calls.is_some(),
-            )
+                selected_calls.is_some() || wrapper_calls.is_some(),
+            );
+            #[cfg(not(all(test, feature = "installed-cquery-diagnostic")))]
+            let ends = fields.spawn_segment_ends(spawn, selected_rustc);
+            ends
         });
         let render_error = |error| format!("{} {target}: {error}", spawn.mnemonic());
         #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
@@ -467,6 +474,16 @@ fn append_spawn(
                         calls,
                         &mut call_ranges[..calls.len()],
                         |slot, inputs, outputs| fields.rustc_mapped_batch(calls[slot], inputs, outputs),
+                    );
+                }
+                #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+                if let Some(calls) = wrapper_calls
+                    && let Some(fields) = fields.as_deref_mut()
+                {
+                    let calls = calls.as_slice();
+                    return spawn.observe_unspilled_argv_calls_with_files(
+                        args_context, ends, calls, &mut call_ranges[..calls.len()], |_, _, _| {},
+                        (0, |file: &slug_build_api_v2::AnalysisArtifact| fields.rustc_wrapper_file(file)),
                     );
                 }
                 spawn.observe_unspilled_argv(args_context, ends)
@@ -489,6 +506,10 @@ fn append_spawn(
             argv.iter().map(|argument| argument.as_str()),
         );
         if let Some(fields) = fields {
+            #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+            if wrapper_calls.is_some() {
+                fields.capture_rustc_wrapper(action, observed.as_ref(), std::mem::take(&mut call_ranges));
+            }
             fields.spawn(
                 spawn,
                 argv,

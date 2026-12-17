@@ -572,7 +572,7 @@ pub(super) fn collect_bazel_edges_with_configurations(
     bytes: &[u8],
     configuration_tokens: Option<&mut ConfigurationTokens>,
 ) -> Result<EdgeGraph, String> {
-    collect_bazel_projection(bytes, false, configuration_tokens, None, None, None, None, None)
+    collect_bazel_projection(bytes, false, configuration_tokens, None, None, None, None, None, None)
         .map(|(graph, _)| graph)
 }
 
@@ -582,7 +582,7 @@ pub(super) fn collect_bazel_dep_info_edges(
     tokens: &mut ConfigurationTokens,
     files: &mut super::dep_info::BazelFiles<'_>,
 ) -> Result<EdgeGraph, String> {
-    collect_bazel_projection(bytes, false, Some(tokens), None, None, None, None, Some(files))
+    collect_bazel_projection(bytes, false, Some(tokens), None, None, None, None, Some(files), None)
         .map(|(graph, _)| graph)
 }
 
@@ -590,7 +590,7 @@ pub(super) fn collect_bazel_dep_info_edges(
 pub(super) fn collect_bazel_cargo_fields(
     bytes: &[u8],
 ) -> Result<(EdgeGraph, Result<cargo_fields::CapturedSpawnFields, String>), String> {
-    let (graph, capture) = collect_bazel_projection(bytes, true, None, None, None, None, None, None)?;
+    let (graph, capture) = collect_bazel_projection(bytes, true, None, None, None, None, None, None, None)?;
     Ok((
         graph,
         capture.unwrap_or_else(|| Err("Bazel cache-leaf target action is absent".into())),
@@ -679,7 +679,7 @@ pub(super) fn collect_bazel_file_fields(
     String,
 > {
     collect_bazel_file_fields_with_dirnames(
-        bytes, configuration_tokens, compare_manifest, compare_file_write, crate_root, file_write_text, None, None,
+        bytes, configuration_tokens, compare_manifest, compare_file_write, crate_root, file_write_text, None, None, None,
     )
 }
 
@@ -693,6 +693,7 @@ pub(super) fn collect_bazel_file_fields_with_dirnames(
     file_write_text: Option<Result<&[u8], &str>>,
     dirnames: Option<&mut super::rustc_dirname_pair::BazelCapture<'_>>,
     dep_info: Option<&mut super::dep_info::BazelFiles<'_>>,
+    wrapper: Option<&mut super::rustc_wrapper_pair::BazelCapture>,
 ) -> Result<(EdgeGraph, Option<RepoMappingCapture>, Option<FileWriteCapture>), String> {
     let mut manifest = None;
     let mut file_write = (compare_file_write || file_write_text.is_some()).then(|| {
@@ -727,6 +728,7 @@ pub(super) fn collect_bazel_file_fields_with_dirnames(
         crate_root,
         dirnames,
         dep_info,
+        wrapper,
     )?;
     let manifest = compare_manifest
         .then(|| manifest.unwrap_or_else(|| Err("Bazel root repository mapping is absent".into())));
@@ -912,6 +914,7 @@ fn collect_bazel_projection(
     mut crate_root: Option<&mut rustc_crate_root::BazelCapture<'_>>,
     mut dirnames: Option<&mut super::rustc_dirname_pair::BazelCapture<'_>>,
     mut dep_info: Option<&mut super::dep_info::BazelFiles<'_>>,
+    mut wrapper: Option<&mut super::rustc_wrapper_pair::BazelCapture>,
 ) -> Result<
     (
         EdgeGraph,
@@ -1207,6 +1210,86 @@ fn collect_bazel_projection(
         inputs.sort_unstable();
         if inputs.windows(2).any(|pair| pair[0] == pair[1]) {
             return Err("distinct Bazel input artifacts have the same special input role".into());
+        }
+        if let Some(wrapper) = wrapper.as_deref_mut()
+            && let Ok(Some(primary)) = optional_id(raw, "primaryOutputId")
+        {
+            use super::rustc_wrapper_pair::{CACHE_OWNER, WRAPPER_OWNER};
+            wrapper.observe(primary, |request| {
+                const ROLE: &str = "rustc_wrapper_bazel_role";
+                let &(_, primary_slot) = producers.get(&primary).filter(|row| row.0 == ordinal).ok_or(ROLE)?;
+                let config = index.configs.get(&id(&raw["configurationId"]).map_err(|_| ROLE)?).ok_or(ROLE)?;
+                let primary_output = index.artifacts.get(&primary).ok_or(ROLE)?;
+                if action.owner != CACHE_OWNER || action.family != "Rustc"
+                    || action.role != inventory::ConfigurationRole::Target
+                    || flag(primary_output, "isTreeArtifact").map_err(|_| ROLE)?
+                    || request.key.as_str() != text(raw, "actionKey").map_err(|_| ROLE)?
+                    || request.configuration.as_str() != text(config, "checksum").map_err(|_| ROLE)?
+                {
+                    return Err(ROLE);
+                }
+                let paths = request.paths.as_ref().map(|paths| {
+                    use super::rustc_wrapper_pair::BazelBoundPathRoles;
+                    let Some(UnproducedInput::Source(source)) = unproduced.get(&paths.source).copied() else {
+                        return Err(ROLE);
+                    };
+                    if !raw_inputs.contains(&paths.source) || !raw_inputs.contains(&paths.compiler) {
+                        return Err(ROLE);
+                    }
+                    let primary = |artifact, family| {
+                        let &(producer, output) = producers.get(&artifact).ok_or(ROLE)?;
+                        let raw = originals[producer];
+                        let node = index.artifacts.get(&artifact).ok_or(ROLE)?;
+                        let [only] = rows(raw, "outputIds").map_err(|_| ROLE)? else { return Err(ROLE) };
+                        if text(raw, "mnemonic").map_err(|_| ROLE)? != family
+                            || flag(node, "isTreeArtifact").map_err(|_| ROLE)?
+                            || !rows(raw, "aspectDescriptorIds").map_err(|_| ROLE)?.is_empty()
+                            || raw.get("unresolvedSymlinkTarget").is_some()
+                            || id(only).map_err(|_| ROLE)? != artifact
+                            || optional_id(raw, "primaryOutputId").map_err(|_| ROLE)? != Some(artifact)
+                        {
+                            return Err(ROLE);
+                        }
+                        Ok((producer, output, raw))
+                    };
+                    let (_, _, compiler) = primary(paths.compiler, "ExecutableSymlink")?;
+                    let (producer, output, donor) = primary(paths.donor, "FileWrite")?;
+                    if flag(donor, "isExecutable").map_err(|_| ROLE)?
+                        || id(&donor["targetId"]).map_err(|_| ROLE)? != id(&compiler["targetId"]).map_err(|_| ROLE)?
+                        || id(&donor["configurationId"]).map_err(|_| ROLE)? != id(&compiler["configurationId"]).map_err(|_| ROLE)?
+                    {
+                        return Err(ROLE);
+                    }
+                    Ok(BazelBoundPathRoles {
+                        positions: paths.positions,
+                        source,
+                        donor: InputRef::Produced { action: producer, output }.pack()?,
+                    })
+                });
+                request.resolve(ordinal, primary_slot, paths, |id, executable| {
+                    let &(producer, output) = producers.get(&id).ok_or(ROLE)?;
+                    let producer_row = originals[producer];
+                    let artifact = index.artifacts.get(&id).ok_or(ROLE)?;
+                    let family = text(producer_row, "mnemonic").map_err(|_| ROLE)?;
+                    if !raw_inputs.contains(&id) || flag(artifact, "isTreeArtifact").map_err(|_| ROLE)?
+                        || producer_row.get("unresolvedSymlinkTarget").is_some()
+                        || matches!(family, "ExecutableSymlink" | "Symlink" | "UnresolvedSymlink" | "SymlinkTree")
+                    {
+                        return Err(ROLE);
+                    }
+                    if executable {
+                        let target = index.targets.get(&self::id(&producer_row["targetId"]).map_err(|_| ROLE)?).ok_or(ROLE)?;
+                        let config = optional_id(producer_row, "configurationId").map_err(|_| ROLE)?;
+                        if family != "Rustc" || text(target, "label").map_err(|_| ROLE)? != WRAPPER_OWNER
+                            || configuration_role(&index, config).map_err(|_| ROLE)? != inventory::ConfigurationRole::Exec
+                            || optional_id(producer_row, "primaryOutputId").map_err(|_| ROLE)? != Some(id)
+                        {
+                            return Err(ROLE);
+                        }
+                    }
+                    InputRef::Produced { action: producer, output }.pack()
+                })
+            });
         }
         membership_storage.admit(inputs.len(), source_inputs.len())?;
         action.inputs = Some(inputs.into_boxed_slice());

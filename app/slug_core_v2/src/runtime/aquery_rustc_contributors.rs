@@ -166,14 +166,9 @@ impl InputRoles {
     }
 }
 
-/// Prove the ordered File DAG in the pinned Rustc process-wrapper segment.
-pub(super) fn wrapper_arg_files(
+pub(super) fn select_wrapper_arg_files(
     command: &RetainedCommandLine,
-    action: u32,
-    declarations: &[u8; 32],
-    producers: &Producers<'_>,
-    inputs: &mut InputRoles,
-) -> Result<([u32; 2], GraphReceiptDigest), GraphReceiptError> {
+) -> Result<(u32, &slug_build_api_v2::AnalysisDepset, usize), GraphReceiptError> {
     use GraphReceiptError::Unsupported;
 
     const MAX_WRAPPER_CALLS: usize = 128;
@@ -215,6 +210,20 @@ pub(super) fn wrapper_arg_files(
         selected = Some((call as u32, files));
     }
     let (call, files) = selected.ok_or(SHAPE)?;
+    Ok((call, files, calls.len()))
+}
+
+/// Prove the ordered File DAG in the pinned Rustc process-wrapper segment.
+pub(super) fn wrapper_arg_files(
+    command: &RetainedCommandLine,
+    action: u32,
+    declarations: &[u8; 32],
+    producers: &Producers<'_>,
+    inputs: &mut InputRoles,
+) -> Result<([u32; 2], GraphReceiptDigest), GraphReceiptError> {
+    use GraphReceiptError::Unsupported;
+
+    let (call, files, calls) = select_wrapper_arg_files(command)?;
     let (definition_setup, _) = super::plain_file_owner::definition_scratch()?;
     let mut writer = GraphReceiptWriter::new(
         GraphReceiptVerb::Aquery,
@@ -222,7 +231,7 @@ pub(super) fn wrapper_arg_files(
         GraphReceiptLimits::new(1, 8192, 128 << 10, 16),
     )?;
     writer.record(1, |row| {
-        row.charge_shape_visits(calls.len() + definition_setup)?;
+        row.charge_shape_visits(calls + definition_setup)?;
         row.field(1, |value| value.bytes(declarations))?;
         row.field(2, |value| value.u32(action))?;
         row.field(3, |value| value.bytes_parts([&0u32.to_be_bytes(), &call.to_be_bytes()]))?;
@@ -514,6 +523,8 @@ fn cache_metadata_cooutput_requires_its_exact_declared_input() {
         ordinal: ordinal as usize,
         roles: None,
         source_root,
+        separate_source: false,
+        source_refusal: None,
         admitted: false,
     };
     let mut rejected = capture(None);

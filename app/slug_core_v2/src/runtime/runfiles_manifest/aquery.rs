@@ -49,6 +49,8 @@ impl PreparedAqueryText<'_> {
             None,
             #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
             None,
+            #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+            None,
         )
     }
 
@@ -61,6 +63,10 @@ impl PreparedAqueryText<'_> {
             aquery_receipt::RustcCallRangeRequest<'evaluation>,
             &mut Result<aquery_receipt::RustcCallRangeObservation, &'static str>,
         )>,
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))] wrapper_probe: Option<(
+            aquery_receipt::rustc_wrapper::Request<'evaluation>,
+            &mut Result<aquery_receipt::rustc_wrapper::Observation<'evaluation>, &'static str>,
+        )>,
     ) -> Result<(String, String), BuildCommandError> {
         if !self.graph_receipt {
             return self.render().map(|stdout| (stdout, String::new()));
@@ -69,16 +75,15 @@ impl PreparedAqueryText<'_> {
         #[cfg(not(all(test, feature = "installed-cquery-diagnostic")))]
         let receipt = aquery_receipt::declarations_with_prerequisites(evaluation);
         #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
-        let (receipt, prepared_rustc) = if let Some((request, _)) = &rustc_probe {
-            match aquery_receipt::declarations_with_rustc_range(evaluation, *request) {
-                Ok((receipt, probe)) => (Ok(receipt), Some(probe)),
-                Err(error) => (Err(error), None),
+        let (receipt, prepared_rustc, prepared_wrapper) = if rustc_probe.is_some() || wrapper_probe.is_some() {
+            let mapper = rustc_probe.as_ref().map(|(request, _)| *request);
+            let wrapper = wrapper_probe.as_ref().map(|(request, _)| *request);
+            match aquery_receipt::declarations_with_rustc_ranges(evaluation, mapper, wrapper) {
+                Ok((receipt, mapper, wrapper)) => (Ok(receipt), mapper, wrapper),
+                Err(error) => (Err(error), None, None),
             }
         } else {
-            (
-                aquery_receipt::declarations_with_prerequisites(evaluation),
-                None,
-            )
+            (aquery_receipt::declarations_with_prerequisites(evaluation), None, None)
         };
         #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
         let receipt = receipt.map(|mut receipt| {
@@ -91,12 +96,15 @@ impl PreparedAqueryText<'_> {
         #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
         if let Some(fields) = fields.as_mut() {
             fields.rustc_call_range = prepared_rustc;
+            fields.rustc_wrapper = prepared_wrapper;
         }
         let stdout = self.render_with_fields(fields.as_mut())?;
         #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
         let observed = fields
             .as_mut()
             .and_then(|fields| fields.rustc_call_range.take());
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+        let wrapper = fields.as_mut().and_then(|fields| fields.rustc_wrapper.take());
         let stderr = receipt
             .map_err(BuildCommandError::infrastructure)?
             .terminal_json(fields.expect("admitted declaration receipt"), evaluation)
@@ -106,6 +114,12 @@ impl PreparedAqueryText<'_> {
             && let Some(observed) = observed
         {
             *result = observed.finish();
+        }
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+        if let Some((_, result)) = wrapper_probe
+            && let Some(wrapper) = wrapper
+        {
+            *result = wrapper.finish();
         }
         Ok((stdout, stderr))
     }
