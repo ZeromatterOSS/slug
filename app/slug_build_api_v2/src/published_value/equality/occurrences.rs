@@ -207,6 +207,105 @@ fn spend_receipt_work(remaining: &mut usize, work: usize) -> Result<(), Publishe
     Ok(())
 }
 
+type ClosedArenaGuard = (PublishedArenaIdentity, OccurrenceSlots);
+
+/// A closed witness knows a descriptor ceiling but discovers its exact arenas
+/// during traversal. Keep their owners and original cursors in encounter order.
+pub(in crate::published_value) struct ClosedWitnessOccurrences {
+    resolver: SealedOccurrenceResolver,
+    guards: Vec<ClosedArenaGuard>,
+}
+
+impl ClosedWitnessOccurrences {
+    pub(in crate::published_value) fn ordinal_index_quote(
+        entries: usize,
+    ) -> Option<(usize, usize)> {
+        SmallMap::<NonZeroUsize, ()>::fresh_reservation_quote(entries)
+    }
+
+    pub(in crate::published_value) fn new(
+        entries: usize,
+        work: usize,
+        bytes: usize,
+    ) -> Result<Self, PublishedValueError> {
+        let mut resolver =
+            SealedOccurrenceResolver::with_reserved_ordinal_frontier(0, entries, work, bytes)?;
+        resolver.arena_limit = entries;
+        resolver.ordinal_limit = entries;
+        Ok(Self { resolver, guards: Vec::new() })
+    }
+
+    pub(in crate::published_value) fn identify(
+        &mut self,
+        value: &PublishedValueRef,
+        work: usize,
+        bytes: usize,
+    ) -> (
+        Result<Option<SealedOccurrenceOrdinal>, PublishedValueError>,
+        [usize; 2],
+    ) {
+        let resolver = &mut self.resolver;
+        resolver.remaining_work = resolver.remaining_work.min(work);
+        resolver.remaining_bytes = resolver.remaining_bytes.min(bytes);
+        let (work, bytes) = (resolver.remaining_work, resolver.remaining_bytes);
+        let result = resolver
+            .frozen_key(value, Some(&mut self.guards))
+            .and_then(|key| key.map(|key| resolver.frozen_ordinal(key)).transpose());
+        (
+            result,
+            [work - resolver.remaining_work, bytes - resolver.remaining_bytes],
+        )
+    }
+
+    fn slot<'a>(
+        guards: &'a mut Vec<ClosedArenaGuard>,
+        identity: PublishedArenaIdentity,
+        limit: usize,
+        work: &mut usize,
+        bytes: &mut usize,
+    ) -> Result<&'a mut OccurrenceSlots, PublishedValueError> {
+        const BYTES: PublishedValueError =
+            PublishedValueError::Limit("receipt original occurrence bytes");
+        let mut hit = None;
+        for (index, (candidate, _)) in guards.iter().enumerate() {
+            spend_receipt_work(work, 1)?;
+            if candidate == &identity {
+                hit = Some(index);
+                break;
+            }
+        }
+        if let Some(index) = hit {
+            return Ok(&mut guards[index].1);
+        }
+        let len = guards.len();
+        if len == limit {
+            return Err(PublishedValueError::Limit("receipt original occurrence arenas"));
+        }
+        if len == guards.capacity() {
+            let capacity = len.checked_mul(2).ok_or(BYTES)?.max(1).min(limit);
+            let peak = capacity.checked_mul(std::mem::size_of::<ClosedArenaGuard>()).ok_or(BYTES)?;
+            if peak > *bytes {
+                return Err(BYTES);
+            }
+            // Both old and new backing may coexist during reservation.
+            // Move the exact existing owners, then install one guard.
+            spend_receipt_work(work, len + 1)?;
+            let mut replacement = Vec::new();
+            replacement.try_reserve_exact(capacity).map_err(|_| BYTES)?;
+            if replacement.capacity() != capacity {
+                return Err(BYTES);
+            }
+            replacement.append(guards);
+            *guards = replacement;
+            *bytes -= peak - len * std::mem::size_of::<ClosedArenaGuard>();
+        } else {
+            spend_receipt_work(work, 1)?;
+        }
+        guards.push((identity, OccurrenceSlots::Anchors));
+        Ok(&mut guards[len].1)
+    }
+}
+
 impl SealedOccurrenceResolver {
     pub const MAX_FROZEN_BATCH: usize = u16::BITS as usize;
 
@@ -956,31 +1055,9 @@ impl SealedOccurrenceResolver {
         &mut self,
         value: &PublishedValueRef,
     ) -> Result<Option<SealedOccurrenceOrdinal>, PublishedValueError> {
-        self.frozen_key(value)?
+        self.frozen_key(value, None)?
             .map(|key| self.frozen_ordinal(key))
             .transpose()
-    }
-
-    /// Clamp the replay to both the registry's scratch allowance and the
-    /// caller's live headroom. A dense conversion must fit its temporary peak
-    /// before allocation; only the retained part remains after this call.
-    pub(in crate::published_value) fn identify_bounded_for_closed_witness(
-        &mut self,
-        value: &PublishedValueRef,
-        work: usize,
-        bytes: usize,
-    ) -> (
-        Result<Option<SealedOccurrenceOrdinal>, PublishedValueError>,
-        [usize; 2],
-    ) {
-        self.remaining_work = self.remaining_work.min(work);
-        self.remaining_bytes = self.remaining_bytes.min(bytes);
-        let (work, bytes) = (self.remaining_work, self.remaining_bytes);
-        let result = self.identify(value);
-        (
-            result,
-            [work - self.remaining_work, bytes - self.remaining_bytes],
-        )
     }
 
     /// Resolve once and report charged slot and ordinal work alongside the
@@ -994,7 +1071,7 @@ impl SealedOccurrenceResolver {
         [usize; 3],
     ) {
         let before = self.remaining_work;
-        let key = self.frozen_key(value);
+        let key = self.frozen_key(value, None);
         let before_ordinal = self.remaining_work;
         let mut probes = 0;
         let result = key.and_then(|key| {
@@ -1029,6 +1106,7 @@ impl SealedOccurrenceResolver {
     fn frozen_key(
         &mut self,
         value: &PublishedValueRef,
+        closed_guards: Option<&mut Vec<ClosedArenaGuard>>,
     ) -> Result<Option<NonZeroUsize>, PublishedValueError> {
         spend_receipt_work(&mut self.remaining_work, 1)?;
         let Some(slot) = value.original_slot() else {
@@ -1036,19 +1114,28 @@ impl SealedOccurrenceResolver {
         };
         let arena = value.arena();
         let identity = arena.identity();
-        if !self.arenas.contains_key(&identity) {
-            if self.arenas.len() == self.arena_limit {
-                return Err(PublishedValueError::Limit(
-                    "receipt original occurrence arenas",
-                ));
+        let slots = if let Some(guards) = closed_guards {
+            ClosedWitnessOccurrences::slot(
+                guards,
+                identity,
+                self.arena_limit,
+                &mut self.remaining_work,
+                &mut self.remaining_bytes,
+            )?
+        } else {
+            if !self.arenas.contains_key(&identity) {
+                if self.arenas.len() == self.arena_limit {
+                    return Err(PublishedValueError::Limit(
+                        "receipt original occurrence arenas",
+                    ));
+                }
+                self.arenas
+                    .insert(identity.clone(), OccurrenceSlots::Anchors);
             }
             self.arenas
-                .insert(identity.clone(), OccurrenceSlots::Anchors);
-        }
-        let slots = self
-            .arenas
-            .get_mut(&identity)
-            .expect("guarded occurrence arena");
+                .get_mut(&identity)
+                .expect("guarded occurrence arena")
+        };
         let original = arena.originals();
         let mut key = match slots {
             OccurrenceSlots::Prefix(_) => original
@@ -1947,6 +2034,49 @@ mod tests {
     }
 
     #[test]
+    fn closed_witness_only_allocates_encountered_arena_guards() {
+        const ROWS: usize = 1_088;
+        const GUARD: usize = std::mem::size_of::<ClosedArenaGuard>();
+        const BYTES: PublishedValueError =
+            PublishedValueError::Limit("receipt original occurrence bytes");
+        let (old_work, _) = SealedOccurrenceResolver::initial_index_quote(ROWS).unwrap();
+        let (work, ordinal_bytes) = ClosedWitnessOccurrences::ordinal_index_quote(ROWS).unwrap();
+        assert_eq!(old_work - work, 2_064);
+        let build = |key| {
+            let mut draft = PublishedValueArenaBuilder::new();
+            let id = integer(&mut draft, 1);
+            seal(draft, &[key]).value(id).unwrap()
+        };
+        let first = build(7);
+        let same = build(7);
+        let other = build(8);
+        let mut resolve =
+            ClosedWitnessOccurrences::new(ROWS, 16, ordinal_bytes + 4 * GUARD).unwrap();
+        let mut probe = |value: &PublishedValueRef, available| {
+            let (result, used) = resolve.identify(value, 16, available);
+            (result.map(|ordinal| ordinal.map(|ordinal| ordinal.ordinal())), used)
+        };
+
+        assert_eq!(probe(&first, 4 * GUARD), (Ok(Some(0)), [2, GUARD]));
+        assert_eq!(probe(&first, 4 * GUARD), (Ok(Some(0)), [2, 0]));
+        // The next guard needs room for two cells while the first is live.
+        assert_eq!(probe(&same, 2 * GUARD - 1), (Err(BYTES), [2, 0]));
+        drop(probe);
+        assert_eq!(resolve.guards.len(), 1);
+        assert_eq!(resolve.resolver.ordinal_checkpoint(), 1);
+
+        let mut exact =
+            ClosedWitnessOccurrences::new(ROWS, 16, ordinal_bytes + 5 * GUARD).unwrap();
+        let mut probe = |value: &PublishedValueRef| {
+            let (result, used) = exact.identify(value, 16, 5 * GUARD);
+            (result.map(|ordinal| ordinal.map(|ordinal| ordinal.ordinal())), used)
+        };
+        assert_eq!(probe(&first), (Ok(Some(0)), [2, GUARD]));
+        assert_eq!(probe(&same), (Ok(Some(0)), [4, GUARD]));
+        assert_eq!(probe(&other), (Err(BYTES), [3, 0]));
+    }
+
+    #[test]
     fn closed_witness_checks_decode_peak_before_committing_retained_bytes() {
         use std::sync::atomic::AtomicUsize;
         use std::sync::atomic::Ordering;
@@ -2003,40 +2133,40 @@ mod tests {
         };
         let first = value();
         let second = value();
-        let (_, index_bytes) = SealedOccurrenceResolver::initial_index_quote(2).unwrap();
+        const GUARD: usize = std::mem::size_of::<ClosedArenaGuard>();
+        let (_, index_bytes) = ClosedWitnessOccurrences::ordinal_index_quote(2).unwrap();
         let resolver =
-            |scratch| SealedOccurrenceResolver::new(2, 4096, index_bytes + scratch).unwrap();
+            |scratch| ClosedWitnessOccurrences::new(2, 4096, index_bytes + scratch).unwrap();
 
-        // The smaller of the witness allowance and the remaining scratch limits peak.
+        // After the first guard, either remaining allowance can refuse the decode peak.
         for (scratch, budget) in [(PEAK, PEAK - 1), (PEAK - 1, PEAK)] {
-            let mut resolver = resolver(scratch);
-            let (result, [work, bytes]) =
-                resolver.identify_bounded_for_closed_witness(&first, 4096, budget);
+            let mut resolver = resolver(scratch + GUARD);
+            let (result, [work, bytes]) = resolver.identify(&first, 4096, budget + GUARD);
             assert_eq!(result, refusal);
             assert!(work > 0);
-            assert_eq!(bytes, 0);
+            assert_eq!(bytes, GUARD);
         }
         assert_eq!(calls.load(Ordering::Relaxed), 0);
 
-        let mut exact = resolver(PEAK + RETAINED);
-        let (result, [_, bytes]) = exact.identify_bounded_for_closed_witness(&first, 4096, PEAK);
+        let mut exact = resolver(PEAK + RETAINED + GUARD);
+        let (result, [_, bytes]) = exact.identify(&first, 4096, PEAK + GUARD);
         assert_eq!(result.unwrap().unwrap().ordinal(), 0);
-        assert_eq!(bytes, RETAINED);
+        assert_eq!(bytes, RETAINED + GUARD);
         // Reusing the paid decoded row needs no remaining allowance or decoder call.
-        let (result, [_, bytes]) = exact.identify_bounded_for_closed_witness(&first, 4096, 0);
+        let (result, [_, bytes]) = exact.identify(&first, 4096, 0);
         assert_eq!(result.unwrap().unwrap().ordinal(), 0);
         assert_eq!(bytes, 0);
         assert_eq!(calls.load(Ordering::Relaxed), 1);
 
-        // Retained decoded cells reduce the peak available to a later arena.
-        let mut pair = resolver(PEAK + RETAINED - 1);
+        // Retained cells still reduce the peak available after adding a second guard.
+        let mut pair = resolver(PEAK + RETAINED + 2 * GUARD - 1);
         let (result, [_, bytes]) =
-            pair.identify_bounded_for_closed_witness(&first, 4096, PEAK + RETAINED);
+            pair.identify(&first, 4096, PEAK + RETAINED + 2 * GUARD);
         assert_eq!(result.unwrap().unwrap().ordinal(), 0);
-        assert_eq!(bytes, RETAINED);
-        let (result, [_, bytes]) = pair.identify_bounded_for_closed_witness(&second, 4096, PEAK);
+        assert_eq!(bytes, RETAINED + GUARD);
+        let (result, [_, bytes]) = pair.identify(&second, 4096, PEAK + GUARD);
         assert_eq!(result, refusal);
-        assert_eq!(bytes, 0);
+        assert_eq!(bytes, GUARD);
         assert_eq!(calls.load(Ordering::Relaxed), 2);
     }
 

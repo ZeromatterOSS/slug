@@ -25,8 +25,8 @@ use crate::published_value::PublishedScalar;
 use crate::published_value::PublishedValueError;
 use crate::published_value::PublishedValueIdentity;
 use crate::published_value::PublishedValueRef;
-use crate::published_value::SealedOccurrenceResolver;
 use crate::published_value::callable_witness::write_bzl_callable_definition;
+use crate::published_value::equality::ClosedWitnessOccurrences;
 
 type Result<T = ()> = std::result::Result<T, WitnessError>;
 type AuthorityWitness<'a, T> = dyn FnMut(&T, &mut WitnessBudget) -> Result<[u8; 32]> + 'a;
@@ -99,7 +99,7 @@ struct PackedDescriptors {
 struct Registry<D> {
     descriptors: D,
     primary: Vec<u32>,
-    resolver: SealedOccurrenceResolver,
+    resolver: ClosedWitnessOccurrences,
 }
 
 fn map_error(error: BoundedMapError<WitnessError>) -> WitnessError {
@@ -348,7 +348,7 @@ impl<D: DescriptorIndex> Registry<D> {
             .and_then(|bytes| bytes.checked_add(size_of::<Self>()))
             .ok_or(WitnessError::Limit)?;
         let (init_work, resolver_bytes) =
-            SealedOccurrenceResolver::initial_index_quote(count).ok_or(WitnessError::Limit)?;
+            ClosedWitnessOccurrences::ordinal_index_quote(count).ok_or(WitnessError::Limit)?;
         let storage = graph
             .checked_add(resolver_bytes)
             .filter(|&total| total <= scratch)
@@ -357,7 +357,7 @@ impl<D: DescriptorIndex> Registry<D> {
             init_work.checked_add(1).ok_or(WitnessError::Limit)?,
             storage,
         )?;
-        let resolver = SealedOccurrenceResolver::new(count, budget.remaining().0, scratch - graph)
+        let resolver = ClosedWitnessOccurrences::new(count, budget.remaining().0, scratch - graph)
             .map_err(original_error)?;
         let descriptors = D::allocate(count, budget)?;
         let mut primary = Vec::new();
@@ -402,8 +402,7 @@ impl<D: DescriptorIndex> Registry<D> {
                     return u32::try_from(primary.len()).map_err(|_| WitnessError::Limit);
                 }
                 let (work, bytes) = budget.remaining();
-                let (occurrence, [work, bytes]) =
-                    resolver.identify_bounded_for_closed_witness(original, work, bytes);
+                let (occurrence, [work, bytes]) = resolver.identify(original, work, bytes);
                 budget.charge(work, bytes)?;
                 let alias = occurrence
                     .map_err(original_error)?

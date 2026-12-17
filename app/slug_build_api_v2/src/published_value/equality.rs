@@ -2,6 +2,7 @@ use super::*;
 use crate::analysis_value::PublicationEqState;
 
 mod occurrences;
+pub(in crate::published_value) use occurrences::ClosedWitnessOccurrences;
 pub(crate) use occurrences::OriginalComparison;
 pub use occurrences::PreparedFrozenOrdinals;
 pub use occurrences::PreparedFrozenPrefixIndex;
