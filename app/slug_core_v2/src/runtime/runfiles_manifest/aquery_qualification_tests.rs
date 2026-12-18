@@ -596,6 +596,11 @@ fn installed_production_generated_edges() {
         let capture = bazel_wrapper.as_mut().and_then(|row| row.as_mut().ok()).ok_or("rustc_cache_contributor_wrapper")?;
         capture.with_contributors(&bytes?)
     });
+    let inspect_family_commands = fixture.get("inspect_family_commands").is_some_and(|value|
+        value.as_bool().expect("inspect_family_commands must be a boolean"));
+    let mut family_capture = fixture::bazel_family_commands(&fixture).map(|bytes| {
+        cargo_build_script_fields::BazelFamilyCommands::read(&bytes?, fixture["bazel_graph_sha256"].as_str().ok_or("family_command_graph_digest")?)
+    });
     let (bazel_graph, manifest, file_writes) = bazel::collect_bazel_file_fields_with_dirnames(
         &fixture::bazel_graph(&fixture),
         bootstrap.then_some(&mut bazel_tokens),
@@ -607,6 +612,7 @@ fn installed_production_generated_edges() {
         dep_files.as_mut(),
         bazel_wrapper.as_mut().and_then(|capture| capture.as_mut().ok()),
         inspect_fixed_environment.then_some(&mut fixed_environment),
+        family_capture.as_mut().and_then(|row| row.as_mut().ok()),
     )
     .unwrap();
     assert!(
@@ -616,7 +622,7 @@ fn installed_production_generated_edges() {
     let shared_fixture = (dep_info.is_some() || crate_info.is_some() || cc_info.is_some()
         || check_retained_cargo_normalized)
         .then(|| fixture::bootstrap_inputs(&fixture));
-    let receipt_requested = check_retained_cargo_normalized
+    let receipt_requested = inspect_family_commands || check_retained_cargo_normalized
         || bazel_dirnames.as_ref().is_some_and(Result::is_ok)
         || (bazel_dirnames.is_none() && bazel_wrapper.as_ref().is_some_and(Result::is_ok));
     let accepted = if let Some(inputs) = &shared_fixture {
@@ -727,6 +733,14 @@ fn installed_production_generated_edges() {
             .map(|request| request.with_logical_words(capture.wants_logical_words())));
     let path_roles_requested = bazel_wrapper.as_ref().and_then(|result| result.as_ref().ok())
         .is_some_and(rustc_wrapper_pair::BazelCapture::wants_path_roles);
+    let mut family_comparison = family_capture.map(|capture| {
+        let capture=capture?;
+        if error.is_some() || report["configuration_pairs"].as_array().is_none()
+            || report["edges_equal"]!=true || report["source_exec_paths"]["edges_equal"]!=true {return Err("family_command_edge_pairing");}
+        cargo_build_script_fields::FamilyComparison::new(capture,&bazel_graph,&slug_graph,&counterparts)
+            .map(|comparison| std::rc::Rc::new(std::cell::RefCell::new(comparison)))
+    });
+    let mut family_rendered = false;
     let mut wrapper_observed = Err("rustc_wrapper_existing_terminal_unavailable");
     if let Some(capture) = bazel_dirnames {
         let proof = (|| {
@@ -741,8 +755,12 @@ fn installed_production_generated_edges() {
             let mut slug = Err("rustc_dirname_render_unavailable");
             let wrapper = wrapper_request.as_ref().and_then(|request| request.as_ref().ok().copied())
                 .map(|request| (request, &mut wrapper_observed));
-            drop(accepted.terminal().render_terminal_inner(None, Some((request, &mut slug)), wrapper)
-                .map_err(|_| "rustc_dirname_render_unavailable")?);
+            let family=family_comparison.as_ref().and_then(|value|value.as_ref().ok())
+                .map(|observer| -> std::rc::Rc<std::cell::RefCell<dyn crate::runtime::aquery_receipt::FamilyCommandObserver + '_>> { observer.clone() });
+            family_rendered=family.is_some();
+            let rendered=accepted.terminal().render_terminal_with_family(None,Some((request,&mut slug)),wrapper,family);
+            if rendered.is_err() && family_rendered {family_comparison=Some(Err("family_command_render_unavailable"));}
+            drop(rendered.map_err(|_| "rustc_dirname_render_unavailable")?);
             let slug = slug?;
             report["rustc_dirname_slug_local"] = slug.report;
             rustc_dirname_pair::compare(
@@ -757,13 +775,28 @@ fn installed_production_generated_edges() {
         && report["edges_equal"].as_bool() == Some(true)
         && report["source_exec_paths"]["edges_equal"].as_bool() == Some(true)
         && let Some(Ok(wrapper)) = &wrapper_request
-        && accepted
-            .terminal()
-            .render_terminal_inner(None, None, Some((*wrapper, &mut wrapper_observed)))
-            .is_err()
     {
-        wrapper_observed = Err("rustc_wrapper_render_unavailable");
+        let family=family_comparison.as_ref().and_then(|value|value.as_ref().ok())
+            .map(|observer| -> std::rc::Rc<std::cell::RefCell<dyn crate::runtime::aquery_receipt::FamilyCommandObserver + '_>> { observer.clone() });
+        family_rendered=family.is_some();
+        if accepted.terminal().render_terminal_with_family(None,None,Some((*wrapper,&mut wrapper_observed)),family).is_err() {
+            wrapper_observed=Err("rustc_wrapper_render_unavailable");
+            if family_rendered {family_comparison=Some(Err("family_command_render_unavailable"));}
+        }
     }
+    if inspect_family_commands {
+        if !family_rendered && let Some(Ok(observer))=family_comparison.as_ref() {
+            let observer: std::rc::Rc<std::cell::RefCell<dyn crate::runtime::aquery_receipt::FamilyCommandObserver + '_>> = observer.clone();
+            if accepted.terminal().render_terminal_with_family(None,None,None,Some(observer)).is_err(){family_comparison=Some(Err("family_command_render_unavailable"));}
+        }
+        report["family_command_argv"] = match family_comparison.take() {
+            Some(Ok(comparison))=>std::rc::Rc::try_unwrap(comparison).map(|comparison|comparison.into_inner().finish())
+                .unwrap_or_else(|_|serde_json::json!({"matched":false,"reason":"family_command_observer_held"})),
+            Some(Err(reason))=>serde_json::json!({"matched":false,"reason":reason}),
+            None=>serde_json::json!({"matched":false,"reason":"family_command_capture_unavailable"}),
+        };
+    }
+    drop(family_comparison);
     if let Some(capture) = bazel_wrapper {
         let proof = (|| {
             let mut capture = capture?;

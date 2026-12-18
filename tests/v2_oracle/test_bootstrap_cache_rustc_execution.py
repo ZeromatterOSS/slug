@@ -31,6 +31,41 @@ class LogicalWordTests(unittest.TestCase):
         assert graph.logical_word_row(list(reversed(argv)), 5, primary, 3, "a" * 64)["logical_sha256"] != row["logical_sha256"]
 
 
+    def test_directory_roles_require_tree_membership_and_exact_substitution_key(self):
+        broad, narrow, paths = _fixture()
+        name = "bazel-out/target/bin/out_dir"
+        for data in (broad, narrow):
+            parent = 0
+            for component in name.split("/"):
+                ident = len(data["pathFragments"]) + 1
+                data["pathFragments"].append({"id": ident, "label": component, "parentId": parent})
+                parent = ident
+            data["artifacts"].append({"id": 8, "pathFragmentId": parent, "isTreeArtifact": True})
+            data["depSetOfFiles"][0]["directArtifactIds"].append(8)
+        broad["actions"].append({**broad["actions"][1], "mnemonic": "CargoBuildScriptRun", "primaryOutputId": 8, "outputIds": [8]})
+        argv = narrow["actions"][0]["arguments"]
+        argv[1:1] = ["--out-dir", name, "--subst", name + "=" + name, "--subst", "foreign=" + name,
+                     "--subst", paths[1] + "=" + paths[1]]
+        raw = _encode(broad)
+        captured = []
+        graph.decode_capture(raw, hashlib.sha256(raw).hexdigest(), _encode(narrow),
+                             include_path_roles=True, logical_words=captured.append)
+        row, = captured[0]["actions"]
+        assert row["directory_roles"] == [[2, "out_dir", 8], [4, "subst_dir", 8]]
+
+    def test_ordered_env_roles_require_declared_generated_files(self):
+        broad, narrow, paths = _fixture()
+        argv = narrow["actions"][0]["arguments"]
+        argv[1:1] = ["--env-file", paths[1], "--env-file", paths[1], "--env-file", "unowned.txt"]
+        argv.extend(["--out-dir=" + paths[5].rsplit("/", 1)[0], "--remap-path-prefix=bazel-out/target/bin/="])
+        raw = _encode(broad)
+        captured = []
+        graph.decode_capture(raw, hashlib.sha256(raw).hexdigest(), _encode(narrow),
+                             include_path_roles=True, logical_words=captured.append)
+        row, = captured[0]["actions"]
+        assert row["env_files"] == [[2, 2], [4, 2]]
+        assert row["primary_roles"] == [[len(argv)-2, "primary_out_dir"], [len(argv)-1, "primary_bin_remap"]]
+
     def test_logical_companion_is_bound_to_the_unchanged_v2_capture(self):
         broad, narrow, _ = _fixture()
         raw = _encode(broad)
@@ -284,3 +319,30 @@ class BootstrapCacheRustcContributorTest(unittest.TestCase):
         payload["dirnames"] = [payload["primary"]]
         with self.assertRaisesRegex(ValueError, "ambiguous Rustc contributor File coordinate"):
             selected()
+
+
+class BootstrapFamilyCommandCaptureTest(unittest.TestCase):
+    def test_family_capture_requires_full_paired_roster_and_inputs(self):
+        from tools.v2_oracle import bootstrap_action_family_commands as family
+        broad, narrow, _ = _fixture()
+        broad["targets"] = [{"id":1,"label":"@@//pkg:cargo","ruleClassId":1},
+                            {"id":2,"label":"@@//pkg:cc","ruleClassId":2}]
+        broad["ruleClasses"]=[{"id":1,"name":"cargo_build_script"},{"id":2,"name":"cc_library"}]
+        broad["actions"]=[{"mnemonic":"CargoBuildScriptRun","targetId":1,"configurationId":2,
+            "executionPlatform":"@@//:platform","actionKey":"c"*64,"primaryOutputId":6,"outputIds":[6],"inputDepSetIds":[1]},
+            {"mnemonic":"CppCompile","targetId":2,"configurationId":2,"executionPlatform":"@@//:platform",
+            "actionKey":"d"*64,"primaryOutputId":7,"outputIds":[7],"inputDepSetIds":[1],"discoversInputs":True}]
+        narrow=copy.deepcopy(broad)
+        narrow["actions"][0]["arguments"]=["runner","--script=script"]
+        narrow["actions"][1]["arguments"]=["compiler","-c","source"]
+        raw=_encode(broad); sha=hashlib.sha256(raw).hexdigest()
+        result=json.loads(family.decode(raw,sha,_encode(narrow)))
+        self.assertEqual(result["roster"],{"CargoBuildScriptRun":1,"CppCompile":1})
+        self.assertEqual([row["primary_artifact"] for row in result["actions"]],[6,7])
+        self.assertEqual(result["actions"][1]["argv"],["compiler","-c","source"])
+        partial=copy.deepcopy(narrow);partial["actions"].pop()
+        with self.assertRaises(ValueError):family.decode(raw,sha,_encode(partial))
+        foreign=copy.deepcopy(narrow);foreign["depSetOfFiles"][0]["directArtifactIds"].pop()
+        with self.assertRaises(ValueError):family.decode(raw,sha,_encode(foreign))
+        foreign=copy.deepcopy(narrow);foreign["actions"][0]["actionKey"]="f"*64
+        with self.assertRaises(ValueError):family.decode(raw,sha,_encode(foreign))

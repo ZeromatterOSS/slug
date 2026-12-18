@@ -6,8 +6,8 @@ use sha2::{Digest, Sha256};
 
 use slug_analysis_v2::ConfiguredAction;
 use slug_build_api_v2::{
-    ActionOutput, ActionOutputKind, AnalysisArtifact, RetainedArgCall, RetainedCommandLineSegment,
-    RetainedScalarValue, RetainedSpawnInvocation, SpawnExecutable,
+    ActionOutput, ActionOutputKind, AnalysisArtifact, AnalysisValueKind, RetainedArgCall, RetainedArgsInputs, RetainedCommandLineSegment,
+    RetainedScalarValue, RetainedSpawnInvocation, RetainedVectorSource, SpawnExecutable,
 };
 use slug_build_api_v2::actions::{ForcedMultilineParamCommitment, ObservedSpawnArguments};
 
@@ -23,6 +23,8 @@ use super::{
 
 pub(in crate::runtime) const MAX_FILES: usize = 32;
 pub(in crate::runtime) const MAX_WORDS: usize = 4096;
+pub(in crate::runtime) const MAX_ENV_FILES: usize = 64;
+pub(in crate::runtime) const MAX_TREE_ROLES: usize = 64;
 pub(in crate::runtime) const MAX_LOGICAL_SIDECAR: usize = (8 << 10) + 64 * MAX_WORDS;
 const LOGICAL_WORD_BYTES: usize = 4 << 20;
 const LOGICAL: &str = "rustc_logical_word_bound";
@@ -75,6 +77,8 @@ pub(in crate::runtime) fn primary_role_name(name: &str) -> Option<&'static str> 
         "emit_link" => Some("emit_link"),
         "emit_metadata" => Some("emit_metadata"),
         "emit_dep_info" => Some("emit_dep_info"),
+        "primary_out_dir" => Some("primary_out_dir"),
+        "primary_bin_remap" => Some("primary_bin_remap"),
         _ => None,
     }
 }
@@ -91,11 +95,47 @@ fn primary_output_words(
     }
     let mut words = Vec::new();
     let mut work = MAX_WORDS;
+    let mut mapper_work = 2 * super::rustc_mapper::MAX_MAPPER_SOURCE_ROWS;
     for segment in spawn.command_line().segments() {
         work = work.checked_sub(1).ok_or(LOGICAL)?;
         let RetainedCommandLineSegment::ArgsSnapshot(args) = segment else { continue };
         for call in args.recipe().calls() {
             work = work.checked_sub(1).ok_or(LOGICAL)?;
+            if let RetainedArgCall::AddAll(vector) = call {
+                use super::rustc_mapper::{MAX_MAPPER_SOURCE_ROWS, PinnedFileMapper, pinned_file_mapper};
+                let options = vector.options();
+                if options.arg_name.is_some() || options.before_each.is_some()
+                    || options.join_with.is_some() || options.format_joined.is_some()
+                    || options.terminate_with.is_some() || options.uniquify || !options.omit_if_empty
+                { continue; }
+                let RetainedVectorSource::Mapped { inputs: RetainedArgsInputs::Sequence(values), mapper, .. } = vector.source() else { continue };
+                let [value] = values.as_ref() else { continue };
+                let AnalysisValueKind::Artifact(AnalysisArtifact::Derived { owner: file_owner, output }) = value.kind() else { continue };
+                if file_owner != &owner || !output.shares_backing_with(primary) { continue; }
+                let (role, expected_mapper) = match options.format_each.as_deref() {
+                    Some("--out-dir=%s") if !options.expand_directories => ("primary_out_dir", PinnedFileMapper::OutDir),
+                    Some("--remap-path-prefix=%s/=") => ("primary_bin_remap", PinnedFileMapper::BinDir),
+                    _ => continue,
+                };
+                let Some(remaining) = mapper_work.checked_sub(MAX_MAPPER_SOURCE_ROWS) else { continue };
+                mapper_work = remaining;
+                if pinned_file_mapper(mapper.published_callable()) != Some(expected_mapper) { continue; }
+                let path = primary.path();
+                if path.len() > MAX_PATH_BYTES { continue; }
+                let expected = match role {
+                    "primary_out_dir" => format!("--out-dir={}", path.rsplit_once('/').ok_or(LOGICAL)?.0),
+                    _ => {
+                        let mut components = path.splitn(4, '/');
+                        let (Some("bazel-out"), Some(config), Some("bin"), Some(_)) = (components.next(), components.next(), components.next(), components.next()) else { continue };
+                        format!("--remap-path-prefix=bazel-out/{config}/bin/=")
+                    }
+                };
+                let mut positions = (*end + 2..argv.len()).filter(|&position| argv[position] == expected);
+                let Some(position) = positions.next().filter(|_| positions.next().is_none()) else { continue };
+                if words.iter().any(|row: &(u16, &'static str)| row.0 == position as u16 || row.1 == role) { return Err(LOGICAL); }
+                words.push((u16::try_from(position).map_err(|_| LOGICAL)?, role));
+                continue;
+            }
             let RetainedArgCall::Scalar(scalar) = call else { continue };
             let (name, value, format) = scalar.authored_parts();
             let RetainedScalarValue::Artifact(AnalysisArtifact::Derived { owner: file_owner, output }) = value else { continue };
@@ -130,6 +170,142 @@ fn primary_output_words(
     words.sort_unstable_by_key(|row| row.0);
     Ok(words)
 }
+// Pinned rustc.bzl emits each build_env_file with scalar Args.add. Join
+// the whole ordered group, including repeated Files, to the ordinary render.
+fn env_file_words<'a>(
+    action: &ConfiguredAction, observed: &ObservedSpawnArguments<'_>, producers: &Producers<'a>,
+    inputs: &mut InputRoles,
+) -> Result<Vec<(u16, ArtifactSlot<'a>)>, &'static str> {
+    let spawn = action.spawn_spec().ok_or(LOGICAL)?;
+    let Some(RetainedCommandLineSegment::ArgsSnapshot(snapshot)) = spawn.command_line().segments().first() else { return Err(LOGICAL) };
+    let calls = snapshot.recipe().calls();
+    let argv = observed.argv();
+    let [1, end, ..] = observed.segment_ends() else { return Err(LOGICAL) };
+    if *end >= argv.len() || argv.len() > MAX_WORDS || (*end - 1) % 2 != 0
+        || argv[*end] != "--" || calls.len() > MAX_WORDS { return Err(LOGICAL); }
+    let mut positions = (1..*end).step_by(2).filter(|&position| argv[position] == "--env-file");
+    let mut result = Vec::new();
+    let mut seen = 0;
+    for call in calls {
+        let RetainedArgCall::Scalar(scalar) = call else { continue };
+        let (name, value, format) = scalar.authored_parts();
+        if name != Some("--env-file") { continue; }
+        let RetainedScalarValue::Artifact(file) = value else { return Err(LOGICAL) };
+        if format.is_some() || seen == MAX_ENV_FILES { return Err(LOGICAL); }
+        seen += 1;
+        let position = positions.next().ok_or(LOGICAL)? + 1;
+        let AnalysisArtifact::Derived { output, .. } = file else {
+            // Source Files retain their exact raw words. They do not gain a
+            // generated producer role or interrupt the generated sequence.
+            if matches!(file, AnalysisArtifact::Source(_)) && argv[position].as_str() == file.path().as_ref() { continue; }
+            return Err(LOGICAL);
+        };
+        let (artifact, coordinate) = ArtifactSlot::resolve(producers, file)?;
+        if !artifact.output.shares_backing_with(output) || argv[position] != artifact.output.path() { return Err(LOGICAL); }
+        inputs.require(coordinate)?;
+        result.try_reserve_exact(1).map_err(|_| LOGICAL)?;
+        result.push((u16::try_from(position).map_err(|_| LOGICAL)?, artifact));
+    }
+    if positions.next().is_some() { return Err(LOGICAL); }
+    Ok(result)
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::runtime) enum TreeRole { OutDir, SubstDir }
+
+impl TreeRole {
+    pub(in crate::runtime) fn from_name(name: &str) -> Option<Self> {
+        match name { "out_dir" => Some(Self::OutDir), "subst_dir" => Some(Self::SubstDir), _ => None }
+    }
+    pub(in crate::runtime) fn name(self) -> &'static str {
+        match self { Self::OutDir => "out_dir", Self::SubstDir => "subst_dir" }
+    }
+    pub(in crate::runtime) fn flag(self) -> &'static str {
+        match self { Self::OutDir => "--out-dir", Self::SubstDir => "--subst" }
+    }
+    pub(in crate::runtime) fn word_hash(self, path: &str) -> [u8; 32] {
+        let mut hash = Sha256::new();
+        hash.update(path.as_bytes());
+        if self == Self::SubstDir { hash.update(b"="); hash.update(path.as_bytes()); }
+        hash.finalize().into()
+    }
+    fn matches(self, path: &str, word: &str) -> bool {
+        match self { Self::OutDir => word == path, Self::SubstDir => word.split_once('=') == Some((path, path)) }
+    }
+}
+
+// These two flags have separate roles from rustc's inline --out-dir=.
+// Preserve the full ordered group of each and accept only a singleton native
+// Directory argument, with the substitution key exactly its unmapped path.
+fn tree_word_group<'a>(
+    calls: &[RetainedArgCall], argv: &[String], end: usize, role: TreeRole,
+    producers: &Producers<'a>,
+) -> Result<Vec<(u16, TreeRole, ArtifactSlot<'a>)>, &'static str> {
+    let mut positions = (1..end).step_by(2).filter(|&position| argv[position] == role.flag());
+    let mut rows = Vec::new();
+    for call in calls {
+        match call {
+            RetainedArgCall::Scalar(scalar) => {
+                let (name, value, format) = scalar.authored_parts();
+                if name != Some(role.flag()) { continue; }
+                if role != TreeRole::SubstDir || format.is_some() { return Err(LOGICAL); }
+                let RetainedScalarValue::String(value) = value else { return Err(LOGICAL) };
+                let position = positions.next().ok_or(LOGICAL)? + 1;
+                if argv[position] != value.as_str() { return Err(LOGICAL); }
+            }
+            RetainedArgCall::AddAll(vector) => {
+                let options = vector.options();
+                if options.before_each.as_deref() != Some(role.flag()) { continue; }
+                if options.arg_name.is_some() || options.join_with.is_some() || options.format_joined.is_some()
+                    || options.terminate_with.is_some() || options.uniquify || !options.omit_if_empty || options.expand_directories
+                { return Err(LOGICAL); }
+                let RetainedVectorSource::Sequence(values) = vector.source() else { return Err(LOGICAL) };
+                let [RetainedScalarValue::Artifact(AnalysisArtifact::Derived { owner, output })] = values.as_ref() else { return Err(LOGICAL) };
+                if output.kind() != ActionOutputKind::Directory || output.path().len() > MAX_PATH_BYTES { return Err(LOGICAL); }
+                let path = output.path();
+                match role {
+                    TreeRole::OutDir if options.format_each.is_none() => {}
+                    TreeRole::SubstDir if !path.contains('%') && !path.contains('=')
+                        && options.format_each.as_deref().and_then(|format| format.strip_suffix("=%s")) == Some(path) => {}
+                    _ => return Err(LOGICAL),
+                }
+                let declaration = producers.get(&(owner.clone(), output)).ok_or(LOGICAL)?;
+                let declared = declaration.declaration.outputs().get(declaration.slot as usize).ok_or(LOGICAL)?;
+                if !declared.shares_backing_with(output) || declared.kind() != ActionOutputKind::Directory { return Err(LOGICAL); }
+                let position = positions.next().ok_or(LOGICAL)? + 1;
+                if !role.matches(path, &argv[position]) || rows.len() == MAX_TREE_ROLES { return Err(LOGICAL); }
+                // The broad Slug graph independently proves actual declared
+                // input membership before translating this typed coordinate.
+                let artifact = ArtifactSlot { producer: declaration.ordinal as usize, output: declared };
+                rows.try_reserve_exact(1).map_err(|_| LOGICAL)?;
+                rows.push((u16::try_from(position).map_err(|_| LOGICAL)?, role, artifact));
+            }
+            RetainedArgCall::AddJoined(_) => continue,
+        }
+    }
+    if positions.next().is_some() { return Err(LOGICAL); }
+    Ok(rows)
+}
+
+fn tree_words<'a>(action: &ConfiguredAction, observed: &ObservedSpawnArguments<'_>, producers: &Producers<'a>) -> Vec<(u16, TreeRole, ArtifactSlot<'a>)> {
+    let Some(spawn) = action.spawn_spec() else { return Vec::new() };
+    let Some(RetainedCommandLineSegment::ArgsSnapshot(snapshot)) = spawn.command_line().segments().first() else { return Vec::new() };
+    let argv = observed.argv();
+    let [1, end, ..] = observed.segment_ends() else { return Vec::new() };
+    let calls = snapshot.recipe().calls();
+    if *end >= argv.len() || argv.len() > MAX_WORDS || (*end - 1) % 2 != 0
+        || argv[*end] != "--" || calls.len() > MAX_WORDS { return Vec::new(); }
+    let mut result = Vec::new();
+    for role in [TreeRole::OutDir, TreeRole::SubstDir] {
+        if let Ok(rows) = tree_word_group(calls, argv, *end, role, producers) {
+            if result.len() + rows.len() > MAX_TREE_ROLES || result.try_reserve_exact(rows.len()).is_err() { return Vec::new(); }
+            result.extend(rows);
+        }
+    }
+    result.sort_unstable_by_key(|row| row.0);
+    result
+}
+
 const SCOPE: &str = "rustc_wrapper_selected_action";
 const ROLE: &str = "rustc_wrapper_regular_file_role";
 const RANGE: &str = "rustc_wrapper_argv_range";
@@ -211,6 +387,8 @@ pub(in crate::runtime) struct Observation<'a> {
     pub(in crate::runtime) range: Range<usize>,
     pub(in crate::runtime) paths: Option<Result<PathRoles<'a>, &'static str>>,
     pub(in crate::runtime) logical_words: Option<Result<LogicalWords, &'static str>>,
+    pub(in crate::runtime) env_files: Vec<(u16, ArtifactSlot<'a>)>,
+    pub(in crate::runtime) tree_roles: Vec<(u16, TreeRole, ArtifactSlot<'a>)>,
 }
 
 pub(in crate::runtime) struct Probe<'a> {
@@ -344,7 +522,11 @@ impl<'a> Probe<'a> {
                 let primary_roles = primary_output_words(action, observed, primary.output)?;
                 LogicalWords::capture(observed.argv(), primary_roles)
             });
-            Ok(Observation { declarations: self.declarations, primary, wrapper, files, range, paths, logical_words })
+            let env_files = if self.request.logical_words {
+                self.roles.as_mut().ok().and_then(|roles| env_file_words(action, observed, producers, roles).ok()).unwrap_or_default()
+            } else { Vec::new() };
+            let tree_roles = if self.request.logical_words { tree_words(action, observed, producers) } else { Vec::new() };
+            Ok(Observation { declarations: self.declarations, primary, wrapper, files, range, paths, logical_words, env_files, tree_roles })
         })());
     }
 

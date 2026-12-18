@@ -10,7 +10,7 @@ use super::BuildCommandEvaluation;
 use crate::runtime::aquery_receipt::{CacheExternContributor, RustcCallRangeObservation, cache_extern_contributors_match};
 use slug_build_api_v2::ActionOutputKind;
 use crate::runtime::aquery_receipt::rustc_wrapper::{
-    ArtifactSlot, LogicalWords, MAX_FILES, MAX_LOGICAL_SIDECAR, MAX_WORDS, Observation, primary_role_name,
+    ArtifactSlot, LogicalWords, MAX_ENV_FILES, MAX_FILES, MAX_LOGICAL_SIDECAR, MAX_TREE_ROLES, MAX_WORDS, Observation, TreeRole, primary_role_name,
 };
 
 pub(super) const CACHE_OWNER: &str = crate::runtime::aquery_receipt::CACHE_RUSTC_OWNER;
@@ -74,6 +74,8 @@ pub(super) struct BazelWanted {
     pub(super) configuration: String,
     pub(super) argv_sha256: String,
     logical_words: Option<LogicalWords>,
+    env_files: Option<Vec<(u16, u32)>>,
+    tree_roles: Option<Vec<(u16, TreeRole, u32)>>,
     contributors: Option<ContributorRows>,
     wrapper: u32,
     files: Vec<(u16, u32)>,
@@ -87,6 +89,8 @@ pub(super) struct BazelBound {
     files: Vec<(u16, PackedInputRef)>,
     paths: Option<Result<BazelBoundPathRoles, &'static str>>,
     contributors: Option<Result<BoundContributors, &'static str>>,
+    env_files: Vec<(u16, PackedInputRef)>,
+    tree_roles: Vec<(u16, TreeRole, PackedInputRef)>,
 }
 
 impl BazelWanted {
@@ -103,7 +107,33 @@ impl BazelWanted {
         if self.paths.is_some() != paths.is_some() {
             return Err(INVALID);
         }
-        Ok(BazelBound { action, primary_slot, wrapper, files, paths, contributors: None })
+        Ok(BazelBound { action, primary_slot, wrapper, files, paths, contributors: None, env_files: Vec::new(), tree_roles: Vec::new() })
+    }
+
+    pub(super) fn bind_env_files(
+        &self, bound: &mut BazelBound,
+        mut lookup: impl FnMut(u32) -> Result<(PackedInputRef, [u8; 32]), &'static str>,
+    ) {
+        let (Some(words), Some(files)) = (&self.logical_words, &self.env_files) else { return };
+        for &(position, id) in files {
+            let Ok((artifact, hash)) = lookup(id) else { continue };
+            if words.hashes.get(usize::from(position)) == Some(&hash) {
+                bound.env_files.push((position, artifact));
+            }
+        }
+    }
+
+    pub(super) fn bind_tree_roles(
+        &self, bound: &mut BazelBound,
+        mut lookup: impl FnMut(u32, TreeRole) -> Result<(PackedInputRef, [u8; 32]), &'static str>,
+    ) {
+        let (Some(words), Some(roles)) = (&self.logical_words, &self.tree_roles) else { return };
+        for &(position, role, id) in roles {
+            let Ok((artifact, hash)) = lookup(id, role) else { continue };
+            if words.hashes.get(usize::from(position)) == Some(&hash) {
+                bound.tree_roles.push((position, role, artifact));
+            }
+        }
     }
 
     pub(super) fn bind_contributors(
@@ -202,7 +232,7 @@ impl BazelCapture {
                 Ok(BazelPathRoles { positions: [source_position as u16, donor_position as u16], source, donor, compiler })
             }).transpose()?;
             captured.push((BazelWanted {
-                primary, wrapper, files, paths, argv_sha256, logical_words: None, contributors: None,
+                primary, wrapper, files, paths, argv_sha256, logical_words: None, env_files: None, tree_roles: None, contributors: None,
                 key: token(&raw["action_key"])?.to_owned(),
                 configuration: token(&raw["configuration_checksum"])?.to_owned(),
             }, None));
@@ -231,8 +261,10 @@ impl BazelCapture {
         let rows = raw["actions"].as_array().filter(|rows| rows.len() == self.rows.len()).ok_or(OPEN)?;
         let mut admitted = Vec::with_capacity(rows.len());
         let mut remaining = MAX_WORDS;
+        let mut env_remaining = MAX_ENV_FILES;
+        let mut tree_remaining = MAX_TREE_ROLES;
         for (row, (wanted, _)) in rows.iter().zip(&self.rows) {
-            if row.as_object().is_none_or(|row| row.len() != 5)
+            if row.as_object().is_none_or(|fields| fields.len() != 5 + usize::from(row.get("env_files").is_some()) + usize::from(row.get("directory_roles").is_some()))
                 || row["primary_artifact"].as_u64() != Some(wanted.primary.into())
                 || row["argv_sha256"].as_str() != Some(wanted.argv_sha256.as_str())
                 || wanted.logical_words.is_some()
@@ -253,7 +285,7 @@ impl BazelCapture {
                 hex::decode_to_slice(chunk, &mut word).map_err(|_| OPEN)?;
                 hashes.push(word);
             }
-            let roles = row["primary_roles"].as_array().filter(|rows| rows.len() <= 4).ok_or(OPEN)?;
+            let roles = row["primary_roles"].as_array().filter(|rows| rows.len() <= 6).ok_or(OPEN)?;
             let mut primary_roles = Vec::with_capacity(roles.len());
             for role in roles {
                 let [position, name] = role.as_array().ok_or(OPEN)?.as_slice() else { return Err(OPEN) };
@@ -267,9 +299,47 @@ impl BazelCapture {
                 }
                 primary_roles.push((position, name));
             }
-            admitted.push(LogicalWords { raw_sha256, hashes, primary_roles });
+            let env_files = row.get("env_files").map(|rows| {
+                let rows = rows.as_array().filter(|rows| rows.len() <= env_remaining).ok_or(OPEN)?;
+                env_remaining -= rows.len();
+                let mut files = Vec::with_capacity(rows.len());
+                for row in rows {
+                    let [position, id] = row.as_array().ok_or(OPEN)?.as_slice() else { return Err(OPEN) };
+                    let position = position.as_u64().and_then(|n| u16::try_from(n).ok())
+                        .filter(|&n| n >= 2 && n % 2 == 0 && usize::from(n) < count).ok_or(OPEN)?;
+                    if wanted.paths.as_ref().is_none_or(|paths| position >= paths.positions[0].saturating_sub(2))
+                        || files.last().is_some_and(|(prior, _)| *prior >= position)
+                        || hashes[usize::from(position) - 1] != <[u8;32]>::from(Sha256::digest(b"--env-file"))
+                        || primary_roles.iter().any(|(prior, _)| *prior == position)
+                    { return Err(OPEN); }
+                    files.push((position, positive(id)?));
+                }
+                Ok(files)
+            }).transpose()?;
+            let tree_roles = row.get("directory_roles").map(|rows| {
+                let rows = rows.as_array().filter(|rows| rows.len() <= tree_remaining).ok_or(OPEN)?;
+                tree_remaining -= rows.len();
+                let mut roles = Vec::with_capacity(rows.len());
+                for row in rows {
+                    let [position, name, id] = row.as_array().ok_or(OPEN)?.as_slice() else { return Err(OPEN) };
+                    let role = name.as_str().and_then(TreeRole::from_name).ok_or(OPEN)?;
+                    let position = position.as_u64().and_then(|n| u16::try_from(n).ok())
+                        .filter(|&n| n >= 2 && n % 2 == 0 && usize::from(n) < count).ok_or(OPEN)?;
+                    if wanted.paths.as_ref().is_none_or(|paths| position >= paths.positions[0].saturating_sub(2))
+                        || roles.last().is_some_and(|(prior, _, _)| *prior >= position)
+                        || hashes[usize::from(position) - 1] != <[u8;32]>::from(Sha256::digest(role.flag().as_bytes()))
+                        || primary_roles.iter().any(|(prior, _)| *prior == position)
+                        || env_files.as_ref().is_some_and(|files| files.iter().any(|(prior, _)| *prior == position))
+                    { return Err(OPEN); }
+                    roles.push((position, role, positive(id)?));
+                }
+                Ok(roles)
+            }).transpose()?;
+            admitted.push((LogicalWords { raw_sha256, hashes, primary_roles }, env_files, tree_roles));
         }
-        for ((wanted, _), words) in self.rows.iter_mut().zip(admitted) {
+        for ((wanted, _), (words, env_files, tree_roles)) in self.rows.iter_mut().zip(admitted) {
+            wanted.env_files = env_files;
+            wanted.tree_roles = tree_roles;
             wanted.logical_words = Some(words);
         }
         self.logical_evidence = Some(Sha256::digest(bytes).into());
@@ -504,6 +574,54 @@ impl BazelCapture {
                     return Err("rustc_logical_word_path_roles");
                 }
                 let [mut left, mut right] = logical_roles.ok_or("rustc_logical_word_observation")?;
+                if let Some(files) = &wanted.env_files {
+                    let extra = files.len() + observed.env_files.len();
+                    if extra > 2 * MAX_ENV_FILES { return Err(PAIR); }
+                    left.try_reserve_exact(extra).map_err(|_| PAIR)?;
+                    right.try_reserve_exact(extra).map_err(|_| PAIR)?;
+                    for &(position, _) in files {
+                        let identity = (|| {
+                            let &(_, input) = row.env_files.iter().find(|(p, _)| *p == position)?;
+                            let (_, rhs) = observed.env_files.iter().find(|(p, _)| *p == position)?;
+                            let paired = pair_output(bazel, slug, counterparts, input, rhs).ok()?;
+                            if !has_input(bazel, row.action, input) || !has_input(slug, selected, paired) { return None; }
+                            logical_artifact(paired).ok()
+                        })();
+                        left.push(WordRole { position: usize::from(position), identity: identity.unwrap_or(WordIdentity::Unpaired), affix: "--env-file" });
+                        if let Some(identity) = identity {
+                            right.push(WordRole { position: usize::from(position), identity, affix: "--env-file" });
+                        }
+                    }
+                    for (position, _) in observed.env_files {
+                        if !right.iter().any(|row| row.position == usize::from(position)) {
+                            right.push(WordRole { position: usize::from(position), identity: WordIdentity::Unpaired, affix: "--env-file" });
+                        }
+                    }
+                }
+                if let Some(roles) = &wanted.tree_roles {
+                    let extra = roles.len() + observed.tree_roles.len();
+                    if extra > 2 * MAX_TREE_ROLES { return Err(PAIR); }
+                    left.try_reserve_exact(extra).map_err(|_| PAIR)?;
+                    right.try_reserve_exact(extra).map_err(|_| PAIR)?;
+                    for &(position, role, _) in roles {
+                        let identity = (|| {
+                            let &(_, _, input) = row.tree_roles.iter().find(|(p, r, _)| *p == position && *r == role)?;
+                            let (_, _, rhs) = observed.tree_roles.iter().find(|(p, r, _)| *p == position && *r == role)?;
+                            let paired = pair_output(bazel, slug, counterparts, input, rhs).ok()?;
+                            if !has_input(bazel, row.action, input) || !has_input(slug, selected, paired) { return None; }
+                            logical_artifact(paired).ok()
+                        })();
+                        left.push(WordRole { position: usize::from(position), identity: identity.unwrap_or(WordIdentity::Unpaired), affix: role.name() });
+                        if let Some(identity) = identity {
+                            right.push(WordRole { position: usize::from(position), identity, affix: role.name() });
+                        }
+                    }
+                    for (position, role, _) in observed.tree_roles {
+                        if !right.iter().any(|row| row.position == usize::from(position)) {
+                            right.push(WordRole { position: usize::from(position), identity: WordIdentity::Unpaired, affix: role.name() });
+                        }
+                    }
+                }
                 if let Some(rows) = wanted.contributors {
                     let matched = (|| {
                         let bound = row.contributors.ok_or(CONTRIBUTOR)??;
@@ -538,6 +656,7 @@ impl BazelCapture {
                 let identity = logical_artifact(paired_primary)?;
                 for (roles, words) in [(&mut left, &left_words), (&mut right, &right_words)] {
                     for &(position, affix) in &words.primary_roles {
+                        if wanted.env_files.is_none() && matches!(affix, "primary_out_dir" | "primary_bin_remap") { continue; }
                         roles.push(WordRole { position: usize::from(position), identity, affix });
                     }
                     roles.sort_unstable_by_key(|role| role.position);
@@ -659,6 +778,7 @@ fn logical_artifact(input: PackedInputRef) -> Result<WordIdentity<'static>, &'st
 enum WordIdentity<'a> {
     Artifact(FieldArtifactId<'a>),
     Group { cohort: [u8; 32], group: u16 },
+    Unpaired,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -702,7 +822,7 @@ fn compare_logical_words(
                 normalized.update(a);
                 None
             }
-            (Some(_), Some(_), [Some(a), Some(b)]) if a == b => {
+            (Some(_), Some(_), [Some(a), Some(b)]) if a == b && a.identity != WordIdentity::Unpaired => {
                 counts[1] += 1;
                 normalized.update([1]);
                 normalized.update((a.affix.len() as u32).to_be_bytes());
@@ -718,6 +838,7 @@ fn compare_logical_words(
                         normalized.update((path.len() as u32).to_be_bytes());
                         normalized.update(path.as_bytes());
                     }
+                    WordIdentity::Unpaired => return Err(INVALID),
                     WordIdentity::Group { cohort, group } => {
                         normalized.update([2]);
                         normalized.update(cohort);
@@ -766,6 +887,8 @@ fn logical_word_pair_only_normalizes_authenticated_ordered_artifacts() {
     let short = make(&["--arg-file", "right/file", "--target=x"]);
     assert_eq!(compare_logical_words(&left, &short, &roles, &roles[..1], 0, 2).unwrap()["first_open"], json!([3, "word_count"]));
     assert!(compare_logical_words(&left, &right, &roles, &[roles[1], roles[0]], 0, 2).is_err());
+    let unpaired = [WordRole { position: 1, identity: WordIdentity::Unpaired, affix: "--env-file" }];
+    assert_eq!(compare_logical_words(&left, &left, &unpaired, &unpaired, 0, 2).unwrap()["first_open"], json!([1, "role_position_or_identity"]));
 }
 
 fn has_input(graph: &EdgeGraph, action: usize, input: PackedInputRef) -> bool {
@@ -796,6 +919,43 @@ fn pair_output(
         }
     }).map_err(|_| PAIR)?;
     InputRef::Produced { action: right.producer, output }.pack()
+}
+
+#[test]
+fn tree_substitution_requires_both_exact_words_and_role() {
+    let input = InputRef::Produced { action: 2, output: 1 }.pack().unwrap();
+    let argv = ["wrapper", "--out-dir", "tree", "--subst", "tree=tree", "--", "rustc", "root.rs"].map(str::to_owned);
+    let wanted = BazelWanted { primary: 1, key: String::new(), configuration: String::new(), argv_sha256: String::new(),
+        logical_words: Some(LogicalWords::capture(&argv, Vec::new()).unwrap()), env_files: None,
+        tree_roles: Some(vec![(2, TreeRole::OutDir, 7), (4, TreeRole::SubstDir, 7)]),
+        contributors: None, wrapper: 3, files: Vec::new(), paths: None };
+    let mut bound = wanted.resolve(0, 0, None, |_, _| Ok(input)).unwrap();
+    wanted.bind_tree_roles(&mut bound, |id, role| { assert_eq!(id, 7); Ok((input, role.word_hash("tree"))) });
+    assert_eq!(bound.tree_roles, [(2, TreeRole::OutDir, input), (4, TreeRole::SubstDir, input)]);
+    let mut bad = wanted.resolve(0, 0, None, |_, _| Ok(input)).unwrap();
+    wanted.bind_tree_roles(&mut bad, |_, _| Ok((input, Sha256::digest(b"foreign=tree").into())));
+    assert!(bad.tree_roles.is_empty());
+}
+
+#[test]
+fn env_file_words_preserve_repeated_occurrences_and_refuse_changed_hash() {
+    let input = InputRef::Produced { action: 2, output: 1 }.pack().unwrap();
+    let argv = ["wrapper", "--env-file", "env.txt", "--env-file", "env.txt", "--", "rustc", "root.rs"].map(str::to_owned);
+    let wanted = BazelWanted {
+        primary: 1, key: String::new(), configuration: String::new(), argv_sha256: String::new(),
+        logical_words: Some(LogicalWords::capture(&argv, Vec::new()).unwrap()),
+        env_files: Some(vec![(2, 7), (4, 7)]), tree_roles: None, contributors: None, wrapper: 3,
+        files: Vec::new(), paths: None,
+    };
+    let mut bound = wanted.resolve(0, 0, None, |_, _| Ok(input)).unwrap();
+    wanted.bind_env_files(&mut bound, |id| {
+        assert_eq!(id, 7);
+        Ok((input, Sha256::digest(b"env.txt").into()))
+    });
+    assert_eq!(bound.env_files, [(2, input), (4, input)]);
+    let mut bound = wanted.resolve(0, 0, None, |_, _| Ok(input)).unwrap();
+    wanted.bind_env_files(&mut bound, |_| Ok((input, Sha256::digest(b"foreign.txt").into())));
+    assert!(bound.env_files.is_empty());
 }
 
 #[test]
@@ -884,6 +1044,8 @@ fn wrapper_pair_preserves_repeated_word_slots_and_refuses_equal_path_foreign_pro
             files: file_producers.into_iter().map(|producer| ArtifactSlot { producer, output: &flags }).collect(),
             range: 1..7,
             logical_words: None,
+            env_files: Vec::new(),
+            tree_roles: Vec::new(),
             paths: path_producer.map(|producer| declared_source.map(|_| crate::runtime::aquery_receipt::rustc_wrapper::PathRoles {
                 source: path_source,
                 source_position: 11,

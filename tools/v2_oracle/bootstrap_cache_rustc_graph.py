@@ -221,7 +221,35 @@ def _path_roles(argv, delimiter, path_limit):
     return source_position, sysroot
 
 
-def logical_word_row(argv, primary, primary_path, delimiter, argv_sha256):
+MAX_ENV_FILES = 64
+MAX_TREE_ROLES = 64
+
+
+def tree_operands(argv, delimiter, path_limit):
+    result = []
+    for position in range(1, delimiter, 2):
+        flag, word = argv[position:position + 2]
+        if flag == "--out-dir":
+            role, name = "out_dir", word
+        elif flag == "--subst":
+            key, separator, value = word.partition("=")
+            if not separator or not key or key != value:
+                continue
+            role, name = "subst_dir", key
+        else:
+            continue
+        try:
+            name = _word(name, path_limit)
+        except ValueError:
+            continue
+        if "%" not in name and "=" not in name:
+            result.append((position + 1, role, name))
+        if len(result) > MAX_TREE_ROLES:
+            return []
+    return result
+
+
+def logical_word_row(argv, primary, primary_path, delimiter, argv_sha256, env_files=None, directory_roles=None):
     """Exact unspilled word hashes plus independently declared primary roles."""
     if not 0 < len(argv) <= MAX_ARGV:
         raise ValueError("Rustc logical word count")
@@ -249,10 +277,24 @@ def logical_word_row(argv, primary, primary_path, delimiter, argv_sha256):
                  if argv[position] == affix + primary_path]
         if len(found) == 1:
             roles.append([found[0], name])
+    if "/" in primary_path:
+        expected = [("primary_out_dir", "--out-dir=" + primary_path.rsplit("/", 1)[0])]
+        parts = primary_path.split("/", 3)
+        if len(parts) == 4 and parts[0] == "bazel-out" and parts[2] == "bin":
+            expected.append(("primary_bin_remap", "--remap-path-prefix=" + "/".join(parts[:3]) + "/="))
+        for name, word in expected:
+            found = [position for position in range(delimiter + 2, len(argv)) if argv[position] == word]
+            if len(found) == 1:
+                roles.append([found[0], name])
     roles.sort()
-    return {"primary_artifact": primary, "argv_sha256": argv_sha256,
-            "logical_sha256": raw.hexdigest(), "word_sha256s": "".join(hashes),
-            "primary_roles": roles}
+    row = {"primary_artifact": primary, "argv_sha256": argv_sha256,
+           "logical_sha256": raw.hexdigest(), "word_sha256s": "".join(hashes),
+           "primary_roles": roles}
+    if env_files is not None:
+        row["env_files"] = env_files
+    if directory_roles is not None:
+        row["directory_roles"] = directory_roles
+    return row
 
 
 def decode_capture(release, release_sha256, selected, *, include_path_roles=False,
@@ -265,6 +307,8 @@ def decode_capture(release, release_sha256, selected, *, include_path_roles=Fals
     contributor_row = None
     logical_rows = [] if logical_words is not None else None
     logical_remaining = MAX_ARGV
+    env_remaining = MAX_ENV_FILES
+    tree_remaining = MAX_TREE_ROLES
     if type(release) is not bytes or not 0 < len(release) <= CAPTURE_BYTES:
         raise ValueError("Bazel release graph byte limit")
     if _sha256(release) != release_sha256:
@@ -319,7 +363,7 @@ def decode_capture(release, release_sha256, selected, *, include_path_roles=Fals
     def selected_action(table, action):
         return action["mnemonic"] == "Rustc" and owner(table, action) == SELECTED_OWNER
 
-    def named_inputs(table, action, names, optional):
+    def named_inputs(table, action, names, optional, trees=frozenset()):
         artifacts = table["artifacts"]
         found = {}
         wanted = names | optional
@@ -332,7 +376,7 @@ def decode_capture(release, release_sha256, selected, *, include_path_roles=Fals
                 continue
             name = path(table, artifact)
             if name in wanted:
-                if name in found or flag(artifacts[artifact], "isTreeArtifact"):
+                if name in found or flag(artifacts[artifact], "isTreeArtifact") != (name in trees):
                     if name in names:
                         raise ValueError("ambiguous or nonregular cache Rustc wrapper input")
                     found[name] = None
@@ -455,8 +499,29 @@ def decode_capture(release, release_sha256, selected, *, include_path_roles=Fals
                 path_refusal = path_refusal or "rustc_path_operand_overlap"
             else:
                 optional = {compiler, SOURCE_ROOT}
-        narrow_inputs = named_inputs(narrow_tables, action, names, optional)
-        inputs = named_inputs(broad_tables, broad_action, names, optional)
+        path_optional = optional.copy()
+        env_operands = []
+        if logical_rows is not None:
+            for position in range(1, delimiter, 2):
+                if argv[position] == "--env-file":
+                    try:
+                        name = _word(argv[position + 1], path_limit)
+                    except ValueError:
+                        continue
+                    env_operands.append((position + 1, name))
+            if len(env_operands) > env_remaining:
+                env_operands = []
+            optional.update(name for _, name in env_operands)
+        directories = tree_operands(argv, delimiter, path_limit) if logical_rows is not None else []
+        # Optional Directory classification cannot alter any established File
+        # or source/tool role. Check exact tree type in both graph-local tables.
+        directories = [row for row in directories if row[2] not in names and row[2] not in optional]
+        if len(directories) > tree_remaining:
+            directories = []
+        trees = {name for _, _, name in directories}
+        optional.update(trees)
+        narrow_inputs = named_inputs(narrow_tables, action, names, optional, trees)
+        inputs = named_inputs(broad_tables, broad_action, names, optional, trees)
         wrapper = generated_input(inputs[tool])
         if (wrapper["mnemonic"] != "Rustc" or owner(broad_tables, wrapper) != WRAPPER_OWNER
                 or not configuration(broad_tables, wrapper)[1]
@@ -478,7 +543,7 @@ def decode_capture(release, release_sha256, selected, *, include_path_roles=Fals
             try:
                 if paths is None:
                     raise ValueError("rustc_path_arguments")
-                if any(inputs.get(name) is None or narrow_inputs.get(name) is None for name in optional):
+                if any(inputs.get(name) is None or narrow_inputs.get(name) is None for name in path_optional):
                     raise ValueError("rustc_path_input_membership")
                 source_position, (sysroot_position, anchor) = paths
                 source_id = inputs[SOURCE_ROOT]
@@ -525,8 +590,30 @@ def decode_capture(release, release_sha256, selected, *, include_path_roles=Fals
                 logical_rows = None
             else:
                 try:
+                    env_rows = []
+                    for position, name in env_operands:
+                        artifact = inputs.get(name)
+                        if artifact is None or narrow_inputs.get(name) is None:
+                            continue
+                        try:
+                            generated_input(artifact)
+                        except ValueError:
+                            continue
+                        env_rows.append([position, artifact])
+                    env_remaining -= len(env_rows)
+                    directory_rows = []
+                    for position, role, name in directories:
+                        artifact = inputs.get(name)
+                        if artifact is None or narrow_inputs.get(name) is None:
+                            continue
+                        try:
+                            generated_input(artifact)
+                        except ValueError:
+                            continue
+                        directory_rows.append([position, role, artifact])
+                    tree_remaining -= len(directory_rows)
                     logical_rows.append(logical_word_row(argv, primary, path(broad_tables, primary), delimiter,
-                                                         row["argv_sha256"]))
+                                                         row["argv_sha256"], env_rows, directory_rows))
                 except ValueError:
                     logical_rows = None
         if contributors is not None and len(narrow_actions) == 1 and logical_rows:

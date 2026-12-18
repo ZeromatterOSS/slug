@@ -189,6 +189,20 @@ pub(super) fn bazel_rustc_contributors(fixture: &Value) -> Option<Result<Vec<u8>
     })
 }
 
+#[cfg(feature = "installed-cquery-diagnostic")]
+pub(super) fn bazel_family_commands(fixture: &Value) -> Option<Result<Vec<u8>, &'static str>> {
+    fixture.get("family_commands").map(|request| {
+        const INVALID: &str = "family_command_fixture_custody";
+        if !is_installed_bootstrap(fixture) || request.as_object().is_none_or(|row| row.len()!=2) {return Err(INVALID);}
+        let path=Path::new(request["path"].as_str().ok_or(INVALID)?);
+        let graph=Path::new(fixture["bazel_graph"].as_str().ok_or(INVALID)?);
+        if path.parent()!=graph.parent() || path.file_name()!=Some(std::ffi::OsStr::new("bazel-family-commands.json")){return Err(INVALID);}
+        let bytes=try_read_bounded(path,"Bazel family logical argv",4<<20).map_err(|_|INVALID)?;
+        if request["sha256"].as_str()!=Some(hex::encode(Sha256::digest(&bytes)).as_str()){return Err(INVALID);}
+        Ok(bytes)
+    })
+}
+
 pub(super) fn bazel_graph(fixture: &Value) -> Vec<u8> {
     if is_installed_bootstrap(fixture) {
         return read_pinned(

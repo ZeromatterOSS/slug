@@ -257,6 +257,32 @@ fn manifest_call<'a>(
     })
 }
 
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+pub(super) fn pinned_command_authority(
+    action: &ConfiguredAction, ordinal: u32, argv: &[String],
+    coordinate: &impl Fn(&AnalysisArtifact) -> Option<(u32, u32)>,
+) -> bool {
+    use slug_build_api_v2::{RetainedSpawnInvocation, SpawnExecutable};
+    let Some(spawn) = action.spawn_spec().filter(|spawn| spawn.mnemonic() == FAMILY) else { return false };
+    let Some(call) = manifest_call(spawn, ordinal, coordinate) else { return false };
+    if !pinned_mapper_header(call.mapper) { return false; }
+    let PublishedNode::Function(function) = call.mapper.node() else { return false };
+    let mut budget = WitnessBudget::new(4096, 64 << 10);
+    let Ok([script, _]) = configured_rule_default_runfiles_pair(function.symbol.owner(), action.context().owner(), PROVIDER_ATTRIBUTES, &mut budget) else { return false };
+    let Ok(script) = script.executable_for("script", &mut budget) else { return false };
+    let runner = match spawn.invocation() {
+        RetainedSpawnInvocation::Executable(SpawnExecutable::Artifact(artifact)) => Some(artifact),
+        RetainedSpawnInvocation::Executable(SpawnExecutable::FilesToRun(provider)) => provider.executable(),
+        _ => None,
+    };
+    let Some(runner @ AnalysisArtifact::Derived { owner, output }) = runner else { return false };
+    output.kind() == ActionOutputKind::File
+        && owner.label().to_string() == "@@rules_rust+//cargo/private/cargo_build_script_runner:runner"
+        && coordinate(runner).is_some() && coordinate(script).is_some()
+        && argv.first().is_some_and(|word| word.as_str() == runner.path().as_ref())
+        && argv.get(1).and_then(|word| word.strip_prefix("--script=")) == Some(script.path().as_ref())
+}
+
 fn default_vector(options: &RetainedVectorOptions, expand_directories: bool) -> bool {
     options.arg_name.is_none()
         && options.format_each.is_none()

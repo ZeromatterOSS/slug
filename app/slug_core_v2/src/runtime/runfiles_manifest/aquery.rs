@@ -68,6 +68,29 @@ impl PreparedAqueryText<'_> {
             &mut Result<aquery_receipt::rustc_wrapper::Observation<'evaluation>, &'static str>,
         )>,
     ) -> Result<(String, String), BuildCommandError> {
+        self.render_terminal_with_family(
+            #[cfg(all(test, feature = "installed-cquery-diagnostic"))] cargo_probe,
+            #[cfg(all(test, feature = "installed-cquery-diagnostic"))] rustc_probe,
+            #[cfg(all(test, feature = "installed-cquery-diagnostic"))] wrapper_probe,
+            #[cfg(all(test, feature = "installed-cquery-diagnostic"))] None,
+        )
+    }
+
+    fn render_terminal_with_family<'evaluation>(
+        &'evaluation self,
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))] cargo_probe: Option<
+            &'evaluation mut aquery_receipt::CargoCallbackProbe,
+        >,
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))] rustc_probe: Option<(
+            aquery_receipt::RustcCallRangeRequest<'evaluation>,
+            &mut Result<aquery_receipt::RustcCallRangeObservation, &'static str>,
+        )>,
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))] wrapper_probe: Option<(
+            aquery_receipt::rustc_wrapper::Request<'evaluation>,
+            &mut Result<aquery_receipt::rustc_wrapper::Observation<'evaluation>, &'static str>,
+        )>,
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))] family_probe: Option<std::rc::Rc<std::cell::RefCell<dyn aquery_receipt::FamilyCommandObserver + 'evaluation>>>,
+    ) -> Result<(String, String), BuildCommandError> {
         if !self.graph_receipt {
             return self.render().map(|stdout| (stdout, String::new()));
         }
@@ -97,6 +120,7 @@ impl PreparedAqueryText<'_> {
         if let Some(fields) = fields.as_mut() {
             fields.rustc_call_range = prepared_rustc;
             fields.rustc_wrapper = prepared_wrapper;
+            fields.family_command = family_probe;
         }
         let stdout = self.render_with_fields(fields.as_mut())?;
         #[cfg(all(test, feature = "installed-cquery-diagnostic"))]

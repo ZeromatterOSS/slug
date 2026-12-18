@@ -572,7 +572,7 @@ pub(super) fn collect_bazel_edges_with_configurations(
     bytes: &[u8],
     configuration_tokens: Option<&mut ConfigurationTokens>,
 ) -> Result<EdgeGraph, String> {
-    collect_bazel_projection(bytes, false, configuration_tokens, None, None, None, None, None, None, None)
+    collect_bazel_projection(bytes, false, configuration_tokens, None, None, None, None, None, None, None, None)
         .map(|(graph, _)| graph)
 }
 
@@ -582,7 +582,7 @@ pub(super) fn collect_bazel_dep_info_edges(
     tokens: &mut ConfigurationTokens,
     files: &mut super::dep_info::BazelFiles<'_>,
 ) -> Result<EdgeGraph, String> {
-    collect_bazel_projection(bytes, false, Some(tokens), None, None, None, None, Some(files), None, None)
+    collect_bazel_projection(bytes, false, Some(tokens), None, None, None, None, Some(files), None, None, None)
         .map(|(graph, _)| graph)
 }
 
@@ -590,7 +590,7 @@ pub(super) fn collect_bazel_dep_info_edges(
 pub(super) fn collect_bazel_cargo_fields(
     bytes: &[u8],
 ) -> Result<(EdgeGraph, Result<cargo_fields::CapturedSpawnFields, String>), String> {
-    let (graph, capture) = collect_bazel_projection(bytes, true, None, None, None, None, None, None, None, None)?;
+    let (graph, capture) = collect_bazel_projection(bytes, true, None, None, None, None, None, None, None, None, None)?;
     Ok((
         graph,
         capture.unwrap_or_else(|| Err("Bazel cache-leaf target action is absent".into())),
@@ -680,6 +680,7 @@ pub(super) fn collect_bazel_file_fields(
 > {
     collect_bazel_file_fields_with_dirnames(
         bytes, configuration_tokens, compare_manifest, compare_file_write, crate_root, file_write_text, None, None, None, None,
+        None,
     )
 }
 
@@ -695,6 +696,7 @@ pub(super) fn collect_bazel_file_fields_with_dirnames(
     dep_info: Option<&mut super::dep_info::BazelFiles<'_>>,
     wrapper: Option<&mut super::rustc_wrapper_pair::BazelCapture>,
     fixed: Option<&mut Option<Result<super::fixed_environment::BazelCapture, &'static str>>>,
+    family_commands: Option<&mut cargo_fields::BazelFamilyCommands>,
 ) -> Result<(EdgeGraph, Option<RepoMappingCapture>, Option<FileWriteCapture>), String> {
     let mut manifest = None;
     let mut file_write = (compare_file_write || file_write_text.is_some()).then(|| {
@@ -731,6 +733,7 @@ pub(super) fn collect_bazel_file_fields_with_dirnames(
         dep_info,
         wrapper,
         fixed,
+        family_commands,
     )?;
     let manifest = compare_manifest
         .then(|| manifest.unwrap_or_else(|| Err("Bazel root repository mapping is absent".into())));
@@ -918,6 +921,7 @@ fn collect_bazel_projection(
     mut dep_info: Option<&mut super::dep_info::BazelFiles<'_>>,
     mut wrapper: Option<&mut super::rustc_wrapper_pair::BazelCapture>,
     fixed: Option<&mut Option<Result<super::fixed_environment::BazelCapture, &'static str>>>,
+    mut family_commands: Option<&mut cargo_fields::BazelFamilyCommands>,
 ) -> Result<
     (
         EdgeGraph,
@@ -928,6 +932,7 @@ fn collect_bazel_projection(
     use inventory::OutputPath;
 
     let raw_graph = read_graph(bytes)?;
+    let rule_classes = family_commands.as_ref().and_then(|_| index(&raw_graph, "ruleClasses").ok());
     let index = BazelGraph::new(&raw_graph)?;
     let raw_actions = rows(&raw_graph, "actions")?;
     if raw_actions.len() > inventory::MAX_ACTIONS {
@@ -1297,6 +1302,39 @@ fn collect_bazel_projection(
                     }
                     InputRef::Produced { action: producer, output }.pack()
                 })?;
+                request.bind_env_files(&mut bound, |id| {
+                    use sha2::Digest;
+                    let &(producer, output) = producers.get(&id).ok_or(ROLE)?;
+                    let raw = originals[producer];
+                    let artifact = index.artifacts.get(&id).ok_or(ROLE)?;
+                    if !raw_inputs.contains(&id) || flag(artifact, "isTreeArtifact").map_err(|_| ROLE)?
+                        || raw.get("unresolvedSymlinkTarget").is_some()
+                        || !rows(raw, "aspectDescriptorIds").map_err(|_| ROLE)?.is_empty()
+                        || matches!(text(raw, "mnemonic").map_err(|_| ROLE)?, "ExecutableSymlink" | "Symlink" | "UnresolvedSymlink" | "SymlinkTree")
+                    { return Err(ROLE); }
+                    let parts = metered_artifact_components(&index.fragments,
+                        self::id(&artifact["pathFragmentId"]).map_err(|_| ROLE)?, inventory::MAX_PATH_BYTES,
+                        || debit(&mut work_left, 1, "Bazel Rustc env File work limit"),
+                    ).map_err(|_| ROLE)?;
+                    let path = parts.join("/");
+                    Ok((InputRef::Produced { action: producer, output }.pack()?, sha2::Sha256::digest(path.as_bytes()).into()))
+                });
+                request.bind_tree_roles(&mut bound, |id, role| {
+                    let &(producer, output) = producers.get(&id).ok_or(ROLE)?;
+                    let raw = originals[producer];
+                    let artifact = index.artifacts.get(&id).ok_or(ROLE)?;
+                    if !raw_inputs.contains(&id) || !flag(artifact, "isTreeArtifact").map_err(|_| ROLE)?
+                        || raw.get("unresolvedSymlinkTarget").is_some()
+                        || !rows(raw, "aspectDescriptorIds").map_err(|_| ROLE)?.is_empty()
+                        || matches!(text(raw, "mnemonic").map_err(|_| ROLE)?, "ExecutableSymlink" | "Symlink" | "UnresolvedSymlink" | "SymlinkTree")
+                    { return Err(ROLE); }
+                    let parts = metered_artifact_components(&index.fragments,
+                        self::id(&artifact["pathFragmentId"]).map_err(|_| ROLE)?, inventory::MAX_PATH_BYTES,
+                        || debit(&mut work_left, 1, "Bazel Rustc Directory work limit"),
+                    ).map_err(|_| ROLE)?;
+                    let path = parts.join("/");
+                    Ok((InputRef::Produced { action: producer, output }.pack()?, role.word_hash(&path)))
+                });
                 request.bind_contributors(&mut bound, |id, required| {
                     let &(producer, output) = producers.get(&id).ok_or(ROLE)?;
                     let raw = originals[producer];
@@ -1355,6 +1393,29 @@ fn collect_bazel_projection(
                 Err(error) => file_write.capture = Err((Some(ordinal), error)),
             }
         }
+        if let Some(capture)=family_commands.as_deref_mut()
+            && let Some(family)=cargo_fields::CommandFamily::read(&action.family)
+        {
+            let captured = (|| -> Result<(),String> {
+            let primary=optional_id(raw,"primaryOutputId")?.ok_or("family CommandAction lacks primary")?;
+            let config=index.configs.get(&id(&raw["configurationId"])?).ok_or("family CommandAction configuration")?;
+            let target=index.targets.get(&id(&raw["targetId"])?).ok_or("family CommandAction owner")?;
+            let class=rule_classes.as_ref().and_then(|classes|id(&target["ruleClassId"]).ok().and_then(|id|classes.get(&id))).ok_or("family CommandAction rule class")?;
+            if let Some(row)=capture.take(primary,family,text(raw,"actionKey")?,text(config,"checksum")?,text(class,"name")?,flag(raw,"discoversInputs")?) {
+                let fields=capture_cargo_fields(raw,ordinal,&index,&raw_inputs,&producers,&unproduced,Some(&row.argv),Some(&originals));
+                let runner=|producer:usize| {
+                    let Some(raw)=originals.get(producer) else { return false };
+                    let Some(target)=id(&raw["targetId"]).ok().and_then(|id|index.targets.get(&id)) else { return false };
+                    text(target,"label").is_ok_and(|label|label=="@@rules_rust+//cargo/private/cargo_build_script_runner:runner")
+                        && text(raw,"mnemonic").ok()==Some("Rustc")
+                        && optional_id(raw,"configurationId").ok().and_then(|config|configuration_role(&index,config).ok())==Some(inventory::ConfigurationRole::Exec)
+                };
+                capture.record(ordinal,row,fields,&runner);
+            }
+            Ok(())
+            })();
+            if captured.is_err() {capture.refuse();}
+        }
         if capture_cargo
             && action.owner == cargo_fields::OWNER
             && action.family == cargo_fields::FAMILY
@@ -1363,7 +1424,7 @@ fn collect_bazel_projection(
             capture = Some(if capture.is_some() {
                 Err("Bazel cache-leaf target action is ambiguous".into())
             } else {
-                capture_cargo_fields(raw, ordinal, &index, &raw_inputs, &producers, &unproduced)
+                capture_cargo_fields(raw, ordinal, &index, &raw_inputs, &producers, &unproduced, None, None)
             });
         }
     }
@@ -1561,13 +1622,15 @@ fn capture_cargo_fields(
     raw_inputs: &HashSet<u32>,
     producers: &HashMap<u32, (usize, usize)>,
     unproduced: &HashMap<u32, UnproducedInput>,
+    family_words: Option<&[Value]>,
+    originals: Option<&[&Value]>,
 ) -> Result<cargo_fields::CapturedSpawnFields, String> {
     use cargo_fields::CapturedArtifact;
     use cargo_fields::CapturedSpawnFields;
     use cargo_fields::FieldArtifactKind;
 
-    let words = rows(raw, "arguments")?;
-    let fixed = rows(raw, "environmentVariables")?;
+    let words = family_words.unwrap_or(rows(raw, "arguments")?);
+    let fixed = if family_words.is_some() { &[][..] } else { rows(raw, "environmentVariables")? };
     let outputs = rows(raw, "outputIds")?;
     if words.is_empty() {
         return Err("Bazel graph omitted the cache-leaf logical argv".into());
@@ -1619,6 +1682,10 @@ fn capture_cargo_fields(
             producer,
             kind: if flag(row, "isTreeArtifact")? {
                 FieldArtifactKind::Directory
+            } else if producer.is_some_and(|(action,_)| originals.is_some_and(|originals| {
+                text(originals[action], "mnemonic").is_ok_and(|family| matches!(family,"Symlink"|"ExecutableSymlink"|"UnresolvedSymlink"|"SymlinkTree"|"RunfilesTree"))
+            })) {
+                FieldArtifactKind::Other
             } else {
                 FieldArtifactKind::File
             },
@@ -1626,6 +1693,7 @@ fn capture_cargo_fields(
     };
     let inputs = raw_inputs
         .iter()
+        .filter(|raw_id| family_words.is_none() || producers.contains_key(raw_id) || matches!(unproduced.get(raw_id),Some(UnproducedInput::Source(_))))
         .map(|raw_id| artifact(*raw_id))
         .collect::<Result<_, _>>()?;
     let outputs = outputs

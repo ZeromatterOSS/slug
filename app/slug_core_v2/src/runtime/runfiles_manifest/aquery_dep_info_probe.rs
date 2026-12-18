@@ -380,10 +380,7 @@ impl FileJoins<'_> {
         ) else {
             return None;
         };
-        // The graph's portable Solib case is outside this File projection.
-        // Require the same exact sorted output slot.
-        if left != right
-            || expected
+        if expected
                 .path
                 .strip_prefix(expected.root)
                 .and_then(|p| p.strip_prefix('/'))
@@ -409,10 +406,78 @@ impl FileJoins<'_> {
         {
             return None;
         }
+        if left != right {
+            self.prove_portable_solib(bazel_action, slug_row, action, output, work)?;
+        }
         Some(AnalysisArtifact::Derived {
             owner: action.context().owner().artifact_owner(),
             output: output.clone(),
         })
+    }
+
+    /// Reuse the accepted graph's explicit portable Solib pairing only for
+    /// its actual one-input, one-output declaration. The returned File is the
+    /// native Solib output; its target is independently bound below.
+    fn prove_portable_solib(
+        &self,
+        left: &edges::EdgeAction,
+        right: &edges::EdgeAction,
+        action: &slug_analysis_v2::ConfiguredAction,
+        output: &slug_build_api_v2::ActionOutput,
+        work: &mut usize,
+    ) -> Option<()> {
+        if left.family != "SolibSymlink"
+            || right.family != "SolibSymlink"
+            || left.owner != right.owner
+            || left.role != right.role
+            || left.config_id == 0
+            || right.config_id == 0
+            || left.solib_portable_output.as_ref()? != right.solib_portable_output.as_ref()?
+            || left.outputs.len() != 1
+            || right.outputs.len() != 1
+            || left.repeated != 0
+            || right.repeated != 0
+            || !left.source_inputs.is_empty()
+            || !right.source_inputs.is_empty()
+            || output.kind() != ActionOutputKind::File
+        {
+            return None;
+        }
+        let [only] = action.outputs() else { return None };
+        let spec = action.solib_symlink_spec()?;
+        if only != output || spec.output() != output {
+            return None;
+        }
+        let [left_input] = left.inputs.as_deref()? else { return None };
+        let [right_input] = right.inputs.as_deref()? else { return None };
+        let edges::InputRef::Produced { action: left_producer, output: left_slot } = left_input.unpack() else { return None };
+        let edges::InputRef::Produced { action: right_producer, output: right_slot } = right_input.unpack() else { return None };
+        if self.counterparts.get(left_producer).copied() != Some(right_producer)
+            || left_slot != right_slot
+        {
+            return None;
+        }
+        let (Some(OutputPath::Bin(left_path)), Some(OutputPath::Bin(right_path))) = (
+            self.bazel.actions.get(left_producer)?.outputs.get(left_slot),
+            self.slug.actions.get(right_producer)?.outputs.get(right_slot),
+        ) else { return None };
+        let AnalysisArtifact::Derived { owner, output: target } = spec.input() else { return None };
+        let producer = self.actions.get(right_producer)?;
+        if left_path != right_path
+            || target.root_relative_path() != right_path
+            || target.kind() != ActionOutputKind::File
+            || owner != &producer.context().owner().artifact_owner()
+        {
+            return None;
+        }
+        // The underlying target's exact native declaration must still be
+        // present and unique in its own paired producer's output roster.
+        *work = work.checked_sub(producer.outputs().len())?;
+        let mut matches = producer.outputs().iter().filter(|candidate| candidate.root_relative_path() == right_path);
+        if matches.next()? != target || matches.next().is_some() {
+            return None;
+        }
+        Some(())
     }
 }
 
@@ -950,6 +1015,88 @@ fn observable_dep_info_refuses_nested_and_ambiguous_evidence() {
         paths.paths["bazel-out/a/bin/file"],
         FileSlot::Ambiguous
     ));
+}
+
+
+#[test]
+fn observable_solib_file_joins_require_exact_target_and_native_owner() {
+    use std::sync::Arc;
+    use slug_analysis_v2::{ConfigurationKey, ConfiguredActionOwnerContext, ConfiguredNodeResult};
+    use slug_build_api_v2::{ActionKind, ActionOutput, ActionSpec, ProviderCollection, RunfilesPackageDepset, SolibSymlinkSpec};
+    use super::inventory::ConfigurationRole;
+    use edges::{EdgeAction, EdgeGraph, InputRef};
+
+    let root = crate::runtime::configured_output::test_root();
+    let key = |label| ConfiguredTargetKey::new(
+        CanonicalLabel::parse(label).unwrap(),
+        ConfigurationKey::from_slug(root.configuration().clone()),
+    );
+    let node = |key: ConfiguredTargetKey, spec: ActionSpec| {
+        let context = ConfiguredActionOwnerContext::unresolved_default(key.clone()).unwrap();
+        ConfiguredNodeResult::new_rule(
+            key,
+            ProviderCollection::from_values(Vec::new(), false).unwrap(),
+            None,
+            RunfilesPackageDepset::empty(),
+        ).with_action_specs(vec![spec], vec![Arc::new(context)]).unwrap()
+    };
+    let library_key = key("@@//:library");
+    let solib_key = key("@@//:consumer");
+    let target = ActionOutput::new(root.clone(), "pkg/libexample.so", ActionOutputKind::File);
+    let target_action = || ActionSpec::new(ActionKind::Write { content: "library".into(), is_executable: false },
+        "FileWrite", vec![target.clone()]);
+    let library_node = node(library_key.clone(), target_action());
+    let foreign_node = node(key("@@//:foreign"), target_action());
+    let spec = SolibSymlinkSpec::new(AnalysisArtifact::Derived { owner: library_key.artifact_owner(), output: target.clone() },
+        root, "_solib_k8", solib_key.label(), false, false).unwrap();
+    let native_file = AnalysisArtifact::Derived { owner: solib_key.artifact_owner(), output: spec.output().clone() };
+    let slug_path = spec.output().root_relative_path().to_owned();
+    let solib_node = node(solib_key, ActionSpec::solib_symlink(spec));
+    let bazel_path = "_solib_k8/libST-16a2a7ce0b74_pkg_Slibexample.so";
+    let bazel_name = edges::portable_solib_output(target.root_relative_path(), bazel_path, Some("k8-opt-ST-16a2a7ce0b74")).unwrap();
+    let slug_name = edges::portable_solib_output(target.root_relative_path(), &slug_path, None).unwrap();
+    assert_eq!(bazel_name, slug_name);
+    let action = |owner: &str, owner_id, family: &str, path: &str| EdgeAction {
+        owner: owner.to_owned(), owner_id, config_id: 1, role: ConfigurationRole::Target,
+        family: family.to_owned(), outputs: vec![OutputPath::Bin(path.to_owned())],
+        solib_portable_output: None, inputs: Some(Box::default()), source_inputs: Box::default(),
+        source_symlink: None, repeated: 0,
+    };
+    let graph = |path: &str, portable| {
+        let mut solib = action("@@//:consumer", 1, "SolibSymlink", path);
+        solib.solib_portable_output = Some(portable);
+        solib.inputs = Some(vec![InputRef::Produced { action: 0, output: 0 }.pack().unwrap()].into_boxed_slice());
+        EdgeGraph { actions: vec![action("@@//:library", 0, "FileWrite", target.root_relative_path()), solib],
+            source_paths: Vec::new(), source_visits: 0 }
+    };
+    let bazel = graph(bazel_path, bazel_name);
+    let slug = graph(&slug_path, slug_name.clone());
+    let (report, counterparts) = edges::compare_generated_edges_and_pair(&bazel, &slug).unwrap();
+    assert_eq!(report["edges_equal"], true);
+    assert_eq!(counterparts, [0, 1]);
+    let root = "bazel-out/k8-opt-ST-16a2a7ce0b74/bin";
+    let path = format!("{root}/{bazel_path}");
+    let expected = File { owner: "@@//:consumer", root, path: &path, source: false, directory: false, symlink: false };
+    let mut outputs = BazelFiles { paths: BTreeMap::from([(expected.path, FileSlot::Missing)]),
+        bin_names: BTreeSet::from([bazel_path]), path_bytes_left: MAX_WIRE, path_limit: false };
+    outputs.record(expected.path, 1, 0, false);
+    let declarations = [&library_node.actions()[0], &solib_node.actions()[0]];
+    let foreign = [&foreign_node.actions()[0], &solib_node.actions()[0]];
+    let mut wrong_target = graph(&slug_path, slug_name);
+    wrong_target.actions[1].inputs = Some(vec![InputRef::Produced { action: 0, output: 1 }.pack().unwrap()].into_boxed_slice());
+    let mut joins = FileJoins { bazel: &bazel, slug: &slug, counterparts: &counterparts,
+        outputs: &outputs, actions: &declarations, sources: BTreeMap::new() };
+    let mut work = 2;
+    assert_eq!(joins.prove(&expected, &mut work), Some(native_file.clone()));
+    assert_eq!(work, 0);
+    assert!(joins.prove(&expected, &mut 1).is_none());
+    joins.actions = &foreign;
+    assert!(joins.prove(&expected, &mut 2).is_none());
+    joins.actions = &declarations;
+    joins.slug = &wrong_target;
+    assert!(joins.prove(&expected, &mut 2).is_none());
+    joins.slug = &slug;
+    assert!(joins.prove(&File { owner: "@@//:foreign", ..expected }, &mut 2).is_none());
 }
 
 #[test]

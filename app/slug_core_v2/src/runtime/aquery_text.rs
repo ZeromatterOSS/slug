@@ -510,6 +510,8 @@ fn append_spawn(
             if wrapper_calls.is_some() {
                 fields.capture_rustc_wrapper(action, observed.as_ref(), std::mem::take(&mut call_ranges));
             }
+            #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+            fields.observe_family_spawn(action, argv);
             fields.spawn(
                 spawn,
                 argv,

@@ -505,6 +505,8 @@ impl<'a> AqueryDeclarationReceipt<'a> {
             rustc_call_range: None,
             #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
             rustc_wrapper: None,
+            #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+            family_command: None,
             manifest_layout: ManifestLayoutReceipt::default(),
             cpp_values: None,
         }
@@ -1636,8 +1638,18 @@ pub(super) struct ActionFields<'a> {
     pub(super) rustc_call_range: Option<RustcCallRangeProbe<'a>>,
     #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
     pub(super) rustc_wrapper: Option<rustc_wrapper::Probe<'a>>,
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    pub(super) family_command: Option<std::rc::Rc<std::cell::RefCell<dyn FamilyCommandObserver + 'a>>>,
     manifest_layout: ManifestLayoutReceipt,
     cpp_values: Option<cpp_values::CppValues>,
+}
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+pub(in crate::runtime) trait FamilyCommandObserver {
+    fn spawn(&mut self, ordinal:u32, action:&ConfiguredAction, argv:&[String],
+        coordinate:&dyn Fn(&AnalysisArtifact)->Option<(u32,u32)>, cargo_authority:bool);
+    fn cpp(&mut self, ordinal:u32, view:ConfiguredCppCompileActionView<'_>, options:&[CompactString],
+        coordinate:&dyn Fn(&AnalysisArtifact)->Option<(u32,u32)>);
 }
 
 #[derive(Default)]
@@ -3474,6 +3486,15 @@ impl ActionFields<'_> {
         }
     }
 
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    pub(super) fn observe_family_spawn(&mut self, action:&ConfiguredAction, argv:&[String]) {
+        if let Some(observer) = self.family_command.as_ref() {
+            let coordinate=|artifact:&AnalysisArtifact| declared_artifact_coordinate(&self.producers,artifact);
+            let authority=cargo_manifest_inputs::pinned_command_authority(action,self.ordinal,argv,&coordinate);
+            observer.borrow_mut().spawn(self.ordinal,action,argv,&coordinate,authority);
+        }
+    }
+
     pub(super) fn spawn(
         &mut self,
         spec: &SpawnSpec,
@@ -3563,6 +3584,11 @@ impl ActionFields<'_> {
         view: ConfiguredCppCompileActionView<'_>,
         options: &[CompactString],
     ) {
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+        if let Some(observer) = self.family_command.as_ref() {
+            let coordinate=|artifact:&AnalysisArtifact| declared_artifact_coordinate(&self.producers,artifact);
+            observer.borrow_mut().cpp(self.ordinal,view,options,&coordinate);
+        }
         let producers = self.producers.clone();
         let mut cpp_values = self.cpp_values.take();
         self.record(|writer, ordinal, coverage| {
@@ -5371,6 +5397,8 @@ fn aquery_rustc_parameter_survives_field_writer_refusal() {
         rustc_call_range: None,
         #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
         rustc_wrapper: None,
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+        family_command: None,
         manifest_layout: ManifestLayoutReceipt::default(),
         cpp_values: None,
     };
