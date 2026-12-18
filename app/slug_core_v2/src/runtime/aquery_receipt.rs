@@ -906,21 +906,25 @@ impl<'a> AqueryDeclarationReceipt<'a> {
                         &mut samples.prerequisite_provider_membership,
                     )
                 });
-                // Cargo operand and closure proofs spend only the allowance left
-                // by existing receipts and the two requested topology proofs.
-                if roots.is_ok() && !matches!(&prerequisites, Some(Err(_))) {
+                // Tag 5/6 are partial proofs. Preserve the first ordinary
+                // omission before consuming this bitmap as a retry roster.
+                samples.note_remaining_cargo(&cargo_operands);
+                let cargo_ready = roots.is_ok() && !matches!(&prerequisites, Some(Err(_)));
+                let deferred_cargo = if cargo_ready {
                     write_cargo_operands(
                         evaluation,
-                        &cargo_operands,
+                        &mut cargo_operands,
                         &self.producers,
                         &mut authored,
                         &mut remaining,
                         &mut samples,
+                        cargo_manifest_inputs::CargoOperandPass::Legacy,
                         #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
                         cargo_probe.as_deref_mut(),
-                    )?;
-                }
-                samples.note_remaining_cargo(&cargo_operands);
+                    )?
+                } else {
+                    (0, false)
+                };
                 let mut dirname_binding = None;
                 if roots.is_ok()
                     && !matches!(&prerequisites, Some(Err(_)))
@@ -935,6 +939,28 @@ impl<'a> AqueryDeclarationReceipt<'a> {
                     dirname_binding = Some((ordinal, committed, [
                         saved_authored.mapped.0 - dirname_allowance.0, saved_authored.mapped.1 - dirname_allowance.1,
                     ]));
+                }
+                // All legacy authored rows, including tag 7, already have
+                // their original paid order. Only the genuinely remaining
+                // ordinary allowance can fund a new canonical Cargo row.
+                #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+                let normalized_offer = remaining;
+                if deferred_cargo.0 != 0 && deferred_cargo.1 && remaining.0 != 0 && remaining.1 != 0 {
+                    write_cargo_operands(
+                        evaluation,
+                        &mut cargo_operands,
+                        &self.producers,
+                        &mut authored,
+                        &mut remaining,
+                        &mut samples,
+                        cargo_manifest_inputs::CargoOperandPass::Canonical,
+                        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+                        cargo_probe.as_deref_mut(),
+                    )?;
+                }
+                #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+                if cargo_ready && let Some(probe) = cargo_probe.as_deref_mut() {
+                    probe.normalized_admission = Some((deferred_cargo.0, deferred_cargo.1, normalized_offer, remaining));
                 }
                 let authored = authored.finish()?;
                 output.push_str(
@@ -1288,7 +1314,16 @@ impl OmissionSamples {
         }
     }
 
+    #[cfg(test)]
     fn account_cargo_proof(&mut self, outcome: cargo_manifest_inputs::CargoProofOutcome) {
+        self.account_cargo_attempt(outcome, cargo_manifest_inputs::CargoOperandPass::Legacy);
+    }
+
+    fn account_cargo_attempt(
+        &mut self,
+        outcome: cargo_manifest_inputs::CargoProofOutcome,
+        pass: cargo_manifest_inputs::CargoOperandPass,
+    ) {
         use cargo_manifest_inputs::CargoProofOutcome;
         use cargo_manifest_inputs::Disposition;
 
@@ -1300,9 +1335,9 @@ impl OmissionSamples {
         {
             return;
         }
-        let committed = match outcome {
-            CargoProofOutcome::Refused => false,
-            CargoProofOutcome::Operand => true,
+        let (committed, callback) = match outcome {
+            CargoProofOutcome::Refused | CargoProofOutcome::Deferred => (false, false),
+            CargoProofOutcome::Operand => (true, false),
             CargoProofOutcome::Callback(disposition, ..) => {
                 debug_assert!(matches!(
                     disposition,
@@ -1311,10 +1346,17 @@ impl OmissionSamples {
                         | Disposition::ChildNode
                         | Disposition::ChildOccurrence
                 ));
-                true
+                (true, true)
             }
         };
-        self.cargo_manifest_inputs.note_operand_proof(committed);
+        match pass {
+            cargo_manifest_inputs::CargoOperandPass::Legacy => {
+                self.cargo_manifest_inputs.note_operand_proof(committed);
+            }
+            cargo_manifest_inputs::CargoOperandPass::Canonical => {
+                self.cargo_manifest_inputs.note_normalized_proof(committed, callback);
+            }
+        }
     }
 
     fn note_remaining_cargo(&mut self, candidates: &PendingActions) {
@@ -2888,6 +2930,47 @@ impl PendingActions {
 }
 
 #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+pub(super) fn valid_cargo_normalized_admission(
+    eligible: usize,
+    settled: bool,
+    before: (usize, usize),
+    after: (usize, usize),
+    counts: [usize; 3],
+    legacy_refused: usize,
+) -> bool {
+    let [attempted, operands, callbacks] = counts;
+    let exhausted = |balance: (usize, usize)| balance.0 == 0 || balance.1 == 0;
+    eligible <= legacy_refused
+        && callbacks <= operands && operands <= attempted && attempted <= eligible
+        && after.0 <= before.0 && after.1 <= before.1
+        && (settled || exhausted(before) && before == after)
+        && (!exhausted(before) || before == after)
+        && (eligible != 0 || before == after)
+        && (attempted == 0 || settled && before.0 > after.0)
+        && (operands == 0 || before.1 > after.1)
+        && (attempted != 0 || before.1 == after.1)
+        && (attempted != 0 || eligible == 0 || exhausted(before) || exhausted(after))
+}
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+#[test]
+fn cargo_normalized_suffix_requires_paid_eligibility_or_exhaustion() {
+    let valid = |eligible, settled, before, after, counts| {
+        valid_cargo_normalized_admission(eligible, settled, before, after, counts, 125)
+    };
+    assert!(valid(125, true, (100, 200), (90, 199), [1, 1, 1]));
+    assert!(valid(125, true, (100, 200), (0, 200), [0; 3]));
+    assert!(valid(125, false, (0, 200), (0, 200), [0; 3]));
+    assert!(valid(0, true, (100, 200), (100, 200), [0; 3]));
+    assert!(!valid(125, true, (100, 200), (99, 200), [0; 3]));
+    assert!(!valid(125, true, (100, 200), (0, 199), [0; 3]));
+    assert!(!valid(125, false, (100, 200), (0, 200), [0; 3]));
+    assert!(!valid(0, true, (100, 200), (99, 200), [0; 3]));
+    assert!(!valid(1, true, (100, 200), (95, 199), [2, 1, 1]));
+    assert!(!valid(1, true, (100, 200), (95, 200), [1, 1, 1]));
+}
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
 pub(super) struct CargoCallbackProbe {
     ordinal: u32,
     witness: Option<[u8; 32]>,
@@ -2896,6 +2979,9 @@ pub(super) struct CargoCallbackProbe {
     pub(super) after: Option<(usize, usize)>,
     pub(super) phase: &'static str,
     pub(super) outcome: &'static str,
+    pub(super) legacy_counts: [usize; 2],
+    pub(super) normalized_counts: [usize; 3],
+    pub(super) normalized_admission: Option<(usize, bool, (usize, usize), (usize, usize))>,
 }
 
 #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
@@ -2909,27 +2995,33 @@ impl CargoCallbackProbe {
             after: None,
             phase: "not_reached",
             outcome: "not_reached",
+            legacy_counts: [0; 2],
+            normalized_counts: [0; 3],
+            normalized_admission: None,
         }
     }
 }
 
 fn write_cargo_operands(
     evaluation: &BuildCommandEvaluation,
-    candidates: &PendingActions,
+    candidates: &mut PendingActions,
     producers: &Producers<'_>,
     authored: &mut GraphReceiptWriter,
     remaining: &mut (usize, usize),
     samples: &mut OmissionSamples,
+    pass: cargo_manifest_inputs::CargoOperandPass,
     #[cfg(all(test, feature = "installed-cquery-diagnostic"))] mut cargo_probe: Option<
         &mut CargoCallbackProbe,
     >,
-) -> Result<(), GraphReceiptError> {
+) -> Result<(usize, bool), GraphReceiptError> {
+    use cargo_manifest_inputs::{CargoOperandPass, CargoProofOutcome};
+    let mut deferred = 0;
     #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
-    if let Some(probe) = cargo_probe.as_deref_mut() {
+    if pass == CargoOperandPass::Legacy && let Some(probe) = cargo_probe.as_deref_mut() {
         probe.pass_entered = true;
     }
-    if candidates.first().is_none() {
-        return Ok(());
+    if pass == CargoOperandPass::Legacy && candidates.first().is_none() {
+        return Ok((0, true));
     }
     let mut ordinal = candidates.next_charged(0, &mut remaining.0);
     let mut start = 0;
@@ -2942,7 +3034,7 @@ fn write_cargo_operands(
         let end = start + u32::try_from(actions.len()).expect("bounded declarations");
         while let Some(action) = ordinal.filter(|&action| action < end) {
             if remaining.0 == 0 || remaining.1 == 0 {
-                return Ok(());
+                return Ok((deferred, false));
             }
             remaining.0 -= 1;
             #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
@@ -2961,6 +3053,7 @@ fn write_cargo_operands(
                 &actions[(action - start) as usize],
                 action,
                 producers,
+                pass,
                 #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
                 &mut phase,
             );
@@ -2978,16 +3071,36 @@ fn write_cargo_operands(
                     }
                     Ok(CargoProofOutcome::Callback(..)) => "wrong_input_route",
                     Ok(CargoProofOutcome::Operand) => "operand_only",
-                    Ok(CargoProofOutcome::Refused) => "operand_refused",
+                    Ok(CargoProofOutcome::Refused | CargoProofOutcome::Deferred) => "operand_refused",
                     Err(_) => "receipt_error",
                 };
             }
-            samples.account_cargo_proof(outcome?);
+            let outcome = outcome?;
+            #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+            if let Some(probe) = cargo_probe.as_deref_mut() {
+                if pass == CargoOperandPass::Legacy {
+                    probe.legacy_counts[0] += 1;
+                    probe.legacy_counts[1] += usize::from(matches!(&outcome, CargoProofOutcome::Operand | CargoProofOutcome::Callback(..)));
+                } else {
+                    probe.normalized_counts[0] += 1;
+                    probe.normalized_counts[1] += usize::from(matches!(&outcome, CargoProofOutcome::Operand | CargoProofOutcome::Callback(..)));
+                    probe.normalized_counts[2] += usize::from(matches!(&outcome, CargoProofOutcome::Callback(..)));
+                }
+            }
+            let retry = pass == CargoOperandPass::Legacy && matches!(&outcome, CargoProofOutcome::Deferred);
+            if retry {
+                deferred += 1;
+            } else {
+                candidates.remove(action);
+            }
+            samples.account_cargo_attempt(outcome, pass);
             ordinal = candidates.next_charged(action + 1, &mut remaining.0);
         }
         start = end;
     }
-    Ok(())
+    // If any legacy traversal cost stopped the pass, its unvisited bits
+    // cannot become retry authority and no ordinary allowance was released.
+    Ok((deferred, remaining.0 != 0 && remaining.1 != 0))
 }
 
 impl ActionFields<'_> {

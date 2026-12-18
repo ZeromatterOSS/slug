@@ -266,8 +266,12 @@ fn installed_bootstrap_cache_build_script_mapped_operand() {
         report["aquery_terminal"] = match rendered {
             Ok((stdout, stderr)) => {
                 drop(stdout);
-                terminal_receipt_status(evaluation, &stderr, expected_callback, expected_dirname)
-                    .unwrap_or_else(|reason| json!({"status": "unavailable", "reason": reason}))
+                let mut terminal = terminal_receipt_status(evaluation, &stderr, expected_callback, expected_dirname)
+                    .unwrap_or_else(|reason| json!({"status": "unavailable", "reason": reason}));
+                if terminal["status"] == "observed" && let Some(probe) = probe.as_ref() {
+                    append_cargo_normalized_observation(&mut terminal, &stderr, probe);
+                }
+                terminal
             }
             Err(_) => json!({"status": "unavailable", "reason": "terminal_render_refused"}),
         };
@@ -660,6 +664,149 @@ fn terminal_receipt_status(
         )?,
         "prerequisites": {"members": members, "build_membership": build_membership},
     }))
+}
+
+// The existing terminal proof is complete before this optional observation.
+// A malformed or omitted diagnostic can only refuse normalized qualification.
+fn append_cargo_normalized_observation(
+    terminal: &mut Value,
+    stderr: &str,
+    probe: &crate::runtime::aquery_receipt::CargoCallbackProbe,
+) {
+    if probe.normalized_admission.is_none() {
+        return;
+    }
+    let observation = (|| {
+        const REFUSAL: &str = "terminal_diagnostics_cargo_normalized_omissions";
+        const KEY: &str = "slug_graph_omissions";
+        if stderr.len() > 16 << 10 {
+            return Err(REFUSAL);
+        }
+        let mut lines = stderr.lines().filter(|line| {
+            line.starts_with(r#"{"slug_graph_omissions":"#)
+        });
+        let omissions = if let Some(line) = lines.next() {
+            if line.len() > 2048 || lines.next().is_some() {
+                return Err(REFUSAL);
+            }
+            let envelope: Value = serde_json::from_str(line).map_err(|_| REFUSAL)?;
+            match envelope {
+                Value::Object(mut row) if row.len() == 1 => Some(row.remove(KEY).ok_or(REFUSAL)?),
+                _ => return Err(REFUSAL),
+            }
+        } else {
+            None
+        };
+        terminal_cargo_normalized_status(omissions.as_ref(), probe)
+    })();
+    match observation {
+        Ok(Some(normalized)) => {
+            terminal["cargo_normalized_operand_admission"] = normalized;
+            if probe.normalized_counts[0] != 0 {
+                terminal["cargo_normalized_operand_proofs"] = json!(probe.normalized_counts);
+            }
+        }
+        Ok(None) => {}
+        Err(reason) => terminal["cargo_normalized_operand_refusal"] = json!(reason),
+    }
+}
+
+fn terminal_cargo_normalized_status(
+    omissions: Option<&Value>,
+    probe: &crate::runtime::aquery_receipt::CargoCallbackProbe,
+) -> Result<Option<Value>, &'static str> {
+    use crate::runtime::aquery_receipt::valid_cargo_normalized_admission;
+    const REFUSAL: &str = "terminal_diagnostics_cargo_normalized_operand_counts";
+    let Some((eligible, settled, before, after)) = probe.normalized_admission else {
+        return Ok(None);
+    };
+    let [legacy_attempted, legacy_operands] = probe.legacy_counts;
+    let legacy_refused = legacy_attempted.checked_sub(legacy_operands).ok_or(REFUSAL)?;
+    let counts = probe.normalized_counts;
+    if !valid_cargo_normalized_admission(eligible, settled, before, after, counts, legacy_refused) {
+        return Err(REFUSAL);
+    }
+    if legacy_attempted != 0 {
+        let omissions = omissions.ok_or(REFUSAL)?;
+        if omissions["version"].as_u64() != Some(u64::from(slug_query_v2::receipt::GRAPH_RECEIPT_VERSION))
+            || omissions["verb"] != "aquery"
+        {
+            return Err(REFUSAL);
+        }
+        let census = &omissions["map_each_depset_only"]["cargo"];
+        if census["operand_proofs"] != json!(probe.legacy_counts)
+            || (counts[0] != 0 && census["normalized_operand_proofs"] != json!(counts))
+            || (counts[0] == 0 && !census["normalized_operand_proofs"].is_null())
+        {
+            return Err(REFUSAL);
+        }
+    } else if eligible != 0 || counts != [0; 3] {
+        return Err(REFUSAL);
+    }
+    Ok(Some(json!([eligible, settled, before, after, counts])))
+}
+
+#[test]
+fn terminal_cargo_normalized_counts_require_same_paid_render() {
+    use crate::runtime::aquery_receipt::CargoCallbackProbe;
+    let mut probe = CargoCallbackProbe::new(519);
+    assert_eq!(terminal_cargo_normalized_status(None, &probe), Ok(None));
+    probe.legacy_counts = [3, 1];
+    probe.normalized_counts = [2, 1, 1];
+    probe.normalized_admission = Some((2, true, (30, 100), (10, 20)));
+    let mut omissions = json!({
+        "version": slug_query_v2::receipt::GRAPH_RECEIPT_VERSION,
+        "verb": "aquery",
+        "map_each_depset_only": {"cargo": {
+            "operand_proofs": [3, 1], "normalized_operand_proofs": [2, 1, 1],
+        }},
+    });
+    assert_eq!(terminal_cargo_normalized_status(Some(&omissions), &probe),
+        Ok(Some(json!([2, true, [30, 100], [10, 20], [2, 1, 1]]))));
+    assert!(terminal_cargo_normalized_status(None, &probe).is_err());
+    let prior = json!({
+        "status": "observed",
+        "cargo_callback": {"matched": true, "ordinal": 519},
+        "prerequisites": {"members": 2571, "build_membership": {"matched": true}},
+        "rustc_dirname_binding": {"matched": true},
+    });
+    let line = json!({"slug_graph_omissions": omissions}).to_string();
+    let mut report = prior.clone();
+    append_cargo_normalized_observation(&mut report, &line, &probe);
+    assert!(terminal_proof_matches(&report));
+    assert_eq!(report["rustc_dirname_binding"], prior["rustc_dirname_binding"]);
+    assert_eq!(report["cargo_normalized_operand_proofs"], json!([2, 1, 1]));
+    assert_eq!(report["cargo_normalized_operand_admission"],
+        json!([2, true, [30, 100], [10, 20], [2, 1, 1]]));
+    let duplicate = format!("{line}\n{line}");
+    let oversized = format!("{line}{}", " ".repeat(2048));
+    for invalid in ["", r#"{"slug_graph_omissions":"#, &duplicate, &oversized] {
+        let mut report = prior.clone();
+        append_cargo_normalized_observation(&mut report, invalid, &probe);
+        assert!(report["cargo_normalized_operand_refusal"].is_string());
+        assert!(report["cargo_normalized_operand_admission"].is_null());
+        assert!(report["cargo_normalized_operand_proofs"].is_null());
+        report.as_object_mut().unwrap().remove("cargo_normalized_operand_refusal");
+        assert_eq!(report, prior);
+        assert!(terminal_proof_matches(&report));
+    }
+    omissions["map_each_depset_only"]["cargo"]["normalized_operand_proofs"] = json!([2, 2, 1]);
+    assert!(terminal_cargo_normalized_status(Some(&omissions), &probe).is_err());
+    let mut report = prior.clone();
+    append_cargo_normalized_observation(
+        &mut report, &json!({"slug_graph_omissions": omissions}).to_string(), &probe,
+    );
+    assert!(report["cargo_normalized_operand_refusal"].is_string());
+    assert!(report["cargo_normalized_operand_admission"].is_null());
+    assert!(report["cargo_normalized_operand_proofs"].is_null());
+    report.as_object_mut().unwrap().remove("cargo_normalized_operand_refusal");
+    assert_eq!(report, prior);
+    probe.normalized_counts = [0; 3];
+    probe.normalized_admission = Some((2, true, (0, 100), (0, 100)));
+    omissions["map_each_depset_only"]["cargo"]
+        .as_object_mut().unwrap().remove("normalized_operand_proofs");
+    assert_eq!(terminal_cargo_normalized_status(Some(&omissions), &probe),
+        Ok(Some(json!([2, true, [0, 100], [0, 100], [0, 0, 0]]))));
 }
 
 fn terminal_digest(value: &Value) -> Result<String, &'static str> {

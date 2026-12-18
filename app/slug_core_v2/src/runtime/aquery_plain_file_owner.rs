@@ -1,5 +1,7 @@
 //! A closed owner with one ordinary Spawn and one shared evaluator File DAG.
 
+use std::mem::size_of;
+
 use slug_analysis_v2::ConfiguredNodeResult;
 use slug_build_api_v2::AnalysisArtifact;
 use slug_build_api_v2::AnalysisDepset;
@@ -202,11 +204,58 @@ pub(super) fn definition_scratch() -> Result<(usize, usize), GraphReceiptError> 
 pub(super) fn write_definitions(
     value: GraphReceiptValue<'_>,
     binding: AnalysisDepsetNodeIdentity,
-    mut write_file: impl FnMut(GraphReceiptValue<'_>, &AnalysisArtifact) -> Written,
+    write_file: impl FnMut(GraphReceiptValue<'_>, &AnalysisArtifact) -> Written,
 ) -> Written {
     definition_scratch()?;
     let mut nodes = Nodes::with_capacity(MAX_NODES);
     nodes.insert(binding, ());
+    write_definition_rows(value, nodes, write_file)
+}
+
+pub(super) fn joined_definition_scratch() -> Result<(usize, usize), GraphReceiptError> {
+    let (work, bytes) = definition_scratch()?;
+    // Two extra root lookups/inserts against a table with at most three
+    // seeded keys, and their borrowed root and ordinal controls.
+    let bytes = bytes.checked_add(size_of::<[&AnalysisDepset; 2]>() + size_of::<[u32; 2]>())
+        .filter(|&bytes| bytes <= MAX_SCRATCH)
+        .ok_or(GraphReceiptError::Limit(GraphReceiptLimit::Bytes))?;
+    Ok((work + 6, bytes))
+}
+
+pub(super) fn write_joined_definitions(
+    value: GraphReceiptValue<'_>,
+    binding: AnalysisDepsetNodeIdentity,
+    providers: [&AnalysisDepset; 2],
+    write_file: impl FnMut(GraphReceiptValue<'_>, &AnalysisArtifact) -> Written,
+) -> Written {
+    joined_definition_scratch()?;
+    let mut nodes = Nodes::with_capacity(MAX_NODES);
+    nodes.insert(binding, ());
+    let roots = providers.map(|provider| {
+        let key = provider.node_identity();
+        if let Some(id) = nodes.get_index_of(&key) {
+            return id as u32;
+        }
+        let id = nodes.len();
+        nodes.insert(key, ());
+        id as u32
+    });
+    // Root zero is the mapped operand. Explicit ordered provider roots
+    // preserve the same native/occurrence domain even after normalization
+    // removed their carrier from that operand.
+    value.record(2, |row| {
+        row.field(1, |value| value.bytes_parts([
+            &roots[0].to_be_bytes()[..], &roots[1].to_be_bytes()[..],
+        ]))?;
+        row.field(2, |value| write_definition_rows(value, nodes, write_file))
+    })
+}
+
+fn write_definition_rows(
+    value: GraphReceiptValue<'_>,
+    mut nodes: Nodes,
+    mut write_file: impl FnMut(GraphReceiptValue<'_>, &AnalysisArtifact) -> Written,
+) -> Written {
     let mut occurrences = FileOccurrenceOrdinals::with_capacity(MAX_NODES);
     value.streaming_sequence(MAX_NODES, |items| {
         let mut ordinal = 0;

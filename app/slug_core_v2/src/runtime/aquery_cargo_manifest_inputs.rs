@@ -10,6 +10,8 @@ use slug_build_api_v2::ActionOutputKind;
 use slug_build_api_v2::AnalysisArtifact;
 use slug_build_api_v2::AnalysisDepset;
 use slug_build_api_v2::AnalysisDepsetSuccessor;
+use slug_build_api_v2::AnalysisValue;
+use slug_build_api_v2::AnalysisValueKind;
 use slug_build_api_v2::AnalysisValueType;
 use slug_build_api_v2::ArtifactInputSource;
 use slug_build_api_v2::CallableSourceAuthority;
@@ -32,6 +34,7 @@ use slug_build_api_v2::published_value::PublishedValueError;
 use slug_build_api_v2::published_value::PublishedValueRef;
 use slug_query_v2::receipt::GraphReceiptError;
 use slug_query_v2::receipt::GraphReceiptLimit;
+use slug_query_v2::receipt::GraphReceiptValue;
 use slug_query_v2::receipt::GraphReceiptWriter;
 
 use super::super::aquery_file_action_fields::write_field_artifact_reference;
@@ -75,7 +78,14 @@ pub(super) enum Disposition {
     ChildOccurrence,
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum CargoOperandPass {
+    Legacy,
+    Canonical,
+}
+
 pub(super) enum CargoProofOutcome {
+    Deferred,
     Refused,
     Operand,
     /// The operand and mapper body are committed. The configured owner and
@@ -91,12 +101,19 @@ pub(super) struct Census {
     dispositions: [u32; Disposition::ChildOccurrence as usize + 1],
     native_only: u32,
     operand_proofs: [u32; 2],
+    normalized_operand_proofs: [u32; 3],
 }
 
 impl Census {
     pub(super) fn note_operand_proof(&mut self, committed: bool) {
         self.operand_proofs[0] += 1;
         self.operand_proofs[1] += u32::from(committed);
+    }
+
+    pub(super) fn note_normalized_proof(&mut self, operand: bool, callback: bool) {
+        self.normalized_operand_proofs[0] += 1;
+        self.normalized_operand_proofs[1] += u32::from(operand);
+        self.normalized_operand_proofs[2] += u32::from(callback);
     }
 
     pub(super) fn observe(
@@ -127,6 +144,15 @@ impl Census {
             write!(output, r#","operand_proofs":[{attempted},{committed}]"#).unwrap();
             if output.len() + 1 > end_limit {
                 output.truncate(base);
+            } else {
+                let [attempted, operands, callbacks] = self.normalized_operand_proofs;
+                if attempted != 0 {
+                    let base = output.len();
+                    write!(output, r#","normalized_operand_proofs":[{attempted},{operands},{callbacks}]"#).unwrap();
+                    if output.len() + 1 > end_limit {
+                        output.truncate(base);
+                    }
+                }
             }
         }
         output.push('}');
@@ -321,6 +347,7 @@ struct BoundOperand<'a> {
     mapped: &'a RetainedPublishedArgsDepset,
     input: (Disposition, Option<usize>),
     providers: [ConfiguredRunfilesDependency<'a>; 2],
+    provider_slots: ProviderSlots,
     mapper: &'a PublishedValueRef,
     registration: Option<&'a str>,
 }
@@ -334,6 +361,7 @@ fn bind_operand<'a>(
     ordinal: u32,
     coordinate: &impl Fn(&AnalysisArtifact) -> Option<(u32, u32)>,
     budget: &mut WitnessBudget,
+    pass: CargoOperandPass,
 ) -> Result<BoundOperand<'a>, GraphReceiptError> {
     charge(budget, 6)?;
     let spawn = action
@@ -409,22 +437,59 @@ fn bind_operand<'a>(
         WitnessError::Limit => VISITS,
         _ => GraphReceiptError::Unsupported("cargo_provider_authority"),
     })?;
-    join_provider_slots(
-        mapped.original(),
-        mapped.depset(),
-        providers.map(ConfiguredRunfilesDependency::files),
-        budget,
-    )?;
+    let files = providers.map(ConfiguredRunfilesDependency::files);
+    let provider_slots = match pass {
+        CargoOperandPass::Legacy => {
+            join_transitive_provider_slots(mapped.original(), mapped.depset(), files, budget)?;
+            ProviderSlots::LEGACY
+        }
+        CargoOperandPass::Canonical => {
+            join_canonical_provider_slots(mapped.original(), mapped.depset(), files, budget)?
+        }
+    };
     Ok(BoundOperand {
         mapped,
         input,
         providers,
+        provider_slots,
         mapper,
         registration,
     })
 }
 
+// Each pair is [relation, canonical successor index]. Root/empty have no
+// successor index; a duplicate direct File denotes evaluator value dedup,
+// never an alias between its two independent source depset occurrences.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct ProviderSlots([[u8; 2]; 2]);
+
+impl ProviderSlots {
+    const EMPTY: [u8; 2] = [0, 0];
+    const ROOT: [u8; 2] = [1, 0];
+    const LEGACY: Self = Self([[2, 0], [2, 1]]);
+}
+
+#[cfg(test)]
 fn join_provider_slots(
+    root: &PublishedValueRef,
+    mapped: &AnalysisDepset,
+    providers: [&AnalysisDepset; 2],
+    budget: &mut WitnessBudget,
+) -> Result<ProviderSlots, GraphReceiptError> {
+    // The direct test seam selects the appropriate normalization proof. All other admitted rows use explicit provider roots.
+    if providers.iter().all(|provider| {
+        provider.element_type() == AnalysisValueType::Artifact
+            && provider.order() == DepsetOrder::Default
+            && provider.singleton_value().is_none()
+    }) && !providers[0].shares_occurrence_with(providers[1]) {
+        join_transitive_provider_slots(root, mapped, providers, budget)?;
+        return Ok(ProviderSlots::LEGACY);
+    }
+
+    join_canonical_provider_slots(root, mapped, providers, budget)
+}
+
+fn join_transitive_provider_slots(
     root: &PublishedValueRef,
     mapped: &AnalysisDepset,
     providers: [&AnalysisDepset; 2],
@@ -473,6 +538,194 @@ fn join_provider_slots(
     Ok(())
 }
 
+
+// The pinned Cargo source constructs depset(transitive = [script_rf.files,
+// data_rf.files]) in default order. Both builtin runfiles inputs enter the
+// same retained AnalysisValueMaterializer, whose depset memo uses occurrence
+// equality. The evaluator's build_depset therefore drops empty inputs and
+// duplicate occurrences, reuses one surviving default-order node, and
+// otherwise emits non-singletons or their direct singleton Files in order.
+fn join_canonical_provider_slots(
+    root: &PublishedValueRef,
+    mapped: &AnalysisDepset,
+    providers: [&AnalysisDepset; 2],
+    budget: &mut WitnessBudget,
+) -> Result<ProviderSlots, GraphReceiptError> {
+    const SHAPE: GraphReceiptError = GraphReceiptError::Unsupported("cargo_provider_shape");
+    const SLOT: GraphReceiptError = GraphReceiptError::Unsupported("cargo_provider_slot");
+    const EDGES: GraphReceiptError = GraphReceiptError::Unsupported("cargo_mapped_edges");
+    charge(budget, 3)?;
+    let PublishedNode::Depset(row) = root.node() else {
+        return Err(SHAPE);
+    };
+    if root.original_slot().is_none() || row.order != DepsetOrder::Default
+        || mapped.order() != DepsetOrder::Default
+        || mapped.depth() != row.depth
+        || mapped.element_type() != row.element_type
+        || !mapped.occurrence().shares_with(&row.occurrence)
+    {
+        return Err(SHAPE);
+    }
+    let empty = AnalysisDepset::empty(DepsetOrder::Default);
+    let mut slots = [ProviderSlots::EMPTY; 2];
+    let mut live = [false; 2];
+    for (index, provider) in providers.iter().enumerate() {
+        charge(budget, 1)?;
+        if provider.order() != DepsetOrder::Default {
+            return Err(SHAPE);
+        }
+        if provider.is_empty() {
+            // Do not infer an empty occurrence from an empty File stream.
+            if provider.node_identity() != empty.node_identity()
+                || provider.element_type() != AnalysisValueType::Empty
+                || provider.depth() != 0
+            {
+                return Err(SHAPE);
+            }
+        } else {
+            if provider.element_type() != AnalysisValueType::Artifact {
+                return Err(SHAPE);
+            }
+            live[index] = true;
+        }
+    }
+    let edges = root.arena().depset_inputs(row).map_err(|_| EDGES)?;
+    match live {
+        [false, false] => {
+            if mapped.node_identity() != empty.node_identity() || !edges.is_empty() {
+                return Err(SLOT);
+            }
+            return Ok(ProviderSlots(slots));
+        }
+        _ if !live[0] || !live[1] || providers[0].shares_occurrence_with(providers[1]) => {
+            // Reuse precedes singleton flattening in build_depset. Validate
+            // each independently lowered view of the returned raw occurrence.
+            for (index, provider) in providers.iter().enumerate().filter(|(index, _)| live[*index]) {
+                charge(budget, 1)?;
+                if !mapped.shares_occurrence_with(provider) {
+                    return Err(SLOT);
+                }
+                if mapped.node_identity() != provider.node_identity() {
+                    validate_projection(root, provider, budget)?;
+                }
+                slots[index] = ProviderSlots::ROOT;
+            }
+            return Ok(ProviderSlots(slots));
+        }
+        _ => {}
+    }
+
+    // Exactly two distinct nonempty occurrences. The constructor returns a
+    // new root, and flattens only direct singleton children. The fixed cursor
+    // below has at most two successors; no raw File/depset table is allocated.
+    if row.element_type != AnalysisValueType::Artifact
+        || providers.iter().any(|provider| mapped.shares_occurrence_with(provider))
+        || edges.len() > 2 || edges.len() != mapped.successors().len()
+    {
+        return Err(SHAPE);
+    }
+    let mut successors = mapped.successors();
+    let mut next = 0;
+    let mut first_direct = None;
+    for (index, provider) in providers.into_iter().enumerate() {
+        charge(budget, 1)?;
+        if let Some(file) = provider.singleton_value() {
+            let artifact = singleton_artifact(file).ok_or(SHAPE)?;
+            if let Some(prior) = first_direct
+                && same_singleton_file(prior, artifact, budget)?
+            {
+                // The first exact raw File survives value dedup. The second
+                // provider still has its own native definition in the witness.
+                slots[index] = [4, slots[0][1]];
+                continue;
+            }
+            let edge = edges.get(next).ok_or(SHAPE)?;
+            let Some(AnalysisDepsetSuccessor::Direct(actual)) = successors.next() else {
+                return Err(SLOT);
+            };
+            if edge.is_transitive() || !actual.shares_storage_with(file) {
+                return Err(SLOT);
+            }
+            let raw = root.arena().resolve(edge.edge()).map_err(|_| EDGES)?;
+            let raw_file = match raw.node() {
+                PublishedNode::SourceArtifact(record) => raw.arena().source_artifact(record).map_err(|_| EDGES)?,
+                PublishedNode::Native(atom) => atom.value(),
+                _ => return Err(SLOT),
+            };
+            if raw.original_slot().is_none() || !raw_file.shares_storage_with(file) {
+                return Err(SLOT);
+            }
+            slots[index] = [3, next as u8];
+            first_direct = Some(artifact);
+        } else {
+            let edge = edges.get(next).ok_or(SHAPE)?;
+            let Some(AnalysisDepsetSuccessor::Transitive(child)) = successors.next() else {
+                return Err(SLOT);
+            };
+            if !edge.is_transitive() || !child.shares_occurrence_with(provider) {
+                return Err(SLOT);
+            }
+            let original = root.arena().resolve(edge.edge()).map_err(|_| EDGES)?;
+            if child.node_identity() != provider.node_identity() {
+                validate_projection(&original, provider, budget)?;
+            }
+            slots[index] = [2, next as u8];
+        }
+        next += 1;
+    }
+    if next != edges.len() || successors.len() != 0 {
+        return Err(SHAPE);
+    }
+    Ok(ProviderSlots(slots))
+}
+
+fn singleton_artifact(value: &AnalysisValue) -> Option<&AnalysisArtifact> {
+    if value.original_origin().is_some() {
+        return None;
+    }
+    match value.kind() {
+        AnalysisValueKind::Artifact(file @ AnalysisArtifact::Source(_)) => Some(file),
+        AnalysisValueKind::Artifact(file @ AnalysisArtifact::Derived { output, .. })
+            if output.kind() == ActionOutputKind::File => Some(file),
+        _ => None,
+    }
+}
+
+fn same_singleton_file(
+    first: &AnalysisArtifact,
+    second: &AnalysisArtifact,
+    budget: &mut WitnessBudget,
+) -> Result<bool, GraphReceiptError> {
+    // Starlark File equality compares the native artifact, not its path or
+    // wrapper address. Bound that exact comparison by the shorter preimage.
+    fn label_bytes(label: &slug_identity_v2::CanonicalLabel) -> usize {
+        label.package().repo().as_str().len()
+            + label.package().package().as_str().len()
+            + label.target().as_str().len()
+            + label.mapping_id().map_or(0, |id| id.as_str().len())
+    }
+    fn bytes(file: &AnalysisArtifact) -> Option<usize> {
+        match file {
+            AnalysisArtifact::Source(label) => Some(label_bytes(label)),
+            AnalysisArtifact::Derived { owner, output } => [
+                label_bytes(owner.label()),
+                owner.configuration().len(),
+                owner.toolchain_execution_platform().map_or(0, |label| label_bytes(label)),
+                output.root().configuration().canonical_bytes().len(),
+                output.root().path().len(),
+                output.path().len(),
+            ].into_iter().try_fold(0usize, usize::checked_add),
+            _ => None,
+        }
+    }
+    if budget.remaining().0 == 0 {
+        return Err(VISITS);
+    }
+    budget.charge(1, bytes(first).ok_or(BYTES)?.min(bytes(second).ok_or(BYTES)?))
+        .map_err(|_| BYTES)?;
+    Ok(first == second)
+}
+
 fn validate_projection(
     original: &PublishedValueRef,
     native: &AnalysisDepset,
@@ -510,15 +763,20 @@ fn try_write_operand<'a>(
     action: &'a ConfiguredAction,
     ordinal: u32,
     coordinate: &impl Fn(&AnalysisArtifact) -> Option<(u32, u32)>,
+    pass: CargoOperandPass,
 ) -> Result<Result<BoundOperand<'a>, GraphReceiptError>, GraphReceiptError> {
     let mut budget = WitnessBudget::new(remaining.0, remaining.1);
-    let result = bind_operand(action, ordinal, coordinate, &mut budget);
+    let result = bind_operand(action, ordinal, coordinate, &mut budget, pass);
     *remaining = budget.remaining();
     let operand = match result {
         Ok(operand) => operand,
         Err(error) => return Ok(Err(error)),
     };
-    let (work, bytes) = match plain_file_owner::definition_scratch() {
+    let (work, bytes) = match if operand.provider_slots == ProviderSlots::LEGACY {
+        plain_file_owner::definition_scratch()
+    } else {
+        plain_file_owner::joined_definition_scratch()
+    } {
         Ok(scratch) => scratch,
         Err(error) => return Ok(Err(error)),
     };
@@ -573,10 +831,7 @@ fn try_write_operand<'a>(
             })
         })?;
         row.field(5, |value| {
-            plain_file_owner::write_definitions(
-                value,
-                operand.mapped.depset().node_identity(),
-                |value, file| match file {
+            let write_file = |value: GraphReceiptValue<'_>, file: &AnalysisArtifact| match file {
                     AnalysisArtifact::Source(_) => {
                         write_field_artifact_reference(value, file, &|_| None)
                     }
@@ -587,9 +842,24 @@ fn try_write_operand<'a>(
                         value.bytes_parts([&producer.to_be_bytes(), &slot.to_be_bytes()])
                     }
                     _ => Err(GraphReceiptError::Unsupported("cargo_operand_file_kind")),
-                },
-            )
-        })
+                };
+            let binding = operand.mapped.depset().node_identity();
+            if operand.provider_slots == ProviderSlots::LEGACY {
+                plain_file_owner::write_definitions(value, binding, write_file)
+            } else {
+                plain_file_owner::write_joined_definitions(
+                    value,
+                    binding,
+                    operand.providers.map(ConfiguredRunfilesDependency::files),
+                    write_file,
+                )
+            }
+        })?;
+        if operand.provider_slots != ProviderSlots::LEGACY {
+            let [first, second] = operand.provider_slots.0;
+            row.field(6, |value| value.bytes_parts([&first, &second]))?;
+        }
+        Ok(())
     })?;
     Ok(written.map(|()| operand))
 }
@@ -655,11 +925,12 @@ pub(super) fn try_write_operand_with_callback(
     action: &ConfiguredAction,
     ordinal: u32,
     producers: &Producers<'_>,
+    pass: CargoOperandPass,
     #[cfg(all(test, feature = "installed-cquery-diagnostic"))] phase: &mut &'static str,
 ) -> Result<CargoProofOutcome, GraphReceiptError> {
     #[cfg(not(all(test, feature = "installed-cquery-diagnostic")))]
     let phase = &mut "cargo_tag5_operand";
-    try_write_operand_with_callback_with_phase(writer, remaining, action, ordinal, producers, phase)
+    try_write_operand_with_callback_with_phase(writer, remaining, action, ordinal, producers, pass, phase)
 }
 
 pub(super) fn try_write_operand_with_callback_with_phase(
@@ -668,12 +939,19 @@ pub(super) fn try_write_operand_with_callback_with_phase(
     action: &ConfiguredAction,
     ordinal: u32,
     producers: &Producers<'_>,
+    pass: CargoOperandPass,
     #[cfg(test)] phase: &mut &'static str,
 ) -> Result<CargoProofOutcome, GraphReceiptError> {
     let coordinate =
         |artifact: &AnalysisArtifact| declared_artifact_coordinate(producers, artifact);
-    let Ok(operand) = try_write_operand(writer, remaining, action, ordinal, &coordinate)? else {
-        return Ok(CargoProofOutcome::Refused);
+    let operand = match try_write_operand(writer, remaining, action, ordinal, &coordinate, pass)? {
+        Ok(operand) => operand,
+        Err(GraphReceiptError::Unsupported("cargo_provider_shape"))
+            if pass == CargoOperandPass::Legacy =>
+        {
+            return Ok(CargoProofOutcome::Deferred);
+        }
+        Err(_) => return Ok(CargoProofOutcome::Refused),
     };
     let mut budget = WitnessBudget::new(remaining.0, remaining.1);
     let digest = (|| {
@@ -773,6 +1051,7 @@ pub(super) mod installed {
             action,
             ordinal,
             producers,
+            CargoOperandPass::Legacy,
             &mut phase,
         );
         let result = match proof {
@@ -797,7 +1076,7 @@ pub(super) mod installed {
         let initial = (262_144, 3 * MAX_PROJECTION_SCRATCH);
         let mut budget = WitnessBudget::new(initial.0, initial.1);
         let proof =
-            bind_operand(action, ordinal, coordinate, &mut budget).map_err(
+            bind_operand(action, ordinal, coordinate, &mut budget, CargoOperandPass::Legacy).map_err(
                 |error| match error {
                     GraphReceiptError::Unsupported(reason) => reason,
                     GraphReceiptError::Limit(GraphReceiptLimit::Visits) => "cargo_operand_visits",
@@ -834,7 +1113,7 @@ pub(super) mod installed {
         let run = |mut remaining| {
             let mut writer = baseline()?;
             let result =
-                try_write_operand(&mut writer, &mut remaining, action, ordinal, coordinate)?;
+                try_write_operand(&mut writer, &mut remaining, action, ordinal, coordinate, CargoOperandPass::Legacy)?;
             Ok::<_, GraphReceiptError>((writer.finish()?, result.map(|_| ()), remaining))
         };
         let baseline = baseline()
@@ -862,6 +1141,132 @@ pub(super) mod installed {
             committed.encoded_bytes - baseline.encoded_bytes,
         ])
     }
+}
+
+#[test]
+fn cargo_canonical_provider_slots_preserve_exact_normalized_occurrences() {
+    use std::sync::Arc;
+    use slug_build_api_v2::published_value::*;
+    use slug_identity_v2::CanonicalLabel;
+
+    #[derive(Debug)]
+    struct Slots(usize);
+    impl PublishedOriginalBinding for Slots {
+        fn as_any(&self) -> &dyn std::any::Any { self }
+        fn root_count(&self) -> usize { self.0 }
+        fn imported_arenas(&self) -> &[PublishedValueArena] { &[] }
+    }
+
+    fn seal(native: &AnalysisDepset) -> PublishedValueRef {
+        fn append(builder: &mut PublishedValueArenaBuilder, native: &AnalysisDepset, count: &mut usize) -> PublishedNodeId {
+            let root = builder.reserve().unwrap();
+            *count += 1;
+            builder.set_original_slot(root, PublishedRootSlot::new(root.index()).unwrap()).unwrap();
+            let edges = native.successors().map(|slot| match slot {
+                AnalysisDepsetSuccessor::Direct(value) => {
+                    let id = builder.reserve().unwrap();
+                    *count += 1;
+                    builder.set_original_slot(id, PublishedRootSlot::new(id.index()).unwrap()).unwrap();
+                    builder.set_source_artifact(id, value).unwrap();
+                    PublishedDepsetInput::direct(PublishedEdge::Local(id))
+                }
+                AnalysisDepsetSuccessor::Transitive(child) => {
+                    PublishedDepsetInput::transitive(PublishedEdge::Local(append(builder, &child, count)))
+                }
+            }).collect::<Vec<_>>();
+            builder.set_depset(root, native.order(), native.element_type(), native.depth(), native.occurrence(), &edges).unwrap();
+            root
+        }
+        let mut builder = PublishedValueArenaBuilder::new();
+        let mut count = 0;
+        let root = append(&mut builder, native, &mut count);
+        builder.seal(Arc::new(Slots(count))).unwrap().value(root).unwrap()
+    }
+
+    let file = |name| AnalysisValue::artifact(AnalysisArtifact::Source(CanonicalLabel::parse(name).unwrap()));
+    let a = file("@@//:a");
+    let b = file("@@//:b");
+    let c = file("@@//:c");
+    let new = |direct, transitive| AnalysisDepset::new(DepsetOrder::Default, direct, transitive).unwrap();
+    let pair = new(vec![a.clone(), b.clone()], vec![]);
+    let singleton = new(vec![c.clone()], vec![]);
+    let another = new(vec![a.clone()], vec![]);
+    let equal = new(vec![file("@@//:a")], vec![]);
+    let empty = AnalysisDepset::empty(DepsetOrder::Default);
+    let cases = [
+        ([&empty, &empty], ProviderSlots([[0, 0], [0, 0]])),
+        ([&empty, &pair], ProviderSlots([[0, 0], [1, 0]])),
+        ([&singleton, &empty], ProviderSlots([[1, 0], [0, 0]])),
+        ([&pair, &pair], ProviderSlots([[1, 0], [1, 0]])),
+        ([&singleton, &pair], ProviderSlots([[3, 0], [2, 1]])),
+        ([&pair, &singleton], ProviderSlots([[2, 0], [3, 1]])),
+        ([&singleton, &another], ProviderSlots([[3, 0], [3, 1]])),
+        ([&another, &equal], ProviderSlots([[3, 0], [4, 0]])),
+    ];
+    let ample = (16_384, 1 << 20);
+    for (providers, expected) in cases {
+        let mapped = new(vec![], providers.iter().map(|provider| (*provider).clone()).collect());
+        let root = seal(&mapped);
+        let mut legacy = WitnessBudget::new(ample.0, ample.1);
+        assert_eq!(join_transitive_provider_slots(&root, &mapped, providers, &mut legacy),
+            Err(GraphReceiptError::Unsupported("cargo_provider_shape")));
+        let mut budget = WitnessBudget::new(ample.0, ample.1);
+        assert_eq!(join_provider_slots(&root, &mapped, providers, &mut budget), Ok(expected));
+        let left = budget.remaining();
+        let used = (ample.0 - left.0, ample.1 - left.1);
+        let mut exact = WitnessBudget::new(used.0, used.1);
+        assert_eq!(join_provider_slots(&root, &mapped, providers, &mut exact), Ok(expected));
+        assert_eq!(exact.remaining(), (0, 0));
+        assert!(join_provider_slots(&root, &mapped, providers, &mut WitnessBudget::new(used.0 - 1, used.1)).is_err());
+    }
+
+    let counterfeit = new(vec![file("@@//:c"), a], vec![]);
+    assert!(join_provider_slots(&seal(&counterfeit), &counterfeit, [&singleton, &another],
+        &mut WitnessBudget::new(ample.0, ample.1)).is_err());
+    let independent = new(vec![b, c], vec![]);
+    assert!(join_provider_slots(&seal(&independent), &independent, [&pair, &pair],
+        &mut WitnessBudget::new(ample.0, ample.1)).is_err());
+
+    // A reused wrapper and two distinct singleton wrappers with equal
+    // Files both render one File. The two native provider roots and actual
+    // canonical roles must still give different receipt bytes.
+    use slug_query_v2::receipt::{GraphReceiptLimits, GraphReceiptVerb};
+    let wire = |providers: [&AnalysisDepset; 2], bounds| {
+        let mapped = new(vec![], providers.iter().map(|provider| (*provider).clone()).collect());
+        let mut budget = WitnessBudget::new(ample.0, ample.1);
+        let slots = join_provider_slots(&seal(&mapped), &mapped, providers, &mut budget).unwrap();
+        let make_writer = || {
+            let mut writer = GraphReceiptWriter::new(
+                GraphReceiptVerb::Aquery, "cargo-canonical-provider-test",
+                GraphReceiptLimits::new(1, 262_144, 1 << 20, 16),
+            ).unwrap();
+            writer.record(1, |row| row.field(1, |value| value.u32(42))).unwrap();
+            writer
+        };
+        let before = make_writer().finish().unwrap();
+        let mut writer = make_writer();
+        let mut remaining = bounds;
+        let outcome = writer.try_supplement_within(OPERAND_SUPPLEMENT, &mut remaining, |row| {
+            row.field(5, |value| plain_file_owner::write_joined_definitions(
+                value, mapped.node_identity(), providers,
+                |value, file| write_field_artifact_reference(value, file, &|_| None),
+            ))?;
+            let [first, second] = slots.0;
+            row.field(6, |value| value.bytes_parts([&first, &second]))
+        }).unwrap();
+        let digest = writer.finish().unwrap();
+        if outcome.is_err() {
+            assert_eq!(digest, before);
+        }
+        (digest.sha256, outcome, (bounds.0 - remaining.0, bounds.1 - remaining.1))
+    };
+    let (shared, status, _) = wire([&another, &another], ample);
+    assert_eq!(status, Ok(()));
+    let (distinct, status, used) = wire([&another, &equal], ample);
+    assert_eq!(status, Ok(()));
+    assert_ne!(shared, distinct);
+    assert_eq!(wire([&another, &equal], used), (distinct, Ok(()), used));
+    assert!(wire([&another, &equal], (used.0 - 1, used.1)).1.is_err());
 }
 
 #[test]

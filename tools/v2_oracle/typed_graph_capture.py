@@ -556,7 +556,9 @@ def decode_omission_samples(stderr, verb):
                     if "cargo" in census:
                         cargo = census["cargo"]
                         base = {"dispositions", "native_only"}
-                        if not isinstance(cargo, dict) or set(cargo) not in (base, base | {"operand_proofs"}):
+                        if not isinstance(cargo, dict) or set(cargo) not in (
+                                base, base | {"operand_proofs"},
+                                base | {"operand_proofs", "normalized_operand_proofs"}):
                             raise ValueError("invalid Cargo manifest input census")
                         dispositions, native_only = cargo["dispositions"], cargo["native_only"]
                         if (not isinstance(dispositions, list)
@@ -574,6 +576,15 @@ def decode_omission_samples(stderr, verb):
                                     or proofs[0] == 0
                                     or proofs[1] > min(sum(dispositions[7:]), sum(dispositions) - native_only)):
                                 raise ValueError("invalid Cargo operand proof counts")
+                        if "normalized_operand_proofs" in cargo:
+                            normalized = cargo["normalized_operand_proofs"]
+                            if (not isinstance(normalized, list) or len(normalized) != 3
+                                    or any(type(n) is not int for n in normalized)
+                                    or not 0 <= normalized[2] <= normalized[1] <= normalized[0]
+                                        <= proofs[0] - proofs[1]
+                                    or normalized[0] == 0
+                                    or proofs[1] + normalized[1] > sum(dispositions) - native_only):
+                                raise ValueError("invalid normalized Cargo operand proof counts")
     return record
 
 
