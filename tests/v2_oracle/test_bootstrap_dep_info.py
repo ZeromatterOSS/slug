@@ -136,6 +136,46 @@ class DepInfoTransportTests(unittest.TestCase):
         _, incomplete = decode_capture(rows(schema=False), LABELS, BAZEL)
         self.assertFalse(incomplete[TARGET][0])
 
+    def test_nested_build_info_body_scope_and_nominal_gate(self):
+        from tools.v2_oracle.bootstrap_dep_info import (
+            BUILD_INFO_SECTION, BUILD_INFO_FORMATTER_SHA256, nested_build_info_schema,
+        )
+        def capture(nominal):
+            body = [["depset", "default", []], ["none"], ["file",
+                    [TARGET, "", "flag", True, False, False]]] + [["none"]] * 4
+            value = json.loads(rows(edits={"transitive_build_infos": ["build_infos", "default", [[nominal, body]]]}))
+            value[0] = BUILD_INFO_SECTION
+            return (json.dumps(value) + "\n").encode()
+        schema = nested_build_info_schema()
+        self.assertEqual(hashlib.sha256(schema.formatter_bytes()).hexdigest(), BUILD_INFO_FORMATTER_SHA256)
+        self.raw = capture(False)
+        with self.assertRaises(ValueError):
+            decode_capture(self.raw, LABELS, BAZEL)
+        del self.fixture["dep_info_observable"]
+        self.fixture["dep_info_observable"], captured = schema.fixture_sidecar(
+            self.raw, LABELS, BAZEL, self.fixture)
+        self.assertIn((TARGET, "", "flag", True, False, False), tuple(schema.file_coordinates(captured)))
+        self.report["bazel_capture_sha256"] = hashlib.sha256(self.raw).hexdigest()
+        self.report["build_info_members"] = {
+            "members": 1, "body": [1,0,0], "nominal": [0,1], "complete": 0,
+        }
+        with self.assertRaises(ValueError):
+            self.verify()
+        self.report["matched"] = False
+        self.report["fields"]["transitive_build_infos"] = {"matched":0,"different":0,"open":1}
+        self.assertEqual(self.verify(), self.report)
+        self.report["build_info_members"]["complete"] = 1
+        with self.assertRaises(ValueError):
+            self.verify()
+        self.raw = capture(True)
+        del self.fixture["dep_info_observable"]
+        self.fixture["dep_info_observable"], _ = schema.fixture_sidecar(self.raw, LABELS, BAZEL, self.fixture)
+        self.report["bazel_capture_sha256"] = hashlib.sha256(self.raw).hexdigest()
+        self.report["build_info_members"].update(nominal=[1,1], complete=1)
+        self.report["fields"]["transitive_build_infos"] = {"matched":1,"different":0,"open":0}
+        self.report["matched"] = True
+        self.assertEqual(self.verify(), self.report)
+
     def test_rejects_unpaired_stale_or_malformed_report(self):
         pairing = self.pairing
         for edits in ({"edges_equal": False}, {"configuration_pairs": [[BAZEL, SLUG], [BAZEL, SLUG]]},

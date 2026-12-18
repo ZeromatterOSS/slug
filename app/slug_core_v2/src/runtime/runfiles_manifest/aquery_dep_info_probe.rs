@@ -29,6 +29,12 @@ use super::slug_edges;
 const PROVIDER_SOURCE: &str = "@@rules_rust+//rust/private:providers.bzl";
 const PROVIDER: &str = "@@rules_rust+//rust/private:providers.bzl%DepInfo";
 const SECTION: &str = "slug-dep-info-observable-v1";
+const BUILD_INFO_SECTION: &str = "slug-dep-info-observable-build-infos-v2";
+const BUILD_INFO_FORMATTER_SHA256: &str = "0614149f4cd3273bc05599643c9e0b21147c4b327f025eded9d7104400ab40e0";
+const BUILD_INFO_FIELDS: [&str; 7] = [
+    "compile_data", "dep_env", "flags", "link_search_paths", "linker_flags", "out_dir", "rustc_env",
+];
+const MAX_BUILD_INFO_ROWS: usize = 128;
 const MAX_WIRE: usize = 1 << 20;
 const FORMATTER_SHA256: &str = "df10f1034b6108a2d4d7f5c67a4630edaeddcc50a5bb07bbfa9abea9d39ef5aa";
 const MAX_LABELS: usize = 128;
@@ -140,6 +146,20 @@ enum Field<'a> {
     None,
     File(File<'a>),
     Depset(DepsetOrder, Vec<File<'a>>),
+    BuildInfos(DepsetOrder, Vec<BuildInfoRow<'a>>),
+}
+
+struct BuildInfoRow<'a> {
+    bazel_nominal: bool,
+    fields: [Field<'a>; 7],
+}
+
+#[derive(Default)]
+struct BuildInfoStats {
+    members: usize,
+    body: [usize; 3],
+    nominal: [usize; 2],
+    complete: usize,
 }
 
 fn count(value: &Value) -> Result<u64, &'static str> {
@@ -187,12 +207,46 @@ fn field(index: usize, value: &Value) -> Result<Field<'_>, &'static str> {
 
 type Rows<'a> = BTreeMap<&'a str, Option<Vec<Field<'a>>>>;
 
-fn read_rows<'a>(records: &'a [Value], labels: &BTreeSet<&str>) -> Result<Rows<'a>, &'static str> {
+fn field_with_build_infos(index: usize, value: &Value, enabled: bool) -> Result<Field<'_>, &'static str> {
+    if enabled && index == 3
+        && let [tag, mode, members] = items(value)?
+        && tag == "build_infos"
+    {
+        if order(mode)? != DepsetOrder::Default {
+            return Err("BuildInfo member order");
+        }
+        let members = items(members)?;
+        if !(1..=MAX_BUILD_INFO_ROWS).contains(&members.len()) {
+            return Err("BuildInfo member count");
+        }
+        let rows = members.iter().map(|row| {
+            let [nominal, fields] = items(row)? else {
+                return Err("BuildInfo member width");
+            };
+            let fields = items(fields)?;
+            if fields.len() != BUILD_INFO_FIELDS.len() {
+                return Err("BuildInfo fields width");
+            }
+            let fields = fields.iter().enumerate()
+                .map(|(index, value)| field(if index == 0 { 2 } else { 0 }, value))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(BuildInfoRow {
+                bazel_nominal: flag(nominal)?,
+                fields: fields.try_into().map_err(|_| "BuildInfo fields width")?,
+            })
+        }).collect::<Result<Vec<_>, &'static str>>()?;
+        return Ok(Field::BuildInfos(DepsetOrder::Default, rows));
+    }
+    field(index, value)
+}
+
+fn read_rows<'a>(records: &'a [Value], labels: &BTreeSet<&str>, build_infos: bool) -> Result<Rows<'a>, &'static str> {
     if records.len() != labels.len() {
         return Err("DepInfo selected row count differs");
     }
     let mut rows = BTreeMap::new();
     let mut file_rows = 0usize;
+    let mut build_rows = 0usize;
     for record in records {
         let [section, selected, provider, schema, fields] = items(record)? else {
             return Err("DepInfo invalid outer row");
@@ -200,7 +254,8 @@ fn read_rows<'a>(records: &'a [Value], labels: &BTreeSet<&str>) -> Result<Rows<'
         let selected = text(selected)?;
         let schema = flag(schema)?;
         let fields = items(fields)?;
-        if section != SECTION || !labels.contains(selected) {
+        let expected_section = if build_infos { BUILD_INFO_SECTION } else { SECTION };
+        if section != expected_section || !labels.contains(selected) {
             return Err("DepInfo unexpected selected label");
         }
         let fields = if provider.is_null() && !schema && fields.is_empty() {
@@ -219,9 +274,12 @@ fn read_rows<'a>(records: &'a [Value], labels: &BTreeSet<&str>) -> Result<Rows<'
                 {
                     return Err("DepInfo field order or schema differs");
                 }
-                let evidence = field(index, value)?;
-                file_rows += files(&evidence).len();
-                if file_rows > MAX_MEMBERS {
+                let evidence = field_with_build_infos(index, value, build_infos)?;
+                file_rows += all_files(&evidence).count();
+                if let Field::BuildInfos(_, rows) = &evidence {
+                    build_rows += rows.len();
+                }
+                if file_rows > MAX_MEMBERS || build_rows > MAX_MEMBERS {
                     return Err("DepInfo selected File coordinate limit");
                 }
                 parsed.push(evidence);
@@ -239,8 +297,16 @@ fn files<'a, 'b>(field: &'a Field<'b>) -> &'a [File<'b>] {
     match field {
         Field::File(file) => std::slice::from_ref(file),
         Field::Depset(_, files) => files,
-        Field::Open | Field::None => &[],
+        Field::Open | Field::None | Field::BuildInfos(..) => &[],
     }
+}
+
+fn all_files<'a, 'b>(field: &'a Field<'b>) -> impl Iterator<Item = &'a File<'b>> {
+    let rows = match field {
+        Field::BuildInfos(_, rows) => rows.as_slice(),
+        _ => &[],
+    };
+    files(field).iter().chain(rows.iter().flat_map(|row| row.fields.iter().flat_map(files)))
 }
 
 #[derive(Clone, Copy)]
@@ -266,7 +332,7 @@ pub(super) struct BazelFiles<'a> {
 
 impl<'a> BazelFiles<'a> {
     fn from_rows(rows: &Rows<'a>) -> Self {
-        Self::from_files(rows.values().flatten().flatten().flat_map(files))
+        Self::from_files(rows.values().flatten().flatten().flat_map(all_files))
     }
 
     pub(super) fn from_files<'f>(files: impl IntoIterator<Item = &'f File<'a>>) -> Self
@@ -573,19 +639,102 @@ pub(super) fn records(bytes: &[u8]) -> Result<Vec<Value>, &'static str> {
         .collect()
 }
 
+fn compare_build_infos(
+    order: DepsetOrder,
+    expected: &[BuildInfoRow<'_>],
+    actual: Option<&AnalysisValue>,
+    proofs: &FileProofs<'_>,
+    work: &mut usize,
+    scratch: &mut usize,
+    stats: &mut BuildInfoStats,
+) -> Verdict {
+    stats.members += expected.len();
+    stats.nominal[0] += expected.iter().filter(|row| row.bazel_nominal).count();
+    let any_nominal_open = expected.iter().any(|row| {
+        !row.bazel_nominal || row.fields.iter().any(|field| matches!(field, Field::Open))
+    });
+    let mut unresolved = |verdict| {
+        stats.body[Verdict::Open as usize] += expected.len();
+        if any_nominal_open { Verdict::Open } else { verdict }
+    };
+    let Some(AnalysisValueKind::Depset(root)) = actual.map(AnalysisValue::kind) else {
+        return unresolved(if actual.is_some() { Verdict::Different } else { Verdict::Open });
+    };
+    if root.order() != order || root.element_type() != AnalysisValueType::Struct {
+        return unresolved(Verdict::Different);
+    }
+    let Ok(actual) = root.to_list_charged(|visits, bytes| {
+        let left = work.checked_sub(visits).ok_or(())?;
+        let storage = scratch.checked_sub(bytes).ok_or(())?;
+        *work = left;
+        *scratch = storage;
+        Ok::<(), ()>(())
+    }) else {
+        return unresolved(Verdict::Open);
+    };
+    if actual.len() != expected.len() {
+        return unresolved(Verdict::Different);
+    }
+    let identity = slug_build_api_v2::ProviderIdentity::user(
+        ProviderId::new(PROVIDER_SOURCE, "BuildInfo").expect("pinned BuildInfo"),
+    );
+    let mut verdict = Verdict::Matched;
+    let mut nominal_open = any_nominal_open;
+    for (row, member) in expected.iter().zip(&actual) {
+        let Some(left) = work.checked_sub(1 + BUILD_INFO_FIELDS.len()) else {
+            stats.body[Verdict::Open as usize] += 1;
+            nominal_open = true;
+            continue;
+        };
+        *work = left;
+        let AnalysisValueKind::Provider(provider) = member.kind() else {
+            stats.body[Verdict::Open as usize] += 1;
+            nominal_open = true;
+            continue;
+        };
+        let slug_nominal = provider.identity() == &identity && provider.has_schema();
+        stats.nominal[1] += usize::from(slug_nominal);
+        nominal_open |= !slug_nominal;
+        let mut body = Verdict::Matched;
+        if provider.fields().len() != BUILD_INFO_FIELDS.len() {
+            body = Verdict::Different;
+        } else {
+            for (index, (name, evidence)) in BUILD_INFO_FIELDS.iter().zip(&row.fields).enumerate() {
+                let member = provider.field(name).map_or(Verdict::Different, |value| {
+                    compare_field(evidence, value, proofs, work, scratch, if index == 0 { 2 } else { 0 })
+                });
+                if member == Verdict::Different {
+                    body = Verdict::Different;
+                } else if member == Verdict::Open && body == Verdict::Matched {
+                    body = Verdict::Open;
+                }
+            }
+        }
+        stats.body[body as usize] += 1;
+        stats.complete += usize::from(row.bazel_nominal && slug_nominal && body == Verdict::Matched);
+        if body == Verdict::Different {
+            verdict = Verdict::Different;
+        } else if body == Verdict::Open && verdict == Verdict::Matched {
+            verdict = Verdict::Open;
+        }
+    }
+    if nominal_open { Verdict::Open } else { verdict }
+}
+
 pub(super) struct DepInfoInputs<'a> {
     configuration: &'a str,
     graph_sha: &'a Value,
     sidecar_sha: &'a Value,
     labels: BTreeSet<&'a str>,
     records: Vec<Value>,
+    build_infos: bool,
 }
 
 pub(super) struct SelectedRows<'a>(Rows<'a>);
 
 impl<'a> SelectedRows<'a> {
     pub(super) fn files(&self) -> impl Iterator<Item = &File<'a>> {
-        self.0.values().flatten().flatten().flat_map(files)
+        self.0.values().flatten().flatten().flat_map(all_files)
     }
 
     pub(super) fn bazel_files(&self) -> BazelFiles<'a> {
@@ -727,8 +876,9 @@ impl<'a> DepInfoInputs<'a> {
     pub(super) fn read(manifest: &'a Value) -> Self {
         assert!(fixture::is_installed_bootstrap(manifest));
         let sidecar = &manifest["dep_info_observable"];
-        assert_eq!(sidecar["scope"], SECTION);
-        assert_eq!(sidecar["formatter_sha256"], FORMATTER_SHA256);
+        let build_infos = sidecar["scope"] == BUILD_INFO_SECTION;
+        assert_eq!(sidecar["scope"], if build_infos { BUILD_INFO_SECTION } else { SECTION });
+        assert_eq!(sidecar["formatter_sha256"], if build_infos { BUILD_INFO_FORMATTER_SHA256 } else { FORMATTER_SHA256 });
         assert_eq!(
             sidecar["configuration_flags"],
             manifest["configuration_flags"]
@@ -760,11 +910,12 @@ impl<'a> DepInfoInputs<'a> {
             sidecar_sha: &sidecar["sha256"],
             labels,
             records,
+            build_infos,
         }
     }
 
     pub(super) fn rows(&self) -> SelectedRows<'_> {
-        SelectedRows(read_rows(&self.records, &self.labels).unwrap())
+        SelectedRows(read_rows(&self.records, &self.labels, self.build_infos).unwrap())
     }
 
     pub(super) fn pair<'r>(
@@ -772,7 +923,7 @@ impl<'a> DepInfoInputs<'a> {
         rows: &'r SelectedRows<'r>,
         aquery: PairedAquery<'_>,
     ) -> Result<PairedDepInfo<'r>, &'static str> {
-        let expected_files = rows.0.values().flatten().flatten().flat_map(files).collect();
+        let expected_files = rows.0.values().flatten().flatten().flat_map(all_files).collect();
         let PairedProviderFiles { slug_configuration, owners, proofs, work } =
             pair_provider_files(self.configuration, &self.labels, expected_files, aquery)?;
         Ok(PairedDepInfo { origin: self, rows, slug_configuration, owners, proofs, work })
@@ -830,6 +981,7 @@ impl PairedDepInfo<'_> {
         let provider_id = ProviderId::new(PROVIDER_SOURCE, "DepInfo").unwrap();
         let mut seen = BTreeSet::new();
         let mut counts = [[0usize; 3]; FIELDS.len()];
+        let mut build_stats = BuildInfoStats::default();
         let mut scratch = MAX_WIRE;
         for analysis in evaluation.analyses() {
             let Some(key) = analysis.configured_target_key() else {
@@ -851,6 +1003,10 @@ impl PairedDepInfo<'_> {
             let evidence = rows.0[selected].as_ref();
             for (index, name) in FIELDS.iter().enumerate() {
                 let verdict = match (provider.and_then(|provider| provider.field(name)), evidence) {
+                    (actual, Some(fields)) if matches!(&fields[index], Field::BuildInfos(..)) => {
+                        let Field::BuildInfos(order, rows) = &fields[index] else { unreachable!() };
+                        compare_build_infos(*order, rows, actual, &proofs, &mut work, &mut scratch, &mut build_stats)
+                    }
                     (Some(value), Some(fields)) => compare_field(
                         &fields[index],
                         value,
@@ -879,9 +1035,7 @@ impl PairedDepInfo<'_> {
                 "configuration_pairs": [[origin.configuration, slug_configuration]],
             }),
         );
-        println!(
-            "SLUG_CQUERY_DEP_INFO_OBSERVABLE {}",
-            json!({
+        let mut report = json!({
                 "matched": matched,
                 "bazel_capture_sha256": origin.sidecar_sha,
                 "bazel_graph_sha256": origin.graph_sha,
@@ -890,8 +1044,16 @@ impl PairedDepInfo<'_> {
                 "fields": FIELDS.iter().zip(counts).map(|(name, [matched, different, open])|
                     (name, json!({"matched": matched, "different": different, "open": open})))
                     .collect::<BTreeMap<_, _>>(),
-            })
-        );
+        });
+        if origin.build_infos {
+            report["build_info_members"] = json!({
+                "members": build_stats.members,
+                "body": build_stats.body,
+                "nominal": build_stats.nominal,
+                "complete": build_stats.complete,
+            });
+        }
+        println!("SLUG_CQUERY_DEP_INFO_OBSERVABLE {report}");
         Ok(())
     }
 }
@@ -1151,4 +1313,65 @@ fn observable_dep_info_requires_structural_file_join_and_order() {
         compare(&projected(DepsetOrder::Preorder, [a, b])),
         Verdict::Different
     );
+}
+
+
+#[test]
+fn observable_build_info_members_keep_body_and_nominal_proofs_independent() {
+    use slug_build_api_v2::{AnalysisDepset, ProviderIdentity, ProviderOccurrence};
+    let a = AnalysisArtifact::Source(CanonicalLabel::parse("@@//:a").unwrap());
+    let b = AnalysisArtifact::Source(CanonicalLabel::parse("@@//:b").unwrap());
+    let raw = json!(["build_infos", "default", [[true, [
+        ["depset", "postorder", [["@@//:a", "", "a", true, false, false],
+                                 ["@@//:b", "", "b", true, false, false]]],
+        ["none"], ["file", ["@@//:a", "", "a", true, false, false]],
+        ["none"], ["none"], ["none"], ["none"]
+    ]]]]);
+    assert!(field_with_build_infos(3, &raw, false).is_err());
+    let mut expected = field_with_build_infos(3, &raw, true).unwrap();
+    let actual = |name: &str, reverse: bool| {
+        let files = if reverse { [b.clone(), a.clone()] } else { [a.clone(), b.clone()] };
+        let build = ProviderOccurrence::new(
+            ProviderIdentity::user(ProviderId::new(PROVIDER_SOURCE, name).unwrap()),
+            [
+                ("compile_data", AnalysisValue::depset(AnalysisDepset::new(
+                    DepsetOrder::Postorder, files.into_iter().map(AnalysisValue::artifact).collect(), Vec::new()
+                ).unwrap())),
+                ("dep_env", AnalysisValue::none()),
+                ("flags", AnalysisValue::artifact(a.clone())),
+                ("link_search_paths", AnalysisValue::none()),
+                ("linker_flags", AnalysisValue::none()),
+                ("out_dir", AnalysisValue::none()),
+                ("rustc_env", AnalysisValue::none()),
+            ],
+        ).with_schema_classification(true);
+        AnalysisValue::depset(AnalysisDepset::new(
+            DepsetOrder::Default, vec![AnalysisValue::provider(build)], Vec::new(),
+        ).unwrap())
+    };
+    let compare = |expected: &Field<'_>, actual: &AnalysisValue, missing: bool| {
+        let proofs: FileProofs<'_> = all_files(expected).map(|file| {
+            let artifact = if missing && file.path == "b" { None }
+                else if file.path == "a" { Some(a.clone()) } else { Some(b.clone()) };
+            (file, artifact)
+        }).collect();
+        let Field::BuildInfos(order, rows) = expected else { unreachable!() };
+        let mut stats = BuildInfoStats::default();
+        let mut work = 1000;
+        let mut scratch = MAX_WIRE;
+        let verdict = compare_build_infos(*order, rows, Some(actual), &proofs, &mut work, &mut scratch, &mut stats);
+        (verdict, stats.body, stats.nominal, stats.complete)
+    };
+    assert_eq!(compare(&expected, &actual("BuildInfo", false), false),
+        (Verdict::Matched, [1,0,0], [1,1], 1));
+    assert_eq!(compare(&expected, &actual("Foreign", false), false),
+        (Verdict::Open, [1,0,0], [1,0], 0));
+    assert_eq!(compare(&expected, &actual("BuildInfo", true), false),
+        (Verdict::Different, [0,1,0], [1,1], 0));
+    assert_eq!(compare(&expected, &actual("BuildInfo", false), true),
+        (Verdict::Open, [0,0,1], [1,1], 0));
+    let Field::BuildInfos(_, rows) = &mut expected else { unreachable!() };
+    rows[0].bazel_nominal = false;
+    assert_eq!(compare(&expected, &actual("BuildInfo", false), false),
+        (Verdict::Open, [1,0,0], [0,1], 0));
 }

@@ -13,6 +13,14 @@ FORMATTER = Path(__file__).with_name("bootstrap_dep_info.bzl")
 FORMATTER_BYTES = 7901
 FORMATTER_SHA256 = "df10f1034b6108a2d4d7f5c67a4630edaeddcc50a5bb07bbfa9abea9d39ef5aa"
 SECTION = "slug-dep-info-observable-v1"
+BUILD_INFO_SECTION = "slug-dep-info-observable-build-infos-v2"
+BUILD_INFO_FRAGMENT = Path(__file__).with_name("bootstrap_dep_info_build_infos.bzl")
+BUILD_INFO_FORMATTER_BYTES = 12073
+BUILD_INFO_FORMATTER_SHA256 = "0614149f4cd3273bc05599643c9e0b21147c4b327f025eded9d7104400ab40e0"
+BUILD_INFO_FRAGMENT_BYTES = 4077
+BUILD_INFO_FRAGMENT_SHA256 = "f7e6dbd609330b19ee600a284b6c20123a6f4eeff9a4a78816f6cdebc9705b6c"
+BUILD_INFO_FIELDS = ("compile_data", "dep_env", "flags", "link_search_paths", "linker_flags", "out_dir", "rustc_env")
+MAX_BUILD_INFO_ROWS = 128
 PROVIDER = "@@rules_rust+//rust/private:providers.bzl%DepInfo"
 FIELDS = (
     "dep_env", "direct_crates", "link_search_path_files", "transitive_build_infos",
@@ -36,8 +44,28 @@ SHA256 = BAZEL_CONFIGURATION
 COMPONENT = re.compile(r"[A-Za-z0-9_+.-]+")
 
 
-def formatter_bytes():
-    return pinned(FORMATTER, FORMATTER_BYTES, FORMATTER_SHA256)
+def formatter_bytes(*, build_infos=False):
+    raw = pinned(FORMATTER, FORMATTER_BYTES, FORMATTER_SHA256)
+    if not build_infos:
+        return raw
+    fragment = pinned(BUILD_INFO_FRAGMENT, BUILD_INFO_FRAGMENT_BYTES, BUILD_INFO_FRAGMENT_SHA256)
+    replacements = (
+        (b'_SECTION = "slug-dep-info-observable-v1"', b'_SECTION = "slug-dep-info-observable-build-infos-v2"'),
+        (b"def _field(name, provider, budget, file_budget):", b"def _simple_field(name, provider, budget, file_budget, build = False):"),
+        (b'if name == "dep_env":', b'if name == "dep_env" or (build and name != "compile_data"):'),
+        (b"file_budget[0] -= 1  # dep_env is the first field and projects at most one File.",
+         b'if file_budget[0] == 0:\n            return _open("wire_limit")\n        file_budget[0] -= 1'),
+        (b"def format(target):", fragment + b"\n\ndef format(target):"),
+        (b"_field(name, provider, left - len(head) - 2, file_budget)",
+         b"_field(name, provider, left - len(head) - 2, file_budget, available)"),
+    )
+    for before, after in replacements:
+        if raw.count(before) != 1:
+            raise ValueError("nested BuildInfo formatter preimage")
+        raw = raw.replace(before, after)
+    if len(raw) != BUILD_INFO_FORMATTER_BYTES or hashlib.sha256(raw).hexdigest() != BUILD_INFO_FORMATTER_SHA256:
+        raise ValueError("nested BuildInfo generated formatter differs")
+    return raw
 
 
 def _path(value, *, empty=False):
@@ -88,10 +116,24 @@ def _file(value):
     return tuple(value)
 
 
-def _field(name, body):
+def _field(name, body, *, build_infos=False):
     if not isinstance(body, list) or not body:
         raise ValueError("invalid DepInfo field evidence")
     tag = body[0]
+    if tag == "build_infos" and build_infos and name == "transitive_build_infos" and len(body) == 3:
+        _, order, members = body
+        if (type(order) is not str or order != "default" or type(members) is not list
+                or not 1 <= len(members) <= MAX_BUILD_INFO_ROWS):
+            raise ValueError("invalid nested BuildInfo depset")
+        rows = []
+        for member in members:
+            if (type(member) is not list or len(member) != 2 or type(member[0]) is not bool
+                    or type(member[1]) is not list or len(member[1]) != len(BUILD_INFO_FIELDS)):
+                raise ValueError("invalid nested BuildInfo member")
+            fields = tuple(_field("compile_data" if index == 0 else "dep_env", field)
+                           for index, field in enumerate(member[1]))
+            rows.append((member[0], fields))
+        return ("build_infos", order, tuple(rows))
     if tag == "none" and name == "dep_env" and len(body) == 1:
         return ("none",)
     if tag == "file" and name == "dep_env" and len(body) == 2:
@@ -119,7 +161,25 @@ def _field(name, body):
     raise ValueError("invalid DepInfo field disposition")
 
 
-def decode_capture(raw, labels, configuration):
+def _file_coordinates(evidence):
+    if evidence[0] == "file":
+        yield evidence[1]
+    elif evidence[0] == "depset":
+        yield from evidence[2]
+    elif evidence[0] == "build_infos":
+        for _, fields in evidence[2]:
+            for field in fields:
+                yield from _file_coordinates(field)
+
+
+def file_coordinates(rows):
+    for complete, fields in rows.values():
+        if complete:
+            for evidence in fields.values():
+                yield from _file_coordinates(evidence)
+
+
+def decode_capture(raw, labels, configuration, *, build_infos=False):
     """Bind a supervised command's bytes to its exact selected configuration.
 
     The caller supplies the established label catalog for the selected nodes.
@@ -136,7 +196,7 @@ def decode_capture(raw, labels, configuration):
         raise ValueError("DepInfo capture is not ASCII") from error
     if len(lines) != len(expected):
         raise ValueError("configured DepInfo capture row count differs")
-    rows, file_rows = {}, 0
+    rows, file_rows, build_rows = {}, 0, 0
     for line in lines:
         try:
             row = json.loads(line)
@@ -145,7 +205,7 @@ def decode_capture(raw, labels, configuration):
         if not isinstance(row, list) or len(row) != 5:
             raise ValueError("invalid DepInfo capture row")
         section, label, provider, complete, fields = row
-        if (section != SECTION or not _label(label) or label not in expected or label in rows
+        if (section != (BUILD_INFO_SECTION if build_infos else SECTION) or not _label(label) or label not in expected or label in rows
                 or type(complete) is not bool or not isinstance(fields, list)):
             raise ValueError("DepInfo capture differs from selected configured nodes")
         if provider is None and not complete and not fields:
@@ -157,28 +217,27 @@ def decode_capture(raw, labels, configuration):
         for name, field in zip(FIELDS, fields):
             if not isinstance(field, list) or len(field) != 2 or field[0] != name:
                 raise ValueError("DepInfo field order differs")
-            evidence = _field(name, field[1])
+            evidence = _field(name, field[1], build_infos=build_infos)
             if complete and evidence[:2] == ("open", "field_absent"):
                 raise ValueError("DepInfo complete schema has a missing field")
-            if evidence[0] == "file":
-                file_rows += 1
-            elif evidence[0] == "depset":
-                file_rows += len(evidence[2])
-            if file_rows > MAX_FILE_MEMBERS:
+            file_rows += sum(1 for _ in _file_coordinates(evidence))
+            if evidence[0] == "build_infos":
+                build_rows += len(evidence[2])
+            if file_rows > MAX_FILE_MEMBERS or build_rows > MAX_FILE_MEMBERS:
                 raise ValueError("DepInfo configured File coordinate limit")
             normalized[name] = evidence
         rows[label] = (complete, normalized)
     return configuration, rows
 
 
-def fixture_sidecar(raw, labels, configuration, fixture):
+def fixture_sidecar(raw, labels, configuration, fixture, *, build_infos=False):
     """Prepare the bounded manifest entry for a supervised Bazel capture.
 
     The caller publishes raw bytes to the returned reserved sibling path
     under the existing private output custody. This helper performs no I/O.
     """
     labels = _selected(labels)
-    _, rows = decode_capture(raw, labels, configuration)
+    _, rows = decode_capture(raw, labels, configuration, build_infos=build_infos)
     if not isinstance(fixture, dict):
         raise ValueError("DepInfo requires a protected fixture manifest")
     graph = fixture.get("bazel_graph")
@@ -192,8 +251,8 @@ def fixture_sidecar(raw, labels, configuration, fixture):
             or any(not isinstance(flag, str) or not 0 < len(flag) <= 4096 for flag in flags)):
         raise ValueError("DepInfo capture lacks the protected graph scope")
     entry = {
-        "scope": SECTION,
-        "formatter_sha256": FORMATTER_SHA256,
+        "scope": BUILD_INFO_SECTION if build_infos else SECTION,
+        "formatter_sha256": BUILD_INFO_FORMATTER_SHA256 if build_infos else FORMATTER_SHA256,
         "configuration_flags": flags.copy(),
         "bazel_graph_sha256": graph_sha,
         "configuration": configuration,
@@ -255,8 +314,9 @@ def verify_protected_report(stdout, returncode, *, bazel_raw, fixture, action_pa
     if not isinstance(sidecar, dict):
         raise ValueError("DepInfo fixture lacks capture binding")
     base = {key: value for key, value in fixture.items() if key != "dep_info_observable"}
+    build_infos = sidecar.get("scope") == BUILD_INFO_SECTION
     expected, rows = fixture_sidecar(bazel_raw, sidecar.get("labels", ()),
-                                     sidecar.get("configuration"), base)
+                                     sidecar.get("configuration"), base, build_infos=build_infos)
     if sidecar != expected:
         raise ValueError("DepInfo fixture changed after the Bazel capture")
     expected_pair = _configured_pair(action_pairing, expected["configuration"])
@@ -269,9 +329,12 @@ def verify_protected_report(stdout, returncode, *, bazel_raw, fixture, action_pa
         report = json.loads(records[0], object_pairs_hook=_json_object)
     except (ValueError, RecursionError) as error:
         raise ValueError("invalid DepInfo comparison JSON") from error
+    keys = {"bazel_capture_sha256", "bazel_graph_sha256",
+            "configuration_pair", "configured_rows", "fields", "matched"}
+    if build_infos:
+        keys.add("build_info_members")
     if (not isinstance(report, dict)
-            or set(report) != {"bazel_capture_sha256", "bazel_graph_sha256",
-                               "configuration_pair", "configured_rows", "fields", "matched"}
+            or set(report) != keys
             or report["bazel_capture_sha256"] != expected["sha256"]
             or report["bazel_graph_sha256"] != expected["bazel_graph_sha256"]
             or report["configuration_pair"] != expected_pair
@@ -284,13 +347,52 @@ def verify_protected_report(stdout, returncode, *, bazel_raw, fixture, action_pa
     verdicts = report["fields"]
     for name, counts in verdicts.items():
         open_rows = sum(not complete or fields[name][0] == "open"
+                        or fields[name][0] == "build_infos" and any(
+                            not nominal or any(field[0] == "open" for field in body)
+                            for nominal, body in fields[name][2])
                         for complete, fields in rows.values())
         if (not isinstance(counts, dict) or set(counts) != {"matched", "different", "open"}
                 or any(type(count) is not int or not 0 <= count <= len(rows)
                        for count in counts.values())
                 or sum(counts.values()) != len(rows) or counts["open"] < open_rows):
             raise ValueError("DepInfo field verdicts overclaim the observed cohort")
+    if build_infos:
+        members = [member for complete, fields in rows.values() if complete
+                   and fields["transitive_build_infos"][0] == "build_infos"
+                   for member in fields["transitive_build_infos"][2]]
+        stats = report["build_info_members"]
+        if (type(stats) is not dict or set(stats) != {"members", "body", "nominal", "complete"}
+                or type(stats["members"]) is not int or stats["members"] != len(members)
+                or type(stats["body"]) is not list or len(stats["body"]) != 3
+                or type(stats["nominal"]) is not list or len(stats["nominal"]) != 2
+                or any(type(n) is not int or not 0 <= n <= len(members)
+                       for n in (*stats["body"], *stats["nominal"], stats["complete"]))
+                or sum(stats["body"]) != len(members)
+                or stats["body"][0] > sum(all(field[0] != "open" for field in body)
+                                           for _, body in members)
+                or stats["nominal"][0] != sum(int(nominal) for nominal, _ in members)
+                or stats["complete"] > min(stats["body"][0], *stats["nominal"])
+                or verdicts["transitive_build_infos"]["matched"] == len(rows)
+                   and stats["complete"] != len(members)):
+            raise ValueError("nested BuildInfo body/nominal conservation")
     complete = all(counts["matched"] == len(rows) for counts in verdicts.values())
     if report["matched"] != complete:
         raise ValueError("DepInfo overall verdict differs from its fields")
     return report
+
+
+def nested_build_info_schema():
+    """Use the ordinary protected provider-capture transport with the v2 formatter."""
+    from functools import partial
+    from types import SimpleNamespace
+    return SimpleNamespace(
+        SECTION=BUILD_INFO_SECTION, FORMATTER=FORMATTER, SIDECAR=SIDECAR, MAX_WIRE=MAX_WIRE,
+        MAX_FIXTURE=MAX_FIXTURE, MAX_CHILD_OUTPUT=MAX_CHILD_OUTPUT,
+        FORMATTER_BYTES=BUILD_INFO_FORMATTER_BYTES, FORMATTER_SHA256=BUILD_INFO_FORMATTER_SHA256,
+        formatter_bytes=partial(formatter_bytes, build_infos=True),
+        configured_query=configured_query,
+        decode_capture=partial(decode_capture, build_infos=True),
+        fixture_sidecar=partial(fixture_sidecar, build_infos=True),
+        file_coordinates=file_coordinates, _json_object=_json_object,
+        _configured_pair=_configured_pair, verify_protected_report=verify_protected_report,
+    )

@@ -13,6 +13,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 const SECTION: &str = "slug-cc-info-observable-v1";
+const MERGE_ORDER_SECTION: &str = "slug-cc-info-observable-merge-order-v2";
+const MERGE_ORDER_OWNER: &str = "@@//app/slug_reapi_cache_v2:slug_reapi_cache_v2";
+const MERGE_ORDER_FORMATTER_SHA256: &str = "198ac1a31616da830ad226d7e5240669a619785f00f24a8ffecfddf5699e2a03";
 const PROVIDER: &str = "@@rules_cc+//cc/private:cc_info.bzl%CcInfo";
 const SOURCE: &str = "@@rules_cc+//cc/private:cc_info.bzl";
 const LINKER_SOURCE: &str = "@@rules_cc+//cc/private/link:create_linker_input.bzl";
@@ -414,6 +417,7 @@ fn decode_nodes(value: &Value, depth: usize, remaining: &mut usize) -> bool {
 fn read_rows<'a>(
     records: &'a [Value],
     labels: &BTreeSet<&str>,
+    merge_order: bool,
 ) -> Result<SelectedRows<'a>, &'static str> {
     let mut nodes = MAX_DECODE_NODES;
     if records.iter().any(|row| !decode_nodes(row, 20, &mut nodes)) {
@@ -431,7 +435,10 @@ fn read_rows<'a>(
         let owner = text(owner)?;
         let schema = dep_info::flag(schema)?;
         let fields = items(fields)?;
-        if section != SECTION || !labels.contains(owner) {
+        let expected_section = if merge_order { MERGE_ORDER_SECTION } else { SECTION };
+        if section != expected_section || !labels.contains(owner)
+            || merge_order && (labels.len() != 1 || owner != MERGE_ORDER_OWNER)
+        {
             return Err("CcInfo owner");
         }
         let body = if provider.is_null() && !schema && fields.is_empty() {
@@ -449,6 +456,11 @@ fn read_rows<'a>(
                     return Err("CcInfo field order");
                 }
                 let value = evidence(*mode, field)?;
+                if merge_order && *name == "linking_context.linker_inputs.order"
+                    && !matches!(&value, Evidence::Open | Evidence::Order(DepsetOrder::Topological))
+                {
+                    return Err("CcInfo merge-order evidence");
+                }
                 let mut refs = Vec::new();
                 value.visit_files(&mut refs);
                 count = count
@@ -862,6 +874,7 @@ pub(super) struct CcInfoInputs<'a> {
     sidecar_sha: &'a Value,
     labels: BTreeSet<&'a str>,
     records: Vec<Value>,
+    merge_order: bool,
 }
 pub(super) struct PairedCcInfo<'a> {
     origin: &'a CcInfoInputs<'a>,
@@ -872,8 +885,9 @@ impl<'a> CcInfoInputs<'a> {
     pub(super) fn read(manifest: &'a Value) -> Self {
         assert!(fixture::is_installed_bootstrap(manifest));
         let sidecar = &manifest["cc_info_observable"];
-        assert_eq!(sidecar["scope"], SECTION);
-        assert_eq!(sidecar["formatter_sha256"], FORMATTER_SHA256);
+        let merge_order = sidecar["scope"] == MERGE_ORDER_SECTION;
+        assert_eq!(sidecar["scope"], if merge_order { MERGE_ORDER_SECTION } else { SECTION });
+        assert_eq!(sidecar["formatter_sha256"], if merge_order { MERGE_ORDER_FORMATTER_SHA256 } else { FORMATTER_SHA256 });
         assert_eq!(
             sidecar["configuration_flags"],
             manifest["configuration_flags"]
@@ -909,10 +923,11 @@ impl<'a> CcInfoInputs<'a> {
             sidecar_sha: &sidecar["sha256"],
             labels,
             records,
+            merge_order,
         }
     }
     pub(super) fn rows(&self) -> SelectedRows<'_> {
-        read_rows(&self.records, &self.labels).unwrap()
+        read_rows(&self.records, &self.labels, self.merge_order).unwrap()
     }
     pub(super) fn pair<'r>(
         &'r self,

@@ -11,6 +11,13 @@ FORMATTER = Path(__file__).with_name("bootstrap_cc_info.bzl")
 FORMATTER_BYTES = 13338
 FORMATTER_SHA256 = "f9c01f41d929849857c448f9c22003146102fc9ecb436444bd624b88a1001a02"
 SECTION = "slug-cc-info-observable-v1"
+MERGE_ORDER_SECTION = "slug-cc-info-observable-merge-order-v2"
+MERGE_ORDER_OWNER = "@@//app/slug_reapi_cache_v2:slug_reapi_cache_v2"
+MERGE_ORDER_FIELD = "linking_context.linker_inputs.order"
+MERGE_ORDER_FORMATTER_BYTES = 14207
+MERGE_ORDER_FORMATTER_SHA256 = "198ac1a31616da830ad226d7e5240669a619785f00f24a8ffecfddf5699e2a03"
+MERGE_ORDER_BUILD_BYTES = 1111
+MERGE_ORDER_BUILD_SHA256 = "6a0a6c24491096477855208582fa97371c62d1d18cd8136fbdcc67dfefeb5cd2"
 PROVIDER = "@@rules_cc+//cc/private:cc_info.bzl%CcInfo"
 SIDECAR = "bazel-cc-info-observable.jsonl"
 MARKER = b"SLUG_CQUERY_CC_INFO_OBSERVABLE "
@@ -78,8 +85,54 @@ _configured_pair = common._configured_pair
 LITERAL = re.compile(r"""[A-Za-z0-9_ +.,='"/():*\-]*""")
 LIB_NAME = re.compile(r"[A-Za-z0-9_+.-]*[A-Za-z0-9][A-Za-z0-9_+.-]*")
 
-def formatter_bytes():
-    return common.pinned(FORMATTER, FORMATTER_BYTES, FORMATTER_SHA256)
+def formatter_bytes(*, merge_order=False):
+    raw = common.pinned(FORMATTER, FORMATTER_BYTES, FORMATTER_SHA256)
+    if not merge_order:
+        return raw
+    # This exact checked-in declaration calls the pinned rules_rust
+    # rust_library, whose CcInfo is produced via rules_cc merge_cc_infos.
+    build = FORMATTER.parents[2] / "app/slug_reapi_cache_v2/BUILD.bazel"
+    common.pinned(build, MERGE_ORDER_BUILD_BYTES, MERGE_ORDER_BUILD_SHA256)
+    replacements = (
+        (b'_SECTION = "slug-cc-info-observable-v1"', b'_SECTION = "slug-cc-info-observable-merge-order-v2"'),
+        ((
+            b'    available = providers(target)\n'
+            b'    if available == None or _PROVIDER not in available:'
+        ), (
+            b'    available = providers(target)\n'
+            b'    if owner != "@@//app/slug_reapi_cache_v2:slug_reapi_cache_v2" or available == None:\n'
+            b'        fail("CcInfo merge-order owner differs")\n'
+            b'    crate = available.get("@@rules_rust+//rust/private:providers.bzl%CrateInfo")\n'
+            b'    if crate == None or _label(getattr(crate, "owner", None)) != owner:\n'
+            b'        fail("CcInfo merge-order Rust producer differs")\n'
+            b'    if available == None or _PROVIDER not in available:'
+        )),
+        ((
+            b'    if mode == "Order":\n'
+            b'        order = _order(value, not members)\n'
+            b'        return ("order", order) if order != None else ("open",)'
+        ), (
+            b'    if mode == "Order":\n'
+            b'        order = _order(value, not members)\n'
+            b'        if name == "linking_context.linker_inputs.order":\n'
+            b'            # The reviewed Rust library returns merge_cc_infos, whose\n'
+            b'            # pinned merge uses topological order. Verify the actual set\n'
+            b'            # by singleton identity. Incompatible order refuses the capture.\n'
+            b'            if not members or order != None:\n'
+            b'                return ("open",)\n'
+            b'            if value == depset(order = "topological", transitive = [value]):\n'
+            b'                return ("order", "topological")\n'
+            b'            return ("open",)\n'
+            b'        return ("order", order) if order != None else ("open",)'
+        )),
+    )
+    for before, after in replacements:
+        if raw.count(before) != 1:
+            raise ValueError("CcInfo merge-order formatter preimage")
+        raw = raw.replace(before, after)
+    if len(raw) != MERGE_ORDER_FORMATTER_BYTES or hashlib.sha256(raw).hexdigest() != MERGE_ORDER_FORMATTER_SHA256:
+        raise ValueError("CcInfo merge-order formatter differs")
+    return raw
 
 def configured_query(labels, checksum):
     return common.configured_query(labels, checksum)
@@ -170,8 +223,10 @@ def _nodes(value, depth, budget):
         for row in value:
             _nodes(row,depth-1,budget)
 
-def decode_capture(raw, labels, configuration):
+def decode_capture(raw, labels, configuration, *, merge_order=False):
     labels=set(common._selected(labels))
+    if merge_order and labels != {MERGE_ORDER_OWNER}:
+        raise ValueError("CcInfo merge-order producer scope")
     if not isinstance(configuration,str) or not common.BAZEL_CONFIGURATION.fullmatch(configuration):
         raise ValueError("CcInfo configuration")
     if type(raw) is not bytes or not 0<len(raw)<=common.MAX_WIRE or not raw.endswith(b"\n"):
@@ -186,7 +241,7 @@ def decode_capture(raw, labels, configuration):
         row=json.loads(line)
         _nodes(row,20,nodes)
         section, owner, provider, schema, values = _members(row,5)
-        if section!=SECTION or not common._label(owner) or owner not in labels or owner in rows or type(schema) is not bool:
+        if section!=(MERGE_ORDER_SECTION if merge_order else SECTION) or not common._label(owner) or owner not in labels or owner in rows or type(schema) is not bool:
             raise ValueError("CcInfo selected owner")
         if provider is None and not schema and values==[]:
             rows[owner]=(False,None)
@@ -202,6 +257,8 @@ def decode_capture(raw, labels, configuration):
             if file_count>common.MAX_FILE_MEMBERS:
                 raise ValueError("CcInfo File coordinate limit")
             parsed[name]=body
+        if merge_order and parsed[MERGE_ORDER_FIELD] not in (["open"], ["order", "topological"]):
+            raise ValueError("CcInfo merge-order shape")
         rows[owner]=(schema,parsed)
     return configuration,rows
 
@@ -231,9 +288,9 @@ def file_coordinates(rows):
                 yield from field_file_coordinates(evidence)
 
 
-def fixture_sidecar(raw, labels, configuration, fixture):
+def fixture_sidecar(raw, labels, configuration, fixture, *, merge_order=False):
     labels=common._selected(labels)
-    _,rows=decode_capture(raw,labels,configuration)
+    _,rows=decode_capture(raw,labels,configuration,merge_order=merge_order)
     graph=fixture.get("bazel_graph")
     graph_sha=fixture.get("bazel_graph_sha256")
     flags=fixture.get("configuration_flags")
@@ -243,7 +300,8 @@ def fixture_sidecar(raw, labels, configuration, fixture):
             or not isinstance(flags,list) or not 1<=len(flags)<=32
             or any(not isinstance(flag,str) or not 0<len(flag)<=4096 for flag in flags)):
         raise ValueError("CcInfo capture lacks protected graph scope")
-    entry={"scope":SECTION,"formatter_sha256":FORMATTER_SHA256,"configuration_flags":flags.copy(),
+    entry={"scope":MERGE_ORDER_SECTION if merge_order else SECTION,
+           "formatter_sha256":MERGE_ORDER_FORMATTER_SHA256 if merge_order else FORMATTER_SHA256,"configuration_flags":flags.copy(),
            "bazel_graph_sha256":graph_sha,"configuration":configuration,"labels":list(labels),
            "path":str(Path(graph).with_name(SIDECAR)),"sha256":hashlib.sha256(raw).hexdigest()}
     if len(json.dumps({**fixture,"cc_info_observable":entry}).encode("ascii"))>common.MAX_FIXTURE:
@@ -256,8 +314,10 @@ def verify_protected_report(stdout, returncode, *, bazel_raw, fixture, action_pa
     sidecar=fixture.get("cc_info_observable")
     if not isinstance(sidecar,dict):
         raise ValueError("CcInfo fixture binding")
+    merge_order=sidecar.get("scope")==MERGE_ORDER_SECTION
     entry,rows=fixture_sidecar(bazel_raw,sidecar.get("labels",()),sidecar.get("configuration"),
-                               {key:value for key,value in fixture.items() if key!="cc_info_observable"})
+                               {key:value for key,value in fixture.items() if key!="cc_info_observable"},
+                               merge_order=merge_order)
     if entry!=sidecar:
         raise ValueError("CcInfo sidecar changed")
     if not isinstance(action_pairing,dict) or action_pairing.get("bazel_graph_sha256") != entry["bazel_graph_sha256"]:
@@ -289,3 +349,19 @@ def verify_protected_report(stdout, returncode, *, bazel_raw, fixture, action_pa
     if report["matched"]!=complete:
         raise ValueError("CcInfo whole verdict differs from fields")
     return report
+
+
+def merge_order_schema():
+    """Optional same-capture proof for the reviewed Rust merge producer."""
+    from functools import partial
+    from types import SimpleNamespace
+    return SimpleNamespace(
+        SECTION=MERGE_ORDER_SECTION, FORMATTER=FORMATTER, SIDECAR=SIDECAR, MAX_WIRE=MAX_WIRE,
+        MAX_FIXTURE=MAX_FIXTURE, MAX_CHILD_OUTPUT=MAX_CHILD_OUTPUT,
+        FORMATTER_BYTES=MERGE_ORDER_FORMATTER_BYTES, FORMATTER_SHA256=MERGE_ORDER_FORMATTER_SHA256,
+        formatter_bytes=partial(formatter_bytes, merge_order=True), configured_query=configured_query,
+        decode_capture=partial(decode_capture, merge_order=True),
+        fixture_sidecar=partial(fixture_sidecar, merge_order=True),
+        file_coordinates=file_coordinates, _json_object=_json_object,
+        _configured_pair=_configured_pair, verify_protected_report=verify_protected_report,
+    )

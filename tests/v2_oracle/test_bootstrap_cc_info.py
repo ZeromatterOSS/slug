@@ -43,6 +43,27 @@ class CcInfoObservableTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             check()
 
+    def test_optional_merge_order_requires_exact_stock_shape_and_owner(self):
+        import hashlib
+        schema = cc.merge_order_schema()
+        self.assertEqual(hashlib.sha256(schema.formatter_bytes()).hexdigest(), cc.MERGE_ORDER_FORMATTER_SHA256)
+        self.assertEqual(hashlib.sha256(cc.formatter_bytes()).hexdigest(), cc.FORMATTER_SHA256)
+        fields = [[name, ["order", "topological"] if name == cc.MERGE_ORDER_FIELD else ["open"]]
+                  for name, _ in cc.FIELDS]
+        def capture(owner, fields):
+            return (json.dumps([schema.SECTION, owner, cc.PROVIDER, True, fields]) + "\n").encode()
+        raw = capture(cc.MERGE_ORDER_OWNER, fields)
+        _, rows = schema.decode_capture(raw, [cc.MERGE_ORDER_OWNER], "a"*64)
+        self.assertEqual(rows[cc.MERGE_ORDER_OWNER][1][cc.MERGE_ORDER_FIELD], ["order", "topological"])
+        with self.assertRaises(ValueError):
+            cc.decode_capture(raw, [cc.MERGE_ORDER_OWNER], "a"*64)
+        with self.assertRaises(ValueError):
+            schema.decode_capture(capture("@@//:foreign", fields), ["@@//:foreign"], "a"*64)
+        for body in (["order", "default"], ["order", "postorder"], ["order", "preorder"]):
+            altered = [[name, body if name == cc.MERGE_ORDER_FIELD else value] for name, value in fields]
+            with self.assertRaises(ValueError):
+                schema.decode_capture(capture(cc.MERGE_ORDER_OWNER, altered), [cc.MERGE_ORDER_OWNER], "a"*64)
+
     def test_formatter_pin(self):
         self.assertEqual(len(cc.formatter_bytes()),cc.FORMATTER_BYTES)
 

@@ -68,15 +68,17 @@ Resolve exact retained occurrence admission and packed ordinal limits. The
 selected Toolchain body first refused a configured-rule callable at definition
 29; both raw roots were bound. Preserve the existing source and owner proof.
 
-The clean `7a6ad3db…` comparison paired 4,027 actions. For the cache target,
-18 CrateInfo fields, 33 CcInfo groups and seven DepInfo fields matched;
-7, 15 and 3 fields remained open respectively. Across all actions, 1,659
-canonical fixed environments matched and 1,651 had exact recorded order.
-The selected Rustc seven extern and 106 dirname memberships paired. Of 209
-logical words, 57 matched raw bytes, 130 matched typed roles and 22 remained
-open. The same Slug render committed 134 parameter lines, 19,302 bytes
-(`029d775c…`), for subsequent selected CAS witness. Stage 10.3 and 10.4
-remain open. Scratch and output custody were restored.
+The clean `7a6ad3db…` comparison paired 4,027 actions, including 1,659 exact
+canonical fixed environments and 1,651 exact recorded orders. Candidate
+`52d530cd…` passed 22 O3 Rust and 26 Python controls. All 126 CargoBuildScriptRun
+logical argvs matched; eight CppCompile rows remain open. For the cache target,
+23 CrateInfo fields, 34 CcInfo groups and seven DepInfo fields matched;
+2, 14 and 3 fields remain open. All 16 nested BuildInfo bodies matched,
+with Bazel nominal identity still open. Seven extern and 106 dirname members
+paired. Of 209 selected Rustc logical words, 57 matched raw bytes and 150
+typed roles; two remain open. Same-render Slug parameter commitment is 134
+lines, 19,302 bytes (`029d775c…`), for the independent selected CAS witness.
+Stage 10.3 and 10.4 remain open. Scratch and output custody were restored.
 
 Installed O3 qualification at `7e4edac6e` used Stage 0 image
 `a3a27e3b…/98651392` and the verified 39-file source overlay `b4226769…`.
