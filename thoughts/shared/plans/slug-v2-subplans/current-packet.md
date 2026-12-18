@@ -48,13 +48,18 @@ comparison remains open. The original checkout and scratch custody were restored
 
 The retained baseline omits 2,706 Cquery providers (965 CrateInfo, 815 CcInfo,
 811 DepInfo and 115 BuildInfo), 1,073 Aquery recipes and eight other action
-fields. In `d3149a88…`, the DepInfo cutoff withheld 280,805 visits and added
-96 rows, but the earlier provider prefix changed. Exact accepted-row and
-required Source/compile-pair preservation remains open. The clean Cargo
-candidate admitted one additional normalized operand of 125 deferred rows,
-preserving the callback, dirname and prerequisite proofs. Whole recipes and
-whole CrateInfo remain open. Next, compare bounded fourfold late traversal
-work on the same evaluations with unchanged allocation and row limits.
+fields. The clean Cargo candidate admitted one additional normalized operand
+of 125 deferred rows, preserving callback, dirname and prerequisite proofs.
+The O3 retained candidate `41b1270f…` passed 30 controls. On one evaluation,
+the DepInfo cutoff withheld 280,839 visits and added 96 rows but lost four
+BuildInfo, six Source and one compile pair. An extra 6M late visits added
+94 net provider rows, including 12 whole CrateInfo, but lost 22 BuildInfo,
+13 Source and all 11 prior pairs. Both Cquery comparisons refused.
+The independent expanded Aquery preserved all earlier tracked memberships,
+required digests, five publication roots and selected roles, and added eight
+Cargo operands and callbacks. Whole recipe omissions remained 1,073.
+Qualify that Aquery production allowance on clean main. Preserve prior
+Cquery commitments before additional provider work; compare exact membership.
 
 The independent combined comparison at `c63a0ff42` with overlay `7c605711…`
 paired 4,027 actions and verified seven DepInfo fields for
