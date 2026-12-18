@@ -14,32 +14,89 @@ MAX_SIDECAR = 4 << 20
 
 
 class FamilyGraphJoin:
-    def __init__(self):
+    def __init__(self, *, census=False):
         self.work = graph.RUST_WORK_LIMIT
+        self.spent = {} if census else None
+        self.exhausted = None
+        self.cache_hits = [0, 0, 0]  # full path, exact parent, identical input roots
 
-    def debit(self, _category, count):
+    def debit(self, category, count):
         if count > self.work:
+            if self.spent is not None:
+                self.exhausted = [category, self.work, count]
             self.work = 0
             raise ValueError("family command graph work")
         self.work -= count
+        if self.spent is not None:
+            self.spent[category] = self.spent.get(category, 0) + count
 
     @staticmethod
     def tables(raw):
         return {table: graph.index(raw, table) for table in (
             "targets", "configuration", "artifacts", "pathFragments", "depSetOfFiles", "ruleClasses")}
 
+    @staticmethod
+    def enable_path_cache(t):
+        t["path_cache"] = {}
+        t["path_cache_left"] = 256 << 10
+        # Preserve half of the original single cache for shared ancestor paths.
+        t["path_leaf_left"] = 128 << 10
+
+    @staticmethod
+    def reserve_path(t, fragment, size, *, parent):
+        cache = t["path_cache"]
+        quote = size + 128
+        if (fragment in cache or len(cache) >= 4096 or quote > t["path_cache_left"]
+                or not parent and quote > t["path_leaf_left"]):
+            return False
+        t["path_cache_left"] -= quote
+        if not parent:
+            t["path_leaf_left"] -= quote
+        return True
+
     def path(self, t, artifact):
+        raw = t["artifacts"][artifact]
+        fragments = t["pathFragments"]
         cache = t.get("path_cache")
-        if cache is not None and artifact in cache:
+        if cache is None:
+            return "/".join(graph.artifact_components(raw, fragments, self.debit, "path")[0])
+        # The same immutable path fragment may be named by several Artifact IDs.
+        # Keep the original per-member ID/path ambiguity checks in memberships.
+        fragment = graph.graph_id(raw["pathFragmentId"])
+        self.debit("path", 1)
+        if fragment in cache:
+            self.cache_hits[0] += 1
+            return cache[fragment]
+        label, parent = graph.path_fragment_component(fragments, fragment)
+        size = len(label.encode("utf-8"))
+        if size > graph.PATH_LIMIT:
+            raise ValueError("Bazel input path exceeds its byte bound")
+        if parent is None:
+            value = label
+        elif parent in cache:
             self.debit("path", 1)
-            return cache[artifact]
-        value = "/".join(graph.artifact_components(t["artifacts"][artifact], t["pathFragments"], self.debit, "path")[0])
-        if cache is not None:
-            # Independent bounded memo of graph-local exact path strings.
-            quote = len(value.encode("utf-8")) + 128
-            if len(cache) < 4096 and quote <= t["path_cache_left"]:
-                cache[artifact] = value
-                t["path_cache_left"] -= quote
+            self.cache_hits[1] += 1
+            prefix = cache[parent]
+            size += len(prefix.encode("utf-8")) + 1
+            if size > graph.PATH_LIMIT:
+                raise ValueError("Bazel input path exceeds its byte bound")
+            value = "/".join((prefix, label))
+        else:
+            # Reuse the standard bounded chain traversal including cycle,
+            # malformed component, and total byte-length refusal behavior.
+            pieces, prefix_size = graph.artifact_components(
+                {"pathFragmentId": parent}, fragments, self.debit, "path")
+            size += prefix_size + 1
+            if size > graph.PATH_LIMIT:
+                raise ValueError("Bazel input path exceeds its byte bound")
+            # Allocate a retained ancestor string only after its cache quote
+            # is admitted. Otherwise materialize just the requested path.
+            if self.reserve_path(t, parent, prefix_size, parent=True):
+                cache[parent] = "/".join(pieces)
+            pieces.append(label)
+            value = "/".join(pieces)
+        if self.reserve_path(t, fragment, size, parent=False):
+            cache[fragment] = value
         return value
 
     def coordinate(self, t, artifact):
@@ -86,6 +143,39 @@ class FamilyGraphJoin:
             raise ValueError("family command ambiguous input kind")
         return members
 
+
+
+class ExactInputMembershipMemo:
+    def __init__(self, join, broad, narrow):
+        self.join = join
+        self.broad = broad
+        self.narrow = narrow
+        self.roots = None
+        self.available = None
+
+    def members(self, previous, action):
+        # Borrow the raw immutable root vectors from these exact two captures.
+        roots = (graph.rows(previous, "inputDepSetIds"), graph.rows(action, "inputDepSetIds"))
+        if self.roots is not None and all(len(a) == len(b) <= 8 for a, b in zip(roots, self.roots, strict=True)):
+            same = True
+            for actual, verified in zip(roots, self.roots, strict=True):
+                self.join.debit("root_memo_probe", len(actual))
+                for raw, prior in zip(actual, verified, strict=True):
+                    # Validate raw ID type as well as value: bool/int and
+                    # float/int equality cannot authenticate a graph ID.
+                    if graph.graph_id(raw) != prior:
+                        same = False
+            if same:
+                self.join.cache_hits[2] += 1
+                return self.available
+        self.roots = None
+        self.available = None
+        available = self.join.memberships(self.broad, previous, with_ids=True, bounded=True)
+        if available.keys() != self.join.memberships(self.narrow, action, bounded=True):
+            raise ValueError("Rustc family input membership")
+        self.roots = roots
+        self.available = available
+        return available
 
 
 def decode(release, release_sha256, selected):
@@ -298,7 +388,8 @@ RUSTC_CAPTURE_REFUSALS = frozenset((
 
 
 def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release_sha256,
-                  edge_tools, *, max_wire, observe_roster=None, observe_progress=None):
+                  edge_tools, *, max_wire, observe_roster=None, observe_progress=None,
+                  observe_capture=None, prior_prefix_count=None, observe_prefix=None):
     """One held Stage0 base, complete broad roster, bounded compact cohorts.
 
     Refused cohorts admit no partial rows. The full original primary roster
@@ -319,7 +410,7 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
         raise RustcFamilyCaptureRefusal("release_digest")
     broad = graph._json(data, graph.CAPTURE_BYTES)
     del data
-    join = FamilyGraphJoin()
+    join = FamilyGraphJoin(census=observe_capture is not None)
     actions = graph.rows(broad, "actions")
     phase("roster")
     if not 0 < len(actions) <= graph.ACTION_LIMIT:
@@ -340,6 +431,8 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
     if not sum(roster.values()):
         raise RustcFamilyCaptureRefusal("empty_family")
     if type(max_wire) is not int or not 0 < max_wire <= MAX_SIDECAR:
+        raise RustcFamilyCaptureRefusal("wire_bound")
+    if prior_prefix_count is not None and (type(prior_prefix_count) is not int or not 0 < prior_prefix_count <= 127):
         raise RustcFamilyCaptureRefusal("wire_bound")
 
     phase("primaries")
@@ -368,8 +461,7 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
         all_rows.append([primary, family])
     phase("tables")
     tables = join.tables(broad)
-    tables["path_cache"] = {}
-    tables["path_cache_left"] = 256 << 10
+    join.enable_path_cache(tables)
     phase("producer_index")
     for action in actions:
         for raw in graph.rows(action, "outputIds"):
@@ -399,25 +491,40 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
         candidates[key] = action
     report = {"version":1, "scope":"bazel_rustc_family_logical_words", "release_graph_sha256":release_sha256,
               "roster":roster, "all":sorted(all_rows), "actions":[], "cohorts":[]}
+    # Reserve the optional first-whole-cohort prefix from the existing wire.
+    prefix_ids = [] if prior_prefix_count is not None else None
+    prefix_wire = 0 if prior_prefix_count is None else prior_prefix_count * 11 + 16
+    if prior_prefix_count is not None:
+        report["version"] = 2
+        report["prior_prefix"] = None
     def encode(value):
         return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
     # Bound aggregate materialized compact wire before appending each cohort.
     phase("wire")
     wire = len(encode(report))
-    if wire > max_wire:
+    if wire + prefix_wire > max_wire:
         raise RustcFamilyCaptureRefusal("wire_bound")
     phase("cohorts")
+    stop, queries, refusal_stage = "cohorts_complete", 0, None
     for keys in rustc_cohorts(candidates):
-        if len(report["cohorts"]) == MAX_RUSTC_COHORTS or join.work == 0:
+        if len(report["cohorts"]) == MAX_RUSTC_COHORTS:
+            stop = "cohort_bound"
+            break
+        if join.work == 0:
+            stop = "work_bound"
             break
         if len(keys) > MAX_RUSTC_COHORT_ROWS:
             marker = [len(keys), 0, "owner_bound"]
-            if wire + len(encode(marker)) + 1 > max_wire:
+            if prefix_ids is not None and len(prefix_ids) < prior_prefix_count:
+                prefix_ids = None
+            if wire + len(encode(marker)) + 1 + prefix_wire > max_wire:
+                stop = "wire_bound"
                 break
             report["cohorts"].append(marker)
             wire += len(encode(marker)) + 1
             continue
         try:
+            queries += 1
             selected = run_bazel([*startup, "aquery", rustc_cohort_query(keys, edge_tools["TARGET"]), "--output=jsonproto",
                                   "--consistent_labels", "--include_artifacts", "--include_commandline", *common], 210, limit=graph.CAPTURE_BYTES)
         except DiskGrowthExceeded:
@@ -425,31 +532,39 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
         except (ValueError, OSError, RuntimeError, subprocess.TimeoutExpired, subprocess.CalledProcessError):
             # Do not repeat a query/transport failure across different owners.
             # All unattempted coordinates stay in the exact broad denominator.
+            stop, refusal_stage = "query_refused", "query"
             marker = [len(keys), 0, "query_refused"]
             added = len(encode(marker))+1
-            if wire + added <= max_wire:
+            if prefix_ids is not None and len(prefix_ids) < prior_prefix_count:
+                prefix_ids = None
+            if wire + added + prefix_wire <= max_wire:
                 report["cohorts"].append(marker)
                 wire += added
             break
         try:
+            cohort_stage = "decode"
             narrow = graph._json(selected, graph.CAPTURE_BYTES)
             nt = join.tables(narrow)
-            nt["path_cache"] = {}
-            nt["path_cache_left"] = 256 << 10
+            join.enable_path_cache(nt)
+            memo = ExactInputMembershipMemo(join, tables, nt)
+            cohort_stage = "identity"
             expected = set(keys)
             rows = []
             narrow_actions = graph.rows(narrow, "actions")
             if len(narrow_actions) != len(expected):
                 raise ValueError("Rustc family cohort roster")
             for action in narrow_actions:
+                cohort_stage = "identity"
                 key = join.identity(nt, action, RUSTC_FAMILIES)
                 if key not in expected:
                     raise ValueError("Rustc family cohort identity")
                 expected.remove(key)
                 previous = candidates[key]
-                available = join.memberships(tables, previous, with_ids=True, bounded=True)
-                if available.keys() != join.memberships(nt, action, bounded=True):
-                    raise ValueError("Rustc family input membership")
+                cohort_stage = "membership"
+                # Retire the caller's prior map before any memo miss rebuild.
+                available = None
+                available = memo.members(previous, action)
+                cohort_stage = "words"
                 words = graph.rows(action, "arguments")
                 if len(words) > graph.MAX_ARGV:
                     raise ValueError("Rustc family word bound")
@@ -464,26 +579,54 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
                 raise ValueError("Rustc family cohort missing rows")
             marker = [len(keys),len(rows),hashlib.sha256(selected).hexdigest()]
             added = len(encode(marker))+1+sum(len(encode(row))+1 for row in rows)
-            if wire + added > max_wire:
+            if wire + added + prefix_wire > max_wire:
+                stop = "wire_bound"
                 break
+            if prefix_ids is not None and len(prefix_ids) < prior_prefix_count:
+                if len(prefix_ids) + len(rows) > prior_prefix_count:
+                    prefix_ids = None
+                else:
+                    prefix_ids.extend(row[0] for row in rows)
             report["cohorts"].append(marker)
             report["actions"].extend(rows)
             wire += added
         except DiskGrowthExceeded:
             raise
         except (ValueError, KeyError, TypeError, RecursionError, RuntimeError, subprocess.TimeoutExpired, subprocess.CalledProcessError):
+            refusal_stage = cohort_stage
             marker = [len(keys), 0, "work_bound" if join.work == 0 else "cohort_refused"]
             added = len(encode(marker))+1
-            if wire + added > max_wire:
+            if prefix_ids is not None and len(prefix_ids) < prior_prefix_count:
+                prefix_ids = None
+            if wire + added + prefix_wire > max_wire:
+                stop = "wire_bound"
                 break
             report["cohorts"].append(marker)
             wire += added
+            if join.work == 0:
+                stop = "work_bound"
+                break
         finally:
             # No raw narrow capture, word array or graph-local table survives to the next cohort.
-            selected = narrow = nt = narrow_actions = rows = available = words = action = roles = None
+            selected = narrow = nt = narrow_actions = rows = available = words = action = roles = memo = None
     phase("serialize")
     report["actions"].sort(key=lambda row: row[0])
+    if prefix_ids is not None and len(prefix_ids) == prior_prefix_count:
+        prefix_ids.sort()
+        report["prior_prefix"] = prefix_ids
+        wire += len(encode(prefix_ids)) - len(b"null")
+    if observe_prefix is not None:
+        observe_prefix(None if report.get("prior_prefix") is None else tuple(report["prior_prefix"]))
     result = encode(report)
     if len(result) > max_wire or len(result) > wire:
         raise RustcFamilyCaptureRefusal("wire_bound")
+    if observe_capture is not None:
+        observe_capture({
+            "phase": "serialize", "stop": stop, "last_refusal_stage": refusal_stage,
+            "candidates": len(candidates), "query_attempts": queries, "cohorts": len(report["cohorts"]),
+            "attempted": sum(row[0] for row in report["cohorts"]),
+            "captured": len(report["actions"]), "wire": [len(result), max_wire],
+            "work": [graph.RUST_WORK_LIMIT, join.work, join.spent, join.exhausted],
+            "cache_hits": join.cache_hits,
+        })
     return result

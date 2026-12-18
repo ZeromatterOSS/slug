@@ -378,6 +378,82 @@ class BootstrapFamilyCommandCaptureTest(unittest.TestCase):
                             root/'release-edges.json',digest,api,max_wire=cap))
         result=capture(narrow)
         self.assertEqual(result['roster'],{'Rustc':1,'RustcMetadata':1})
+        # Both actions have the same exact broad/narrow input root IDs.
+        measured=[]
+        def run_bounded(*args,**kwargs):return _encode(narrow)
+        measured_result=json.loads(family.capture_rustc(root,base,run_bounded,[f'--output_base={base}'],
+            ['--keep_going'],root/'release-edges.json',digest,api,max_wire=family.MAX_SIDECAR,
+            observe_capture=measured.append))
+        self.assertEqual(measured_result,result)
+        self.assertEqual(len(measured),1)
+        stats=measured[0]
+        self.assertEqual(stats['cache_hits'][2],1)
+        self.assertEqual(stats['stop'],'cohorts_complete')
+        self.assertEqual(stats['captured'],2)
+        def prefix_capture(limit):
+            observed=[]
+            row=json.loads(family.capture_rustc(root,base,run_bounded,[f'--output_base={base}'],
+                ['--keep_going'],root/'release-edges.json',digest,api,max_wire=family.MAX_SIDECAR,
+                prior_prefix_count=limit,observe_prefix=observed.append))
+            self.assertEqual(observed,[None if row['prior_prefix'] is None else tuple(row['prior_prefix'])])
+            return row
+        paired_prefix=prefix_capture(2)
+        self.assertEqual(paired_prefix.pop('prior_prefix'),[6,7])
+        self.assertEqual(paired_prefix.pop('version'),2)
+        self.assertEqual(paired_prefix,{k:v for k,v in result.items() if k!='version'})
+        refused_prefix=prefix_capture(1)
+        self.assertIsNone(refused_prefix['prior_prefix'])
+        self.assertEqual(refused_prefix['actions'],result['actions'])
+        offered,left,spent,failed=stats['work']
+        self.assertIsNone(failed)
+        self.assertEqual(sum(spent.values()),offered-left)
+
+        # Exact fragment identity and immediate shared parent reuse. Another
+        # Artifact ID naming that path is still ambiguous inside one input set.
+        fragments={1:{'id':1,'label':'external'},2:{'id':2,'label':'crate','parentId':1},
+                   3:{'id':3,'label':'one','parentId':2},4:{'id':4,'label':'two','parentId':2}}
+        table={'pathFragments':fragments,'artifacts':{1:{'pathFragmentId':3},
+               2:{'pathFragmentId':4},3:{'pathFragmentId':3}}}
+        join=family.FamilyGraphJoin(census=True);join.enable_path_cache(table)
+        self.assertEqual(join.path(table,1),'external/crate/one')
+        used=family.graph.RUST_WORK_LIMIT-join.work
+        self.assertEqual(used,3)
+        self.assertEqual(join.path(table,2),'external/crate/two')
+        self.assertEqual(family.graph.RUST_WORK_LIMIT-join.work,used+2)
+        self.assertEqual(join.path(table,3),'external/crate/one')
+        self.assertEqual(join.cache_hits[:2],[1,1])
+        self.assertEqual(sum(len(path.encode())+128 for path in table['path_cache'].values()),
+                         (256<<10)-table['path_cache_left'])
+        self.assertLessEqual(len(table['path_cache']),4096)
+        # An admitted parent and refused leaf still share the original one
+        # cache quote. There is no uncharged ancestor string allocation.
+        join.enable_path_cache(table)
+        table['path_cache_left']=len('external/crate')+128
+        table['path_leaf_left']=0
+        self.assertEqual(join.path(table,1),'external/crate/one')
+        self.assertEqual(table['path_cache'],{2:'external/crate'})
+        self.assertEqual(table['path_cache_left'],0)
+        self.assertEqual(join.path(table,2),'external/crate/two')
+        self.assertEqual(table['path_cache'],{2:'external/crate'})
+        table["depSetOfFiles"]={1:{"directArtifactIds":[1,3]}}
+        with self.assertRaisesRegex(ValueError,"ambiguous input"):
+            join.memberships(table,{"inputDepSetIds":[1]},bounded=True)
+
+        # Path cache purchase never lets a long child inherit an unvalidated
+        # byte allowance from its already validated parent.
+        from unittest.mock import patch
+        with patch.object(family.graph,'PATH_LIMIT',len('external/crate/one')-1):
+            limited=family.FamilyGraphJoin(census=True);limited.enable_path_cache(table)
+            table['artifacts'][4]={'pathFragmentId':2}
+            self.assertEqual(limited.path(table,4),'external/crate')
+            with self.assertRaisesRegex(ValueError,"byte bound"):
+                limited.path(table,1)
+        one_short=family.FamilyGraphJoin(census=True);one_short.enable_path_cache(table)
+        one_short.work=2
+        with self.assertRaises(ValueError):one_short.path(table,1)
+        self.assertEqual(one_short.work,0)
+        self.assertEqual(one_short.exhausted,['path',0,1])
+        self.assertNotIn(3,table['path_cache'])
         self.assertEqual(result['all'],[[6,'Rustc'],[7,'RustcMetadata']])
         self.assertEqual(len(calls),1)  # same owner, both configurations/families in one cohort
         self.assertIn('filter("^(//pkg:rust)$"',calls[0][2])
@@ -385,10 +461,12 @@ class BootstrapFamilyCommandCaptureTest(unittest.TestCase):
         self.assertEqual([role[1] for role in result['actions'][0][7]],['wrapper_output','emit_link'])
         self.assertEqual(result['actions'][0][6][2],2)  # exact delimiter and literal edition
         self.assertEqual(result['actions'][0][6][4],[1,1,3])
-        for invalid in ('missing','foreign','duplicate'):
+        for invalid in ('missing','foreign','duplicate','memo_type','memo_foreign_root'):
             bad=copy.deepcopy(narrow)
             if invalid=='missing':bad['actions'].pop()
             elif invalid=='foreign':bad['depSetOfFiles'][0]['directArtifactIds'].pop()
+            elif invalid=='memo_type':bad['actions'][1]['inputDepSetIds']=[True]
+            elif invalid=='memo_foreign_root':bad['actions'][1]['inputDepSetIds']=[999999]
             else:bad['actions'][1]=copy.deepcopy(bad['actions'][0])
             refused=capture(bad)
             self.assertEqual(refused['all'],result['all'])

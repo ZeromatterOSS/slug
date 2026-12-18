@@ -1646,14 +1646,17 @@ mod fixed_environment {
             && hex::decode_to_slice(text,&mut expected).is_ok() && actual==expected)
     }
 
-    // Pinned Bazel 9.2 tools/build_defs/build_info/bazel_cc_build_info.bzl
-    // has source SHA 72cc98ddc39e4c7c66d23541c7b18e10b70fde6008e2883144554b7487e97514
-    // and no direct loads. BzlLoadFunction adds bundled exports digest
-    // 31e4a9d26cb63633ee6cf9b7625f33a5ad61febc14e3fb2f0e4922204fa1cbcd
-    // (14 modules, 14 load edges, 45116 source bytes, default no auto-load).
-    // These are candidate bytes; class evidence exists only on exact match
-    // with the actual ordinary ActionKey and paired status/template roles.
-    const BUILD_INFO_MODULE: [u8;32] = [220, 12, 244, 171, 226, 134, 40, 101, 0, 88, 129, 72, 242, 19, 22, 14, 80, 214, 15, 196, 113, 218, 64, 172, 208, 111, 190, 145, 249, 76, 189, 149];
+    // Pinned Bazel 9.2 binary SHA 7668a95db1250f12c40407251e4e203b4ec8bf39bc495d2f485b2d8c99048694
+    // contains callback source SHA 72cc98ddc39e4c7c66d23541c7b18e10b70fde6008e2883144554b7487e97514
+    // and bundled exports ZIP SHA 2886c0e11cff540993e774e55f1bc1e5d1dff3c298e9498a46f9795bbd16e72f.
+    // ConfiguredRuleClassProvider.BundledFileSystem.getDigest hashes the UTF-8
+    // absolute virtual path /virtual_builtins_bzl/<member>. BzlLoadFunction folds
+    // the 14 modules and 14 ordered load edges from exports.bzl into
+    // b18c6d6c285e248c230bf72deb29c34096852abf56327479ef422bf261c64717.
+    // The callback has no loads. Its module digest combines the source SHA
+    // and this builtins digest. Require the exact ordinary ActionKey and
+    // pinned action owner with paired status/template roles.
+    const BUILD_INFO_MODULE: [u8;32] = [235, 96, 83, 16, 76, 236, 104, 67, 132, 179, 170, 235, 251, 9, 167, 40, 35, 73, 76, 69, 190, 166, 137, 93, 123, 24, 235, 132, 129, 6, 87, 237];
 
     fn build_info_host_key(platform:&str,volatile:bool)->Option<[u8;32]> {
         // PlatformInfo.addTo serializes declaration-order constraint settings.
@@ -1679,6 +1682,10 @@ mod fixed_environment {
         string(&mut hash,"For more information on platforms or toolchains see https://bazel.build/concepts/platforms-intro.");
         hash.update([0,0]); // action owner properties and key uniquifier
         Some(hash.finalize().into())
+    }
+
+    pub(super) fn build_info_owner_role(owner: &str) -> bool {
+        owner == "@@bazel_tools//tools/build_defs/build_info:cc_build_info"
     }
 
     pub(super) fn build_info_output_role(path:&str,volatile:bool)->bool {
@@ -2344,7 +2351,7 @@ mod fixed_environment {
                             totals.build_info_keys+=1;
                             let volatile=left.native==NativeClass::BuildInfoVolatileKey;
                             let status=if volatile {edges::InputRef::VolatileStatus} else {edges::InputRef::StableStatus};
-                            if row.family=="TranslateBuildInfo" && row.source_inputs.len()==1
+                            if row.family=="TranslateBuildInfo" && build_info_owner_role(&row.owner) && row.source_inputs.len()==1
                                 && row.inputs.as_deref().is_some_and(|rows|matches!(rows,[input] if input.unpack()==status))
                                 && let Ok(view)=ConfiguredBuildInfoActionView::from_configured_action(action,evaluation.workspace())
                                 && view.has_pinned_bazel_9_2_cc_renderer()
@@ -2929,15 +2936,32 @@ mod fixed_environment {
         assert!(build_info_output_role("pkg/volatile_file.h",true));
         assert!(!build_info_output_role("pkg/volatile_file.h",false));
         assert!(!build_info_output_role("pkg/other.h",true));
-        let mut build=raw("TranslateBuildInfo","ca8184d9b4f66b6003928ea167b2fd41dccd682cfef0d0214952ec5f4dbcc054");
+        assert!(build_info_owner_role("@@bazel_tools//tools/build_defs/build_info:cc_build_info"));
+        assert!(!build_info_owner_role("@@foreign//tools/build_defs/build_info:cc_build_info"));
+        assert!(!build_info_owner_role("@@bazel_tools//tools/build_defs/build_info:java_build_info"));
+        let mut build=raw("TranslateBuildInfo","d507386ee250e41f71680e792762dd3138b90022e87340368781bf8a892036e2");
         build["executionPlatform"]=json!("@@platforms//host:host");
         let mut paid=32;
         assert!(proved_build_info_host_key(&build,false,&mut paid));
         assert_eq!(paid,0);
         assert!(!proved_build_info_host_key(&build,false,&mut 31));
         assert!(!proved_build_info_host_key(&build,true,&mut 32));
+        // The earlier key used the bundled members' content digests.
+        build["actionKey"]=json!("ca8184d9b4f66b6003928ea167b2fd41dccd682cfef0d0214952ec5f4dbcc054");
+        assert!(!proved_build_info_host_key(&build,false,&mut 32));
         build["actionKey"]=json!("18060b5ae768082fda1ed253555618e224ae9c4ef067d5b0872f958bca5016f6");
+        assert!(!proved_build_info_host_key(&build,true,&mut 32));
+        build["actionKey"]=json!("4f311d2d8c7a42e91b7ac4a7d9450076be593bdb91bb856e279f546fbfcbf358");
         assert!(proved_build_info_host_key(&build,true,&mut 32));
+        build["executionPlatform"]=json!("@@platforms+//host:host");
+        assert!(!proved_build_info_host_key(&build,true,&mut 32));
+        build["actionKey"]=json!("4ceccabb3006348c9daf13dbb14e260fa6ec477a6fbc7b8e71b8873ca8695fcc");
+        assert!(proved_build_info_host_key(&build,true,&mut 32));
+        build["executionPlatform"]=json!("@@platforms//host:host");
+        build["actionKey"]=json!("4f311d2d8c7a42e91b7ac4a7d9450076be593bdb91bb856e279f546fbfcbf358");
+        build["arguments"]=json!(["foreign"]);
+        assert!(!proved_build_info_host_key(&build,true,&mut 32));
+        build.as_object_mut().unwrap().remove("arguments");
         build["executionInfo"]=json!([{"key":"foreign","value":"1"}]);
         assert!(!proved_build_info_host_key(&build,true,&mut 32));
         build.as_object_mut().unwrap().remove("executionInfo");

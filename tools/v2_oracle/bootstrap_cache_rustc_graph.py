@@ -80,20 +80,24 @@ def index(graph, field):
     return result
 
 
+def path_fragment_component(fragments, fragment):
+    row = fragments[fragment]
+    label = row["label"]
+    if not isinstance(label, str) or not label or label in (".", "..") or "/" in label or "\0" in label:
+        raise ValueError("invalid Bazel path fragment")
+    return label, optional_id(row, "parentId")
+
+
 def artifact_components(artifact, fragments, debit, category):
     fragment = graph_id(artifact["pathFragmentId"])
     pieces, size = [], 0
     while fragment is not None:
         debit(category, 1)
-        row = fragments[fragment]
-        label = row["label"]
-        if not isinstance(label, str) or not label or label in (".", "..") or "/" in label or "\0" in label:
-            raise ValueError("invalid Bazel path fragment")
+        label, fragment = path_fragment_component(fragments, fragment)
         size += bool(pieces) + len(label.encode())
         if size > PATH_LIMIT:
             raise ValueError("Bazel input path exceeds its byte bound")
         pieces.append(label)
-        fragment = optional_id(row, "parentId")
     return pieces[::-1], size
 
 def input_artifact_ids(action, sets, artifacts, debit, *, limit=None):

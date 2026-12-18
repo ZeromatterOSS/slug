@@ -705,21 +705,22 @@ mod tests {
         // Independent family fixed-map projection sees only the existing
         // declared File slots and the exact runfiles Directory; opaque keys
         // remain literal even when they resemble a generated path.
-        fn roles(fixture:&Fixture, authorize:bool)->Box<FixedRoleFingerprint> {
+        fn roles(fixture: &Fixture, owner: &str, authorize: bool) -> Box<FixedRoleFingerprint> {
             fixture.with_fields(|fields| {
                 let argv=project_argv(fields).unwrap();
-                project_fixed_roles(fields,argv.runfiles,fields.fixed.iter().map(|(k,v)|Some((k.as_str(),v.as_str()))),
+                project_fixed_roles(fields,owner,argv.runfiles,fields.fixed.iter().map(|(k,v)|Some((k.as_str(),v.as_str()))),
                     |_,_|authorize, |_|true, &mut FixedRoleBudget::default()).unwrap()
             })
         }
-        let a=roles(&left,true);
-        let b=roles(&right,true);
+        let owner = "@@//pkg:build_script";
+        let a=roles(&left,owner,true);
+        let b=roles(&right,owner,true);
         // The existing fixture also carries an authored protoc path which
         // this generic codec cannot normalize.
         assert_ne!(a.sorted,b.sorted);
         assert_ne!(a.ordered,b.ordered);
         assert_eq!(a.proved & b.proved,0b1_1111);
-        assert_ne!(a.mapped[1],roles(&right,false).mapped[1]);
+        assert_ne!(a.mapped[1],roles(&right,owner,false).mapped[1]);
         let mut totals=FixedRoleTotals::default();
         totals.compare([2,3],Some(&a),Some(&b));
         assert_eq!(totals.maps,0);
@@ -728,17 +729,57 @@ mod tests {
         // The unrelated authored override remains literal on both sides.
         // The changed key order remains independently observable.
         right.fixed.last_mut().unwrap().1=left.fixed.last().unwrap().1.clone();
-        let b=roles(&right,true);
+        let b=roles(&right,owner,true);
         assert_eq!(a.sorted,b.sorted);
         assert_ne!(a.ordered,b.ordered);
         right.fixed.swap(3,4);
-        let b=roles(&right,true);
+        let b=roles(&right,owner,true);
         assert_eq!(a.ordered,b.ordered);
         let mut totals=FixedRoleTotals::default();
         totals.compare([2,3],Some(&a),Some(&b));
         assert_eq!((totals.maps,totals.ordered),(1,1));
         right.fixed[5].1.push_str(r"--sysroot=other");
-        assert_ne!(a.sorted,roles(&right,true).sorted);
+        assert_ne!(a.sorted,roles(&right,owner,true).sorted);
+
+        // A crate-universe root package retains exactly its authored final
+        // slash, while the distinct side-local runfiles directories are
+        // already bound to the same declared output coordinate.
+        let repository = "rules_rust++crate+slug_crates__serde-1.0.0";
+        let owner = format!("@@{repository}//:build_script");
+        let mut left = Fixture::new("bazel-out/k8-fastbuild/bin/pkg");
+        let mut right = Fixture::new("bazel-out/slug-config/bin/pkg");
+        for fixture in [&mut left, &mut right] {
+            fixture.fixed[1].1 = format!("{}/script.cargo_runfiles/{repository}/", fixture.root);
+        }
+        right.fixed.last_mut().unwrap().1 = left.fixed.last().unwrap().1.clone();
+        let prior = roles(&left, &owner, true);
+        let matched = roles(&right, &owner, true);
+        assert_eq!(prior.proved & matched.proved, 0b1_1111);
+        assert_eq!(prior.mapped[4], matched.mapped[4]);
+        assert_eq!(prior.ordered, matched.ordered);
+        assert_eq!(prior.sorted, matched.sorted);
+        let mut totals = FixedRoleTotals::default();
+        totals.compare([2, 3], Some(&prior), Some(&matched));
+        assert_eq!((totals.maps, totals.ordered), (1, 1));
+        let original = right.fixed[1].1.clone();
+        for wrong in [
+            original.trim_end_matches('/').to_owned(),
+            format!("{original}/"),
+            format!("{original}wrong"),
+            format!("{}/script.cargo_runfiles/foreign/", right.root),
+            format!("{}/other.cargo_runfiles/{repository}/", right.root),
+        ] {
+            right.fixed[1].1 = wrong;
+            let refused = roles(&right, &owner, true);
+            assert_eq!(refused.proved & (1 << 4), 0);
+            assert_ne!(prior.sorted, refused.sorted);
+        }
+        right.fixed[1].1 = original;
+        assert_eq!(roles(&right, "@@foreign//:build_script", true).proved & (1 << 4), 0);
+        assert_eq!(roles(&right, &format!("@@{repository}//wrong:build_script"), true).proved & (1 << 4), 0);
+        assert_eq!(cargo_manifest_suffix("@@//:build_script", "dir", "dir/_main/"), Some("_main/"));
+        assert_eq!(cargo_manifest_suffix("@@//pkg/nested:build_script", "dir", "dir/_main/pkg/nested"), Some("_main/pkg/nested"));
+        assert_eq!(cargo_manifest_suffix("@@//pkg:build_script", "dir", "dir/_main/pkg/"), None);
     }
 
     #[test]
@@ -996,8 +1037,32 @@ fn safe_relative(path: &str) -> bool {
         && path.split('/').all(|part| !matches!(part, "" | "." | ".."))
 }
 
+// Pinned rules_rust cargo/private/cargo_build_script.bzl:385–401 uses
+// the exact canonical owner repository and package to form this value.
+// For the root package the final slash is authored by the format string.
+// Both callers already own the matched canonical EdgeAction label; the
+// main repository's workspace component is the pinned Bzlmod `_main`.
+fn cargo_manifest_suffix<'a>(owner: &str, runfiles: &str, value: &'a str) -> Option<&'a str> {
+    let (repository, target) = owner.strip_prefix("@@")?.split_once("//")?;
+    let (package, name) = target.split_once(':')?;
+    if name.is_empty()
+        || (!repository.is_empty() && (!safe_relative(repository) || repository.contains('/')))
+        || (!package.is_empty() && !safe_relative(package))
+    {
+        return None;
+    }
+    let workspace = if repository.is_empty() {
+        "_main"
+    } else {
+        repository
+    };
+    let suffix = value.strip_prefix(runfiles)?.strip_prefix('/')?;
+    (suffix.strip_prefix(workspace)?.strip_prefix('/')? == package).then_some(suffix)
+}
+
 fn project_fixed_roles<'a>(
     fields: &DeclaredSpawnFields<'_>,
+    owner: &str,
     runfiles: FieldArtifact<'_>,
     rows: impl ExactSizeIterator<Item = Option<(&'a str, &'a str)>>,
     authorize: impl Fn(usize, FieldArtifact<'_>) -> bool,
@@ -1113,11 +1178,10 @@ fn project_fixed_roles<'a>(
                 }
             }
             Some(4) => {
-                if let Some(suffix) = value
-                    .strip_prefix(runfiles.path)
-                    .and_then(|tail| tail.strip_prefix('/'))
-                    .filter(|suffix| safe_relative(suffix))
-                {
+                // Pay the additional bounded owner-coordinate comparison.
+                // A foreign directory, repo, or package remains literal.
+                budget.take(0, 0, owner.len().checked_add(1)?)?;
+                if let Some(suffix) = cargo_manifest_suffix(owner, runfiles.path, value) {
                     write_role(
                         &mut hash,
                         "/",
@@ -1726,7 +1790,7 @@ impl BazelFamilyCommands {
                     let mut roles=None;
                     raw.normalized=cargo_fingerprint(&fields,None,runner, |fields,runfiles| {
                         let Some(fixed)=fixed else {return;};
-                        roles=project_fixed_roles(fields,runfiles,
+                        roles=project_fixed_roles(fields,&action.owner,runfiles,
                             fixed.iter().map(|row| super::bazel::environment_pair(row).ok()),
                             |_,artifact| matches!(artifact.id,FieldArtifactId::Produced { action, .. }
                                 if executable(action)),
@@ -1760,7 +1824,7 @@ impl BazelFamilyCommands {
 
 use super::edges::{EdgeGraph, InputRef};
 use super::inventory::OutputPath;
-use crate::runtime::aquery_receipt::FamilyCommandObserver;
+use crate::runtime::aquery_receipt::{FamilyCommandObserver, FamilyRustcRolePlan};
 use slug_analysis_v2::{ConfiguredAction, ConfiguredCppCompileActionView};
 use slug_build_api_v2::{ActionOutput, ActionOutputKind, AnalysisArtifact};
 
@@ -1994,22 +2058,35 @@ impl FamilyCommandObserver for FamilyComparison<'_> {
     fn wants_rustc_family(&self, ordinal: u32) -> bool {
         self.rustc.as_ref().is_some_and(Result::is_ok) && self.slug.actions.get(ordinal as usize).is_some_and(|row|rustc_family_index(&row.family).is_some())
     }
-    fn admit_rustc_roles(&mut self, ordinal:u32, argv:&[String]) -> (bool,bool) {
-        let Some(Ok(capture)) = self.rustc.as_mut() else { return (false,false); };
-        let Some((_,_,Some(expected)))=capture.pending.get(&(ordinal as usize)) else {return (false,false);};
-        let Some(scan)=rustc_family_word_quote(argv,&mut capture.work) else { return (false,false); };
-        if expected.roles.is_empty() {return (true,false);}
-        // primary_output_words visits at most MAX_WORDS retained calls,
-        // two metered mapper checks and at most seven complete argv position
-        // scans (four scalar roles plus one duplicate, two mapped roles).
-        // The separate donor admission/launch checks cap each at VISITS=4096.
-        const STRUCTURE: usize = 4096 + 2*256 + 2*4096 + 16;
-        let quote=STRUCTURE+7*scan;
-        let Some(work)=capture.work.checked_sub(quote) else { return (true,false); };
-        capture.work=work;
-        (true,true)
+    fn admit_rustc_roles(&mut self, ordinal:u32, action:&ConfiguredAction, argv:&[String]) -> FamilyRustcRolePlan {
+        let mut plan=FamilyRustcRolePlan::default();
+        let Some(Ok(capture)) = self.rustc.as_mut() else { return plan; };
+        let Some((_,_,Some(expected)))=capture.pending.get(&(ordinal as usize)) else {return plan;};
+        // The prefix's exact paired coordinate digest has at most six word
+        // encodings and two SHA updates per offered role. Its diagnostic work
+        // comes from the candidate's existing allowance, never the shadow.
+        if expected.prior_prefix && !debit_role_quote(&mut capture.work,1+8*expected.roles.len()) {return plan;}
+        let shadow = if expected.prior_prefix { capture.prior_prefix.as_mut().map(|prefix| &mut prefix.work) } else { None };
+        let Some((scan, prior_summary))=rustc_family_word_quote_with_prefix(argv,&mut capture.work,shadow) else { return plan; };
+        plan.summary=true;
+        plan.prior_summary=prior_summary;
+        if expected.roles.is_empty() {return plan;}
+        if prior_summary && let Some(prefix)=capture.prior_prefix.as_mut() {
+            plan.prior_roles = debit_role_quote(&mut prefix.work,4096+2*256+2*4096+16+7*scan);
+        }
+        // Keep the actual launch/File checks independent. A donor whose
+        // compiler has no authenticated Bazel counterpart cannot consume
+        // another two full 4096-visit windows ahead of later primary roles.
+        plan.wrapper=debit_role_quote(&mut capture.work,16+scan);
+        if let Some(retained)=primary_retained_quote(action,&mut capture.work) {
+            plan.primary=debit_role_quote(&mut capture.work,retained+2*256+7*scan);
+        }
+        if expected.roles.iter().any(|role|role.role==1) {
+            plan.compiler=debit_role_quote(&mut capture.work,2*4096);
+        }
+        plan
     }
-    fn rustc_family(&mut self, ordinal:u32, argv:&[String], observed:&[crate::runtime::aquery_receipt::FamilyRustcRole<'_>], summary_paid:bool) {
+    fn rustc_family(&mut self, ordinal:u32, argv:&[String], observed:&[crate::runtime::aquery_receipt::FamilyRustcRole<'_>], plan:FamilyRustcRolePlan) {
         let Some(Ok(capture))=self.rustc.as_mut() else { return; };
         let ordinal=ordinal as usize;
         let Some((left,family,expected))=capture.pending.remove(&ordinal) else { capture.invalid=true; return; };
@@ -2019,7 +2096,15 @@ impl FamilyCommandObserver for FamilyComparison<'_> {
         total.captured+=1;
         for role in &expected.roles { total.offered[role.role]+=1; }
         for (count,open) in total.opened.iter_mut().zip(expected.summary.opened) { *count+=open; }
-        if !summary_paid {total.first_open.get_or_insert(([left,ordinal],"rustc_family_work_bound"));return;}
+        for role in &expected.roles { if !plan.evaluated(role.role) { capture.unpaid[role.role]+=1; } }
+        let mut prefix=if expected.prior_prefix {capture.prior_prefix.as_mut()} else {None};
+        if let Some(prefix)=prefix.as_deref_mut() {
+            prefix.rows+=1;
+            prefix.prior_summary+=usize::from(plan.prior_summary);
+            prefix.prior_roles+=usize::from(plan.prior_roles);
+            if !plan.summary || plan.prior_roles && expected.roles.iter().any(|r|!plan.evaluated(r.role)) {prefix.incomplete+=1;}
+        }
+        if !plan.summary {total.first_open.get_or_insert(([left,ordinal],"rustc_family_work_bound"));return;}
         let mut roles=Vec::new();
         for role in observed {
             let Some(kind)=rustc_role(role.role) else {continue};
@@ -2038,10 +2123,26 @@ impl FamilyCommandObserver for FamilyComparison<'_> {
         let Ok(actual)=rustc_summary(argv,&roles) else {total.first_open.get_or_insert(([left,ordinal],"rustc_family_word_bound"));return;};
         if actual.words==expected.summary.words && actual.raw==expected.summary.raw {total.raw+=1;}
         let literals=actual.literal_count==expected.summary.literal_count && actual.literal==expected.summary.literal;
-        if literals {total.literals+=1;total.literal_words+=actual.literal_count;}
+        if literals {
+            total.literals+=1;total.literal_words+=actual.literal_count;
+            if let Some(prefix)=prefix.as_deref_mut() {
+                // Every admitted role is an exact generated path or one of
+                // the path-bearing option forms, outside rustc_literal's
+                // grammar. The omitted compiler position cannot overlap a
+                // primary or wrapper role (launch end+1 versus either side).
+                prefix.literals[1]+=1;
+                prefix.literals[0]+=usize::from(plan.prior_summary);
+            }
+        }
         let mut role_equal=0;
-        for role in &expected.roles {if roles.contains(role) {total.matched[role.role]+=1;role_equal+=1;}}
-        if literals && role_equal==roles.len() && role_equal==expected.roles.len() && actual.words==expected.summary.words
+        for role in &expected.roles {
+            if roles.contains(role) {
+                total.matched[role.role]+=1;role_equal+=1;
+                if let Some(prefix)=prefix.as_deref_mut() {prefix.matched(left,ordinal,role,plan.prior_roles);}
+            }
+        }
+        let complete_scope=expected.roles.is_empty() || plan.wrapper && plan.primary && plan.compiler;
+        if complete_scope && literals && role_equal==roles.len() && role_equal==expected.roles.len() && actual.words==expected.summary.words
             && actual.opened==[0;3] && expected.summary.opened==[0;3] { total.complete+=1; }
         else {total.first_open.get_or_insert(([left,ordinal],"rustc_family_roles_or_words_open"));}
     }
@@ -2063,7 +2164,8 @@ impl FamilyCommandObserver for FamilyComparison<'_> {
                     let Some(roster)=roster.filter(|roster|roster.unresolved(ordinal)) else {return;};
                     let Some(spawn)=action.spawn_spec() else {return;};
                     let Some(authority)=SlugFixedTools::new(action,slug,inverse,coordinate,roster,budget) else {return;};
-                    roles=project_fixed_roles(fields,runfiles,
+                    let Some(owner) = slug.actions.get(ordinal).map(|row| row.owner.as_str()) else { return; };
+                    roles=project_fixed_roles(fields,owner,runfiles,
                         spawn.environment().declared_fixed().map(Some),
                         |role,artifact|authority.tool(role,artifact),
                         |root|authority.sysroot==Some(root),budget);
@@ -2218,18 +2320,26 @@ type RustcRawRow = (u32, String, String, String, String, bool, (usize, String, u
 struct RustcSummary { words: usize, raw: [u8; 32], literal_count: usize, literal: [u8; 32], opened: [usize; 3] }
 #[derive(Clone, Copy, Eq, PartialEq)]
 struct RustcRole { position: usize, role: usize, producer: usize, slot: usize }
-struct RustcFingerprint { summary: RustcSummary, roles: Vec<RustcRole> }
+struct RustcFingerprint { summary: RustcSummary, roles: Vec<RustcRole>, prior_prefix: bool }
 struct RustcFamilyCapture {
     all: std::collections::BTreeMap<u32, usize>, raw: std::collections::BTreeMap<u32, RustcRawRow>,
     bound: std::collections::BTreeMap<usize, (usize, Option<RustcFingerprint>)>, roster: [usize; 2],
     evidence: [u8; 32], invalid: bool,
+    prefix_requested: bool, prior_prefix: Option<Vec<u32>>,
 }
 impl RustcFamilyCapture {
     fn read(bytes: &[u8], graph: &[u8; 32]) -> Result<Self, &'static str> {
         use sha2::{Digest, Sha256};
         if bytes.is_empty() || bytes.len() > MAX_FIELD_BYTES { return Err(RUSTC_FAMILY_REFUSAL); }
         let mut value:serde_json::Value=serde_json::from_slice(bytes).map_err(|_|RUSTC_FAMILY_REFUSAL)?;
-        if value.as_object().is_none_or(|row|row.len()!=7) || serde_json::to_vec(&value).map_err(|_|RUSTC_FAMILY_REFUSAL)?!=bytes {return Err(RUSTC_FAMILY_REFUSAL);}
+        let fields=value.as_object().map(|row|row.len()).ok_or(RUSTC_FAMILY_REFUSAL)?;
+        if !matches!(fields,7|8) || serde_json::to_vec(&value).map_err(|_|RUSTC_FAMILY_REFUSAL)?!=bytes {return Err(RUSTC_FAMILY_REFUSAL);}
+        let prefix_requested=fields==8;
+        let prior_prefix:Option<Vec<u32>>=if prefix_requested {
+            let prefix=value.get("prior_prefix").ok_or(RUSTC_FAMILY_REFUSAL)?;
+            if !prefix.is_null() && !prefix.as_array().is_some_and(|ids|(1..=127).contains(&ids.len())) {return Err(RUSTC_FAMILY_REFUSAL);}
+            serde_json::from_value(std::mem::take(&mut value["prior_prefix"])).map_err(|_|RUSTC_FAMILY_REFUSAL)?
+        } else { None };
         let row=RustcFamilyWire {
             version:serde_json::from_value(std::mem::take(&mut value["version"])).map_err(|_|RUSTC_FAMILY_REFUSAL)?,
             scope:serde_json::from_value(std::mem::take(&mut value["scope"])).map_err(|_|RUSTC_FAMILY_REFUSAL)?,
@@ -2239,7 +2349,8 @@ impl RustcFamilyCapture {
             actions:serde_json::from_value(std::mem::take(&mut value["actions"])).map_err(|_|RUSTC_FAMILY_REFUSAL)?,
             cohorts:serde_json::from_value(std::mem::take(&mut value["cohorts"])).map_err(|_|RUSTC_FAMILY_REFUSAL)?,
         };
-        if row.version != 1 || row.scope != RUSTC_FAMILY_SCOPE || rustc_sha(&row.release_graph_sha256)? != *graph || row.roster.len() != 2
+        if row.version != if prefix_requested {2} else {1} {return Err(RUSTC_FAMILY_REFUSAL);}
+        if row.scope != RUSTC_FAMILY_SCOPE || rustc_sha(&row.release_graph_sha256)? != *graph || row.roster.len() != 2
             || row.all.is_empty() || row.all.len() > 8192 || row.actions.len() > row.all.len() || row.cohorts.len() > 32 { return Err(RUSTC_FAMILY_REFUSAL); }
         let mut census = [0usize; 2];
         let mut all = std::collections::BTreeMap::new();
@@ -2254,12 +2365,20 @@ impl RustcFamilyCapture {
         if row.roster.get("Rustc") != Some(&census[0]) || row.roster.get("RustcMetadata") != Some(&census[1]) { return Err(RUSTC_FAMILY_REFUSAL); }
         let mut inspected = 0usize;
         let mut captured = 0usize;
+        let prefix_len=prior_prefix.as_ref().map_or(0,Vec::len);
+        if prior_prefix.is_some() && !(1..=127).contains(&prefix_len){return Err(RUSTC_FAMILY_REFUSAL);}
+        let mut prefix_count=0usize;
         for (count, admitted, digest) in row.cohorts {
             if count == 0 || admitted != 0 && (count > 64 || admitted != count || rustc_sha(&digest).is_err())
                 || admitted == 0 && !matches!(digest.as_str(), "owner_bound" | "work_bound" | "cohort_refused" | "query_refused") { return Err(RUSTC_FAMILY_REFUSAL); }
             inspected = inspected.checked_add(count).ok_or(RUSTC_FAMILY_REFUSAL)?;
             captured = captured.checked_add(admitted).ok_or(RUSTC_FAMILY_REFUSAL)?;
+            if prefix_count<prefix_len {
+                if admitted==0 {return Err(RUSTC_FAMILY_REFUSAL);}
+                prefix_count=prefix_count.checked_add(admitted).ok_or(RUSTC_FAMILY_REFUSAL)?;
+            }
         }
+        if prefix_count!=prefix_len {return Err(RUSTC_FAMILY_REFUSAL);}
         if inspected > all.len() || captured != row.actions.len() { return Err(RUSTC_FAMILY_REFUSAL); }
         let mut raw = std::collections::BTreeMap::new();
         prior = 0;
@@ -2281,7 +2400,8 @@ impl RustcFamilyCapture {
             prior = action.0;
             raw.insert(action.0, action);
         }
-        Ok(Self { all, raw, bound: Default::default(), roster: census, evidence: Sha256::digest(bytes).into(), invalid: false })
+        if prior_prefix.as_ref().is_some_and(|ids|ids.windows(2).any(|w|w[0]>=w[1]) || ids.iter().any(|id|!raw.contains_key(id))) {return Err(RUSTC_FAMILY_REFUSAL);}
+        Ok(Self { all, raw, bound: Default::default(), roster: census, evidence: Sha256::digest(bytes).into(), invalid: false, prefix_requested, prior_prefix })
     }
     fn bind(&mut self, primary: u32, ordinal: usize, family: usize, key: &str, config: &str, rule: &str, discovers: bool,
             mut resolve: impl FnMut(u32, usize) -> Option<(usize, usize, String)>) -> Result<(), &'static str> {
@@ -2298,7 +2418,8 @@ impl RustcFamilyCapture {
                 if actual != rustc_sha(&digest)? { return Err(RUSTC_FAMILY_REFUSAL); }
                 roles.push(RustcRole { position, role, producer, slot });
             }
-            Ok(RustcFingerprint { summary: RustcSummary { words: row.6.0, raw: rustc_sha(&row.6.1)?, literal_count: row.6.2, literal: rustc_sha(&row.6.3)?, opened: row.6.4 }, roles })
+            let prior_prefix=self.prior_prefix.as_ref().is_some_and(|ids|ids.binary_search(&primary).is_ok());
+            Ok(RustcFingerprint { summary: RustcSummary { words: row.6.0, raw: rustc_sha(&row.6.1)?, literal_count: row.6.2, literal: rustc_sha(&row.6.3)?, opened: row.6.4 }, roles, prior_prefix })
         }).transpose()?;
         if self.bound.insert(ordinal, (family, fingerprint)).is_some() { return Err(RUSTC_FAMILY_REFUSAL); }
         Ok(())
@@ -2310,9 +2431,46 @@ struct RustcFamilyTotals {
     offered: [usize; 8], matched: [usize; 8], opened: [usize; 3], complete: usize,
     first_open: Option<([usize; 2], &'static str)>,
 }
+// Simulate the old bounded role schedule for the authenticated prefix only.
+// Each observed role is proved once. The old set's exact paired coordinates
+// are hashed while checking the candidate's actual matching roles.
+struct RustcPriorPrefix {
+    count:usize, ids:[u8;32], work:usize, rows:usize, prior_summary:usize, prior_roles:usize, incomplete:usize,
+    literals:[usize;2],
+    old:[usize;8], new:[usize;8], old_hash:sha2::Sha256, new_hash:sha2::Sha256,
+}
+impl RustcPriorPrefix {
+    fn new(ids:&[u32])->Self {
+        use sha2::{Digest,Sha256};
+        let mut ident=Sha256::new();ident.update(b"slug.stage103.rustc-role-prefix\0v1");
+        ident.update((ids.len() as u32).to_be_bytes());for id in ids {ident.update(id.to_be_bytes());}
+        let mut hash=Sha256::new();hash.update(b"slug.stage103.rustc-role-membership\0v1");
+        Self { count:ids.len(), ids:ident.finalize().into(), work:super::edges::MAX_INPUT_WORK, rows:0,
+            prior_summary:0,prior_roles:0,incomplete:0,literals:[0;2],old:[0;8],new:[0;8],old_hash:hash.clone(),new_hash:hash }
+    }
+    fn matched(&mut self,left:usize,right:usize,role:&RustcRole,old:bool) {
+        use sha2::Digest;
+        self.new[role.role]+=1;
+        if old {self.old[role.role]+=1;}
+        let mut key=[0;24];
+        for (slot,value) in key.chunks_exact_mut(4).zip([left,right,role.position,role.role,role.producer,role.slot]) {
+            slot.copy_from_slice(&(value as u32).to_be_bytes());
+        }
+        self.new_hash.update(key);
+        if old {self.old_hash.update(key);}
+    }
+    fn finish(self)->serde_json::Value {
+        use sha2::Digest;
+        let preserved=self.rows==self.count && self.incomplete==0 && self.old.iter().any(|n|*n>0);
+        serde_json::json!({"authenticated":true,"preserved":preserved,"rows":[self.count,self.rows,self.prior_summary,self.prior_roles,self.incomplete],
+            "primary_sha256":hex::encode(self.ids),"old_roles":self.old,"new_roles":self.new,"literal_rows":self.literals,
+            "membership_sha256":[hex::encode(self.old_hash.finalize()),hex::encode(self.new_hash.finalize())],"shadow_work_left":self.work})
+    }
+}
 struct RustcFamilyComparison {
     pending: std::collections::BTreeMap<usize, (usize, usize, Option<RustcFingerprint>)>,
     totals: [RustcFamilyTotals; 2], evidence: [u8; 32], work: usize, invalid: bool,
+    prefix_requested:bool, prior_prefix:Option<RustcPriorPrefix>, unpaid:[usize;8],
 }
 impl RustcFamilyComparison {
     fn new(capture: RustcFamilyCapture, bazel: &EdgeGraph, slug: &EdgeGraph, counterparts: &[usize]) -> Result<Self, &'static str> {
@@ -2328,7 +2486,10 @@ impl RustcFamilyComparison {
             totals[family].roster += 1;
         }
         if !bound.is_empty() || [totals[0].roster, totals[1].roster] != capture.roster { return Err(RUSTC_FAMILY_REFUSAL); }
-        Ok(Self { pending, totals, evidence: capture.evidence, work: super::edges::MAX_INPUT_WORK, invalid: false })
+        let prefix_work=capture.prior_prefix.as_ref().map_or(0,|ids|1+ids.len());
+        let prior_prefix=capture.prior_prefix.as_deref().map(RustcPriorPrefix::new);
+        Ok(Self { pending, totals, evidence: capture.evidence, work: super::edges::MAX_INPUT_WORK-prefix_work, invalid: false,
+            prefix_requested:capture.prefix_requested,prior_prefix,unpaid:[0;8] })
     }
     fn finish(mut self) -> serde_json::Value {
         if self.invalid { return serde_json::json!({"matched":false,"reason":"rustc_family_roster"}); }
@@ -2337,7 +2498,7 @@ impl RustcFamilyComparison {
             total.first_open.get_or_insert(([left, right], "rustc_family_not_rendered"));
             if let Some(fingerprint)=fingerprint {
                 total.captured += 1;
-                for role in &fingerprint.roles {total.offered[role.role]+=1;}
+                for role in &fingerprint.roles {total.offered[role.role]+=1;self.unpaid[role.role]+=1;}
                 for (count,open) in total.opened.iter_mut().zip(fingerprint.summary.opened) {*count+=open;}
             }
         }
@@ -2345,26 +2506,60 @@ impl RustcFamilyComparison {
             "raw_exact":total.raw,"literal_projection_equal":total.literals,"literal_words":total.literal_words,
             "role_offered":total.offered,"role_matched":total.matched,"bazel_open_words":total.opened,
             "complete":total.complete,"open":total.roster-total.complete,"first_open":total.first_open});
-        serde_json::json!({"scope":"paired_rustc_family_logical_words","matched":self.totals.iter().all(|t| t.complete==t.roster),
+        let mut report=serde_json::json!({"scope":"paired_rustc_family_logical_words","matched":self.totals.iter().all(|t| t.complete==t.roster),
             "sidecar_sha256":hex::encode(self.evidence),"role_names":RUSTC_ROLE_NAMES,
-            "families":{"Rustc":row(&self.totals[0]),"RustcMetadata":row(&self.totals[1])}})
+            "families":{"Rustc":row(&self.totals[0]),"RustcMetadata":row(&self.totals[1])}});
+        if self.prefix_requested {
+            report["prior_prefix_roles"]=self.prior_prefix.map(RustcPriorPrefix::finish).unwrap_or_else(||serde_json::json!({"authenticated":false,"reason":"prefix_unavailable"}));
+            report["role_unpaid"]=serde_json::json!(self.unpaid);
+        }
+        report
     }
 }
 /// Admit the actual bounded argv before any optional producer/primary scan.
 /// Pay one word encounter plus both possible length-framed SHA writes. The
 /// resulting scan quote also covers every byte a typed position match can read.
+fn debit_role_quote(work:&mut usize,quote:usize)->bool {
+    if let Some(left)=work.checked_sub(quote) {*work=left;true} else {false}
+}
+
+// The existing primary writer caps its retained segment+call walk at 4096.
+// Read each borrowed segment's actual constant-time call count once, charging
+// this preflight, then purchase exactly that same later traversal.
+fn primary_retained_quote(action:&ConfiguredAction,work:&mut usize)->Option<usize> {
+    use slug_build_api_v2::RetainedCommandLineSegment;
+    let segments=action.spawn_spec()?.command_line().segments();
+    let mut retained=segments.len();
+    if retained>4096{return None;}
+    for segment in segments {
+        if !debit_role_quote(work,1){return None;}
+        if let RetainedCommandLineSegment::ArgsSnapshot(snapshot)=segment {
+            retained=retained.checked_add(snapshot.recipe().calls().len())?;
+            if retained>4096{return None;}
+        }
+    }
+    Some(retained)
+}
+
+#[cfg(test)]
 fn rustc_family_word_quote(argv: &[String], work: &mut usize) -> Option<usize> {
+    rustc_family_word_quote_with_prefix(argv,work,None).map(|(scan,_)|scan)
+}
+fn rustc_family_word_quote_with_prefix(argv: &[String], work: &mut usize, mut shadow: Option<&mut usize>) -> Option<(usize,bool)> {
     if !(1..=4096).contains(&argv.len()) { return None; }
     let mut bytes = 0usize;
     let mut scan = 0usize;
+    let mut prior_paid=shadow.is_some();
     for word in argv {
         let framed = word.len().checked_add(4)?;
         bytes = bytes.checked_add(framed)?;
         if bytes > 4 << 20 { return None; }
-        *work = work.checked_sub(1 + 2 * framed.div_ceil(256))?;
+        let quote=1+2*framed.div_ceil(256);
+        *work = work.checked_sub(quote)?;
+        if prior_paid {prior_paid=shadow.as_deref_mut().is_some_and(|old|debit_role_quote(old,quote));}
         scan = scan.checked_add(1 + framed.div_ceil(64))?;
     }
-    Some(scan)
+    Some((scan,prior_paid))
 }
 fn rustc_summary(argv: &[String], roles: &[RustcRole]) -> Result<RustcSummary, &'static str> {
     use sha2::{Digest, Sha256};
@@ -2405,6 +2600,38 @@ fn rustc_family_compact_literal_and_exact_role_controls() {
     assert_eq!(rustc_family_word_quote(&words,&mut short),None);
     assert!(short<used-1);
     assert_eq!(rustc_family_word_quote(&vec![String::new();4097],&mut 1024),None);
+    let mut exact=used;let mut prior=used;
+    assert_eq!(rustc_family_word_quote_with_prefix(&words,&mut exact,Some(&mut prior)),Some((scan,true)));
+    assert_eq!((exact,prior),(0,0));
+    let mut exact=used;let mut prior=used-1;
+    assert_eq!(rustc_family_word_quote_with_prefix(&words,&mut exact,Some(&mut prior)),Some((scan,false)));
+    assert!(prior<used-1);
+    // The old blanket donor quote starves late role rows when the capture
+    // grows. The real role scopes never need a compiler donor on this offered
+    // wrapper/primary-only shape, and their bounded new quote pays all rows.
+    let argv=vec!["--extern=crate=some/actual/path".to_owned();128];
+    let mut old_work=super::edges::MAX_INPUT_WORK;let mut new_work=old_work;
+    let mut old_rows=0;let mut new_rows=0;
+    for _ in 0..191 {
+        if let Some(scan)=rustc_family_word_quote(&argv,&mut old_work) {
+            old_rows+=usize::from(debit_role_quote(&mut old_work,4096+512+8192+16+7*scan));
+        }
+        let scan=rustc_family_word_quote(&argv,&mut new_work).unwrap();
+        assert!(debit_role_quote(&mut new_work,16+scan));
+        assert!(debit_role_quote(&mut new_work,128+512+7*scan));
+        new_rows+=1;
+    }
+    assert!(old_rows<191);assert_eq!(new_rows,191);
+    let plan=FamilyRustcRolePlan {summary:true,wrapper:true,primary:true,..Default::default()};
+    assert!(plan.evaluated(0)&&plan.evaluated(3)&&plan.evaluated(6));assert!(!plan.evaluated(1));
+    let mut prefix=RustcPriorPrefix::new(&[1]);prefix.rows=1;prefix.prior_roles=1;prefix.prior_summary=1;
+    prefix.matched(2,3,&roles[0],true);
+    let result=prefix.finish();assert_eq!(result["preserved"],true);
+    assert_eq!(result["membership_sha256"][0],result["membership_sha256"][1]);
+    let mut incomplete=RustcPriorPrefix::new(&[1]);incomplete.rows=1;incomplete.incomplete=1;
+    incomplete.matched(2,3,&roles[0],true);assert_eq!(incomplete.finish()["preserved"],false);
+    let mut foreign=RustcPriorPrefix::new(&[1]);foreign.rows=1;
+    foreign.matched(2,4,&roles[0],true);assert_ne!(foreign.finish()["membership_sha256"][0],result["membership_sha256"][0]);
     assert_eq!(actual.literal_count,1);
     assert_eq!(actual.opened,[1,1,1]);
     let mut literal = Sha256::new(); literal.update(b"slug.stage103.rustc-family-literals\0v1");
@@ -2432,6 +2659,14 @@ fn rustc_family_compact_literal_and_exact_role_controls() {
     one_family["roster"]["Rustc"]=serde_json::json!(0);
     for name in ["all","actions","cohorts"] {one_family[name]=serde_json::json!([]);}
     assert!(RustcFamilyCapture::read(&serde_json::to_vec(&one_family).unwrap(),&graph).is_err());
+    let mut prefix_wire=raw.clone();prefix_wire["version"]=serde_json::json!(2);prefix_wire["prior_prefix"]=serde_json::json!([1]);
+    let mut scoped=RustcFamilyCapture::read(&serde_json::to_vec(&prefix_wire).unwrap(),&graph).unwrap();
+    scoped.bind(1,0,0,&digest,&digest,"rust_library",false,|_,_|Some((2,0,"wrapper".into()))).unwrap();
+    assert!(scoped.bound[&0].1.as_ref().unwrap().prior_prefix);
+    for invalid in [serde_json::json!([3]),serde_json::json!([1,1]),serde_json::json!([])] {
+        prefix_wire["prior_prefix"]=invalid;
+        assert!(RustcFamilyCapture::read(&serde_json::to_vec(&prefix_wire).unwrap(),&graph).is_err());
+    }
     let mut capture=RustcFamilyCapture::read(&serde_json::to_vec(&raw).unwrap(),&graph).unwrap();
     assert!(capture.bind(1,0,0,&digest,&digest,"rust_library",false,|_,_|Some((2,0,"foreign".into()))).is_err());
     let mut capture=RustcFamilyCapture::read(&serde_json::to_vec(&raw).unwrap(),&graph).unwrap();

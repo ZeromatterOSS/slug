@@ -1290,7 +1290,8 @@ fn collect_bazel_projection(
         if inputs.windows(2).any(|pair| pair[0] == pair[1]) {
             return Err("distinct Bazel input artifacts have the same special input role".into());
         }
-        if action.family=="TranslateBuildInfo" && raw_inputs.len()==2 && source_inputs.len()==1
+        if action.family=="TranslateBuildInfo" && super::fixed_environment::build_info_owner_role(&action.owner)
+            && raw_inputs.len()==2 && source_inputs.len()==1
             && let [status]=inputs.as_slice()
             && let Some(volatile)=match status.unpack() {
                 InputRef::StableStatus=>Some(false),InputRef::VolatileStatus=>Some(true),_=>None,

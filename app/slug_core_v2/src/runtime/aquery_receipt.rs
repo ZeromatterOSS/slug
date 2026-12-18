@@ -1719,12 +1719,30 @@ impl CppWordOrigin {
 #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
 pub(in crate::runtime) trait FamilyCommandObserver {
     fn wants_rustc_family(&self, _ordinal:u32) -> bool { false }
-    fn admit_rustc_roles(&mut self, _ordinal:u32, _argv:&[String]) -> (bool,bool) { (false,false) }
-    fn rustc_family(&mut self, _ordinal:u32, _argv:&[String], _roles:&[FamilyRustcRole<'_>], _summary_paid:bool) {}
+    fn admit_rustc_roles(&mut self, _ordinal:u32, _action:&ConfiguredAction, _argv:&[String]) -> FamilyRustcRolePlan { FamilyRustcRolePlan::default() }
+    fn rustc_family(&mut self, _ordinal:u32, _argv:&[String], _roles:&[FamilyRustcRole<'_>], _plan:FamilyRustcRolePlan) {}
     fn spawn(&mut self, ordinal:u32, action:&ConfiguredAction, argv:&[String],
         coordinate:&dyn Fn(&AnalysisArtifact)->Option<(u32,u32)>, cargo_authority:bool);
     fn cpp(&mut self, ordinal:u32, view:ConfiguredCppCompileActionView<'_>, options:&[CompactString],
         origins: Option<&[CppWordOrigin]>, coordinate:&dyn Fn(&AnalysisArtifact)->Option<(u32,u32)>);
+}
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+#[derive(Clone, Copy, Default)]
+pub(in crate::runtime) struct FamilyRustcRolePlan {
+    pub(in crate::runtime) summary: bool,
+    pub(in crate::runtime) wrapper: bool,
+    pub(in crate::runtime) primary: bool,
+    pub(in crate::runtime) compiler: bool,
+    pub(in crate::runtime) prior_summary: bool,
+    pub(in crate::runtime) prior_roles: bool,
+}
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+impl FamilyRustcRolePlan {
+    pub(in crate::runtime) fn evaluated(self, role: usize) -> bool {
+        match role { 0 => self.wrapper, 1 => self.compiler, 2..=7 => self.primary, _ => false }
+    }
 }
 
 #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
@@ -3639,11 +3657,11 @@ impl ActionFields<'_> {
         if let Some(observer) = self.family_command.as_ref() {
             let mut rustc = observer.borrow_mut();
             if rustc.wants_rustc_family(self.ordinal) {
-                let (summary_paid, roles_paid)=rustc.admit_rustc_roles(self.ordinal, argv);
-                let roles = if roles_paid {
-                    self.family_rustc_roles(action, observed)
+                let plan=rustc.admit_rustc_roles(self.ordinal, action, argv);
+                let roles = if plan.wrapper || plan.primary || plan.compiler {
+                    self.family_rustc_roles(action, observed, plan)
                 } else { Vec::new() };
-                rustc.rustc_family(self.ordinal, argv, &roles, summary_paid);
+                rustc.rustc_family(self.ordinal, argv, &roles, plan);
                 return;
             }
             drop(rustc);
@@ -3654,7 +3672,7 @@ impl ActionFields<'_> {
     }
 
     #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
-    fn family_rustc_roles<'a>(&'a self, action:&'a ConfiguredAction, observed:Option<&ObservedSpawnArguments<'_>>) -> Vec<FamilyRustcRole<'a>> {
+    fn family_rustc_roles<'a>(&'a self, action:&'a ConfiguredAction, observed:Option<&ObservedSpawnArguments<'_>>, plan:FamilyRustcRolePlan) -> Vec<FamilyRustcRole<'a>> {
         use slug_build_api_v2::{RetainedSpawnInvocation, SpawnExecutable};
         let Some(spawn)=action.spawn_spec() else {return Vec::new()};
         let Some(observed)=observed.filter(|row|row.execution_directories_for(spawn)) else {return Vec::new()};
@@ -3668,15 +3686,15 @@ impl ActionFields<'_> {
             RetainedSpawnInvocation::Executable(SpawnExecutable::FilesToRun(run))=>run.executable(),
             _=>None,
         };
-        if let Some(file)=executable && let Ok((slot,_))=rustc_wrapper::ArtifactSlot::resolve(&self.producers,file)
+        if plan.wrapper && let Some(file)=executable && let Ok((slot,_))=rustc_wrapper::ArtifactSlot::resolve(&self.producers,file)
             && observed.argv().first().map(String::as_str)==Some(slot.output.path()) {
             rows.push(FamilyRustcRole{position:0,role:"wrapper",producer:slot.producer as u32,output:slot.output});
         }
-        if let Some(&end)=observed.segment_ends().get(2) && let Ok(donor)=rustc_sysroot::SysrootDonor::admit(action)
+        if plan.compiler && let Some(&end)=observed.segment_ends().get(2) && let Ok(donor)=rustc_sysroot::SysrootDonor::admit(action)
             && let Ok((coordinate,position,output))=donor.compiler_word(action,observed,&self.producers,end) {
             rows.push(FamilyRustcRole{position,role:"compiler",producer:u32::from(coordinate[0]),output});
         }
-        if let Ok(primary_roles)=rustc_wrapper::primary_output_words(action,observed,primary) {
+        if plan.primary && let Ok(primary_roles)=rustc_wrapper::primary_output_words(action,observed,primary) {
             for (position,role) in primary_roles { rows.push(FamilyRustcRole{position,role,producer:self.ordinal,output:primary}); }
         }
         rows

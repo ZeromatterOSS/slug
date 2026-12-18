@@ -53,46 +53,41 @@ eight added Cargo operands and callbacks. Whole recipe omissions remained
 1,073. Earlier retained suffixes added zero or four whole provider rows; the
 latter had seven tag 26 pairs, below eleven.
 
-The retained O3 candidate `2b307907…` passed 23 controls and the installed
-sequence. It preserved the exact ordinary provider prefix (`cd342531…`),
-all 165 SourceTargets and 11 tag 26 pairs from 12 prepared. Eight whole CcInfo
-and six whole CrateInfo rows reduced omissions to 2,692 with no prior losses
-(`a5155750…`). The 5,895,400 late visits included 10,363 frozen-prefix lookups
-and 4,488,318 charged lookup visits using 33,846 reserved bytes. DepInfo still
-owes its nested BuildInfo body; the selected Toolchain proof stops at
-definition 29. Clean `d5cbaa03…` preserved all seven required sections and
-prior provider prefix, added two CcInfo rows, but Source162/tag26 eight
-remained below the floors. Clean `8eb8451e…` passed eight O3 controls and
-both installed gates. Compact Source preserved the exact old prefix and
-increased 168 to 171, reducing provider-row scans from 363 to 124 with
-3,444 of 4,096 retry bytes used. Ordered pair prep admitted 22 deferred
-candidates; the same 12 tag 26 rows and tag 24 prefix matched both lanes.
-Qualify the clean whole-provider suffix against this foundation.
+Retained O3 `2b307907…` passed 23 controls, preserving Source165, 11 tag26
+pairs and exact provider prefix (`cd342531…`). Eight CcInfo and six CrateInfo
+reduced omissions to 2,692 (`a5155750…`), with 5,895,400 late visits, 10,363
+frozen-prefix lookups and 33,846 reserved bytes. Toolchain payload remains
+open at callable definition 29. Clean `8eb8451e…` passed eight O3 controls,
+Source168→171, exact old prefix, scans363→124, and 12 exact tag26 pairs from
+22 prepared. Clean `2c1d069a…` passed eight O3 controls, all seven required
+sections and exact ordinary provider prefix (`0f8d5e75…`), six CcInfo and
+five CrateInfo, omissions2,706→2,695, tag26 twelve. Source167 in both lanes
+refused the 171 floor. DepInfo remains open (139 occurrence refusals).
+Measure exact Source stop and native rollback credit before requalifying.
 
-Clean `58540faa…` passed 28 O3 Rust and 29 Python controls. Candidate
-`45f7d87a…` resolved 1,334 native action environment classes and four C++
-commands but refused the Rustc family roster. Clean `d97eeb67…` passed 33
-Rust and 32 Python controls, preserving all prior floors and the 8M Aquery
-lane. All 126 CargoBuildScriptRun and eight CppCompile logical commands
+Clean `225586d2…` passed 33 O3 Rust and 32 Python controls and all prior
+non-nested floors. All 126 CargoBuildScriptRun and eight CppCompile commands
 matched; C++ executable File identity remains open. The 4,027 paired actions
-include 1,659 exact fixed maps, 1,651 exact orders and 1,974 proved native
+include 1,659 raw exact fixed maps, 1,651 orders and 1,974 proved native
 inapplicable maps. Exact text joined 765 rows, classifying 255 Source and
-254 RepoMapping manifests. Independent fields from `9de984…` matched all
-255 SymlinkTree maps and four SolibSymlink classes; eight TranslateBuildInfo
-fields and 263 native classes remain open. All 126 Cargo tool and encoded-flag
-roles matched, with nine complete ordered maps and 117 manifest directories
-open. One Rustc fixed value and eight orders remain unavailable.
+254 RepoMapping manifests. All 126 Cargo fixed maps and orders match after
+exact owner-package and tool/encoded-flag normalization (630 role matches).
+All 255 SymlinkTree maps, four SolibSymlink and eight TranslateBuildInfo
+key/field proofs match. Residual native class255; one Rustc fixed map has
+unresolved helper and worker fields, eight orders unavailable. Mandatory
+DepInfo v3 capture matched its previous digest; optional nested registry refused.
 At the cache target, 46/48 CcInfo, 24/25 CrateInfo and 7/10 DepInfo fields
 matched, including all three private library body projections, 16 nested
 BuildInfo bodies (Bazel/Slug nominal 1/16 and 16/16) and seven direct CrateInfo
 alias projections and nominal identities. Whole provider collections remain
 open. The selected Rustc matched 208/209 words (57 raw, 151 typed); word 92
 is a stdlib dirname call with a member-visit refusal. The actual Rustc
-roster is 947 Rustc and zero RustcMetadata. All 947 rendered; 127 captured
-literal projections, 120 wrapper and primary-out-dir roles and 14 emit-link roles matched.
-The unqualified wider capture matched 191 literal projections but only ten
-emit-link roles; preserve the earlier role coverage. Its nested capture exceeded
-the Starlark step cap, preventing the combined gate. Zero whole Rustc commands. The selected Stage 1 projection matched declarations, producer and
+roster is 947 Rustc and zero RustcMetadata. All 947 rendered; 191 literal
+projections and all offered roles matched (184 wrapper, 24 emit-link, 184
+primary-out-dir). Same-evaluation first127 membership and 120/14/120 roles
+matched exactly (`2b659187…`), restoring the earlier floor. Zero whole Rustc
+commands; remaining open-word classes770/7,359/10,291. Whole Aquery omissions
+1,073 plus other8. The selected Stage 1 projection matched declarations, producer and
 2,571 prerequisites, 134 lines and 19,302 bytes (`029d775c…`); actual CAS
 execution remains open. Stage 10.3 and 10.4 remain open; scratch and output
 custody were restored.
