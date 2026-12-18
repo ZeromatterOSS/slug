@@ -77,9 +77,11 @@ lane. All 126 CargoBuildScriptRun and eight CppCompile logical commands
 matched; C++ executable File identity remains open. The 4,027 paired actions
 include 1,659 exact fixed maps, 1,651 exact orders and 1,974 proved native
 inapplicable maps. Exact text joined 765 rows, classifying 255 Source and
-254 RepoMapping manifests. Residual native classes are 255 SymlinkTree,
-eight TranslateBuildInfo and four SolibSymlink. Fixed values remain unresolved
-in 126 Cargo actions and one Rustc; eight orders remain unavailable.
+254 RepoMapping manifests. Independent fields from `9de984…` matched all
+255 SymlinkTree maps and four SolibSymlink classes; eight TranslateBuildInfo
+fields and 263 native classes remain open. All 126 Cargo tool and encoded-flag
+roles matched, with nine complete ordered maps and 117 manifest directories
+open. One Rustc fixed value and eight orders remain unavailable.
 At the cache target, 46/48 CcInfo, 24/25 CrateInfo and 7/10 DepInfo fields
 matched, including all three private library body projections, 16 nested
 BuildInfo bodies (Bazel/Slug nominal 1/16 and 16/16) and seven direct CrateInfo
@@ -87,8 +89,10 @@ alias projections and nominal identities. Whole provider collections remain
 open. The selected Rustc matched 208/209 words (57 raw, 151 typed); word 92
 is a stdlib dirname call with a member-visit refusal. The actual Rustc
 roster is 947 Rustc and zero RustcMetadata. All 947 rendered; 127 captured
-literal projections and all offered typed roles matched, zero whole Rustc
-commands. The selected Stage 1 projection matched declarations, producer and
+literal projections, 120 wrapper and primary-out-dir roles and 14 emit-link roles matched.
+The unqualified wider capture matched 191 literal projections but only ten
+emit-link roles; preserve the earlier role coverage. Its nested capture exceeded
+the Starlark step cap, preventing the combined gate. Zero whole Rustc commands. The selected Stage 1 projection matched declarations, producer and
 2,571 prerequisites, 134 lines and 19,302 bytes (`029d775c…`); actual CAS
 execution remains open. Stage 10.3 and 10.4 remain open; scratch and output
 custody were restored.

@@ -152,7 +152,7 @@ fn charge(remaining: &mut usize, amount: usize) -> Result<(), GraphReceiptError>
     Ok(())
 }
 
-pub(super) fn selected_rust_toolchain<'a>(
+pub(in crate::runtime) fn selected_rust_toolchain<'a>(
     toolchains: &'a [ConfiguredToolchainContextRow],
     remaining: &mut usize,
 ) -> Result<(usize, &'a ConfiguredToolchainContextRow), GraphReceiptError> {

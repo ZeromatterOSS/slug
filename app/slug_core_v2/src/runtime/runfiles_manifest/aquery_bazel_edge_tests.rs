@@ -924,7 +924,7 @@ fn collect_bazel_projection(
     mut dirnames: Option<&mut super::rustc_dirname_pair::BazelCapture<'_>>,
     mut dep_info: Option<&mut super::dep_info::BazelFiles<'_>>,
     mut wrapper: Option<&mut super::rustc_wrapper_pair::BazelCapture>,
-    fixed: Option<&mut Option<Result<super::fixed_environment::BazelCapture, &'static str>>>,
+    mut fixed: Option<&mut Option<Result<super::fixed_environment::BazelCapture, &'static str>>>,
     native_text: Option<Result<super::fixed_environment::NativeTextRoster<'_>, &'static str>>,
     mut family_commands: Option<&mut cargo_fields::BazelFamilyCommands>,
 ) -> Result<
@@ -1073,7 +1073,7 @@ fn collect_bazel_projection(
         });
     }
 
-    if let Some(fixed) = fixed {
+    if let Some(fixed) = fixed.as_deref_mut() {
         // Use the same logical rows as the graph, after exact repeated-source
         // symlink folding. No declared-input/table traversal is repeated.
         let native_text = native_text.map(|roster| {
@@ -1148,11 +1148,15 @@ fn collect_bazel_projection(
     let mut source_paths = SourcePaths::default();
     let mut unproduced = HashMap::new();
     let mut status_ids = [None; 2];
+    let mut build_info_templates = [None; 2];
     let mut work_left = MAX_INPUT_WORK;
     let mut membership_storage = MembershipStorage::default();
     let mut capture = None;
     let mut file_write_bytes_left = 1 << 20;
     let mut file_write_work_left = 65_536;
+    let native_environment_keys = super::fixed_environment::NativeKeys::new();
+    // Optional key hashing has its own bounded work, never debit edge pairing.
+    let mut native_key_work=if fixed.is_some(){65_536usize}else{0};
     for (ordinal, (raw, action)) in originals.iter().copied().zip(&mut actions).enumerate() {
         let raw_inputs = bounded_input_artifacts(
             raw,
@@ -1195,7 +1199,12 @@ fn collect_bazel_projection(
             && let Some(&input) = raw_inputs.iter().next()
             && producers.contains_key(&input)
         {
-            let portable = bazel_portable_solib_output(raw, &index, input, &mut work_left)?;
+            let (portable,proved_key)=bazel_portable_solib_output(raw,&index,input,&mut work_left,&mut native_key_work)?;
+            if proved_key
+                && let Some(Some(Ok(capture)))=fixed.as_deref_mut()
+            {
+                capture.record_solib_path_key(ordinal);
+            }
             if let Some(path) = &portable {
                 debit(&mut bytes_left, path.len(), "Bazel edge name storage limit")?;
             }
@@ -1245,7 +1254,11 @@ fn collect_bazel_projection(
                                 component_bytes(&components),
                                 "Bazel edge name storage limit",
                             )?;
-                            UnproducedInput::Source(source_paths.insert(components.join("/"))?)
+                            let source=source_paths.insert(components.join("/"))?;
+                            if let Some(kind)=super::fixed_environment::build_info_template_role(&components) {
+                                build_info_templates[kind]=Some(source);
+                            }
+                            UnproducedInput::Source(source)
                         }
                     };
                     unproduced.insert(input, projected);
@@ -1276,6 +1289,25 @@ fn collect_bazel_projection(
         inputs.sort_unstable();
         if inputs.windows(2).any(|pair| pair[0] == pair[1]) {
             return Err("distinct Bazel input artifacts have the same special input role".into());
+        }
+        if action.family=="TranslateBuildInfo" && raw_inputs.len()==2 && source_inputs.len()==1
+            && let [status]=inputs.as_slice()
+            && let Some(volatile)=match status.unpack() {
+                InputRef::StableStatus=>Some(false),InputRef::VolatileStatus=>Some(true),_=>None,
+            }
+            && build_info_templates[usize::from(volatile)]==source_inputs.first().copied()
+            && id(&raw["targetId"]).ok().and_then(|id|index.targets.get(&id))
+                .and_then(|target|id(&target["ruleClassId"]).ok())
+                .and_then(|id|rule_classes.as_ref()?.get(&id))
+                .and_then(|class|class["name"].as_str())==Some("bazel_cc_build_info")
+            && matches!(action.outputs.as_slice(),[OutputPath::Bin(path)]
+                if super::fixed_environment::build_info_output_role(path,volatile))
+            && optional_id(raw,"primaryOutputId").ok().flatten().and_then(|id|index.artifacts.get(&id))
+                .is_some_and(|artifact|flag(artifact,"isTreeArtifact")==Ok(false))
+            && let Some(Some(Ok(capture)))=fixed.as_deref_mut()
+            && super::fixed_environment::proved_build_info_host_key(raw,volatile,&mut native_key_work)
+        {
+            capture.record_build_info_key(ordinal,volatile);
         }
         if let Some(wrapper) = wrapper.as_deref_mut()
             && let Ok(Some(primary)) = optional_id(raw, "primaryOutputId")
@@ -1544,7 +1576,11 @@ fn collect_bazel_projection(
                         && text(raw,"mnemonic").ok()==Some("Rustc")
                         && optional_id(raw,"configurationId").ok().and_then(|config|configuration_role(&index,config).ok())==Some(inventory::ConfigurationRole::Exec)
                 };
-                capture.record(ordinal,action,row,fields,&runner);
+                let executable = |producer:usize| originals.get(producer).is_some_and(|raw|
+                    native_environment_keys.is_executable_symlink(raw));
+                // Environment refusal does not affect the existing argv comparison.
+                let fixed = rows(raw, "environmentVariables").ok();
+                capture.record(ordinal,action,row,fields,&runner,fixed,&executable);
             }
             Ok(())
             })();
@@ -1701,20 +1737,21 @@ fn bazel_portable_solib_output(
     index: &BazelGraph<'_>,
     input: u32,
     work_left: &mut usize,
-) -> Result<Option<Box<str>>, String> {
+    native_key_work: &mut usize,
+) -> Result<(Option<Box<str>>,bool), String> {
     let [output] = rows(raw, "outputIds")? else {
-        return Ok(None);
+        return Ok((None,false));
     };
     let output = id(output)?;
     if optional_id(raw, "primaryOutputId")? != Some(output) {
-        return Ok(None);
+        return Ok((None,false));
     }
     let Some(configuration) = optional_id(raw, "configurationId")? else {
-        return Ok(None);
+        return Ok((None,false));
     };
     let configuration = lookup(&index.configs, configuration, "configuration")?;
     let Some(mnemonic) = configuration.get("mnemonic").and_then(Value::as_str) else {
-        return Ok(None);
+        return Ok((None,false));
     };
     let mut path = |artifact_id| {
         let artifact = lookup(&index.artifacts, artifact_id, "artifact")?;
@@ -1730,22 +1767,25 @@ fn bazel_portable_solib_output(
         .map(Some)
     };
     let (Some(output), Some(input)) = (path(output)?, path(input)?) else {
-        return Ok(None);
+        return Ok((None,false));
     };
     let ["bazel-out", owner_mnemonic, "bin", directory, filename] = output.as_slice() else {
-        return Ok(None);
+        return Ok((None,false));
     };
-    let ["bazel-out", _, "bin", input @ ..] = input.as_slice() else {
-        return Ok(None);
+    let ["bazel-out", _, "bin", relative_input @ ..] = input.as_slice() else {
+        return Ok((None,false));
     };
-    if *owner_mnemonic != mnemonic || input.is_empty() {
-        return Ok(None);
+    if *owner_mnemonic != mnemonic || relative_input.is_empty() {
+        return Ok((None,false));
     }
-    Ok(super::edges::portable_solib_output(
-        &input.join("/"),
+    let portable=super::edges::portable_solib_output(
+        &relative_input.join("/"),
         &format!("{directory}/{filename}"),
         Some(mnemonic),
-    ))
+    );
+    let proved=portable.is_some() && super::fixed_environment::proved_solib_path_key(
+        raw,&output,&input,native_key_work);
+    Ok((portable,proved))
 }
 
 #[cfg(feature = "installed-cquery-diagnostic")]

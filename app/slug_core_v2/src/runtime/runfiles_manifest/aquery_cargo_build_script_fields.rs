@@ -701,6 +701,44 @@ mod tests {
         right.argv.swap(13, 14);
         right.fixed.swap(3, 4);
         assert_eq!(compare(&left, &right).differing, 2);
+
+        // Independent family fixed-map projection sees only the existing
+        // declared File slots and the exact runfiles Directory; opaque keys
+        // remain literal even when they resemble a generated path.
+        fn roles(fixture:&Fixture, authorize:bool)->Box<FixedRoleFingerprint> {
+            fixture.with_fields(|fields| {
+                let argv=project_argv(fields).unwrap();
+                project_fixed_roles(fields,argv.runfiles,fields.fixed.iter().map(|(k,v)|Some((k.as_str(),v.as_str()))),
+                    |_,_|authorize, |_|true, &mut FixedRoleBudget::default()).unwrap()
+            })
+        }
+        let a=roles(&left,true);
+        let b=roles(&right,true);
+        // The existing fixture also carries an authored protoc path which
+        // this generic codec cannot normalize.
+        assert_ne!(a.sorted,b.sorted);
+        assert_ne!(a.ordered,b.ordered);
+        assert_eq!(a.proved & b.proved,0b1_1111);
+        assert_ne!(a.mapped[1],roles(&right,false).mapped[1]);
+        let mut totals=FixedRoleTotals::default();
+        totals.compare([2,3],Some(&a),Some(&b));
+        assert_eq!(totals.maps,0);
+        assert_eq!(totals.fields,[[1,1];5]);
+
+        // The unrelated authored override remains literal on both sides.
+        // The changed key order remains independently observable.
+        right.fixed.last_mut().unwrap().1=left.fixed.last().unwrap().1.clone();
+        let b=roles(&right,true);
+        assert_eq!(a.sorted,b.sorted);
+        assert_ne!(a.ordered,b.ordered);
+        right.fixed.swap(3,4);
+        let b=roles(&right,true);
+        assert_eq!(a.ordered,b.ordered);
+        let mut totals=FixedRoleTotals::default();
+        totals.compare([2,3],Some(&a),Some(&b));
+        assert_eq!((totals.maps,totals.ordered),(1,1));
+        right.fixed[5].1.push_str(r"--sysroot=other");
+        assert_ne!(a.sorted,roles(&right,true).sorted);
     }
 
     #[test]
@@ -833,6 +871,7 @@ struct CommandFingerprint {
     normalized: Option<ProjectionFingerprint>,
     cpp_issue: Option<CppIssue>,
     cpp_words: Option<Box<[CppWordFingerprint]>>,
+    fixed_roles: Option<Box<FixedRoleFingerprint>>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -856,7 +895,7 @@ fn raw_fingerprint(words: impl ExactSizeIterator<Item = impl AsRef<str>>) -> Res
         hash.update((word.len() as u32).to_be_bytes());
         hash.update(word.as_bytes());
     }
-    Ok(CommandFingerprint { words: count, raw: hash.finalize().into(), normalized: None, cpp_issue: None, cpp_words: None })
+    Ok(CommandFingerprint { words: count, raw: hash.finalize().into(), normalized: None, cpp_issue: None, cpp_words: None, fixed_roles: None })
 }
 
 fn write_role(hash: &mut sha2::Sha256, affix: &str, id: FieldArtifactId<'_>, kind: Option<FieldArtifactKind>, suffix: &str) {
@@ -887,9 +926,8 @@ fn write_raw_word(hash: &mut sha2::Sha256, word: &str) {
     hash.update(word.as_bytes());
 }
 
-fn cargo_normalized(fields: &DeclaredSpawnFields<'_>, runner: &impl Fn(usize) -> bool) -> Option<ProjectionFingerprint> {
+fn cargo_normalized(argv: Argv<'_>, runner: &impl Fn(usize) -> bool) -> Option<ProjectionFingerprint> {
     use sha2::{Digest, Sha256};
-    let argv = project_argv(fields).ok()?;
     let Some(Word::Path("", FieldArtifactId::Produced { action, .. })) = argv.words.first() else { return None };
     if !runner(*action) { return None; }
     let mut hash = Sha256::new();
@@ -904,6 +942,375 @@ fn cargo_normalized(fields: &DeclaredSpawnFields<'_>, runner: &impl Fn(usize) ->
         }
     }
     Some(ProjectionFingerprint { digest: hash.finalize().into(), complete: true })
+}
+
+
+// Independent, bounded fixed-map proof over the already admitted action and
+// declaration pairing. This never modifies the raw fixed-environment verdict.
+// Only the pinned Cargo rule's known environment slots receive typed roles.
+// Unknown fields, including arbitrary OUT_DIR overrides and C/C++ flags,
+// remain exact literal strings; no path-substring replacement is performed.
+const FIXED_ROLE_NAMES: [&str; 5] = [
+    "CARGO",
+    "RUSTC",
+    "RUSTDOC",
+    "CARGO_ENCODED_RUSTFLAGS",
+    "CARGO_MANIFEST_DIR",
+];
+
+struct FixedRoleBudget {
+    fields: usize,
+    bytes: usize,
+    work: usize,
+}
+impl Default for FixedRoleBudget {
+    fn default() -> Self {
+        Self {
+            fields: MAX_FIELDS,
+            bytes: MAX_FIELD_BYTES,
+            work: super::edges::MAX_INPUT_WORK,
+        }
+    }
+}
+impl FixedRoleBudget {
+    fn take(&mut self, fields: usize, bytes: usize, work: usize) -> Option<()> {
+        self.fields = self.fields.checked_sub(fields)?;
+        self.bytes = self.bytes.checked_sub(bytes)?;
+        self.work = self.work.checked_sub(work)?;
+        Some(())
+    }
+}
+
+struct FixedRoleFingerprint {
+    sorted: [u8; 32],
+    ordered: [u8; 32],
+    raw: [[u8; 32]; 5],
+    mapped: [[u8; 32]; 5],
+    present: u8,
+    proved: u8,
+}
+
+fn safe_relative(path: &str) -> bool {
+    !path.is_empty()
+        && !path.contains(['\\', '\0', '\n', '\r'])
+        && path.split('/').all(|part| !matches!(part, "" | "." | ".."))
+}
+
+fn project_fixed_roles<'a>(
+    fields: &DeclaredSpawnFields<'_>,
+    runfiles: FieldArtifact<'_>,
+    rows: impl ExactSizeIterator<Item = Option<(&'a str, &'a str)>>,
+    authorize: impl Fn(usize, FieldArtifact<'_>) -> bool,
+    sysroot: impl Fn(&str) -> bool,
+    budget: &mut FixedRoleBudget,
+) -> Option<Box<FixedRoleFingerprint>> {
+    use sha2::{Digest, Sha256};
+    let count = rows.len();
+    // Small fixed maps are the pinned Cargo rule's expected shape. The
+    // independent aggregate budget also owns all retained fingerprints and
+    // pair scratch, including refusals. No fallback allocation is hidden.
+    if count == 0 || count > 256 {
+        return None;
+    }
+    budget.take(
+        count,
+        count
+            .checked_mul(std::mem::size_of::<(&str, &str, [u8; 32])>())?
+            .checked_add(std::mem::size_of::<FixedRoleFingerprint>())?,
+        count,
+    )?;
+    let mut values = Vec::new();
+    values.try_reserve_exact(count).ok()?;
+    for row in rows {
+        let (key, value) = row?;
+        budget.take(
+            0,
+            key.len().checked_add(value.len())?,
+            1 + key.len().div_ceil(64) + value.len().div_ceil(64),
+        )?;
+        if key.is_empty() || key.contains(['=', '\0']) || value.contains('\0') {
+            return None;
+        }
+        values.push((key, value, [0u8; 32]));
+    }
+    if values.len() != count {
+        return None;
+    }
+    // At most five exact name lookups and three binary File lookups.
+    budget.take(
+        0,
+        0,
+        5 * count + 3 * (fields.inputs.len().max(1).ilog2() as usize + 2),
+    )?;
+    let input = |role: usize| {
+        let value = values.iter().find(|row| row.0 == FIXED_ROLE_NAMES[role])?.1;
+        let path = if role == 0 {
+            value.strip_prefix("${pwd}/")?
+        } else {
+            value
+        };
+        let file = artifact(fields.inputs, path, None)?;
+        if !matches!(file.id, FieldArtifactId::Produced { .. })
+            || file.kind == FieldArtifactKind::Directory
+            || !authorize(role, file)
+        {
+            return None;
+        }
+        Some(file)
+    };
+    let tools = [input(0), input(1), input(2)];
+    // Borrowed paths/IDs are independent of the temporary ordered map.
+    let mut proof = FixedRoleFingerprint {
+        sorted: [0; 32],
+        ordered: [0; 32],
+        raw: [[0; 32]; 5],
+        mapped: [[0; 32]; 5],
+        present: 0,
+        proved: 0,
+    };
+    let mut ordered = Sha256::new();
+    ordered.update(b"slug.stage103.cargo-fixed-roles\0v1");
+    ordered.update((count as u32).to_be_bytes());
+    for (key, value, digest) in &mut values {
+        let mut hash = Sha256::new();
+        write_raw_word(&mut hash, key);
+        let role = FIXED_ROLE_NAMES.iter().position(|name| *name == *key);
+        let mut typed = false;
+        match role {
+            Some(role @ 0..=2) => {
+                if let Some(file) = tools[role] {
+                    write_role(
+                        &mut hash,
+                        if role == 0 { "${pwd}/" } else { "" },
+                        file.id,
+                        None,
+                        "",
+                    );
+                    typed = true;
+                }
+            }
+            Some(3) => {
+                let payload = value.strip_prefix("--sysroot=${pwd}/");
+                if let (Some(payload), Some(rustc), Some(rustdoc)) = (payload, tools[1], tools[2]) {
+                    let (root, flags) = payload
+                        .split_once(r"\x1f")
+                        .map_or((payload, None), |(root, flags)| (root, Some(flags)));
+                    if safe_relative(root)
+                        && sysroot(root)
+                        && rustc.id != rustdoc.id
+                        && rustc.path.strip_prefix(root) == Some("/bin/rustc")
+                        && rustdoc.path.strip_prefix(root) == Some("/bin/rustdoc")
+                    {
+                        hash.update([2]);
+                        write_role(&mut hash, "--sysroot=${pwd}/", rustc.id, None, "/bin/rustc");
+                        write_role(&mut hash, "", rustdoc.id, None, "/bin/rustdoc");
+                        hash.update([u8::from(flags.is_some())]);
+                        if let Some(flags) = flags {
+                            write_raw_word(&mut hash, flags);
+                        }
+                        typed = true;
+                    }
+                }
+            }
+            Some(4) => {
+                if let Some(suffix) = value
+                    .strip_prefix(runfiles.path)
+                    .and_then(|tail| tail.strip_prefix('/'))
+                    .filter(|suffix| safe_relative(suffix))
+                {
+                    write_role(
+                        &mut hash,
+                        "/",
+                        runfiles.id,
+                        Some(FieldArtifactKind::Directory),
+                        suffix,
+                    );
+                    typed = true;
+                }
+            }
+            _ => {}
+        }
+        if !typed {
+            write_raw_word(&mut hash, value);
+        }
+        *digest = hash.finalize().into();
+        ordered.update(*digest);
+        if let Some(role) = role {
+            proof.present |= 1 << role;
+            proof.raw[role] = Sha256::digest(value.as_bytes()).into();
+            if typed {
+                proof.proved |= 1 << role;
+                proof.mapped[role] = *digest;
+            }
+        }
+    }
+    // Preserve and compare declaration order separately from unordered values.
+    budget.take(0, 0, count * count)?;
+    values.sort_unstable_by_key(|row| row.0);
+    if values.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+        return None;
+    }
+    let mut sorted = Sha256::new();
+    sorted.update(b"slug.stage103.cargo-fixed-roles\0v1");
+    sorted.update((count as u32).to_be_bytes());
+    for (_, _, digest) in values {
+        sorted.update(digest);
+    }
+    proof.sorted = sorted.finalize().into();
+    proof.ordered = ordered.finalize().into();
+    Some(Box::new(proof))
+}
+
+#[derive(Default)]
+struct FixedRoleTotals {
+    attempted: usize,
+    captured: usize,
+    maps: usize,
+    ordered: usize,
+    fields: [[usize; 2]; 5],
+    first_open: Option<[usize; 2]>,
+}
+impl FixedRoleTotals {
+    fn compare(
+        &mut self,
+        pair: [usize; 2],
+        left: Option<&FixedRoleFingerprint>,
+        right: Option<&FixedRoleFingerprint>,
+    ) {
+        self.attempted += 1;
+        if let (Some(left), Some(right)) = (left, right) {
+            self.captured += 1;
+            let mut matched = 0;
+            for role in 0..5 {
+                let bit = 1 << role;
+                if left.present & right.present & bit != 0 && left.raw[role] != right.raw[role] {
+                    self.fields[role][0] += 1;
+                    if left.proved & right.proved & bit != 0
+                        && left.mapped[role] == right.mapped[role]
+                    {
+                        self.fields[role][1] += 1;
+                        matched += 1;
+                    }
+                }
+            }
+            if matched != 0 && left.sorted == right.sorted {
+                self.maps += 1;
+                if left.ordered == right.ordered {
+                    self.ordered += 1;
+                    return;
+                }
+            }
+        }
+        self.first_open.get_or_insert(pair);
+    }
+    fn report(self, unresolved: usize) -> serde_json::Value {
+        serde_json::json!({"scope":"paired_cargo_fixed_environment_roles_v1",
+            "matched":unresolved!=0 && self.ordered==unresolved,
+            "raw_unresolved":unresolved,"attempted":self.attempted,
+            "captured":self.captured,"normalized_maps":self.maps,"normalized_ordered":self.ordered,
+            "fields":FIXED_ROLE_NAMES.into_iter().zip(self.fields).collect::<std::collections::BTreeMap<_,_>>(),
+            "first_open":self.first_open})
+    }
+}
+
+struct SlugFixedTools<'a> {
+    tools: [Option<(&'a str, usize, usize)>; 3],
+    sysroot: Option<&'a str>,
+}
+impl<'a> SlugFixedTools<'a> {
+    fn new(
+        action: &'a ConfiguredAction,
+        slug: &EdgeGraph,
+        inverse: &[usize],
+        coordinate: &dyn Fn(&AnalysisArtifact) -> Option<(u32, u32)>,
+        roster: &super::fixed_environment::FixedRoleRoster,
+        budget: &mut FixedRoleBudget,
+    ) -> Option<Self> {
+        use slug_build_api_v2::AnalysisValueKind;
+        let view =
+            slug_analysis_v2::ConfiguredSpawnActionView::from_configured_action(action).ok()?;
+        let rows = view.context().toolchain()?.rows();
+        let (_, row) =
+            crate::runtime::aquery_receipt::selected_rust_toolchain(rows, &mut budget.work).ok()?;
+        let selected = row.selected()?;
+        let info = selected.info();
+        if !info.identity().is_builtin("ToolchainInfo") {
+            return None;
+        }
+        budget.take(0, 0, 5 * info.fields().len())?;
+        let expected_owner = selected.actual_implementation().artifact_owner();
+        let tool = |key: &str, budget: &mut FixedRoleBudget| {
+            let AnalysisValueKind::Artifact(file @ AnalysisArtifact::Derived { owner, output }) =
+                info.field(key)?.kind()
+            else {
+                return None;
+            };
+            budget.take(
+                0,
+                0,
+                3 + owner.configuration().len().div_ceil(64) + output.path().len().div_ceil(64),
+            )?;
+            if owner != &expected_owner || output.kind() != ActionOutputKind::File {
+                return None;
+            }
+            let (producer, _) = coordinate(file)?;
+            let producer = producer as usize;
+            if !roster.executable(producer) {
+                return None;
+            }
+            let row = slug.actions.get(producer)?;
+            let slot = row
+                .outputs
+                .binary_search_by(|path| match path {
+                    OutputPath::Bin(path) => path.as_str().cmp(output.root_relative_path()),
+                    OutputPath::Other(_) => std::cmp::Ordering::Greater,
+                })
+                .ok()?;
+            Some((output.path(), *inverse.get(producer)?, slot))
+        };
+        let tools = [
+            tool("cargo", budget),
+            tool("rustc", budget),
+            tool("rust_doc", budget),
+        ];
+        budget.take(0, 0, 3 + expected_owner.configuration().len().div_ceil(64))?;
+        let sysroot = if matches!(
+            info.field("_toolchain_generated_sysroot").map(|v| v.kind()),
+            Some(AnalysisValueKind::Boolean(true))
+        ) {
+            match (
+                info.field("sysroot").map(|v| v.kind()),
+                info.field("sysroot_anchor").map(|v| v.kind()),
+            ) {
+                (
+                    Some(AnalysisValueKind::String(root)),
+                    Some(AnalysisValueKind::Artifact(AnalysisArtifact::Derived { owner, output })),
+                ) if owner == &expected_owner
+                    && output.kind() == ActionOutputKind::File
+                    && output
+                        .path()
+                        .rsplit_once('/')
+                        .is_some_and(|(parent, _)| parent == root) =>
+                {
+                    Some(root)
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+        Some(Self { tools, sysroot })
+    }
+    fn tool(&self, role: usize, artifact: FieldArtifact<'_>) -> bool {
+        self.tools
+            .get(role)
+            .copied()
+            .flatten()
+            .is_some_and(|(path, action, output)| {
+                artifact.path == path
+                    && artifact.id == (FieldArtifactId::Produced { action, output })
+            })
+    }
 }
 
 // The C++ comparator authenticates the actual emitted words. Slug's optional
@@ -1196,8 +1603,18 @@ fn cpp_fingerprint(fields:&CapturedSpawnFields, inverse:Option<&[usize]>, typed:
     }).map_err(|_|CppIssue::new("producer_coordinates",None,"command"))?
 }
 
-fn cargo_fingerprint(fields: &CapturedSpawnFields, inverse: Option<&[usize]>, runner: &impl Fn(usize)->bool) -> Option<ProjectionFingerprint> {
-    fields.with_fields(inverse, |fields| { validate_fields(fields)?; cargo_normalized(fields,runner) }).ok().flatten()
+fn cargo_fingerprint(
+    fields: &CapturedSpawnFields, inverse: Option<&[usize]>, runner: &impl Fn(usize)->bool,
+    observe: impl FnOnce(&DeclaredSpawnFields<'_>, FieldArtifact<'_>),
+) -> Option<ProjectionFingerprint> {
+    fields.with_fields(inverse, |fields| {
+        validate_fields(fields)?;
+        let argv=project_argv(fields).ok()?;
+        let runfiles=argv.runfiles;
+        let fingerprint=cargo_normalized(argv,runner)?;
+        observe(fields,runfiles);
+        Some(fingerprint)
+    }).ok().flatten()
 }
 
 #[cfg(test)]
@@ -1228,6 +1645,7 @@ pub(super) struct BazelFamilyCommands {
     rows: std::collections::BTreeMap<u32,RawFamilyCommand>,
     fingerprints: std::collections::BTreeMap<usize, (CommandFamily, Result<CommandFingerprint,&'static str>)>,
     cpp_trace_left: usize,
+    fixed_budget: FixedRoleBudget,
     rustc: Option<Result<RustcFamilyCapture, &'static str>>,
     roster: [usize;2],
     graph_sha256: [u8;32],
@@ -1275,7 +1693,7 @@ impl BazelFamilyCommands {
             rows.insert(primary,RawFamilyCommand{family,rule,configuration,key,discovers,argv});
         }
         if counts!=roster { return Err(FAMILY_REFUSAL); }
-        Ok(Self { rows,fingerprints:Default::default(),cpp_trace_left:MAX_FIELD_BYTES - bytes.len(),rustc:None,roster,graph_sha256,evidence:Sha256::digest(bytes).into(),invalid:false })
+        Ok(Self { rows,fingerprints:Default::default(),cpp_trace_left:MAX_FIELD_BYTES - bytes.len(),fixed_budget:FixedRoleBudget::default(),rustc:None,roster,graph_sha256,evidence:Sha256::digest(bytes).into(),invalid:false })
     }
     pub(super) fn with_rustc(&mut self, bytes: Result<Vec<u8>, &'static str>) {
         self.rustc = Some(bytes.and_then(|bytes| {
@@ -1299,11 +1717,23 @@ impl BazelFamilyCommands {
         if row.as_ref().is_none_or(|row| row.family!=family || row.key!=key || row.configuration!=configuration || row.rule!=rule || row.discovers!=discovers) { self.invalid=true; return None; }
         row
     }
-    pub(super) fn record(&mut self, ordinal:usize, action:&super::edges::EdgeAction, row:RawFamilyCommand, fields:Result<CapturedSpawnFields,String>, runner:&impl Fn(usize)->bool) {
+    pub(super) fn record(&mut self, ordinal:usize, action:&super::edges::EdgeAction, row:RawFamilyCommand, fields:Result<CapturedSpawnFields,String>, runner:&impl Fn(usize)->bool,
+        fixed:Option<&[serde_json::Value]>, executable:&impl Fn(usize)->bool) {
         let fingerprint=(|| {
             let mut raw=raw_fingerprint(row.argv.iter().map(|word|word.as_str().expect("validated words")))?;
             if row.family==CommandFamily::Cargo {
-                if row.rule=="cargo_build_script" && let Ok(fields)=fields { raw.normalized=cargo_fingerprint(&fields,None,runner); }
+                if row.rule=="cargo_build_script" && let Ok(fields)=fields {
+                    let mut roles=None;
+                    raw.normalized=cargo_fingerprint(&fields,None,runner, |fields,runfiles| {
+                        let Some(fixed)=fixed else {return;};
+                        roles=project_fixed_roles(fields,runfiles,
+                            fixed.iter().map(|row| super::bazel::environment_pair(row).ok()),
+                            |_,artifact| matches!(artifact.id,FieldArtifactId::Produced { action, .. }
+                                if executable(action)),
+                            |_| true, &mut self.fixed_budget);
+                    });
+                    raw.fixed_roles=roles;
+                }
                 return Ok(raw);
             }
             let issue=|code|CppIssue::new(code,None,"command");
@@ -1392,10 +1822,14 @@ pub(super) struct FamilyComparison<'a> {
     evidence: [u8;32],
     invalid: bool,
     work: usize,
+    fixed_budget: FixedRoleBudget,
+    fixed_roster: Option<super::fixed_environment::FixedRoleRoster>,
+    fixed_totals: FixedRoleTotals,
     rustc: Option<Result<RustcFamilyComparison, &'static str>>,
 }
 impl<'a> FamilyComparison<'a> {
-    pub(super) fn new(mut capture:BazelFamilyCommands,bazel:&'a EdgeGraph,slug:&'a EdgeGraph,counterparts:&[usize]) -> Result<Self,&'static str> {
+    pub(super) fn new(mut capture:BazelFamilyCommands,bazel:&'a EdgeGraph,slug:&'a EdgeGraph,counterparts:&[usize],
+        fixed_roster: Option<super::fixed_environment::FixedRoleRoster>) -> Result<Self,&'static str> {
         if capture.invalid || !capture.rows.is_empty() || capture.fingerprints.len()!=capture.roster.iter().sum::<usize>()
             || bazel.actions.len()!=slug.actions.len() || counterparts.len()!=bazel.actions.len() || counterparts.len()>8192 { return Err(FAMILY_REFUSAL); }
         let mut inverse=vec![usize::MAX;slug.actions.len()];
@@ -1414,7 +1848,8 @@ impl<'a> FamilyComparison<'a> {
         }
         if [totals[0].roster,totals[1].roster]!=capture.roster || !capture.fingerprints.is_empty() { return Err(FAMILY_REFUSAL); }
         let rustc = capture.rustc.take().map(|row| row.and_then(|capture| RustcFamilyComparison::new(capture,bazel,slug,counterparts)));
-        Ok(Self {pending,totals,bazel,slug,inverse,graph_sha256:capture.graph_sha256,evidence:capture.evidence,invalid:false,work:super::edges::MAX_INPUT_WORK,rustc})
+        Ok(Self {pending,totals,bazel,slug,inverse,graph_sha256:capture.graph_sha256,evidence:capture.evidence,invalid:false,work:super::edges::MAX_INPUT_WORK,
+            fixed_budget:FixedRoleBudget::default(),fixed_roster,fixed_totals:FixedRoleTotals::default(),rustc})
     }
     fn runner(&self, ordinal:usize)->bool {
         self.bazel.actions.get(ordinal).is_some_and(|row| row.owner==CARGO_RUNNER&&row.family=="Rustc"&&row.role==super::inventory::ConfigurationRole::Exec)
@@ -1422,6 +1857,13 @@ impl<'a> FamilyComparison<'a> {
     fn record(&mut self,ordinal:usize,family:CommandFamily,actual:Result<CommandFingerprint,&'static str>) {
         let Some((left,expected_family,expected))=self.pending.remove(&ordinal) else { self.invalid=true; return; };
         if family!=expected_family { self.invalid=true; return; }
+        if family==CommandFamily::Cargo
+            && self.fixed_roster.as_ref().is_some_and(|roster|roster.unresolved(ordinal))
+        {
+            self.fixed_totals.compare([left,ordinal],
+                expected.as_ref().ok().and_then(|row|row.fixed_roles.as_deref()),
+                actual.as_ref().ok().and_then(|row|row.fixed_roles.as_deref()));
+        }
         let totals=&mut self.totals[family.index()];
         let reason=compare_family_words(totals,&expected,&actual);
         if family==CommandFamily::Cpp {
@@ -1463,6 +1905,9 @@ impl<'a> FamilyComparison<'a> {
             "families":{"CargoBuildScriptRun":row(&self.totals[0]),"CppCompile":row(&self.totals[1])},
             "cpp_first_open_detail":self.totals[1].cpp_first_open_detail,
             "cpp_role_coverage":self.totals[1].cpp_role_coverage});
+        if let Some(roster)=self.fixed_roster.take() {
+            report["canonical_fixed_environment_roles"]=self.fixed_totals.report(roster.count);
+        }
         if let Some(rustc) = self.rustc.take() {
             report["rustc_family_argv"] = match rustc { Ok(capture)=>capture.finish(), Err(reason)=>serde_json::json!({"matched":false,"reason":reason}) };
         }
@@ -1606,7 +2051,24 @@ impl FamilyCommandObserver for FamilyComparison<'_> {
         let result=(|| {
             let mut raw=raw_fingerprint(argv.iter())?;
             if cargo_authority && let Ok(fields)=capture_slug_rendered_fields(ordinal,action,argv,self.slug,coordinate,&mut self.work) {
-                raw.normalized=cargo_fingerprint(&fields,Some(&self.inverse),&|index|self.runner(index));
+                let mut roles=None;
+                let bazel=self.bazel;
+                let runner=|index: usize| bazel.actions.get(index).is_some_and(|row|
+                    row.owner==CARGO_RUNNER&&row.family=="Rustc"&&row.role==super::inventory::ConfigurationRole::Exec);
+                let roster=self.fixed_roster.as_ref();
+                let budget=&mut self.fixed_budget;
+                let inverse=&self.inverse;
+                let slug=self.slug;
+                raw.normalized=cargo_fingerprint(&fields,Some(inverse),&runner, |fields,runfiles| {
+                    let Some(roster)=roster.filter(|roster|roster.unresolved(ordinal)) else {return;};
+                    let Some(spawn)=action.spawn_spec() else {return;};
+                    let Some(authority)=SlugFixedTools::new(action,slug,inverse,coordinate,roster,budget) else {return;};
+                    roles=project_fixed_roles(fields,runfiles,
+                        spawn.environment().declared_fixed().map(Some),
+                        |role,artifact|authority.tool(role,artifact),
+                        |root|authority.sysroot==Some(root),budget);
+                });
+                raw.fixed_roles=roles;
             }
             Ok(raw)
         })();
@@ -1661,7 +2123,7 @@ fn family_cpp_roles_only_normalize_exact_source_object_and_dotd() {
     assert_eq!(Some(partial),check("bazel-out/slug/bin",false,false,true));
     assert!(check("bazel-out/slug/bin",true,false,false).is_none());
     assert!(check("bazel-out/slug/bin",false,true,false).is_none());
-    let fingerprint=|normalized| CommandFingerprint { words:9,raw:[0;32],normalized,cpp_issue:None,cpp_words:None };
+    let fingerprint=|normalized| CommandFingerprint { words:9,raw:[0;32],normalized,cpp_issue:None,cpp_words:None, fixed_roles:None };
     let mut totals=FamilyTotals::default();
     assert_eq!(compare_family_words(&mut totals,&Ok(fingerprint(Some(partial))),&Ok(fingerprint(Some(partial)))),Some("command_roles_incomplete"));
     assert_eq!(compare_family_words(&mut totals,&Ok(fingerprint(Some(left))),&Ok(fingerprint(None))),Some("command_words_differ_or_unmodeled"));

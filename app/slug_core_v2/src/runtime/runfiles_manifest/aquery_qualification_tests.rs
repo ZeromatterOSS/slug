@@ -703,6 +703,7 @@ fn installed_production_generated_edges() {
         };
         report["literal_file_write_fields"] = verdict;
     }
+    let mut fixed_role_roster = None;
     if inspect_fixed_environment {
         let result = if error.is_none()
             && report["configuration_pairs"].as_array().is_some()
@@ -720,7 +721,9 @@ fn installed_production_generated_edges() {
             Err("complete_edge_pairing_unavailable")
         };
         match result {
-            Ok((fixed, native, census)) => {
+            Ok((fixed, native, census, roster, native_fields)) => {
+                report["canonical_native_environment_field_roles"] = native_fields;
+                fixed_role_roster = Some(roster);
                 report["canonical_native_environment_census"] = census;
                 report["canonical_fixed_environment"] = fixed;
                 report["canonical_native_environment_classes"] = serde_json::json!({
@@ -763,7 +766,7 @@ fn installed_production_generated_edges() {
         let capture=capture?;
         if error.is_some() || report["configuration_pairs"].as_array().is_none()
             || report["edges_equal"]!=true || report["source_exec_paths"]["edges_equal"]!=true {return Err("family_command_edge_pairing");}
-        cargo_build_script_fields::FamilyComparison::new(capture,&bazel_graph,&slug_graph,&counterparts)
+        cargo_build_script_fields::FamilyComparison::new(capture,&bazel_graph,&slug_graph,&counterparts,fixed_role_roster.take())
             .map(|comparison| std::rc::Rc::new(std::cell::RefCell::new(comparison)))
     });
     let mut family_rendered = false;
@@ -837,6 +840,11 @@ fn installed_production_generated_edges() {
         if inspect_rustc_family {
             report["rustc_family_argv"] = family_result.as_object_mut().and_then(|row|row.remove("rustc_family_argv"))
                 .unwrap_or_else(||serde_json::json!({"matched":false,"reason":"rustc_family_capture_unavailable"}));
+        }
+        if inspect_fixed_environment {
+            report["canonical_fixed_environment_roles"] = family_result.as_object_mut()
+                .and_then(|row| row.remove("canonical_fixed_environment_roles"))
+                .unwrap_or_else(|| serde_json::json!({"matched":false,"reason":"fixed_roles_unavailable"}));
         }
         report["family_command_argv"] = family_result;
     }
@@ -1462,10 +1470,11 @@ mod fixed_environment {
     use sha2::{Digest, Sha256};
     use slug_analysis_v2::{
         ConfiguredAction, ConfiguredCppCompileActionView, ConfiguredSpawnActionView,
-        ConfiguredSymlinkActionView,
+        ConfiguredSymlinkActionView, ConfiguredSolibActionView, ConfiguredBuildInfoActionView,
     };
-    use slug_build_api_v2::{ActionKind, ActionOutputKind, ActionSpec, AnalysisArtifact,
-        RunfilesSupportActionSpec, SymlinkTarget};
+    use slug_build_api_v2::{ActionKind, ActionOutput, ActionOutputKind, ActionOutputMetadata,
+        ActionSpec, AnalysisArtifact, AnalysisConfiguredTargetKey,
+        BuildInfoTransformKind, RunfilesSupportActionSpec, RunfilesSymlinkMode, SymlinkTarget};
 
     use super::{BuildCommandEvaluation, bazel, edges, inventory, repo_mapping};
 
@@ -1514,6 +1523,9 @@ mod fixed_environment {
         SourceManifest,
         RepoManifest,
         TreeFixedMap,
+        SolibPathKey,
+        BuildInfoStableKey,
+        BuildInfoVolatileKey,
     }
 
     impl NativeClass {
@@ -1535,7 +1547,7 @@ mod fixed_environment {
                             && matches!(&support.tree, AnalysisArtifact::Derived { output: artifact, .. }
                                 if artifact == tree))
                 }
-                Self::Unproved | Self::SourceManifest | Self::RepoManifest | Self::TreeFixedMap => {
+                Self::Unproved | Self::SourceManifest | Self::RepoManifest | Self::TreeFixedMap | Self::SolibPathKey | Self::BuildInfoStableKey | Self::BuildInfoVolatileKey => {
                     false
                 }
             }
@@ -1546,7 +1558,7 @@ mod fixed_environment {
                 Self::ArtifactSymlink => Some(0),
                 Self::ExecutableSymlink => Some(1),
                 Self::RunfilesTree => Some(2),
-                Self::Unproved | Self::SourceManifest | Self::RepoManifest | Self::TreeFixedMap => {
+                Self::Unproved | Self::SourceManifest | Self::RepoManifest | Self::TreeFixedMap | Self::SolibPathKey | Self::BuildInfoStableKey | Self::BuildInfoVolatileKey => {
                     None
                 }
             }
@@ -1573,27 +1585,146 @@ mod fixed_environment {
         }
         let mut hash = Sha256::new();
         if let Some(guid) = guid { string(&mut hash, guid); }
+        append_empty_platform(&mut hash);
+        hex::encode(hash.finalize())
+    }
+
+    fn append_empty_platform(hash: &mut Sha256) {
         hash.update([1]); // execution platform present
-        string(&mut hash, INTERNAL_PLATFORM);
+        hash.update([INTERNAL_PLATFORM.len() as u8]);
+        hash.update(INTERNAL_PLATFORM.as_bytes());
         hash.update([0, 0]); // no constraint parent, zero constraint settings
         hash.update([1, 0]); // non-null empty remoteExecutionProperties
         hash.update([0, 0, 0, 0]); // platform exec properties, flags, required settings, allowed toolchains
         hash.update([0, 0]); // checkToolchainTypes false, missing-toolchain message absent
         hash.update([0, 0]); // action exec properties and key uniquifier
-        hex::encode(hash.finalize())
     }
 
-    struct NativeKeys {
+    // Bazel 9.2 SolibSymlinkAction.computeKey hashes precisely the two
+    // exec paths, then the same EMPTY_PLATFORM_INFO and empty properties.
+    // Borrow the already-metered portable Solib pair's path components.
+    // ASCII ensures Bazel internal path strings and JSON bytes agree.
+    fn solib_path_key(output: &[&str], input: &[&str]) -> Option<[u8; 32]> {
+        fn path(hash: &mut Sha256, components: &[&str]) -> Option<()> {
+            if components.is_empty() || components.iter().any(|part|
+                part.is_empty() || !part.is_ascii() || part.contains('/') || matches!(*part,"."|"..")) {
+                return None;
+            }
+            let mut len=components.iter().try_fold(components.len()-1,|n,part|n.checked_add(part.len()))?;
+            if len>inventory::MAX_PATH_BYTES{return None;}
+            // Fingerprint.addPath -> protobuf writeStringNoTag.
+            while len>=128 {hash.update([(len as u8)|0x80]);len>>=7;}
+            hash.update([len as u8]);
+            for (index,part) in components.iter().enumerate() {
+                if index!=0 {hash.update(b"/");}
+                hash.update(part.as_bytes());
+            }
+            Some(())
+        }
+        let mut hash=Sha256::new();
+        path(&mut hash,output)?;
+        path(&mut hash,input)?;
+        append_empty_platform(&mut hash);
+        Some(hash.finalize().into())
+    }
+
+    pub(super) fn proved_solib_path_key(raw:&Value, output:&[&str], input:&[&str], work:&mut usize)->bool {
+        if raw["mnemonic"].as_str()!=Some("SolibSymlink")
+            || !matches!(raw.get("discoversInputs"),None|Some(Value::Bool(false)))
+            || raw.get("unresolvedSymlinkTarget").is_some()
+            || raw.get("arguments").is_some_and(|v|v.as_array().is_none_or(|rows|!rows.is_empty()))
+            || raw["outputIds"].as_array().is_none_or(|rows|rows.len()!=1 || rows[0]!=raw["primaryOutputId"])
+        {return false;}
+        let quote=output.iter().chain(input).try_fold(2usize,|n,part|
+            n.checked_add(1+part.len().div_ceil(64)));
+        let Some(left)=quote.and_then(|quote|work.checked_sub(quote)) else{return false;};
+        *work=left;
+        let Some(actual)=solib_path_key(output,input) else{return false;};
+        let mut expected=[0u8;32];
+        raw["actionKey"].as_str().is_some_and(|text|text.len()==64
+            && text.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))
+            && hex::decode_to_slice(text,&mut expected).is_ok() && actual==expected)
+    }
+
+    // Pinned Bazel 9.2 tools/build_defs/build_info/bazel_cc_build_info.bzl
+    // has source SHA 72cc98ddc39e4c7c66d23541c7b18e10b70fde6008e2883144554b7487e97514
+    // and no direct loads. BzlLoadFunction adds bundled exports digest
+    // 31e4a9d26cb63633ee6cf9b7625f33a5ad61febc14e3fb2f0e4922204fa1cbcd
+    // (14 modules, 14 load edges, 45116 source bytes, default no auto-load).
+    // These are candidate bytes; class evidence exists only on exact match
+    // with the actual ordinary ActionKey and paired status/template roles.
+    const BUILD_INFO_MODULE: [u8;32] = [220, 12, 244, 171, 226, 134, 40, 101, 0, 88, 129, 72, 242, 19, 22, 14, 80, 214, 15, 196, 113, 218, 64, 172, 208, 111, 190, 145, 249, 76, 189, 149];
+
+    fn build_info_host_key(platform:&str,volatile:bool)->Option<[u8;32]> {
+        // PlatformInfo.addTo serializes declaration-order constraint settings.
+        // Pinned platforms1.1.0 host/extension.bzl yields CPU then OS on
+        // this verified x86_64 Linux host, no parent or exec properties.
+        let constraints=match platform {
+            "@@platforms//host:host"=>["@@platforms//cpu:cpu","@@platforms//cpu:x86_64","@@platforms//os:os","@@platforms//os:linux"],
+            "@@platforms+//host:host"=>["@@platforms+//cpu:cpu","@@platforms+//cpu:x86_64","@@platforms+//os:os","@@platforms+//os:linux"],
+            _=>return None,
+        };
+        fn string(hash:&mut Sha256,text:&str) {
+            assert!(text.len()<128);
+            hash.update([text.len() as u8]);hash.update(text.as_bytes());
+        }
+        let mut hash=Sha256::new();
+        string(&mut hash,"7e4657a6-dd09-435e-9423-51d4846aad4a");
+        hash.update([u8::from(volatile)]);
+        hash.update(BUILD_INFO_MODULE);
+        hash.update([1]);string(&mut hash,platform);
+        hash.update([0,2]); // no parent, two constraint settings
+        for constraint in constraints {string(&mut hash,constraint);}
+        hash.update([1,0,0,0,0,0,0,1]); // empty properties/settings, default missing-toolchain message
+        string(&mut hash,"For more information on platforms or toolchains see https://bazel.build/concepts/platforms-intro.");
+        hash.update([0,0]); // action owner properties and key uniquifier
+        Some(hash.finalize().into())
+    }
+
+    pub(super) fn build_info_output_role(path:&str,volatile:bool)->bool {
+        path.rsplit('/').next()==Some(if volatile {"volatile_file.h"}else{"non_volatile_file.h"})
+    }
+
+    pub(super) fn build_info_template_role(path:&[&str])->Option<usize> {
+        match path {
+            ["external","bazel_tools","tools","build_defs","build_info","templates","non_volatile_file.h.template"]=>Some(0),
+            ["external","bazel_tools","tools","build_defs","build_info","templates","volatile_file.h.template"]=>Some(1),
+            _=>None,
+        }
+    }
+
+    pub(super) fn proved_build_info_host_key(raw:&Value,volatile:bool,work:&mut usize)->bool {
+        if raw["mnemonic"].as_str()!=Some("TranslateBuildInfo")
+            || !matches!(raw.get("discoversInputs"),None|Some(Value::Bool(false)))
+            || raw.get("unresolvedSymlinkTarget").is_some()
+            || raw.get("arguments").is_some_and(|v|v.as_array().is_none_or(|rows|!rows.is_empty()))
+            || raw.get("executionInfo").is_some_and(|v|v.as_array().is_none_or(|rows|!rows.is_empty()))
+            || raw["outputIds"].as_array().is_none_or(|rows|rows.len()!=1||rows[0]!=raw["primaryOutputId"])
+        {return false;}
+        let Some(left)=work.checked_sub(32) else{return false;};
+        *work=left;
+        let Some(actual)=raw["executionPlatform"].as_str().and_then(|label|build_info_host_key(label,volatile)) else{return false;};
+        let mut expected=[0u8;32];
+        raw["actionKey"].as_str().is_some_and(|text|text.len()==64
+            && text.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))
+            && hex::decode_to_slice(text,&mut expected).is_ok() && actual==expected)
+    }
+
+    pub(super) struct NativeKeys {
         symlink: String,
         runfiles_tree: String,
     }
 
     impl NativeKeys {
-        fn new() -> Self {
+        pub(super) fn new() -> Self {
             Self {
                 symlink: bazel_native_action_key(Some(SYMLINK_GUID)),
                 runfiles_tree: bazel_native_action_key(None),
             }
+        }
+
+        pub(super) fn is_executable_symlink(&self, action: &Value) -> bool {
+            self.classify(action) == NativeClass::ExecutableSymlink
         }
 
         fn classify(&self, action: &Value) -> NativeClass {
@@ -1960,8 +2091,62 @@ mod fixed_environment {
 
     pub(super) struct BazelCapture(Vec<Result<FixedMap, Reason>>, Value);
 
+    // The original raw comparison and family observer borrow the identical
+    // paired graph and accepted action roster. Carry only exact unresolved
+    // coordinates and positively proved native executable roles between them.
+    const ROLE_WORDS: usize = inventory::MAX_ACTIONS.div_ceil(64);
+
+    pub(super) struct FixedRoleRoster {
+        unresolved: [u64; ROLE_WORDS],
+        executable: [u64; ROLE_WORDS],
+        pub(super) count: usize,
+    }
+
+    impl FixedRoleRoster {
+        fn new() -> Self {
+            Self { unresolved: [0; ROLE_WORDS], executable: [0; ROLE_WORDS], count: 0 }
+        }
+
+        fn mark_unresolved(&mut self, ordinal: usize) {
+            assert!(ordinal < inventory::MAX_ACTIONS);
+            self.unresolved[ordinal / 64] |= 1 << (ordinal % 64);
+            self.count += 1;
+        }
+
+        fn mark_executable(&mut self, ordinal: usize) {
+            assert!(ordinal < inventory::MAX_ACTIONS);
+            self.executable[ordinal / 64] |= 1 << (ordinal % 64);
+        }
+
+        pub(super) fn unresolved(&self, ordinal: usize) -> bool {
+            self.unresolved.get(ordinal / 64).is_some_and(|word| word & (1 << (ordinal % 64)) != 0)
+        }
+
+        pub(super) fn executable(&self, ordinal: usize) -> bool {
+            self.executable.get(ordinal / 64).is_some_and(|word| word & (1 << (ordinal % 64)) != 0)
+        }
+    }
+
 
     impl BazelCapture {
+        pub(super) fn record_solib_path_key(&mut self, ordinal: usize) {
+            self.record_native_key(ordinal,NativeClass::SolibPathKey);
+        }
+
+        pub(super) fn record_build_info_key(&mut self, ordinal: usize,volatile:bool) {
+            self.record_native_key(ordinal,if volatile {NativeClass::BuildInfoVolatileKey}
+                else {NativeClass::BuildInfoStableKey});
+        }
+
+        fn record_native_key(&mut self,ordinal:usize,native:NativeClass) {
+            // No reinterpretation of a nonempty or refused raw fixed map.
+            if let Some(Ok(row))=self.0.get_mut(ordinal)
+                && row.count==0 && row.native==NativeClass::Unproved
+            {
+                row.native=native;
+            }
+        }
+
         #[cfg(test)]
         pub(super) fn capture(actions: &[&Value]) -> Result<Self, Reason> {
             Self::capture_with_text(actions, None)
@@ -2047,11 +2232,12 @@ mod fixed_environment {
             slug: &edges::EdgeGraph,
             counterparts: &[usize],
             report: &Value,
-        ) -> Result<(Value, [usize; 3], Value), Reason> {
+        ) -> Result<(Value, [usize; 3], Value, FixedRoleRoster, Value), Reason> {
             let count = self.0.len();
             let inverse = invert(counterparts, count, slug.actions.len())?;
             let mut allowance = Allowance::default();
             let mut totals = Totals::default();
+            let mut roster = FixedRoleRoster::new();
             // The graph collector borrowed this very evaluation, in this
             // same flattened declaration order. No callback/argv replay.
             let mut actions = evaluation.analyses().flat_map(|owner| owner.actions());
@@ -2112,6 +2298,9 @@ mod fixed_environment {
                     {
                         totals.native_inapplicable += 1;
                         totals.native_key_classes[index] += 1;
+                        if left.native == NativeClass::ExecutableSymlink {
+                            roster.mark_executable(slug_action);
+                        }
                     } else if left.count == 0 && proved_non_command(action, row, report) {
                         totals.native_inapplicable += 1;
                     } else if left.count == 0
@@ -2138,6 +2327,33 @@ mod fixed_environment {
                                 Err("native_text_tree_type")
                             };
                             totals.tree_fixed_observed[usize::from(result.is_err())] += 1;
+                            if result.is_ok() && exact_tree_field_role(action,row) {
+                                totals.tree_fixed_proved+=1;
+                            }
+                        }
+                        if left.native==NativeClass::SolibPathKey {
+                            totals.solib_path_keys+=1;
+                            if row.family=="SolibSymlink" && row.solib_portable_output.is_some()
+                                && sole_produced_input(row)
+                                && ConfiguredSolibActionView::from_configured_action(action).is_ok()
+                            {
+                                totals.solib_empty_proved+=1;
+                            }
+                        }
+                        if matches!(left.native,NativeClass::BuildInfoStableKey|NativeClass::BuildInfoVolatileKey) {
+                            totals.build_info_keys+=1;
+                            let volatile=left.native==NativeClass::BuildInfoVolatileKey;
+                            let status=if volatile {edges::InputRef::VolatileStatus} else {edges::InputRef::StableStatus};
+                            if row.family=="TranslateBuildInfo" && row.source_inputs.len()==1
+                                && row.inputs.as_deref().is_some_and(|rows|matches!(rows,[input] if input.unpack()==status))
+                                && let Ok(view)=ConfiguredBuildInfoActionView::from_configured_action(action,evaluation.workspace())
+                                && view.has_pinned_bazel_9_2_cc_renderer()
+                                && matches!(view.execution_platform().label().to_string().as_str(),"@@platforms//host:host"|"@@platforms+//host:host")
+                                && (view.spec().kind()==BuildInfoTransformKind::Version)==volatile
+                                && build_info_output_role(view.output().root_relative_path(),volatile)
+                            {
+                                totals.build_info_empty_proved+=1;
+                            }
                         }
                         totals.note(
                             coordinate,
@@ -2151,7 +2367,14 @@ mod fixed_environment {
                     continue;
                 };
                 match right {
-                    Ok(right) => totals.command(coordinate, &row.family, left, right),
+                    Ok(right) => {
+                        if row.family == super::cargo_build_script_fields::FAMILY
+                            && left.compare(right) == Err("fixed_environment_value_unresolved")
+                        {
+                            roster.mark_unresolved(slug_action);
+                        }
+                        totals.command(coordinate, &row.family, left, right);
+                    }
                     Err(reason) => totals.refuse(coordinate, reason),
                 }
             }
@@ -2166,7 +2389,20 @@ mod fixed_environment {
                 "tree_fixed_observed":totals.tree_fixed_observed,
                 "text":self.1,
             });
-            Ok((totals.report(count), totals.native_key_classes, census))
+            let native_fields=json!({
+                "scope":"paired_native_environment_field_roles_v1",
+                "paired_actions":count,
+                "baseline_native_inapplicable":totals.native_inapplicable,
+                "baseline_native_unproved":totals.native_unproved,
+                "symlink_tree_fixed_map":[totals.native_unproved_mnemonics.rows.get("SymlinkTree").copied().unwrap_or(0),
+                    totals.tree_fixed_observed[0],totals.tree_fixed_proved],
+                "solib_empty_map":[totals.native_unproved_mnemonics.rows.get("SolibSymlink").copied().unwrap_or(0),
+                    totals.solib_path_keys,totals.solib_empty_proved],
+                "translate_build_info_open":totals.native_unproved_mnemonics.rows.get("TranslateBuildInfo").copied().unwrap_or(0),
+                "translate_build_info_empty_map":[totals.native_unproved_mnemonics.rows.get("TranslateBuildInfo").copied().unwrap_or(0),
+                    totals.build_info_keys,totals.build_info_empty_proved],
+            });
+            Ok((totals.report(count),totals.native_key_classes,census,roster,native_fields))
         }
     }
 
@@ -2189,6 +2425,39 @@ mod fixed_environment {
             *slot = left;
         }
         Ok(inverse)
+    }
+
+    fn sole_produced_input(row:&edges::EdgeAction)->bool {
+        row.source_inputs.is_empty() && row.inputs.as_deref().is_some_and(|inputs|
+            matches!(inputs,[input] if matches!(input.unpack(),edges::InputRef::Produced { .. })))
+    }
+
+    // Graph pairing walked SymlinkTree's sole declared InputManifest role.
+    // Check the exact support manifest/owner without replaying Runfiles.
+    fn exact_tree_manifest_roles(
+        owner:&AnalysisConfiguredTargetKey, declared:&[ActionOutput], output:&ActionOutput,
+        manifest:&AnalysisArtifact, input_manifest:&AnalysisArtifact,
+    )->bool {
+        matches!(declared,[sole] if sole==output)
+            && output.kind()==ActionOutputKind::File
+            && output.metadata()==ActionOutputMetadata::Ordinary
+            && output.root().configuration().canonical_bytes()==owner.configuration()
+            && matches!(manifest,AnalysisArtifact::Derived {owner:retained,output:manifest}
+                if retained==owner && manifest==output)
+            && matches!(input_manifest,AnalysisArtifact::Derived {owner:retained,output:input}
+                if retained==owner && input.kind()==ActionOutputKind::File
+                    && input.metadata()==ActionOutputMetadata::Ordinary && input!=output
+                    && input.root().configuration().canonical_bytes()==owner.configuration())
+    }
+
+    fn exact_tree_field_role(action:&ConfiguredAction,row:&edges::EdgeAction)->bool {
+        let Some(RunfilesSupportActionSpec::SymlinkTree {support,mode,output,..})=action.runfiles_support_spec()
+            else{return false;};
+        let Some(manifest)=support.manifest.as_ref() else{return false;};
+        row.family=="SymlinkTree" && *mode==RunfilesSymlinkMode::Create
+            && sole_produced_input(row) && action.context().execution_platform().is_some()
+            && exact_tree_manifest_roles(&action.context().owner().artifact_owner(),action.outputs(),
+                output,manifest,&support.input_manifest)
     }
 
     fn proved_native_action_key(
@@ -2220,7 +2489,8 @@ mod fixed_environment {
             NativeClass::Unproved
             | NativeClass::SourceManifest
             | NativeClass::RepoManifest
-            | NativeClass::TreeFixedMap => None,
+            | NativeClass::TreeFixedMap | NativeClass::SolibPathKey
+            | NativeClass::BuildInfoStableKey | NativeClass::BuildInfoVolatileKey => None,
         }
     }
 
@@ -2335,6 +2605,11 @@ mod fixed_environment {
         value_unresolved_mnemonics: Mnemonics,
         manifest_text_classes: [usize; 2],
         tree_fixed_observed: [usize; 2],
+        tree_fixed_proved: usize,
+        solib_path_keys: usize,
+        solib_empty_proved: usize,
+        build_info_keys: usize,
+        build_info_empty_proved: usize,
         refused: usize,
         ordered_exact: usize,
         ordered_differences: usize,
@@ -2631,6 +2906,60 @@ mod fixed_environment {
         assert!(!NativeClass::ArtifactSymlink.matches_spec(&spawn));
         assert!(!NativeClass::ExecutableSymlink.matches_spec(&symlink));
         assert!(!NativeClass::RunfilesTree.matches_spec(&symlink));
+
+        let output=["bazel-out","k8-opt","bin","_solib_k8","libexample.so"];
+        let input=["bazel-out","k8-opt","bin","pkg","libexample.so"];
+        let row=raw("SolibSymlink","ce6a17031fa8c97fb6f40d0d66d65441559ee0a5e015faa4d862c52271d3f49f");
+        let quote=2+output.iter().chain(&input).map(|part|1+part.len().div_ceil(64)).sum::<usize>();
+        let mut paid=quote;
+        assert!(proved_solib_path_key(&row,&output,&input,&mut paid));
+        assert_eq!(paid,0);
+        assert!(!proved_solib_path_key(&row,&output,&input,&mut (quote-1)));
+        let wrong=["bazel-out","k8-opt","bin","pkg","other.so"];
+        assert!(!proved_solib_path_key(&row,&output,&wrong,&mut 256));
+        let long="a".repeat(120)+".so";
+        let wide=["bazel-out","k8-opt","bin","pkg",long.as_str()];
+        assert_eq!(hex::encode(solib_path_key(&output,&wide).unwrap()),"0eb2e4f00fcb1ce3ef85b41b96fce06463f33aef790b3a3f74cf70672af87352");
+        let mut captured=BazelCapture::capture(&[&row]).unwrap();
+        captured.record_solib_path_key(0);
+        assert_eq!(captured.0[0].unwrap().native,NativeClass::SolibPathKey);
+        assert_eq!(build_info_template_role(&["external","bazel_tools","tools","build_defs","build_info","templates","non_volatile_file.h.template"]),Some(0));
+        assert_eq!(build_info_template_role(&["external","bazel_tools","tools","build_defs","build_info","templates","volatile_file.h.template"]),Some(1));
+        assert_eq!(build_info_template_role(&["external","foreign","tools","build_defs","build_info","templates","non_volatile_file.h.template"]),None);
+        assert!(build_info_output_role("pkg/volatile_file.h",true));
+        assert!(!build_info_output_role("pkg/volatile_file.h",false));
+        assert!(!build_info_output_role("pkg/other.h",true));
+        let mut build=raw("TranslateBuildInfo","ca8184d9b4f66b6003928ea167b2fd41dccd682cfef0d0214952ec5f4dbcc054");
+        build["executionPlatform"]=json!("@@platforms//host:host");
+        let mut paid=32;
+        assert!(proved_build_info_host_key(&build,false,&mut paid));
+        assert_eq!(paid,0);
+        assert!(!proved_build_info_host_key(&build,false,&mut 31));
+        assert!(!proved_build_info_host_key(&build,true,&mut 32));
+        build["actionKey"]=json!("18060b5ae768082fda1ed253555618e224ae9c4ef067d5b0872f958bca5016f6");
+        assert!(proved_build_info_host_key(&build,true,&mut 32));
+        build["executionInfo"]=json!([{"key":"foreign","value":"1"}]);
+        assert!(!proved_build_info_host_key(&build,true,&mut 32));
+        build.as_object_mut().unwrap().remove("executionInfo");
+        build["executionPlatform"]=json!("@@//:foreign");
+        assert!(!proved_build_info_host_key(&build,true,&mut 32));
+        build["executionPlatform"]=json!("@@platforms//host:host");
+        build.as_object_mut().unwrap().remove("primaryOutputId");
+        assert!(!proved_build_info_host_key(&build,true,&mut 32));
+
+        let root=DerivedArtifactRoot::bin(SlugConfiguration::default_target(&host).unwrap()).unwrap();
+        let owner=AnalysisConfiguredTargetKey::new(CanonicalLabel::parse("@@//:bin").unwrap(),
+            root.configuration().canonical_bytes_backing().clone());
+        let foreign=AnalysisConfiguredTargetKey::new(CanonicalLabel::parse("@@//:other").unwrap(),
+            root.configuration().canonical_bytes_backing().clone());
+        let out=ActionOutput::new(root.clone(),"bin.runfiles/MANIFEST",ActionOutputKind::File);
+        let donor=ActionOutput::new(root,"bin.runfiles_manifest",ActionOutputKind::File);
+        let manifest=AnalysisArtifact::Derived{owner:owner.clone(),output:out.clone()};
+        let input=AnalysisArtifact::Derived{owner:owner.clone(),output:donor.clone()};
+        let wrong=AnalysisArtifact::Derived{owner:foreign,output:donor};
+        assert!(exact_tree_manifest_roles(&owner,std::slice::from_ref(&out),&out,&manifest,&input));
+        assert!(!exact_tree_manifest_roles(&owner,std::slice::from_ref(&out),&out,&manifest,&wrong));
+        assert!(!exact_tree_manifest_roles(&owner,std::slice::from_ref(&out),&out,&manifest,&manifest));
     }
 
     #[test]

@@ -161,6 +161,8 @@ pub(in crate::runtime) use rust_dirname_owner::{
     pinned_stdlib_declared_input, same_pinned_stdlib_file_slots,
 };
 pub(super) use rust_dirname_owner::selected_bootstrap_rustc;
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+pub(in crate::runtime) use rust_dirname_owner::selected_rust_toolchain;
 #[path = "aquery_runfiles_dag.rs"]
 mod runfiles_dag;
 #[path = "aquery_rustc_mapper.rs"]
