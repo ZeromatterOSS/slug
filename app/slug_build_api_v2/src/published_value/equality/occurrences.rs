@@ -389,6 +389,29 @@ impl ClosedWitnessOccurrences {
     }
 }
 
+/// An immutable borrow of the existing resolved arena map. The last
+/// successful arena index is usable only after exact arena identity validation.
+/// No new original cursor, allocation or ordinal is admitted.
+#[doc(hidden)]
+pub struct BorrowedFrozenKeyLookup<'a> {
+    resolver: &'a SealedOccurrenceResolver,
+    last: Option<NonZeroUsize>,
+}
+
+impl BorrowedFrozenKeyLookup<'_> {
+    pub const CONTROL_BYTES: usize = std::mem::size_of::<Self>();
+
+    pub fn resolved_frozen_key_with_work(
+        &mut self,
+        value: &PublishedValueRef,
+        work: &mut usize,
+    ) -> Result<Option<NonZeroUsize>, PublishedValueError> {
+        self.resolver.resolved_frozen_key_cached(
+            value, Some(&mut self.last), &mut |amount| spend_receipt_work(work, amount),
+        )
+    }
+}
+
 impl SealedOccurrenceResolver {
     pub const MAX_FROZEN_BATCH: usize = u16::BITS as usize;
 
@@ -1073,6 +1096,21 @@ impl SealedOccurrenceResolver {
         value: &PublishedValueRef,
         charge: &mut impl FnMut(usize) -> Result<(), PublishedValueError>,
     ) -> Result<Option<NonZeroUsize>, PublishedValueError> {
+        self.resolved_frozen_key_cached(value, None, charge)
+    }
+
+    /// Reuse one exact existing row while the resolver remains borrowed.
+    #[doc(hidden)]
+    pub fn borrow_frozen_key_lookup(&self) -> BorrowedFrozenKeyLookup<'_> {
+        BorrowedFrozenKeyLookup { resolver: self, last: None }
+    }
+
+    fn resolved_frozen_key_cached(
+        &self,
+        value: &PublishedValueRef,
+        cache: Option<&mut Option<NonZeroUsize>>,
+        charge: &mut impl FnMut(usize) -> Result<(), PublishedValueError>,
+    ) -> Result<Option<NonZeroUsize>, PublishedValueError> {
         charge(1)?;
         let Some(slot) = value.original_slot() else {
             return Ok(None);
@@ -1083,14 +1121,34 @@ impl SealedOccurrenceResolver {
             return Ok(Some(frozen));
         }
         let identity = Hashed::new(arena.identity());
-        let Some(index) = Self::find_committed(&self.arenas, identity.as_ref(), charge)? else {
-            return Ok(None);
+        let cached = if let Some(index) = cache.as_deref().copied().flatten() {
+            charge(1)?;
+            let index = index.get() - 1;
+            let (candidate, slots) = self.arenas.get_index(index).ok_or(
+                PublishedValueError::Invalid("receipt committed arena slot"),
+            )?;
+            (candidate == identity.key()).then_some((index, slots))
+        } else {
+            None
         };
-        let (_, slots) = self
-            .arenas
-            .get_index(index)
-            .ok_or(PublishedValueError::Invalid("receipt committed arena slot"))?;
-        charge(1)?;
+        let (index, slots) = if let Some(cached) = cached {
+            cached
+        } else {
+            let Some(index) = Self::find_committed(&self.arenas, identity.as_ref(), charge)? else {
+                if let Some(cache) = cache {
+                    *cache = None;
+                }
+                return Ok(None);
+            };
+            let (_, slots) = self.arenas.get_index(index).ok_or(
+                PublishedValueError::Invalid("receipt committed arena slot"),
+            )?;
+            charge(1)?;
+            (index, slots)
+        };
+        if let Some(cache) = cache {
+            *cache = index.checked_add(1).and_then(NonZeroUsize::new);
+        }
         let frozen = match slots {
             OccurrenceSlots::Decoded(slots) => slots.get(slot.index()).copied().flatten(),
             OccurrenceSlots::Prefix(prefix) => prefix.resolved_omitted_occurrence(value),
@@ -2619,4 +2677,76 @@ fn indexed_primary_reuses_one_prefix_for_ordered_companions() {
         assert_eq!(ordinals[0].ordinal(), 305);
         Ok::<_, ()>(())
     }).unwrap().unwrap();
+}
+
+#[test]
+fn borrowed_frozen_key_lookup_reuses_only_exact_committed_arena() {
+    use std::any::Any;
+    use std::sync::Arc;
+    use crate::published_value::{PublishedNodeId, PublishedOriginalBinding,
+        PublishedRootSlot, PublishedValueArena, PublishedValueArenaBuilder};
+
+    #[derive(Debug)]
+    struct Dense(usize);
+    impl PublishedOriginalBinding for Dense {
+        fn as_any(&self) -> &dyn Any { self }
+        fn root_count(&self) -> usize { 3 }
+        fn imported_arenas(&self) -> &[PublishedValueArena] { &[] }
+        fn anchored_occurrence(&self, _: PublishedRootSlot) -> Option<NonZeroUsize> { None }
+        fn occurrence_decode_peak_bytes(&self) -> Option<usize> {
+            Some(3 * std::mem::size_of::<Option<NonZeroUsize>>())
+        }
+        fn decode_occurrences(
+            &self,
+            _: &PublishedValueArena,
+            charge: &mut dyn FnMut(usize) -> Result<(), PublishedValueError>,
+        ) -> Result<Option<Box<[Option<NonZeroUsize>]>>, PublishedValueError> {
+            charge(3)?;
+            Ok(Some(Box::new([NonZeroUsize::new(self.0), NonZeroUsize::new(self.0 + 1), None])))
+        }
+    }
+    let build = |key| {
+        let mut draft = PublishedValueArenaBuilder::new();
+        for slot in 0..3 {
+            let row = draft.reserve().unwrap();
+            let leaf = draft.none_leaf().unwrap();
+            draft.set_node(row, leaf).unwrap();
+            draft.set_original_slot(row, PublishedRootSlot::new(slot).unwrap()).unwrap();
+        }
+        draft.seal(Arc::new(Dense(key))).unwrap()
+    };
+    let a = build(100);
+    let b = build(200);
+    let foreign = build(300);
+    let value = |arena: &PublishedValueArena, id| arena.value(PublishedNodeId::new(id).unwrap()).unwrap();
+    let mut resolver = SealedOccurrenceResolver::new(16, 4096, 65_536).unwrap();
+    resolver.identify(&value(&a, 0)).unwrap().unwrap();
+    resolver.identify(&value(&b, 0)).unwrap().unwrap();
+    let values = [value(&a, 0), value(&a, 1), value(&a, 1), value(&a, 2),
+        value(&b, 0), value(&b, 1), value(&b, 1), value(&foreign, 0), value(&a, 1)];
+    let expected = [Some(100), Some(101), Some(101), None, Some(200), Some(201), Some(201), None, Some(101)];
+    let before = resolver.terminal_frontier();
+    let mut scalar_work = 4096;
+    for (value, expected) in values.iter().zip(expected) {
+        let key = resolver.resolved_frozen_key_with_work(value, &mut |amount| spend_receipt_work(&mut scalar_work, amount)).unwrap();
+        assert_eq!(key.map(NonZeroUsize::get), expected);
+    }
+    let run = |allowance| {
+        let mut work = allowance;
+        let mut lookup = resolver.borrow_frozen_key_lookup();
+        let result = (|| {
+            for (value, expected) in values.iter().zip(expected) {
+                assert_eq!(lookup.resolved_frozen_key_with_work(value, &mut work)?.map(NonZeroUsize::get), expected);
+            }
+            Ok::<(), PublishedValueError>(())
+        })();
+        assert_eq!(resolver.terminal_frontier(), before);
+        (result, allowance - work)
+    };
+    let (result, spent) = run(4096);
+    result.unwrap();
+    assert!(spent < 4096 - scalar_work);
+    assert_eq!(run(spent), (Ok(()), spent));
+    assert!(matches!(run(spent - 1).0,
+        Err(PublishedValueError::Limit("receipt original occurrence work"))));
 }

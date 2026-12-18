@@ -2,10 +2,12 @@
 
 use std::num::NonZeroUsize;
 
+use slug_analysis_v2::verified_direct_file_occurrences_with_work;
 use slug_build_api_v2::AnalysisDepset;
 use slug_build_api_v2::AnalysisDepsetNodeIdentity;
 use slug_build_api_v2::AnalysisDepsetOccurrence;
 use slug_build_api_v2::AnalysisValueType;
+use slug_build_api_v2::published_value::BorrowedFrozenKeyLookup;
 use slug_build_api_v2::published_value::PreparedFrozenPrefixIndex;
 use slug_build_api_v2::published_value::SealedOccurrenceOrdinal;
 use slug_build_api_v2::published_value::SealedOccurrenceResolver;
@@ -23,7 +25,6 @@ use super::super::MAX_DEPSET_OCCURRENCES;
 use super::super::Originals;
 use super::super::order_tag;
 use super::super::source_target_parts;
-use super::super::source_targets::source_field_root;
 use super::CqueryCommandEvaluation;
 use super::CrateOverlayLinks;
 use super::FIELD;
@@ -35,15 +36,22 @@ use super::ProviderIdentity;
 use super::ProviderOccurrence;
 use super::ProviderValue;
 use super::PublishedNode;
+use super::PublishedValueRef;
 use super::PublishedValueError;
 use super::ReceiptDirectFileOccurrences;
 use super::RequiredCompileDataRoot;
 use super::SealedCrateFields;
 use super::SealedSourceArtifacts;
-use super::compile_data_field;
 use super::spend;
-use super::verified_direct_file_occurrences;
 use super::write_slot_fields;
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+use super::super::super::{PairPreparationAudit, PairPreparationCensus};
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+use super::super::source_targets::source_field_root;
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+use super::compile_data_field;
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+use slug_analysis_v2::verified_direct_file_occurrences;
 
 const FIELD_PAIR_TAG: u16 = 26;
 const MAX_KEYS: usize = SealedOccurrenceResolver::MAX_FROZEN_BATCH;
@@ -61,6 +69,9 @@ const FILE_ALIAS_BATCH_BYTES: usize =
         + std::mem::size_of::<[[u32; TARGET_WORDS]; SOURCE_FILE_BATCH]>()
         + std::mem::size_of::<[usize; 8]>();
 const _: () = assert!(FILE_ALIAS_BATCH_BYTES <= FILE_PROOF_CONTROL_BYTES);
+// The borrowed exact arena cache retires before the already-paid File keys.
+const _: () = assert!(BorrowedFrozenKeyLookup::CONTROL_BYTES
+    <= std::mem::size_of::<[AnalysisDepsetNodeIdentity; SOURCE_FILE_BATCH]>());
 
 const WORK: PublishedValueError = PublishedValueError::Limit("receipt CrateInfo pair work");
 
@@ -70,6 +81,9 @@ pub(in crate::runtime::configured_receipt) struct PreparedCrateCohort<'a> {
 }
 
 impl PreparedCrateCohort<'_> {
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    pub(in crate::runtime::configured_receipt) fn qualification_count(&self) -> usize { self.rows.len() }
+
     pub(in crate::runtime::configured_receipt) const fn minimum_storage_bytes() -> usize {
         std::mem::size_of::<PreparedCompileDataPair<'_>>()
     }
@@ -86,7 +100,7 @@ struct PairedFields<'a> {
     raw_files: ReceiptDirectFileOccurrences,
     target_root: [u32; 2],
     target_occurrence: AnalysisDepsetOccurrence,
-    prior_sibling: Option<u32>,
+    prior_sibling: PriorSibling,
     target_files: [Option<AnalysisDepset>; SOURCE_FILE_BATCH],
     selected_ids: [Option<u32>; SOURCE_FILE_BATCH],
     raw_keys: [NonZeroUsize; MAX_KEYS],
@@ -101,6 +115,41 @@ impl PreparedCompileDataPair<'_> {
         + std::mem::size_of::<TargetSibling<'static>>()
         + std::mem::size_of::<PreparedCrateCohort<'static>>()
         + std::mem::size_of::<u8>();
+}
+
+// A deferred check conveys no absence. Only the terminal sibling
+// transaction may certify such an ordinal, against the live exact tables.
+enum PriorSibling {
+    Existing(u32),
+    Absent,
+    Deferred,
+}
+
+impl PriorSibling {
+    fn known_ordinal(&self) -> Option<u32> {
+        match self {
+            Self::Existing(ordinal) => Some(*ordinal),
+            Self::Absent | Self::Deferred => None,
+        }
+    }
+}
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+#[derive(Default)]
+struct PairPreparationProbe {
+    coordinate: [Option<usize>; 2],
+    phase: usize,
+    entry: usize,
+    checked: usize,
+    deferred: usize,
+}
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+impl PairPreparationProbe {
+    fn point(&mut self, phase: usize, entry: usize) {
+        self.phase = phase;
+        self.entry = entry;
+    }
 }
 
 fn lookup<K: Eq + std::hash::Hash>(
@@ -368,6 +417,56 @@ fn write_pair_frame(
     })?
 }
 
+// The selected provider was already projected and the required File field
+// coordinate was committed by the ordinary field receipt. Borrow both exact
+// named rows in one ordered prefix scan instead of repeating name lookups.
+// Charge every visited projected/sealed row and only the two selected edges.
+fn paired_role_roots<'a>(
+    provider: &'a ProviderOccurrence,
+    required_field: usize,
+    work: &mut usize,
+    established: &mut bool,
+) -> Option<(&'a PublishedValueRef, PublishedValueRef, usize, PublishedValueRef)> {
+    *established = true;
+    spend(work, SOURCE_FILE_BATCH + 2)?;
+    *established = false;
+    let owner = provider.original_origin()?;
+    let PublishedNode::Provider(row) = owner.node() else { return None; };
+    if row.identity.as_ref() != provider.identity() || !row.has_schema
+        || row.files_to_run.is_some() || row.names.len() > 32
+        || row.names.len() != provider.fields().len()
+    {
+        return None;
+    }
+    let edges = owner.arena().edges(row.values).ok()?;
+    let mut file = None;
+    for (slot, ((name, projected), (sealed, edge))) in provider.fields().iter()
+        .zip(row.names.iter().zip(edges.iter())).enumerate()
+    {
+        *established = true;
+        spend(work, 2)?;
+        *established = false;
+        if name != sealed { return None; }
+        let is_file = name.as_str() == FIELD;
+        let is_target = name.as_str() == "compile_data_targets";
+        if !is_file && !is_target { continue; }
+        *established = true;
+        spend(work, 3)?;
+        *established = false;
+        let value = owner.arena().resolve(edge).ok()?;
+        if !projected.original_origin()?.same_original(&value) { return None; }
+        if is_file {
+            if slot != required_field { return None; }
+            file = Some(value);
+        } else {
+            // Published names are sorted; compile_data precedes its Target
+            // companion. Both exact ordered roles must be present and bound.
+            return Some((owner, file?, slot, value));
+        }
+    }
+    None
+}
+
 fn paired_fields<'a>(
     originals: &Originals,
     artifacts: &mut SealedSourceArtifacts,
@@ -376,35 +475,63 @@ fn paired_fields<'a>(
     required: RequiredCompileDataRoot,
     work: &mut usize,
     established: &mut bool,
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    legacy: bool,
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    probe: &mut PairPreparationProbe,
 ) -> Option<PairedFields<'a>> {
     let (required_field, required_root) = required.coordinate()?;
-    *established = true;
-    spend(work, 3 * provider.fields().len() + SOURCE_FILE_BATCH + 2)?;
-    *established = false;
-    let (field, owner, wrapper) = compile_data_field(provider)?;
-    if field != required_field || provider.fields().len() > 32 {
-        return None;
-    }
-    let slug_build_api_v2::AnalysisValueKind::Depset(projected) =
-        provider.fields().get_index(field)?.1.kind()
-    else {
-        return None;
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    probe.point(5, *work);
+    let paid_roles = |work: &mut usize, established: &mut bool| {
+        let (owner, wrapper, target_slot, target) = paired_role_roots(provider, required_field, work, established)?;
+        let field = required_field;
+        let slug_build_api_v2::AnalysisValueKind::Depset(projected) =
+            provider.fields().get_index(field)?.1.kind()
+        else {
+            return None;
+        };
+        let file_root = artifacts.committed_root_at(required_root, projected)?;
+        Some((field, owner, wrapper, projected, file_root, target_slot, target))
     };
-    let file_root = artifacts.committed_root_at(required_root, projected)?;
-    let (target_slot, target) = source_field_root(provider).ok()?.ok()?;
-    let PublishedNode::Provider(schema) = owner.node() else {
-        return None;
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    let roles = if legacy {
+        (|| {
+            *established = true;
+            spend(work, 3 * provider.fields().len() + SOURCE_FILE_BATCH + 2)?;
+            *established = false;
+            let (field, owner, wrapper) = compile_data_field(provider)?;
+            if field != required_field || provider.fields().len() > 32 {
+                return None;
+            }
+            let slug_build_api_v2::AnalysisValueKind::Depset(projected) =
+                provider.fields().get_index(field)?.1.kind()
+            else {
+                return None;
+            };
+            let file_root = artifacts.committed_root_at(required_root, projected)?;
+            let (target_slot, target) = source_field_root(provider).ok()?.ok()?;
+            let PublishedNode::Provider(schema) = owner.node() else {
+                return None;
+            };
+            if schema.names.field_index("compile_data_targets") != Some(target_slot)
+                || !provider
+                    .fields()
+                    .get_index(target_slot)?
+                    .1
+                    .original_origin()?
+                    .same_original(&target)
+            {
+                return None;
+            }
+            Some((field, owner, wrapper, projected, file_root, target_slot, target))
+        })()
+    } else {
+        paid_roles(work, established)
     };
-    if schema.names.field_index("compile_data_targets") != Some(target_slot)
-        || !provider
-            .fields()
-            .get_index(target_slot)?
-            .1
-            .original_origin()?
-            .same_original(&target)
-    {
-        return None;
-    }
+    #[cfg(not(all(test, feature = "installed-cquery-diagnostic")))]
+    let roles = paid_roles(work, established);
+    let (field, owner, wrapper, projected, file_root, target_slot, target) = roles?;
     let PublishedNode::Depset(set) = target.node() else {
         return None;
     };
@@ -418,39 +545,77 @@ fn paired_fields<'a>(
         return None;
     }
     *established = true;
-    let prior_sibling = existing_sibling(originals, &set.occurrence, work)?;
-    let quote = ReceiptDirectFileOccurrences::WORK_LIMIT;
-    spend(work, quote)?;
-    let verified = verified_direct_file_occurrences(owner, FIELD, &wrapper, projected);
-    let raw_files = verified.ok()??;
-    *work += quote - raw_files.work;
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    let prior_sibling = if legacy {
+        probe.point(6, *work);
+        let prior = existing_sibling(originals, &set.occurrence, work)?;
+        probe.checked += 1;
+        prior.map_or(PriorSibling::Absent, PriorSibling::Existing)
+    } else {
+        probe.deferred += 1;
+        PriorSibling::Deferred
+    };
+    #[cfg(not(all(test, feature = "installed-cquery-diagnostic")))]
+    let prior_sibling = PriorSibling::Deferred;
+    // All old absence and unknown cases already perform their full lookup
+    // after Source in target_sibling. A staged row is never a witness.
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    probe.point(7, *work);
+    let raw_files = {
+        let paid = |work: &mut usize| {
+            verified_direct_file_occurrences_with_work(owner, FIELD, &wrapper, projected, work).ok()?
+        };
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+        {
+            if legacy {
+                let quote = ReceiptDirectFileOccurrences::WORK_LIMIT;
+                spend(work, quote)?;
+                let raw = verified_direct_file_occurrences(owner, FIELD, &wrapper, projected).ok()??;
+                *work += quote - raw.work;
+                raw
+            } else { paid(work)? }
+        }
+        #[cfg(not(all(test, feature = "installed-cquery-diagnostic")))]
+        { paid(work)? }
+    };
 
     let mut raw_keys = [raw_files.frozen_keys()[0]; MAX_KEYS];
     let file_len = raw_files.frozen_keys().len();
     raw_keys[..file_len].copy_from_slice(raw_files.frozen_keys());
-    let mut charge = |amount| spend(work, amount).ok_or(WORK);
-    raw_keys[file_len] = originals
-        .resolver
-        .resolved_frozen_key_with_work(&target, &mut charge)
-        .ok()??;
     let mut target_files = std::array::from_fn(|_| None);
-    for (member, input) in inputs.iter().enumerate() {
-        charge(1).ok()?;
-        if input.is_transitive() {
-            return None;
+    {
+        let mut lookup = originals.resolver.borrow_frozen_key_lookup();
+        let mut resolve = |value: &PublishedValueRef, work: &mut usize| {
+            #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+            if legacy {
+                return originals.resolver.resolved_frozen_key_with_work(
+                    value, &mut |amount| spend(work, amount).ok_or(WORK),
+                );
+            }
+            lookup.resolved_frozen_key_with_work(value, work)
+        };
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+        probe.point(8, *work);
+        raw_keys[file_len] = resolve(&target, work).ok()??;
+        for (member, input) in inputs.iter().enumerate() {
+            #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+            probe.point(9, *work);
+            spend(work, 1)?;
+            if input.is_transitive() {
+                return None;
+            }
+            let leaf = target.arena().resolve(input.edge()).ok()?;
+            let (_, files) = source_target_parts(&leaf)?;
+            raw_keys[file_len + 1 + member] = resolve(&leaf, work).ok()??;
+            target_files[member] = Some(files.clone());
         }
-        let leaf = target.arena().resolve(input.edge()).ok()?;
-        let (_, files) = source_target_parts(&leaf)?;
-        raw_keys[file_len + 1 + member] = originals
-            .resolver
-            .resolved_frozen_key_with_work(&leaf, &mut charge)
-            .ok()??;
-        target_files[member] = Some(files.clone());
     }
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    probe.point(10, *work);
     let first = target_files[0].as_ref()?.node_identity();
     let mut keys = std::array::from_fn::<_, SOURCE_FILE_BATCH, _>(|_| first.clone());
     for (key, files) in keys.iter_mut().zip(&target_files[..inputs.len()]) {
-        charge(1).ok()?;
+        spend(work, 1)?;
         *key = files.as_ref()?.node_identity();
     }
     let selected_ids = artifacts
@@ -490,7 +655,15 @@ impl SealedCrateFields {
         artifacts: &mut SealedSourceArtifacts,
         staged_bytes: usize,
         work: &mut usize,
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+        legacy: bool,
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+        report: Option<&mut Option<PairPreparationCensus>>,
     ) -> PreparedCrateCohort<'a> {
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+        let offered = *work;
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+        let mut probe = PairPreparationProbe::default();
         let mut cohort = PreparedCrateCohort::default();
         let rows = &mut cohort.rows;
         let Some(originals) = self.0.as_mut() else {
@@ -501,16 +674,24 @@ impl SealedCrateFields {
             .min(evaluation.analyses().len());
         if capacity == 0 || rows.try_reserve_exact(capacity).is_err() || rows.capacity() != capacity
         {
+            #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+            if let Some(report) = report {
+                *report = Some(([offered, 0, capacity, 0, 0, 0], Some(([None,None],1,[offered,*work]))));
+            }
             return cohort;
         }
-        let _ = (|| {
+        let outcome = (|| {
             let blocks = evaluation.analyses().len().div_ceil(u64::BITS as usize);
             for (block, mut members) in pending[..blocks].iter().copied().enumerate().rev() {
+                #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+                { probe.coordinate = [Some(block * u64::BITS as usize), None]; probe.point(2,*work); }
                 spend(work, 1)?;
                 while members != 0 {
-                    spend(work, 1)?;
                     let bit = u64::BITS - 1 - members.leading_zeros();
                     let node = block * u64::BITS as usize + bit as usize;
+                    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+                    { probe.coordinate = [Some(node), None]; probe.point(3,*work); }
+                    spend(work, 1)?;
                     members &= !(1u64 << bit);
                     if !required.get(node)?.has_evidence() {
                         continue;
@@ -519,6 +700,8 @@ impl SealedCrateFields {
                     if required.coordinate().is_none() {
                         continue;
                     }
+                    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+                    probe.point(4,*work);
                     let analysis = evaluation.analysis_at(node)?;
                     spend(work, analysis.providers().len())?;
                     let (slot, (_, ProviderValue::Occurrence(provider))) = analysis
@@ -533,6 +716,8 @@ impl SealedCrateFields {
                         continue;
                     }
                     let mut established = false;
+                    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+                    { probe.coordinate[1] = Some(slot); }
                     let Some(fields) = paired_fields(
                         originals,
                         artifacts,
@@ -541,6 +726,10 @@ impl SealedCrateFields {
                         required,
                         work,
                         &mut established,
+                        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+                        legacy,
+                        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+                        &mut probe,
                     ) else {
                         // Unsupported shapes do not compete. Once the closed shape
                         // reaches the sibling proof, a refusal keeps this coordinate.
@@ -560,6 +749,13 @@ impl SealedCrateFields {
             }
             Some(())
         })();
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+        if let Some(report) = report {
+            let stop = outcome.is_none().then_some((probe.coordinate, probe.phase, [probe.entry,*work]));
+            *report = Some(([offered,offered-*work,capacity,rows.len(),probe.checked,probe.deferred],stop));
+        }
+        #[cfg(not(all(test, feature = "installed-cquery-diagnostic")))]
+        let _ = outcome;
         cohort
     }
 
@@ -571,13 +767,26 @@ impl SealedCrateFields {
         digests: [&[u8; 32]; 2],
         cohort: PreparedCrateCohort<'_>,
         prefix: &PreparedFrozenPrefixIndex,
-    ) -> Result<(), GraphReceiptError> {
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+        mut audit: Option<&mut PairPreparationAudit>,
+    ) -> Result<usize, GraphReceiptError> {
+        let mut written = 0;
         for pair in cohort.rows {
-            if !self.write_compile_data_pair(evaluation, writer, budget, digests, pair, prefix)? {
+            #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+            let coordinate = pair.fields.coordinate;
+            if !self.write_compile_data_pair(evaluation, writer, budget, digests, pair, prefix,
+                #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+                audit.as_ref().is_some_and(|audit| audit.legacy),
+            )? {
                 break;
             }
+            written += 1;
+            #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+            if let Some(audit) = audit.as_deref_mut() {
+                audit.record(coordinate, writer.current_digest());
+            }
         }
-        Ok(())
+        Ok(written)
     }
 
     fn write_compile_data_pair(
@@ -588,6 +797,8 @@ impl SealedCrateFields {
         digests: [&[u8; 32]; 2],
         staged: PreparedCompileDataPair<'_>,
         prefix: &PreparedFrozenPrefixIndex,
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+        legacy: bool,
     ) -> Result<bool, GraphReceiptError> {
         let PreparedCompileDataPair { fields } = staged;
         let [node, slot, file_field, target_field] = fields.coordinate;
@@ -604,15 +815,19 @@ impl SealedCrateFields {
         let mut work = available;
         let mut target_rows = [[0u32; TARGET_WORDS]; SOURCE_FILE_BATCH];
         let ready = (|| {
-            spend(&mut work, slot as usize + 1)?;
-            let (_, ProviderValue::Occurrence(provider)) = evaluation
-                .analysis_at(node as usize)?
-                .providers()
-                .iter()
-                .nth(slot as usize)?
-            else {
-                return None;
+            let providers = evaluation.analysis_at(node as usize)?.providers();
+            let direct = |work: &mut usize| {
+                spend(work, 1)?;
+                providers.get_index(slot as usize)
             };
+            #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+            let row = if legacy {
+                spend(&mut work, slot as usize + 1)?;
+                providers.iter().nth(slot as usize)
+            } else { direct(&mut work) };
+            #[cfg(not(all(test, feature = "installed-cquery-diagnostic")))]
+            let row = direct(&mut work);
+            let (_, ProviderValue::Occurrence(provider)) = row? else { return None; };
             if !std::ptr::eq(provider, fields.provider) {
                 return None;
             }
@@ -654,7 +869,7 @@ impl SealedCrateFields {
             &mut originals.depsets,
             &mut originals.depset_suffix,
             &fields.target_occurrence,
-            fields.prior_sibling,
+            fields.prior_sibling.known_ordinal(),
             &mut work,
         ) else {
             budget.0 -= available - work;
@@ -887,6 +1102,22 @@ fn target_sibling_uses_only_paid_existing_growth_and_rolls_back() {
     assert!(reused.append.is_none());
     drop(reused);
     assert_eq!(base.get_index_of(&first), Some(0));
+    for prior in [PriorSibling::Absent, PriorSibling::Deferred] {
+        assert_eq!(prior.known_ordinal(), None);
+        let mut work = 64;
+        let reused = target_sibling(&mut base, &mut suffix, &first, prior.known_ordinal(), &mut work).unwrap();
+        assert_eq!(reused.ordinal, 0);
+        assert!(reused.append.is_none());
+        drop(reused);
+        let exact = 64 - work;
+        let mut short = exact - 1;
+        assert!(target_sibling(&mut base, &mut suffix, &first, prior.known_ordinal(), &mut short).is_none());
+        assert_eq!(base.len(), 1);
+    }
+    let mut work = 64;
+    assert!(target_sibling(&mut base, &mut suffix, &sibling,
+        PriorSibling::Existing(0).known_ordinal(), &mut work).is_none());
+    assert_eq!(base.len(), 1);
 }
 
 #[test]
@@ -1024,4 +1255,78 @@ fn paired_compile_data_wire_refusal_rolls_back_both_ordinal_banks() {
         assert_eq!((new_frozen, new_sibling), (0, 0));
         assert_eq!(new_writer().finish().unwrap(), digest);
     }
+}
+
+#[test]
+fn paired_role_roots_pay_ordered_prefix_and_refuse_foreign_raw_edge() {
+    use std::sync::Arc;
+    use slug_build_api_v2::{AnalysisValue, DepsetOrder, ProviderId};
+    use slug_build_api_v2::published_value::{PublishedEdge, PublishedOriginalBinding, PublishedProvider,
+        PublishedRootSlot, PublishedValueArena, PublishedValueArenaBuilder};
+
+    #[derive(Debug)]
+    struct Anchors([u8; 5]);
+    impl PublishedOriginalBinding for Anchors {
+        fn as_any(&self) -> &dyn std::any::Any { self }
+        fn root_count(&self) -> usize { self.0.len() }
+        fn imported_arenas(&self) -> &[PublishedValueArena] { &[] }
+        fn anchored_occurrence(&self, slot: PublishedRootSlot) -> Option<NonZeroUsize> {
+            NonZeroUsize::new(std::ptr::from_ref(self.0.get(slot.index())?).addr())
+        }
+    }
+    let make = |native: bool, foreign: bool| {
+        let names = ["a", FIELD, "compile_data_targets", "z"];
+        let mut builder = PublishedValueArenaBuilder::new();
+        let [before, file, target, after, owner] = std::array::from_fn(|_| builder.reserve().unwrap());
+        let empty = AnalysisDepset::new(DepsetOrder::Default, vec![], vec![]).unwrap();
+        let empties = [empty.clone(), empty];
+        for id in [before, after] {
+            let leaf = builder.none_leaf().unwrap(); builder.set_node(id, leaf).unwrap();
+        }
+        for (id, depset) in [file, target].into_iter().zip(&empties) {
+            if native {
+                let atom = builder.native_atom(AnalysisValue::depset(depset.clone())).unwrap();
+                builder.set_node(id, PublishedNode::Native(atom)).unwrap();
+            } else {
+                builder.set_depset(id, depset.order(), depset.element_type(), depset.depth(), depset.occurrence(), &[]).unwrap();
+            }
+        }
+        let edges = builder.append_edges(&[before, file, target, after].map(PublishedEdge::Local)).unwrap();
+        let identity = ProviderIdentity::user(ProviderId::new("@@rules_rust+//rust/private:providers.bzl", "CrateInfo").unwrap());
+        builder.set_node(owner, PublishedNode::Provider(PublishedProvider {
+            identity: identity.into(), has_schema: true, names: names.map(Into::into).into(),
+            values: edges, files_to_run: None,
+        })).unwrap();
+        for (index, id) in [before, file, target, after, owner].into_iter().enumerate() {
+            builder.set_original_slot(id, PublishedRootSlot::new(index).unwrap()).unwrap();
+        }
+        let arena = builder.seal(Arc::new(Anchors([0; 5]))).unwrap();
+        let file_root = arena.value(file).unwrap();
+        let target_root = arena.value(target).unwrap();
+        // Equal native bodies can be accepted by general projection. The pair
+        // still demands the parent's exact original on both selected edges.
+        let file_value = AnalysisValue::with_original_origin(AnalysisValue::depset(empties[0].clone()),
+            if foreign { target_root.clone() } else { file_root.clone() }).unwrap();
+        let target_value = AnalysisValue::with_original_origin(AnalysisValue::depset(empties[1].clone()), target_root.clone()).unwrap();
+        let provider = arena.value(owner).unwrap().project_provider(names.into_iter().zip([
+            AnalysisValue::none(), file_value, target_value, AnalysisValue::none(),
+        ])).unwrap();
+        (provider, file_root, target_root)
+    };
+    let (provider, expected_file, expected_target) = make(false, false);
+    let exact = SOURCE_FILE_BATCH + 2 + 2 * 3 + 3 * 2;
+    let mut remaining = exact;
+    let mut established = false;
+    let (_, file, slot, target) = paired_role_roots(&provider, 1, &mut remaining, &mut established).unwrap();
+    assert_eq!((slot, remaining, established), (2, 0, false));
+    assert!(file.same_original(&expected_file) && target.same_original(&expected_target));
+    assert!(paired_role_roots(&provider, 1, &mut (exact - 1), &mut established).is_none());
+    assert!(established);
+    assert!(paired_role_roots(&provider, 0, &mut exact.clone(), &mut established).is_none());
+    assert!(!established);
+    let (native, _, _) = make(true, false);
+    assert!(paired_role_roots(&native, 1, &mut exact.clone(), &mut established).is_some());
+    let (foreign, _, _) = make(true, true);
+    assert!(paired_role_roots(&foreign, 1, &mut exact.clone(), &mut established).is_none());
+    assert!(!established);
 }

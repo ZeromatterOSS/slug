@@ -76,6 +76,7 @@ pub use closed_original::closed_original_graph_witness;
 pub use closed_original::closed_original_graph_with_bzl_callables;
 pub(crate) use equality::OriginalComparison;
 #[doc(hidden)]
+pub use equality::BorrowedFrozenKeyLookup;
 pub use equality::PreparedFrozenOrdinals;
 pub use equality::PreparedFrozenPrefixIndex;
 #[doc(hidden)]

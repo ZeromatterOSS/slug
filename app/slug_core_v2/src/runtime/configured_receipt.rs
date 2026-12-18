@@ -2313,7 +2313,10 @@ impl CqueryCommandEvaluation {
         &self,
         stderr: &mut String,
     ) -> Result<(), CqueryCommandError> {
-        append_cquery_graph_receipt(stderr, |completed| cquery_receipt(self, completed))
+        append_cquery_graph_receipt(stderr, |completed| cquery_receipt(self, completed,
+            #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+            None,
+        ))
     }
 }
 
@@ -2700,7 +2703,10 @@ pub(super) fn check_native_filegroup_source_target_for_test(
     foreign: &ProviderOccurrence,
 ) {
     use sealed_crate_fields::SourceFieldAdmission;
-    let topology = cquery_receipt(evaluation, &mut None).unwrap().topology;
+    let topology = cquery_receipt(evaluation, &mut None,
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+        None,
+    ).unwrap().topology;
     let mut configurations = ReceiptConfigurations::default();
     let mut artifacts = ArtifactDepsets::new().unwrap();
     let mut writer = GraphReceiptWriter::new(
@@ -3379,6 +3385,13 @@ impl SourceRetries {
         Ok(())
     }
 
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    fn census(&self) -> [usize; 3] {
+        match self {
+            Self::Coordinates(entries) => [1, entries.len(), entries.capacity() * std::mem::size_of::<[u16; 2]>()],
+            Self::Bitmap(bits) => [2, bits.iter().map(|word| word.count_ones() as usize).sum(), bits.capacity() * std::mem::size_of::<u64>()],
+        }
+    }
 }
 
 // The accepted evaluation and its provider collection remain immutably
@@ -3547,6 +3560,8 @@ fn finish_terminal_source_targets(
     fields: &mut sealed_crate_fields::SealedCrateFields,
     budget: &mut (usize, usize),
     coverage: &mut SourceTargetFields,
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    mut audit: Option<&mut SourceRetryAudit>,
 ) -> ReceiptResult<()> {
     let failure = |cause| CqueryReceiptFailure::section(PROVIDER_IDENTITY_SECTION, cause);
     let evaluation = context.evaluation;
@@ -3558,6 +3573,12 @@ fn finish_terminal_source_targets(
     coverage.terminal = Some(frontier);
     coverage.terminal_work_transfer = Some(transfer);
     let mut retry = TerminalSourceRetry::default();
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    if let Some(audit) = audit.as_deref_mut() {
+        audit.queue = pending.map(SourceRetries::census);
+        audit.before = writer.writer.current_digest().ok();
+        audit.observe(coverage.proved, &writer.writer);
+    }
     let pending = if ready {
         pending
     } else {
@@ -3569,10 +3590,21 @@ fn finish_terminal_source_targets(
         if !fields.charge_terminal_source_work(1) {
             return Ok(Some(SourceRetryStop::ScanWork));
         }
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+        if let Some(audit) = audit.as_deref_mut() {
+            audit.visited[0] += 1;
+        }
         let analysis = evaluation.analysis_at(node).ok_or_else(|| {
             failure(GraphReceiptError::Unsupported("invalid terminal source target coordinate"))
         })?;
-        let mut charge = || fields.charge_terminal_source_work(1);
+        let mut charge = || {
+            let paid = fields.charge_terminal_source_work(1);
+            #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+            if paid && let Some(audit) = audit.as_deref_mut() {
+                audit.visited[1] += 1;
+            }
+            paid
+        };
         let selected = if let Some(slot) = slot {
             terminal_source_provider_at(analysis.providers(), identity, slot, &mut charge)
         } else {
@@ -3591,6 +3623,10 @@ fn finish_terminal_source_targets(
             sealed_crate_fields::SourceFieldAdmission::Written => {
                 coverage.proved += 1;
                 coverage.origins[SourceOriginalGate::FrozenEntries as usize] -= 1;
+                #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+                if let Some(audit) = audit.as_deref_mut() {
+                    audit.observe(coverage.proved, &writer.writer);
+                }
                 None
             }
             sealed_crate_fields::SourceFieldAdmission::Limit => Some(SourceRetryStop::Writer),
@@ -3674,19 +3710,194 @@ fn finish_terminal_source_targets(
                 Written => {
                     coverage.proved += 1;
                     coverage.shape -= 1;
+                    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+                    if let Some(audit) = audit.as_deref_mut() {
+                        audit.observe(coverage.proved, &writer.writer);
+                    }
                 }
                 Limit | OriginalUnproved(SourceOriginalGate::FrozenWork) => break,
                 _ => {}
             }
         }
     }
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    if let Some(audit) = audit.as_deref_mut() {
+        audit.after = writer.writer.current_digest().ok();
+    }
     Ok(())
+}
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+#[derive(Default)]
+struct SourceRetryAudit {
+    legacy: bool,
+    requested: Option<usize>,
+    before: Option<GraphReceiptDigest>,
+    prefix: Option<GraphReceiptDigest>,
+    after: Option<GraphReceiptDigest>,
+    queue: Option<[usize; 3]>,
+    visited: [usize; 2],
+}
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+impl SourceRetryAudit {
+    fn observe(&mut self, proved: usize, writer: &GraphReceiptWriter) {
+        if self.requested == Some(proved) && self.prefix.is_none() {
+            self.prefix = writer.current_digest().ok();
+        }
+    }
+}
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+type PairPreparationCensus = ([usize; 6], Option<([Option<usize>; 2], usize, [usize; 2])>);
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+struct PairPreparationAudit {
+    legacy: bool,
+    source: SourceRetryAudit,
+    preparation: Option<PairPreparationCensus>,
+    primary: Option<GraphReceiptDigest>,
+    rows: [Option<([u32; 4], GraphReceiptDigest)>; 32],
+    len: usize,
+    capture_refused: bool,
+}
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+impl PairPreparationAudit {
+    fn new(legacy: bool) -> Self {
+        Self { legacy, source: SourceRetryAudit::default(), preparation: None, primary: None, rows: [None; 32], len: 0, capture_refused: false }
+    }
+
+    fn record(&mut self, coordinate: [u32; 4], digest: Result<GraphReceiptDigest, GraphReceiptError>) {
+        let (Some(slot), Ok(digest)) = (self.rows.get_mut(self.len), digest) else {
+            self.capture_refused = true;
+            return;
+        };
+        *slot = Some((coordinate, digest));
+        self.len += 1;
+    }
+
+    fn last(&self, count: usize) -> Option<GraphReceiptDigest> {
+        if count == 0 { self.primary }
+        else { self.rows.get(count - 1).copied().flatten().map(|(_, digest)| digest) }
+    }
+}
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+pub(super) fn check_clean_compile_data_pair_preparation(evaluation: &CqueryCommandEvaluation) {
+    fn sections(r: &CqueryGraphReceipt) -> [GraphReceiptDigest; 7] {
+        [r.configurations, r.topology, r.filtered_topology, r.crate_info_fields,
+            r.output_group_roots, r.artifact_depsets, r.native_default.digest]
+    }
+    fn summary(r: &CqueryGraphReceipt, audit: &PairPreparationAudit) -> serde_json::Value {
+        let source = &r.source_target_fields;
+        let retry = source.terminal_retry.as_ref();
+        serde_json::json!({
+            "source": source.proved, "source_frontier": source.terminal, "source_transfer": source.terminal_work_transfer,
+            "source_retry": retry.map(|r| [r.stop as usize, r.spent[0], r.spent[1], r.spent[2], r.depsets[0], r.depsets[1]]),
+            "source_gates": retry.map(|r| r.gates),
+            "source_original_work": retry.map(|r| [r.originals.members, r.originals.slot, r.originals.ordinal,
+                r.originals.probes, r.originals.committed_hits, r.originals.depset]),
+            "queue": audit.source.queue, "visited": audit.source.visited,
+            "source_before": audit.source.before.map(|row| row.sha256),
+            "source_prefix": audit.source.prefix.map(|row| row.sha256),
+            "source_after": audit.source.after.map(|row| row.sha256),
+            "pair_preparation": audit.preparation,
+        })
+    }
+    // All three receipts share one genuine accepted Cquery evaluation. The
+    // first retires its original proof state before the next receipt starts.
+    let mut source_old = PairPreparationAudit::new(true);
+    source_old.source.legacy = true;
+    let old = cquery_receipt(evaluation, &mut None, Some(&mut source_old));
+    let mut baseline = PairPreparationAudit::new(true);
+    baseline.source.requested = old.as_ref().ok().map(|r| r.source_target_fields.proved);
+    let ordinary = cquery_receipt(evaluation, &mut None, Some(&mut baseline));
+    let source_check = (|| {
+        let old = old.as_ref().map_err(|_| "legacy_source_receipt")?;
+        let new = ordinary.as_ref().map_err(|_| "candidate_source_receipt")?;
+        if sections(old) != sections(new) || old.provider_payloads_unprojected != new.provider_payloads_unprojected {
+            return Err("source_required_sections");
+        }
+        if source_old.source.before.is_none() || source_old.source.before != baseline.source.before
+            || source_old.source.after.is_none() || source_old.source.after != baseline.source.prefix {
+            return Err("source_old_prefix");
+        }
+        let [_, old_rows, old_bytes] = source_old.source.queue.ok_or("source_queue")?;
+        let [layout, new_rows, new_bytes] = baseline.source.queue.ok_or("source_queue")?;
+        if old_rows != new_rows || old_bytes > SOURCE_RETRY_BYTES || new_bytes > SOURCE_RETRY_BYTES
+            || layout != 1 || source_old.source.queue.is_none_or(|queue| queue[0] != 2)
+        {
+            return Err("source_queue");
+        }
+        if baseline.source.visited[0] < source_old.source.visited[0]
+            || source_old.source.visited[1] <= source_old.source.visited[0]
+            || baseline.source.visited[1] > baseline.source.visited[0]
+        {
+            return Err("source_visit_savings");
+        }
+        if new.source_target_fields.proved < 164
+            || new.source_target_fields.proved < old.source_target_fields.proved {
+            return Err("required_source_count");
+        }
+        Ok(())
+    })();
+    println!("SLUG_INSTALLED_CLEAN_SOURCE_COORDINATES {}", serde_json::json!({
+        "passed": source_check.is_ok(), "reason": source_check.as_ref().err(),
+        "lanes": [old.as_ref().ok().map(|r| summary(r,&source_old)),
+            ordinary.as_ref().ok().map(|r| summary(r,&baseline))],
+    }));
+    drop(old);
+    let mut candidate = PairPreparationAudit::new(false);
+    candidate.source.requested = baseline.source.requested;
+    let new = cquery_receipt(evaluation, &mut None, Some(&mut candidate));
+    let mut source = None;
+    let mut old_prefix = None;
+    let compare = (|| {
+        let old = ordinary.as_ref().map_err(|_| "legacy_receipt")?;
+        let new = new.as_ref().map_err(|_| "candidate_receipt")?;
+        source = Some([old.source_target_fields.proved, new.source_target_fields.proved]);
+        old_prefix = candidate.last(baseline.len).map(|prefix| [old.provider_identities.sha256,prefix.sha256]);
+        if baseline.capture_refused || candidate.capture_refused { return Err("pair_capture_bound"); }
+        if sections(old) != sections(new) || old.provider_payloads_unprojected != new.provider_payloads_unprojected {
+            return Err("required_sections");
+        }
+        if baseline.source.after.is_none() || baseline.source.after != candidate.source.after
+            || baseline.primary.is_none() || baseline.primary != candidate.primary {
+            return Err("required_source_and_tag24_prefix");
+        }
+        if candidate.len < baseline.len || baseline.rows[..baseline.len] != candidate.rows[..baseline.len]
+            || baseline.last(baseline.len) != Some(old.provider_identities) || candidate.last(candidate.len) != Some(new.provider_identities) {
+            return Err("committed_tag26_prefix");
+        }
+        if new.source_target_fields.proved < 164 || old.source_target_fields.proved != new.source_target_fields.proved {
+            return Err("required_source_count");
+        }
+        if candidate.len < 11 { return Err("required_tag26_count"); }
+        Ok(())
+    })();
+    println!("SLUG_INSTALLED_CLEAN_COMPILE_DATA_PAIR {}", serde_json::json!({
+        "passed": compare.is_ok(), "reason": compare.as_ref().err(), "source": source,
+        "counts": [baseline.len, candidate.len],
+        "tag24_prefix": [baseline.primary.map(|row| row.sha256), candidate.primary.map(|row| row.sha256)],
+        "old_prefix": old_prefix,
+        "old_last": baseline.rows[..baseline.len].last().copied().flatten().map(|(coordinate, _)| coordinate),
+        "new_last": candidate.rows[..candidate.len].last().copied().flatten().map(|(coordinate, _)| coordinate),
+    }));
+    println!("SLUG_INSTALLED_CLEAN_PAIR_PREPARATION_CENSUS {}", serde_json::json!({
+        "lanes": [ordinary.as_ref().ok().map(|r| summary(r,&baseline)),
+            new.as_ref().ok().map(|r| summary(r,&candidate))],
+    }));
 }
 
 fn cquery_receipt(
     evaluation: &CqueryCommandEvaluation,
     completed_shapes: &mut Option<CrateInfoShapes>,
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    mut pair_audit: Option<&mut PairPreparationAudit>,
 ) -> ReceiptResult<CqueryGraphReceipt> {
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    let legacy_pair_prep = pair_audit.as_ref().is_some_and(|audit| audit.legacy);
     let mut configurations = ReceiptConfigurations::default();
     // Keep selected node configuration IDs ahead of retained-only endpoints.
     for (node, analysis) in evaluation.analyses().enumerate() {
@@ -4160,7 +4371,12 @@ fn cquery_receipt(
                     source_target_fields.origins[gate as usize] += 1;
                     if gate == SourceOriginalGate::FrozenEntries && !source_retry_allocation_refused {
                         if source_retries.is_none() {
-                            source_retries = SourceRetries::new(source_target_fields.pending, source_retry_slots_fit);
+                            #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+                            let coordinates = source_retry_slots_fit
+                                && !pair_audit.as_ref().is_some_and(|audit| audit.source.legacy);
+                            #[cfg(not(all(test, feature = "installed-cquery-diagnostic")))]
+                            let coordinates = source_retry_slots_fit;
+                            source_retries = SourceRetries::new(source_target_fields.pending, coordinates);
                             source_retry_allocation_refused = source_retries.is_none();
                         }
                         if let Some(pending) = &mut source_retries {
@@ -4578,6 +4794,10 @@ fn cquery_receipt(
         compile_pairs = sealed_crate_fields.prepare_compile_data_pairs(
             evaluation, &crate_pending, required, roots, &crate_info_identity, sources,
             staged_bytes, &mut work,
+            #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+            legacy_pair_prep,
+            #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+            pair_audit.as_deref_mut().map(|audit| &mut audit.preparation),
         );
         link_payload_budget.0 -= available - work;
     }
@@ -4604,6 +4824,8 @@ fn cquery_receipt(
             &mut sealed_crate_fields,
             &mut link_payload_budget,
             &mut source_target_fields,
+            #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+            pair_audit.as_deref_mut().map(|audit| &mut audit.source),
         )?;
     }
     if let Some(mut compile_data) = compile_data
@@ -4616,8 +4838,16 @@ fn cquery_receipt(
                 evaluation, writer, &mut link_payload_budget, digests, compile_data,
             )? && let Some(prefix) = &prefix
             {
+                #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+                if let Some(audit) = pair_audit.as_deref_mut() {
+                    audit.primary = Some(writer.current_digest()?);
+                }
+                #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+                let audited_pairs = pair_audit.as_deref_mut();
                 sealed_crate_fields.write_compile_data_cohort(
                     evaluation, writer, &mut link_payload_budget, digests, compile_pairs, prefix,
+                    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+                    audited_pairs,
                 )?;
             }
             Ok(())

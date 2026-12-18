@@ -1141,6 +1141,37 @@ pub fn verified_direct_file_occurrences(
     wrapper: &PublishedValueRef,
     projected: &slug_build_api_v2::AnalysisDepset,
 ) -> Result<Option<ReceiptDirectFileOccurrences>, PublishedValueError> {
+    let mut work = ReceiptDirectFileOccurrences::WORK_LIMIT;
+    verified_direct_file_occurrences_with_work(provider, field, wrapper, projected, &mut work)
+}
+
+/// Spend actual verifier work, including any partial proof on refusal, within
+/// the original local ceiling and the caller's live allowance.
+#[doc(hidden)]
+pub fn verified_direct_file_occurrences_with_work(
+    provider: &PublishedValueRef,
+    field: &str,
+    wrapper: &PublishedValueRef,
+    projected: &slug_build_api_v2::AnalysisDepset,
+    work: &mut usize,
+) -> Result<Option<ReceiptDirectFileOccurrences>, PublishedValueError> {
+    let offered = (*work).min(ReceiptDirectFileOccurrences::WORK_LIMIT);
+    let mut remaining = offered;
+    let result = verified_direct_file_occurrences_bounded(
+        provider, field, wrapper, projected, offered, &mut remaining,
+    );
+    *work -= offered - remaining;
+    result
+}
+
+fn verified_direct_file_occurrences_bounded(
+    provider: &PublishedValueRef,
+    field: &str,
+    wrapper: &PublishedValueRef,
+    projected: &slug_build_api_v2::AnalysisDepset,
+    offered: usize,
+    remaining: &mut usize,
+) -> Result<Option<ReceiptDirectFileOccurrences>, PublishedValueError> {
     use original_roots::visit_children;
     use slug_build_api_v2::ActionOutputKind;
     use slug_build_api_v2::AnalysisArtifact;
@@ -1151,7 +1182,6 @@ pub fn verified_direct_file_occurrences(
 
     const INVALID: PublishedValueError =
         PublishedValueError::Invalid("direct File occurrence probe");
-    const WORK: usize = ReceiptDirectFileOccurrences::WORK_LIMIT;
     const MAX: usize = 8;
 
     fn anchor(value: &PublishedValueRef) -> Option<OwnedFrozenValue> {
@@ -1208,10 +1238,11 @@ pub fn verified_direct_file_occurrences(
         return Err(INVALID);
     }
     // Ordered native association and local File identity comparisons.
-    let mut remaining = WORK - (3 * count * count + 2 * count);
+    *remaining = remaining.checked_sub(3 * count * count + 2 * count)
+        .ok_or(PublishedValueError::Limit("direct File occurrence probe"))?;
     let mut projected = projected.successors();
     let mut charge = |work: usize, _bytes| {
-        remaining = remaining.checked_sub(work).ok_or(ExecutionLimit::Work)?;
+        *remaining = remaining.checked_sub(work).ok_or(ExecutionLimit::Work)?;
         Ok(())
     };
     let Some(provider_anchor) = anchor(provider) else {
@@ -1336,7 +1367,7 @@ pub fn verified_direct_file_occurrences(
         return Err(INVALID);
     }
     Ok(Some(ReceiptDirectFileOccurrences {
-        work: WORK - remaining,
+        work: offered - *remaining,
         count,
         descriptor_leaders,
         frozen_keys,
@@ -1430,6 +1461,21 @@ fn verified_direct_file_occurrences_refuse_equal_replacement_storage() {
         raw.frozen_keys(),
         &[raw_set.occurrence_key(), raw_file.occurrence_key()]
     );
+    let mut exact = raw.work;
+    let measured = verified_direct_file_occurrences_with_work(
+        &provider, "compile_data", &set, &projected, &mut exact,
+    ).unwrap().unwrap();
+    assert_eq!(exact, 0);
+    assert_eq!(measured.frozen_keys(), raw.frozen_keys());
+    assert_eq!(measured.native_leaders(), raw.native_leaders());
+    let mut one_short = raw.work - 1;
+    assert!(matches!(
+        verified_direct_file_occurrences_with_work(
+            &provider, "compile_data", &set, &projected, &mut one_short,
+        ),
+        Err(PublishedValueError::Limit("direct File occurrence probe"))
+    ));
+    assert!(one_short < raw.work - 1);
 
     let replacement = AnalysisDepset::new_with_occurrence(
         projected.occurrence(),

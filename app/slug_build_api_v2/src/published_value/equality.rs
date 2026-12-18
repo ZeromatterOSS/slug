@@ -4,6 +4,7 @@ use crate::analysis_value::PublicationEqState;
 mod occurrences;
 pub(in crate::published_value) use occurrences::ClosedWitnessOccurrences;
 pub(crate) use occurrences::OriginalComparison;
+pub use occurrences::BorrowedFrozenKeyLookup;
 pub use occurrences::PreparedFrozenOrdinals;
 pub use occurrences::PreparedFrozenPrefixIndex;
 pub use occurrences::SealedOccurrenceOrdinal;

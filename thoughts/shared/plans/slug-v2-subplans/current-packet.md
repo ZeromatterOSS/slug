@@ -60,12 +60,14 @@ and six whole CrateInfo rows reduced omissions to 2,692 with no prior losses
 (`a5155750…`). The 5,895,400 late visits included 10,363 frozen-prefix lookups
 and 4,488,318 charged lookup visits using 33,846 reserved bytes. DepInfo still
 owes its nested BuildInfo body; the selected Toolchain proof stops at
-definition 29. Clean `d5cbaa03…` passed 13 O3 controls and authenticated
-three lanes: 162 Source proofs in both baseline and candidate, tag 26 improved
-from seven to eight, and two whole CcInfo rows were added with all seven
-required sections and prior provider prefix unchanged. Source and pair floors
-refused. The active Source replay had 180 more paid visits; qualify compact
-exact Source lookup and pair preparation before the clean suffix.
+definition 29. Clean `d5cbaa03…` preserved all seven required sections and
+prior provider prefix, added two CcInfo rows, but Source162/tag26 eight
+remained below the floors. Clean `8eb8451e…` passed eight O3 controls and
+both installed gates. Compact Source preserved the exact old prefix and
+increased 168 to 171, reducing provider-row scans from 363 to 124 with
+3,444 of 4,096 retry bytes used. Ordered pair prep admitted 22 deferred
+candidates; the same 12 tag 26 rows and tag 24 prefix matched both lanes.
+Qualify the clean whole-provider suffix against this foundation.
 
 Clean `58540faa…` passed 28 O3 Rust and 29 Python controls. Candidate
 `45f7d87a…` resolved 1,334 native action environment classes and four C++

@@ -40,6 +40,7 @@ mod workspace_status;
 pub use analysis_value::published::ReceiptDirectFileOccurrences;
 #[doc(hidden)]
 pub use analysis_value::published::verified_direct_file_occurrences;
+pub use analysis_value::published::verified_direct_file_occurrences_with_work;
 #[doc(hidden)]
 pub use analysis_value::published::receipt_dependency_target_matches;
 pub use command_configuration::CommandConfigurationPreparationKey;

@@ -655,3 +655,14 @@ impl FixtureInputs {
             .expect("protected aquery preparation failed")
     }
 }
+
+#[test]
+#[ignore = "requires the protected self-workspace and pinned Bootstrap profile"]
+fn installed_bootstrap_clean_compile_data_pair_preparation() {
+    let fixture = manifest();
+    assert!(is_installed_bootstrap(&fixture));
+    let inputs = bootstrap_inputs(&fixture);
+    super::dep_info::with_cquery(&inputs, |evaluation| {
+        crate::runtime::configured_receipt::check_clean_compile_data_pair_preparation(evaluation);
+    }).expect("protected pair preparation Cquery refused");
+}
