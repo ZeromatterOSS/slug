@@ -666,7 +666,7 @@ impl BazelCapture {
                         compare_contributors(evaluation, bazel, slug, counterparts, row.action, selected,
                             observed.declarations, &left_words, &right_words, &rows, &bound, &local)
                     })();
-                    if let Ok((ranges, cohort)) = &matched {
+                    if let Ok((ranges, cohort, _)) = &matched {
                         let extra = rows.ranges.iter().map(|range| range[1]-range[0]).sum::<usize>();
                         if left.len() + extra > MAX_WORDS || right.len() + extra > MAX_WORDS {
                             return Err(CONTRIBUTOR);
@@ -683,9 +683,10 @@ impl BazelCapture {
                         }
                     }
                     result["cache_contributors"] = match matched {
-                        Ok((ranges, cohort)) => json!({"matched": true, "scope": "cache_rustc_contributor_groups", "ranges": [rows.ranges, ranges],
+                        Ok((ranges, cohort, direct_alias_roles)) => json!({"matched": true, "scope": "cache_rustc_contributor_groups", "ranges": [rows.ranges, ranges],
                             "members": [rows.externs.len(), rows.dirnames.len()], "sha256": hex::encode(rows.evidence),
-                            "cohort_sha256": hex::encode(cohort), "bazel_action": row.action, "slug_action": selected}),
+                            "cohort_sha256": hex::encode(cohort), "bazel_action": row.action, "slug_action": selected,
+                            "direct_alias_roles":direct_alias_roles}),
                         Err(reason) => json!({"matched": false, "reason": reason}),
                     };
                 }
@@ -712,12 +713,53 @@ impl BazelCapture {
     }
 }
 
+pub(super) struct DirectAliasRoles {
+    hash: Sha256,
+    members: usize,
+    branch: &'static str,
+}
+
+impl DirectAliasRoles {
+    pub(super) fn new(branch: &str) -> Result<Self, &'static str> {
+        let branch = match branch {
+            "objects" => "objects",
+            "metadata" => "metadata",
+            _ => return Err(CONTRIBUTOR),
+        };
+        let mut hash = Sha256::new();
+        hash.update(b"slug.stage103.cache-direct-alias-roles\0v1");
+        hash.update([u8::from(branch == "metadata")]);
+        Ok(Self { hash, members: 0, branch })
+    }
+
+    pub(super) fn record(&mut self, name: &str, role: u8, object: PackedInputRef, input: PackedInputRef) -> Result<(), &'static str> {
+        if self.members == 4096 || name.is_empty() || name.len() > 4096 || role > 2 {
+            return Err(CONTRIBUTOR);
+        }
+        self.hash.update([role]);
+        self.hash.update((name.len() as u16).to_be_bytes());
+        self.hash.update(name.as_bytes());
+        for coordinate in [object, input] {
+            let InputRef::Produced { action, output } = coordinate.unpack() else { return Err(CONTRIBUTOR); };
+            self.hash.update(u16::try_from(action).map_err(|_| CONTRIBUTOR)?.to_be_bytes());
+            self.hash.update(u16::try_from(output).map_err(|_| CONTRIBUTOR)?.to_be_bytes());
+        }
+        self.members += 1;
+        Ok(())
+    }
+
+    pub(super) fn finish(mut self) -> Value {
+        self.hash.update((self.members as u16).to_be_bytes());
+        json!({"members":self.members, "branch":self.branch, "sha256":hex::encode(self.hash.finalize())})
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn compare_contributors(
     evaluation: &BuildCommandEvaluation, bazel: &EdgeGraph, slug: &EdgeGraph, counterparts: &[usize],
     bazel_action: usize, slug_action: usize, declarations: [u8; 32], _left: &LogicalWords, right: &LogicalWords,
     rows: &ContributorRows, bound: &BoundContributors, local: &RustcCallRangeObservation,
-) -> Result<([[usize; 2]; 2], [u8; 32]), &'static str> {
+) -> Result<([[usize; 2]; 2], [u8; 32], Value), &'static str> {
     if local.logical_sha256.as_ref().ok_or(CONTRIBUTOR)?.as_ref().map_err(|_| CONTRIBUTOR)? != &right.raw_sha256
         || local.report["status"].as_str() != Some("observed")
     { return Err(CONTRIBUTOR) }
@@ -762,6 +804,9 @@ fn compare_contributors(
     };
     let mut translated = Vec::new();
     translated.try_reserve_exact(rows.externs.len()).map_err(|_| CONTRIBUTOR)?;
+    let mut direct_alias_roles = DirectAliasRoles::new(
+        local.report["extern"]["contributor_projection"]["branch"].as_str().ok_or(CONTRIBUTOR)?
+    )?;
     for (row, &(object,input)) in rows.externs.iter().zip(&bound.externs) {
         let InputRef::Produced { action: object_action, .. } = object.unpack() else { return Err(CONTRIBUTOR) };
         let InputRef::Produced { action: input_action, .. } = input.unpack() else { return Err(CONTRIBUTOR) };
@@ -771,6 +816,7 @@ fn compare_contributors(
             || !match row.role { 0 => object == input, 1 => object != input && object_action == input_action && selected.family == "Rustc", 2 => object_action != input_action && selected.family == "RustcMetadata", _ => false } {
             return Err(CONTRIBUTOR);
         }
+        if row.alias { direct_alias_roles.record(&row.name, row.role, object, input)?; }
         translated.push(CacheExternContributor { alias: row.alias, name: &row.name,
             object: translate(object, row.role == 0)?, selected: translate(input, true)?, role: row.role, group: row.group });
     }
@@ -804,7 +850,7 @@ fn compare_contributors(
         cohort.update(raw.to_be_bytes());
         cohort.update(group.to_be_bytes());
     }
-    Ok((ranges, cohort.finalize().into()))
+    Ok((ranges, cohort.finalize().into(), direct_alias_roles.finish()))
 }
 
 fn logical_artifact(input: PackedInputRef) -> Result<WordIdentity<'static>, &'static str> {
@@ -1144,4 +1190,28 @@ fn wrapper_pair_preserves_repeated_word_slots_and_refuses_equal_path_foreign_pro
         assert_eq!(partial["path_roles"], json!({"matched": false, "reason": reason}));
     }
     assert_eq!(compare([2, 2, 3], &source, Some(4), Ok(true), true), Err(PAIR));
+}
+
+
+#[test]
+fn direct_alias_role_commitment_preserves_order_branch_name_and_coordinates() {
+    let coordinate = |action, output| InputRef::Produced { action, output }.pack().unwrap();
+    let a = coordinate(1, 2);
+    let m = coordinate(1, 3);
+    let b = coordinate(2, 0);
+    let digest = |branch, rows: &[(&str, u8, PackedInputRef, PackedInputRef)]| {
+        let mut writer = DirectAliasRoles::new(branch).unwrap();
+        for &(name, role, object, input) in rows {
+            writer.record(name, role, object, input).unwrap();
+        }
+        writer.finish()
+    };
+    let correct = [("a", 1, a, m), ("b", 0, b, b)];
+    let expected = digest("metadata", &correct);
+    assert_eq!(expected["members"], 2);
+    assert_ne!(expected, digest("objects", &correct));
+    assert_ne!(expected, digest("metadata", &[correct[1], correct[0]]));
+    assert_ne!(expected, digest("metadata", &[("foreign", 1, a, m), correct[1]]));
+    assert_ne!(expected, digest("metadata", &[("a", 0, a, a), correct[1]]));
+    assert_ne!(expected, digest("metadata", &[("a", 1, a, b), correct[1]]));
 }

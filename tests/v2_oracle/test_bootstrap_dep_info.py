@@ -203,5 +203,22 @@ class DepInfoTransportTests(unittest.TestCase):
             self.verify()
 
 
+
+    def test_direct_variants_keep_prior_scope_and_partial_field(self):
+        from tools.v2_oracle import bootstrap_dep_info as dep
+        schema = dep.direct_variant_schema()
+        self.assertEqual(len(schema.formatter_bytes()), schema.FORMATTER_BYTES)
+        self.assertEqual(len(dep.nested_build_info_schema().formatter_bytes()), dep.BUILD_INFO_FORMATTER_BYTES)
+        file = ["@@//pkg:crate", "bazel-out/cfg/bin", "bazel-out/cfg/bin/pkg/lib.rlib", False, False, False]
+        raw = ["direct_aliases", "default", [["crate", "@@//pkg:crate", file, None, False]]]
+        row = dep._field("direct_crates", raw, build_infos=True, direct_variants=True)
+        self.assertEqual(list(dep._file_coordinates(row)), [tuple(file)])
+        with self.assertRaises(ValueError):
+            dep._field("direct_crates", raw, build_infos=True)
+        with self.assertRaises(ValueError):
+            dep._field("direct_crates", ["direct_aliases", "default", [["crate", "@@//other:crate", file, None, False]]],
+                       build_infos=True, direct_variants=True)
+
+
 if __name__ == "__main__":
     unittest.main()

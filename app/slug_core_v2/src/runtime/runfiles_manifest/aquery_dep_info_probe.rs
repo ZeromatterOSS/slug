@@ -15,6 +15,7 @@ use slug_build_api_v2::AnalysisValueKind;
 use slug_build_api_v2::AnalysisValueType;
 use slug_build_api_v2::DepsetOrder;
 use slug_build_api_v2::ProviderId;
+use slug_build_api_v2::ProviderOccurrence;
 use slug_identity_v2::CanonicalLabel;
 
 use crate::runtime::CqueryCommandError;
@@ -30,6 +31,10 @@ const PROVIDER_SOURCE: &str = "@@rules_rust+//rust/private:providers.bzl";
 const PROVIDER: &str = "@@rules_rust+//rust/private:providers.bzl%DepInfo";
 const SECTION: &str = "slug-dep-info-observable-v1";
 const BUILD_INFO_SECTION: &str = "slug-dep-info-observable-build-infos-v2";
+const DIRECT_VARIANT_SECTION: &str = "slug-dep-info-observable-direct-variants-v3";
+const DIRECT_VARIANT_OWNER: &str = "@@//app/slug_reapi_cache_v2:slug_reapi_cache_v2";
+const DIRECT_VARIANT_FORMATTER_SHA256: &str = "51a12110f41cae66da7dc136f2f2c609bfa1c413cf642d4c973defadbcec8600";
+const DIRECT_VARIANT_FIELDS: &[&str] = &["build_info", "cc_info", "crate_group_info", "crate_info", "dep_info"];
 const BUILD_INFO_FORMATTER_SHA256: &str = "0614149f4cd3273bc05599643c9e0b21147c4b327f025eded9d7104400ab40e0";
 const BUILD_INFO_FIELDS: [&str; 7] = [
     "compile_data", "dep_env", "flags", "link_search_paths", "linker_flags", "out_dir", "rustc_env",
@@ -72,6 +77,19 @@ pub(super) struct File<'a> {
     source: bool,
     directory: bool,
     symlink: bool,
+}
+
+impl File<'_> {
+    /// The exact raw coordinate must be a regular main-repository Source
+    /// File in the selected package. Its actual counterpart is still checked
+    /// by compare_file before a consumer may use this directory role.
+    pub(super) fn is_main_source_in_package(&self, package: &str) -> bool {
+        self.source && self.root.is_empty() && !self.directory && !self.symlink
+            && self.owner.strip_prefix("@@//").and_then(|label| label.split_once(':'))
+                .is_some_and(|(owner, _)| owner == package)
+            && (package.is_empty() || self.path.strip_prefix(package)
+                .is_some_and(|suffix| suffix.starts_with('/')))
+    }
 }
 
 fn relative(path: &str, empty: bool) -> bool {
@@ -147,6 +165,23 @@ enum Field<'a> {
     File(File<'a>),
     Depset(DepsetOrder, Vec<File<'a>>),
     BuildInfos(DepsetOrder, Vec<BuildInfoRow<'a>>),
+    DirectAliases(Vec<DirectAliasRow<'a>>),
+}
+
+struct DirectAliasRow<'a> {
+    name: &'a str,
+    owner: &'a str,
+    output: File<'a>,
+    metadata: Option<File<'a>>,
+    pipelining: bool,
+}
+
+#[derive(Default)]
+struct DirectAliasStats {
+    members: usize,
+    body: [usize; 3],
+    nominal: [usize; 2],
+    consumer: bool,
 }
 
 struct BuildInfoRow<'a> {
@@ -240,7 +275,33 @@ fn field_with_build_infos(index: usize, value: &Value, enabled: bool) -> Result<
     field(index, value)
 }
 
-fn read_rows<'a>(records: &'a [Value], labels: &BTreeSet<&str>, build_infos: bool) -> Result<Rows<'a>, &'static str> {
+fn field_with_direct_variants(index: usize, value: &Value, build_infos: bool, direct_variants: bool) -> Result<Field<'_>, &'static str> {
+    if direct_variants && index == 1
+        && let [tag, mode, members] = items(value)?
+        && tag == "direct_aliases"
+    {
+        if mode != "default" { return Err("DepInfo direct alias order"); }
+        let members = items(members)?;
+        if members.is_empty() || members.len() > MAX_BUILD_INFO_ROWS { return Err("DepInfo direct alias count"); }
+        let rows = members.iter().map(|row| {
+            let [name, owner, output, metadata, pipelining] = items(row)? else { return Err("DepInfo direct alias row"); };
+            let (name, owner) = (text(name)?, text(owner)?);
+            if name.is_empty() || name.len() > MAX_COORDINATE
+                || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b"_+.-".contains(&b)) || !label(owner)
+            { return Err("DepInfo direct alias fields"); }
+            let output = file(output)?;
+            let metadata = if metadata.is_null() { None } else { Some(file(metadata)?) };
+            if std::iter::once(&output).chain(metadata.iter()).any(|file|
+                file.source || file.directory || file.symlink || file.owner != owner)
+            { return Err("DepInfo direct alias generated File role"); }
+            Ok(DirectAliasRow { name, owner, output, metadata, pipelining: flag(pipelining)? })
+        }).collect::<Result<_, _>>()?;
+        return Ok(Field::DirectAliases(rows));
+    }
+    field_with_build_infos(index, value, build_infos)
+}
+
+fn read_rows<'a>(records: &'a [Value], labels: &BTreeSet<&str>, build_infos: bool, direct_variants: bool) -> Result<Rows<'a>, &'static str> {
     if records.len() != labels.len() {
         return Err("DepInfo selected row count differs");
     }
@@ -254,8 +315,9 @@ fn read_rows<'a>(records: &'a [Value], labels: &BTreeSet<&str>, build_infos: boo
         let selected = text(selected)?;
         let schema = flag(schema)?;
         let fields = items(fields)?;
-        let expected_section = if build_infos { BUILD_INFO_SECTION } else { SECTION };
-        if section != expected_section || !labels.contains(selected) {
+        let expected_section = if direct_variants { DIRECT_VARIANT_SECTION } else if build_infos { BUILD_INFO_SECTION } else { SECTION };
+        if section != expected_section || !labels.contains(selected)
+            || direct_variants && (!build_infos || selected != DIRECT_VARIANT_OWNER || labels.len() != 1) {
             return Err("DepInfo unexpected selected label");
         }
         let fields = if provider.is_null() && !schema && fields.is_empty() {
@@ -274,7 +336,7 @@ fn read_rows<'a>(records: &'a [Value], labels: &BTreeSet<&str>, build_infos: boo
                 {
                     return Err("DepInfo field order or schema differs");
                 }
-                let evidence = field_with_build_infos(index, value, build_infos)?;
+                let evidence = field_with_direct_variants(index, value, build_infos, direct_variants)?;
                 file_rows += all_files(&evidence).count();
                 if let Field::BuildInfos(_, rows) = &evidence {
                     build_rows += rows.len();
@@ -297,7 +359,7 @@ fn files<'a, 'b>(field: &'a Field<'b>) -> &'a [File<'b>] {
     match field {
         Field::File(file) => std::slice::from_ref(file),
         Field::Depset(_, files) => files,
-        Field::Open | Field::None | Field::BuildInfos(..) => &[],
+        Field::Open | Field::None | Field::BuildInfos(..) | Field::DirectAliases(..) => &[],
     }
 }
 
@@ -306,7 +368,12 @@ fn all_files<'a, 'b>(field: &'a Field<'b>) -> impl Iterator<Item = &'a File<'b>>
         Field::BuildInfos(_, rows) => rows.as_slice(),
         _ => &[],
     };
+    let aliases = match field {
+        Field::DirectAliases(rows) => rows.as_slice(),
+        _ => &[],
+    };
     files(field).iter().chain(rows.iter().flat_map(|row| row.fields.iter().flat_map(files)))
+        .chain(aliases.iter().flat_map(|row| std::iter::once(&row.output).chain(row.metadata.iter())))
 }
 
 #[derive(Clone, Copy)]
@@ -639,6 +706,122 @@ pub(super) fn records(bytes: &[u8]) -> Result<Vec<Value>, &'static str> {
         .collect()
 }
 
+// The existing contributor witness has already bound each raw Bazel
+// producer/input coordinate to its rendered Slug counterpart. Match its
+// ordered alias-only commitment using the same ordinary File catalog.
+fn direct_alias_roles_match(rows: &[DirectAliasRow<'_>], aquery: &PairedAquery<'_>) -> bool {
+    use super::edges::{InputRef, PackedInputRef};
+    let role_proof = &aquery.proof["cache_rustc_contributor_groups"];
+    let roles = &role_proof["direct_alias_roles"];
+    if role_proof["matched"] != true || roles["members"].as_u64() != Some(rows.len() as u64) { return false; }
+    let Some(branch) = roles["branch"].as_str() else { return false; };
+    let Ok(mut writer) = super::rustc_wrapper_pair::DirectAliasRoles::new(branch) else { return false; };
+    let coordinate = |file: &File<'_>| -> Option<PackedInputRef> {
+        let FileSlot::Unique(declaration) = aquery.bazel_files.paths.get(file.path)? else { return None; };
+        if declaration.directory { return None; }
+        InputRef::Produced { action: declaration.action, output: declaration.slot }.pack().ok()
+    };
+    for row in rows {
+        let Some(object) = coordinate(&row.output) else { return false; };
+        let (input, role) = if branch == "metadata" && row.pipelining {
+            if let Some(metadata) = &row.metadata {
+                let Some(input) = coordinate(metadata) else { return false; };
+                let (InputRef::Produced { action: object_action, .. }, InputRef::Produced { action: input_action, .. }) =
+                    (object.unpack(), input.unpack()) else { return false; };
+                (input, if object_action == input_action { 1 } else { 2 })
+            } else { (object, 0) }
+        } else { (object, 0) };
+        if writer.record(row.name, role, object, input).is_err() { return false; }
+    }
+    writer.finish() == *roles
+}
+
+fn typed_provider<'a>(value: &'a AnalysisValue, source: &str, name: &str, fields: &[&str]) -> Option<&'a ProviderOccurrence> {
+    let AnalysisValueKind::Provider(value) = value.kind() else { return None; };
+    let id = value.identity().user_id()?;
+    (value.has_schema() && id.source_label() == source && id.exported_name() == name
+        && value.fields().len() == fields.len() && fields.iter().all(|field| value.field(field).is_some()))
+        .then_some(value)
+}
+
+fn compare_direct_aliases(
+    expected: &[DirectAliasRow<'_>], actual: Option<&AnalysisValue>, parent: Option<&ProviderOccurrence>,
+    proofs: &FileProofs<'_>, work: &mut usize, scratch: &mut usize, consumer: bool,
+) -> DirectAliasStats {
+    let mut stats = DirectAliasStats { members: expected.len(), body: [0, 0, expected.len()],
+        nominal: [expected.len(), 0], consumer: false };
+    let Some(parent) = parent else { return stats; };
+    if !parent.has_schema() || !matches!(parent.field("owner").map(AnalysisValue::kind), Some(AnalysisValueKind::Label(owner))
+        if CanonicalLabel::parse(DIRECT_VARIANT_OWNER).is_ok_and(|expected| &expected == owner)) { return stats; }
+    if !matches!(parent.field("aliases").map(AnalysisValue::kind), Some(AnalysisValueKind::Dictionary(rows)) if rows.is_empty())
+        || ["extra_named_deps", "proc_macro_deps"].iter().any(|name|
+            !matches!(parent.field(name).map(AnalysisValue::kind), Some(AnalysisValueKind::Depset(root)) if root.is_empty()))
+    { return stats; }
+    let Some(AnalysisValueKind::Depset(deps)) = parent.field("deps").map(AnalysisValue::kind) else { return stats; };
+    let Some(AnalysisValueKind::Depset(actual)) = actual.map(AnalysisValue::kind) else { return stats; };
+    if deps.order() != DepsetOrder::Default || actual.order() != DepsetOrder::Default { return stats; }
+    let mut charge = |visits, bytes| {
+        let left = work.checked_sub(visits).ok_or(())?;
+        let headroom = scratch.checked_sub(bytes).ok_or(())?;
+        *work = left; *scratch = headroom; Ok::<(), ()>(())
+    };
+    let Ok(deps) = deps.to_list_charged(&mut charge) else { return stats; };
+    let Ok(actual) = actual.to_list_charged(&mut charge) else { return stats; };
+    if deps.len() > MAX_BUILD_INFO_ROWS || actual.len() != expected.len() { return stats; }
+    let Some(left) = work.checked_sub(MAX_BUILD_INFO_ROWS) else { return stats; };
+    let Some(headroom) = scratch.checked_sub(MAX_BUILD_INFO_ROWS * std::mem::size_of::<Option<&AnalysisValue>>()) else { return stats; };
+    *work = left;
+    *scratch = headroom;
+    let mut variants = [None; MAX_BUILD_INFO_ROWS];
+    let mut variant_count = 0;
+    for dep in &deps {
+        let Some(left) = work.checked_sub(DIRECT_VARIANT_FIELDS.len()) else { return stats; }; *work = left;
+        let Some(variant) = typed_provider(dep, PROVIDER_SOURCE, "DepVariantInfo", DIRECT_VARIANT_FIELDS) else { return stats; };
+        if !matches!(variant.field("crate_group_info").map(AnalysisValue::kind), Some(AnalysisValueKind::None)) { return stats; }
+        let Some(info) = variant.field("crate_info") else { return stats; };
+        if matches!(info.kind(), AnalysisValueKind::None) { continue; }
+        variants[variant_count] = Some(info);
+        variant_count += 1;
+    }
+    if variant_count != expected.len() { return stats; }
+    stats.body = [0; 3];
+    for ((wanted, value), variant) in expected.iter().zip(&actual).zip(variants.into_iter().take(variant_count)) {
+        let verdict = (|| {
+            let Some(left) = work.checked_sub(16) else { return Verdict::Open; }; *work = left;
+            let Some(alias) = typed_provider(value, "@@rules_rust+//rust/private:rustc.bzl", "AliasableDepInfo", &["dep", "name"]) else { return Verdict::Open; };
+            let Some(info) = alias.field("dep") else { return Verdict::Open; };
+            let variant_bound = info.original_origin().zip(variant.and_then(AnalysisValue::original_origin))
+                .is_some_and(|(origin, variant_origin)| origin.same_original(variant_origin));
+            let AnalysisValueKind::Provider(info) = info.kind() else { return Verdict::Open; };
+            if !info.has_schema() || !info.identity().user_id().is_some_and(|id|
+                id.source_label() == PROVIDER_SOURCE && id.exported_name() == "CrateInfo") { return Verdict::Open; }
+            stats.nominal[1] += usize::from(variant_bound);
+            if !matches!(alias.field("name").map(AnalysisValue::kind), Some(AnalysisValueKind::String(name)) if name == wanted.name)
+                || !matches!(info.field("name").map(AnalysisValue::kind), Some(AnalysisValueKind::String(name)) if name == wanted.name)
+                || !matches!(info.field("owner").map(AnalysisValue::kind), Some(AnalysisValueKind::Label(owner))
+                    if CanonicalLabel::parse(wanted.owner).is_ok_and(|expected| &expected == owner))
+                || !matches!(info.field("metadata_supports_pipelining").map(AnalysisValue::kind), Some(AnalysisValueKind::Boolean(value)) if value == wanted.pipelining)
+            { return Verdict::Different; }
+            let Some(output) = info.field("output") else { return Verdict::Different; };
+            let Some(metadata) = info.field("metadata") else { return Verdict::Different; };
+            let output = compare_file(&wanted.output, output, proofs);
+            let metadata = match &wanted.metadata {
+                Some(file) => compare_file(file, metadata, proofs),
+                None if matches!(metadata.kind(), AnalysisValueKind::None) => Verdict::Matched,
+                None => Verdict::Different,
+            };
+            match (output, metadata) {
+                (Verdict::Different, _) | (_, Verdict::Different) => Verdict::Different,
+                (Verdict::Open, _) | (_, Verdict::Open) => Verdict::Open,
+                _ => Verdict::Matched,
+            }
+        })();
+        stats.body[verdict as usize] += 1;
+    }
+    stats.consumer = consumer && stats.body[0] == expected.len() && stats.nominal[1] == expected.len();
+    stats
+}
+
 fn compare_build_infos(
     order: DepsetOrder,
     expected: &[BuildInfoRow<'_>],
@@ -728,6 +911,7 @@ pub(super) struct DepInfoInputs<'a> {
     labels: BTreeSet<&'a str>,
     records: Vec<Value>,
     build_infos: bool,
+    direct_variants: bool,
 }
 
 pub(super) struct SelectedRows<'a>(Rows<'a>);
@@ -760,6 +944,7 @@ pub(super) struct PairedDepInfo<'a> {
     owners: BTreeMap<CanonicalLabel, (&'a str, ConfiguredTargetKey)>,
     proofs: FileProofs<'a>,
     work: usize,
+    direct_alias_consumer: bool,
 }
 
 /// Same selected configuration and exact Aquery File joins for a bounded
@@ -876,9 +1061,10 @@ impl<'a> DepInfoInputs<'a> {
     pub(super) fn read(manifest: &'a Value) -> Self {
         assert!(fixture::is_installed_bootstrap(manifest));
         let sidecar = &manifest["dep_info_observable"];
-        let build_infos = sidecar["scope"] == BUILD_INFO_SECTION;
-        assert_eq!(sidecar["scope"], if build_infos { BUILD_INFO_SECTION } else { SECTION });
-        assert_eq!(sidecar["formatter_sha256"], if build_infos { BUILD_INFO_FORMATTER_SHA256 } else { FORMATTER_SHA256 });
+        let direct_variants = sidecar["scope"] == DIRECT_VARIANT_SECTION;
+        let build_infos = direct_variants || sidecar["scope"] == BUILD_INFO_SECTION;
+        assert_eq!(sidecar["scope"], if direct_variants { DIRECT_VARIANT_SECTION } else if build_infos { BUILD_INFO_SECTION } else { SECTION });
+        assert_eq!(sidecar["formatter_sha256"], if direct_variants { DIRECT_VARIANT_FORMATTER_SHA256 } else if build_infos { BUILD_INFO_FORMATTER_SHA256 } else { FORMATTER_SHA256 });
         assert_eq!(
             sidecar["configuration_flags"],
             manifest["configuration_flags"]
@@ -911,11 +1097,12 @@ impl<'a> DepInfoInputs<'a> {
             labels,
             records,
             build_infos,
+            direct_variants,
         }
     }
 
     pub(super) fn rows(&self) -> SelectedRows<'_> {
-        SelectedRows(read_rows(&self.records, &self.labels, self.build_infos).unwrap())
+        SelectedRows(read_rows(&self.records, &self.labels, self.build_infos, self.direct_variants).unwrap())
     }
 
     pub(super) fn pair<'r>(
@@ -924,9 +1111,12 @@ impl<'a> DepInfoInputs<'a> {
         aquery: PairedAquery<'_>,
     ) -> Result<PairedDepInfo<'r>, &'static str> {
         let expected_files = rows.0.values().flatten().flatten().flat_map(all_files).collect();
+        let direct_alias_consumer = self.direct_variants && rows.0.values().flatten().any(|fields| {
+            matches!(&fields[1], Field::DirectAliases(rows) if direct_alias_roles_match(rows, &aquery))
+        });
         let PairedProviderFiles { slug_configuration, owners, proofs, work } =
             pair_provider_files(self.configuration, &self.labels, expected_files, aquery)?;
-        Ok(PairedDepInfo { origin: self, rows, slug_configuration, owners, proofs, work })
+        Ok(PairedDepInfo { origin: self, rows, slug_configuration, owners, proofs, work, direct_alias_consumer })
     }
 
     pub(super) fn report_open(&self, reason: &'static str) {
@@ -974,6 +1164,7 @@ impl PairedDepInfo<'_> {
             owners,
             proofs,
             mut work,
+            direct_alias_consumer,
         } = self;
         if evaluation.analyses().len() > 32_768 {
             return Err("cquery_analysis_limit");
@@ -982,6 +1173,8 @@ impl PairedDepInfo<'_> {
         let mut seen = BTreeSet::new();
         let mut counts = [[0usize; 3]; FIELDS.len()];
         let mut build_stats = BuildInfoStats::default();
+        let mut alias_stats = DirectAliasStats::default();
+        let crate_id = ProviderId::new(PROVIDER_SOURCE, "CrateInfo").unwrap();
         let mut scratch = MAX_WIRE;
         for analysis in evaluation.analyses() {
             let Some(key) = analysis.configured_target_key() else {
@@ -1003,6 +1196,14 @@ impl PairedDepInfo<'_> {
             let evidence = rows.0[selected].as_ref();
             for (index, name) in FIELDS.iter().enumerate() {
                 let verdict = match (provider.and_then(|provider| provider.field(name)), evidence) {
+                    (actual, Some(fields)) if matches!(&fields[index], Field::DirectAliases(..)) => {
+                        let Field::DirectAliases(rows) = &fields[index] else { unreachable!() };
+                        alias_stats = compare_direct_aliases(rows, actual,
+                            analysis.providers().user(&crate_id), &proofs, &mut work, &mut scratch, direct_alias_consumer);
+                        // Only the consumed alias projection is proved here.
+                        // Nested complete CrateInfo/DepInfo/CcInfo remains open.
+                        Verdict::Open
+                    }
                     (actual, Some(fields)) if matches!(&fields[index], Field::BuildInfos(..)) => {
                         let Field::BuildInfos(order, rows) = &fields[index] else { unreachable!() };
                         compare_build_infos(*order, rows, actual, &proofs, &mut work, &mut scratch, &mut build_stats)
@@ -1051,6 +1252,12 @@ impl PairedDepInfo<'_> {
                 "body": build_stats.body,
                 "nominal": build_stats.nominal,
                 "complete": build_stats.complete,
+            });
+        }
+        if origin.direct_variants {
+            report["direct_alias_members"] = json!({
+                "members":alias_stats.members, "body":alias_stats.body,
+                "nominal":alias_stats.nominal, "consumer":alias_stats.consumer,
             });
         }
         println!("SLUG_CQUERY_DEP_INFO_OBSERVABLE {report}");
@@ -1374,4 +1581,64 @@ fn observable_build_info_members_keep_body_and_nominal_proofs_independent() {
     rows[0].bazel_nominal = false;
     assert_eq!(compare(&expected, &actual("BuildInfo", false), false),
         (Verdict::Open, [1,0,0], [0,1], 0));
+}
+
+
+#[test]
+fn direct_alias_projection_requires_nominal_generated_roles_and_exact_order() {
+    let output = json!(["@@//pkg:crate", "bazel-out/cfg/bin", "bazel-out/cfg/bin/pkg/lib.rlib", false, false, false]);
+    let raw = json!(["direct_aliases", "default", [["crate", "@@//pkg:crate", output, null, false]]]);
+    let field = field_with_direct_variants(1, &raw, true, true).unwrap();
+    let Field::DirectAliases(rows) = &field else { panic!("alias rows"); };
+    assert_eq!(rows.len(), 1);
+    assert_eq!(all_files(&field).count(), 1);
+    assert!(field_with_direct_variants(1, &raw, true, false).is_err());
+    assert!(field_with_direct_variants(5, &raw, true, true).is_err());
+    let bad = json!(["direct_aliases", "default", [["crate", "@@//other:crate", output, null, false]]]);
+    assert!(field_with_direct_variants(1, &bad, true, true).is_err());
+    let stats = compare_direct_aliases(rows, None, None, &BTreeMap::new(), &mut 128, &mut 128, true);
+    assert_eq!(stats.members, 1);
+    assert_eq!(stats.body, [0,0,1]);
+    assert_eq!(stats.nominal, [1,0]);
+    assert!(!stats.consumer);
+    // The complete consumed field body can match without proving the
+    // retained direct-variant occurrence relation. Do not award consumer
+    // credit in this independently allocated synthetic fixture.
+    use slug_analysis_v2::ConfigurationKey;
+    use slug_build_api_v2::{ActionOutput, AnalysisDepset, ProviderIdentity};
+    let root = crate::runtime::configured_output::test_root();
+    let key = ConfiguredTargetKey::new(CanonicalLabel::parse("@@//pkg:crate").unwrap(),
+        ConfigurationKey::from_slug(root.configuration().clone()));
+    let output = AnalysisArtifact::Derived { owner: key.artifact_owner(),
+        output: ActionOutput::new(root, "pkg/lib.rlib", ActionOutputKind::File) };
+    let proofs = BTreeMap::from([(&rows[0].output, Some(output.clone()))]);
+    let provider = |source, id, fields: Vec<(&str, AnalysisValue)>| ProviderOccurrence::new(
+        ProviderIdentity::user(ProviderId::new(source, id).unwrap()), fields,
+    ).with_schema_classification(true);
+    let info = AnalysisValue::provider(provider(PROVIDER_SOURCE, "CrateInfo", vec![
+        ("name", AnalysisValue::string("crate")),
+        ("owner", AnalysisValue::label(CanonicalLabel::parse("@@//pkg:crate").unwrap())),
+        ("output", AnalysisValue::artifact(output)),
+        ("metadata", AnalysisValue::none()),
+        ("metadata_supports_pipelining", AnalysisValue::boolean(false)),
+    ]));
+    let alias = AnalysisValue::provider(provider("@@rules_rust+//rust/private:rustc.bzl", "AliasableDepInfo", vec![
+        ("dep", info.clone()), ("name", AnalysisValue::string("crate")),
+    ]));
+    let variant = AnalysisValue::provider(provider(PROVIDER_SOURCE, "DepVariantInfo", vec![
+        ("build_info", AnalysisValue::none()), ("cc_info", AnalysisValue::none()),
+        ("crate_group_info", AnalysisValue::none()), ("crate_info", info),
+        ("dep_info", AnalysisValue::none()),
+    ]));
+    let depset = |members| AnalysisValue::depset(AnalysisDepset::new(DepsetOrder::Default, members, Vec::new()).unwrap());
+    let parent = provider(PROVIDER_SOURCE, "CrateInfo", vec![
+        ("owner", AnalysisValue::label(CanonicalLabel::parse(DIRECT_VARIANT_OWNER).unwrap())),
+        ("aliases", AnalysisValue::dictionary(Vec::<(AnalysisValue, AnalysisValue)>::new()).unwrap()),
+        ("extra_named_deps", depset(Vec::new())), ("proc_macro_deps", depset(Vec::new())),
+        ("deps", depset(vec![variant])),
+    ]);
+    let stats = compare_direct_aliases(rows, Some(&depset(vec![alias])), Some(&parent), &proofs, &mut 4096, &mut 8192, true);
+    assert_eq!(stats.body, [1,0,0]);
+    assert_eq!(stats.nominal, [1,0]);
+    assert!(!stats.consumer);
 }

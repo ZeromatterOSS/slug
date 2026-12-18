@@ -14,6 +14,9 @@ use std::path::Path;
 
 const SECTION: &str = "slug-cc-info-observable-v1";
 const MERGE_ORDER_SECTION: &str = "slug-cc-info-observable-merge-order-v2";
+const EMPTY_FIELD_SECTION: &str = "slug-cc-info-observable-empty-fields-v3";
+const EMPTY_FIELD_FORMATTER_SHA256: &str = "99364c4343afcb3789bab9d1b32fb4f6b7c162118fb7bab0b1a44486f778b503";
+const EXTRA_LIBRARY_SOURCE: &str = "@@rules_cc+//cc/private/link:create_extra_link_time_library.bzl";
 const MERGE_ORDER_OWNER: &str = "@@//app/slug_reapi_cache_v2:slug_reapi_cache_v2";
 const MERGE_ORDER_FORMATTER_SHA256: &str = "198ac1a31616da830ad226d7e5240669a619785f00f24a8ffecfddf5699e2a03";
 const PROVIDER: &str = "@@rules_cc+//cc/private:cc_info.bzl%CcInfo";
@@ -36,6 +39,9 @@ enum Mode {
     Libraries,
     Order,
     EmptyLinkstamps,
+    EmptySet,
+    NoneOnly,
+    EmptyExtras,
 }
 
 const FIELDS: &[(&str, Mode)] = &[
@@ -130,6 +136,27 @@ const FIELDS: &[(&str, Mode)] = &[
         Mode::Open,
     ),
 ];
+fn field_mode(name: &str, mode: Mode, empty_fields: bool) -> Mode {
+    if !empty_fields { return mode; }
+    match name {
+        "compilation_context.includes"
+          | "compilation_context.quote_includes"
+          | "compilation_context.system_includes"
+          | "compilation_context.framework_includes"
+          | "compilation_context.external_includes"
+          | "compilation_context._direct_module_maps"
+          | "compilation_context._exporting_module_maps"
+          | "compilation_context._virtual_to_original_headers"
+          | "linking_context.linker_inputs.private_library_payload"
+          | "_legacy_transitive_native_libraries.private_library_payload"
+          | "dep_info.transitive_noncrates.private_library_payload"
+            => Mode::EmptySet,
+        "compilation_context._module_map" => Mode::NoneOnly,
+        "linking_context._extra_link_time_libraries" => Mode::EmptyExtras,
+        _ => mode,
+    }
+}
+
 const CC_FIELDS: &[&str] = &[
     "_debug_context",
     "_legacy_transitive_native_libraries",
@@ -241,6 +268,9 @@ enum Evidence<'a> {
     Libraries(Vec<Library<'a>>),
     Order(DepsetOrder),
     EmptyLinkstamps(usize),
+    EmptySet(DepsetOrder),
+    NoneValue,
+    EmptyExtras,
 }
 
 fn members(value: &Value) -> Result<&[Value], &'static str> {
@@ -362,6 +392,10 @@ fn evidence(mode: Mode, row: &Value) -> Result<Evidence<'_>, &'static str> {
                 .filter(|&n| n <= MAX_MEMBERS as u64)
                 .ok_or("CcInfo linkstamp count")? as usize,
         ),
+        (Mode::EmptySet, [tag, order]) if tag == "empty_set" =>
+            EmptySet(dep_info::order(order)?),
+        (Mode::NoneOnly | Mode::EmptyExtras, [tag]) if tag == "none" => NoneValue,
+        (Mode::EmptyExtras, [tag]) if tag == "empty_extras" => EmptyExtras,
         _ => return Err("CcInfo field evidence"),
     })
 }
@@ -418,6 +452,7 @@ fn read_rows<'a>(
     records: &'a [Value],
     labels: &BTreeSet<&str>,
     merge_order: bool,
+    empty_fields: bool,
 ) -> Result<SelectedRows<'a>, &'static str> {
     let mut nodes = MAX_DECODE_NODES;
     if records.iter().any(|row| !decode_nodes(row, 20, &mut nodes)) {
@@ -435,7 +470,8 @@ fn read_rows<'a>(
         let owner = text(owner)?;
         let schema = dep_info::flag(schema)?;
         let fields = items(fields)?;
-        let expected_section = if merge_order { MERGE_ORDER_SECTION } else { SECTION };
+        let expected_section = if empty_fields { EMPTY_FIELD_SECTION } else if merge_order { MERGE_ORDER_SECTION } else { SECTION };
+        if empty_fields && !merge_order { return Err("CcInfo empty-field producer scope"); }
         if section != expected_section || !labels.contains(owner)
             || merge_order && (labels.len() != 1 || owner != MERGE_ORDER_OWNER)
         {
@@ -455,7 +491,7 @@ fn read_rows<'a>(
                 if actual != *name {
                     return Err("CcInfo field order");
                 }
-                let value = evidence(*mode, field)?;
+                let value = evidence(field_mode(name, *mode, empty_fields), field)?;
                 if merge_order && *name == "linking_context.linker_inputs.order"
                     && !matches!(&value, Evidence::Open | Evidence::Order(DepsetOrder::Topological))
                 {
@@ -711,9 +747,38 @@ fn compare_value(
             _ => Verdict::Different,
         };
     }
+    if matches!(expected, NoneValue) {
+        return if matches!(actual.kind(), AnalysisValueKind::None) {
+            Verdict::Matched
+        } else {
+            Verdict::Different
+        };
+    }
+    if matches!(expected, EmptyExtras) {
+        if !matches!(actual.kind(), AnalysisValueKind::Provider(_)) {
+            return Verdict::Different;
+        }
+        let Some(row) = exact_provider(Some(actual), EXTRA_LIBRARY_SOURCE,
+            "ExtraLinkTimeLibrariesInfo", &["libraries"]) else {
+            return Verdict::Open;
+        };
+        return if matches!(row.field("libraries").map(AnalysisValue::kind),
+            Some(AnalysisValueKind::List(values)) if values.is_empty()) {
+            Verdict::Matched
+        } else {
+            Verdict::Different
+        };
+    }
     let AnalysisValueKind::Depset(root) = actual.kind() else {
         return Verdict::Different;
     };
+    if let EmptySet(order) = expected {
+        return if root.is_empty() && root.order() == *order {
+            Verdict::Matched
+        } else {
+            Verdict::Different
+        };
+    }
     if let Order(order) = expected {
         return if root.order() == *order {
             Verdict::Matched
@@ -858,7 +923,11 @@ fn compare_field(
             "CcLinkingContextInfo",
             LINKING_FIELDS,
         )
-        .and_then(|value| value.field("linker_inputs")),
+        .and_then(|value| value.field(if field == "_extra_link_time_libraries" {
+            field
+        } else {
+            "linker_inputs"
+        })),
         "_legacy_transitive_native_libraries" => cc.field(group),
         "dep_info" => dep.and_then(|value| value.field("transitive_noncrates")),
         _ => None,
@@ -875,6 +944,7 @@ pub(super) struct CcInfoInputs<'a> {
     labels: BTreeSet<&'a str>,
     records: Vec<Value>,
     merge_order: bool,
+    empty_fields: bool,
 }
 pub(super) struct PairedCcInfo<'a> {
     origin: &'a CcInfoInputs<'a>,
@@ -885,9 +955,10 @@ impl<'a> CcInfoInputs<'a> {
     pub(super) fn read(manifest: &'a Value) -> Self {
         assert!(fixture::is_installed_bootstrap(manifest));
         let sidecar = &manifest["cc_info_observable"];
-        let merge_order = sidecar["scope"] == MERGE_ORDER_SECTION;
-        assert_eq!(sidecar["scope"], if merge_order { MERGE_ORDER_SECTION } else { SECTION });
-        assert_eq!(sidecar["formatter_sha256"], if merge_order { MERGE_ORDER_FORMATTER_SHA256 } else { FORMATTER_SHA256 });
+        let empty_fields = sidecar["scope"] == EMPTY_FIELD_SECTION;
+        let merge_order = empty_fields || sidecar["scope"] == MERGE_ORDER_SECTION;
+        assert_eq!(sidecar["scope"], if empty_fields { EMPTY_FIELD_SECTION } else if merge_order { MERGE_ORDER_SECTION } else { SECTION });
+        assert_eq!(sidecar["formatter_sha256"], if empty_fields { EMPTY_FIELD_FORMATTER_SHA256 } else if merge_order { MERGE_ORDER_FORMATTER_SHA256 } else { FORMATTER_SHA256 });
         assert_eq!(
             sidecar["configuration_flags"],
             manifest["configuration_flags"]
@@ -924,10 +995,11 @@ impl<'a> CcInfoInputs<'a> {
             labels,
             records,
             merge_order,
+            empty_fields,
         }
     }
     pub(super) fn rows(&self) -> SelectedRows<'_> {
-        read_rows(&self.records, &self.labels, self.merge_order).unwrap()
+        read_rows(&self.records, &self.labels, self.merge_order, self.empty_fields).unwrap()
     }
     pub(super) fn pair<'r>(
         &'r self,
@@ -1196,4 +1268,40 @@ fn cc_info_header_and_linker_core_preserve_roles_order_and_unknowns() {
         evidence(Mode::Open, &json!(["one", null])).err(),
         Some("CcInfo field evidence")
     );
+}
+
+
+#[test]
+fn cc_info_empty_fields_preserve_order_none_and_extra_provider_identity() {
+    use slug_build_api_v2::{AnalysisDepset, ProviderIdentity};
+    let proofs = BTreeMap::new();
+    let compare = |expected: &Evidence<'_>, actual: &AnalysisValue|
+        compare_value(expected, actual, &proofs, &mut 128, &mut 4096);
+    let empty = json!(["empty_set", "postorder"]);
+    for name in ["compilation_context.includes", "compilation_context._virtual_to_original_headers",
+        "compilation_context._direct_module_maps", "dep_info.transitive_noncrates.private_library_payload"] {
+        let expected = evidence(field_mode(name, Mode::Open, true), &empty).unwrap();
+        assert!(evidence(field_mode(name, Mode::Open, false), &empty).is_err());
+        assert_eq!(compare(&expected, &AnalysisValue::depset(AnalysisDepset::empty(DepsetOrder::Postorder))), Verdict::Matched);
+        assert_eq!(compare(&expected, &AnalysisValue::depset(AnalysisDepset::empty(DepsetOrder::Preorder))), Verdict::Different);
+        let nonempty = AnalysisValue::depset(AnalysisDepset::new(DepsetOrder::Postorder,
+            vec![AnalysisValue::string("path")], Vec::new()).unwrap());
+        assert_eq!(compare(&expected, &nonempty), Verdict::Different);
+    }
+    assert!(evidence(field_mode("compilation_context._header_info.deps", Mode::Open, true), &empty).is_err());
+    let none = json!(["none"]);
+    let expected = evidence(Mode::NoneOnly, &none).unwrap();
+    assert_eq!(compare(&expected, &AnalysisValue::none()), Verdict::Matched);
+    let list = AnalysisValue::list(Vec::<AnalysisValue>::new());
+    assert_eq!(compare(&expected, &list), Verdict::Different);
+    let extras = json!(["empty_extras"]);
+    let expected = evidence(Mode::EmptyExtras, &extras).unwrap();
+    let extra = |source, rows| AnalysisValue::provider(ProviderOccurrence::new(
+        ProviderIdentity::user(ProviderId::new(source, "ExtraLinkTimeLibrariesInfo").unwrap()),
+        [("libraries", AnalysisValue::list(rows))],
+    ).with_schema_classification(true));
+    assert_eq!(compare(&expected, &extra(EXTRA_LIBRARY_SOURCE, Vec::new())), Verdict::Matched);
+    assert_eq!(compare(&expected, &extra("@@//:foreign.bzl", Vec::new())), Verdict::Open);
+    assert_eq!(compare(&expected, &extra(EXTRA_LIBRARY_SOURCE, vec![AnalysisValue::none()])), Verdict::Different);
+    assert_eq!(compare(&expected, &AnalysisValue::none()), Verdict::Different);
 }

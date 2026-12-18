@@ -18,6 +18,12 @@ EMPTY_LITERAL_FORMATTER_SHA256 = "f22cba41dec38f38ccdb56d8bc85ef56981e63e4a340a9
 EMPTY_LITERAL_FRAGMENT = Path(__file__).with_name("bootstrap_crate_info_empty_literals.bzl")
 EMPTY_LITERAL_FRAGMENT_BYTES = 2035
 EMPTY_LITERAL_FRAGMENT_SHA256 = "04e77b450f95c682df55452e40620aa5f2d63f65e59f2af47b58d367a3079315"
+ROOTED_ENV_SECTION = "slug-crate-info-observable-rooted-env-v3"
+ROOTED_ENV_FORMATTER_BYTES = 12711
+ROOTED_ENV_FORMATTER_SHA256 = "66a3edeb8b729483c3b9897731b5b15d7c245eee1db02160535cb55bb99f4fe2"
+ROOTED_ENV_FRAGMENT = Path(__file__).with_name("bootstrap_crate_info_rooted_env.bzl")
+ROOTED_ENV_FRAGMENT_BYTES = 981
+ROOTED_ENV_FRAGMENT_SHA256 = "236c8c4eba5db765f5313296cea0a7d95e5d4de64531bd8d00d93aaa5004e848"
 PROVIDER = "@@rules_rust+//rust/private:providers.bzl%CrateInfo"
 FIELDS = ('aliases', 'cfgs', 'compile_data', 'compile_data_targets', 'data', 'deps', 'edition', 'extra_named_deps', 'is_test', 'metadata', 'metadata_supports_pipelining', 'name', 'output', 'owner', 'proc_macro_deps', 'root', 'root_path', 'rustc_env', 'rustc_env_files', 'rustc_output', 'rustc_rmeta_output', 'srcs', 'std_dylib', 'type', 'wrapped_crate_type')
 REQUIRED = frozenset(("owner", "name", "type", "edition", "root", "output", "data"))
@@ -47,7 +53,9 @@ _json_object = shared._json_object
 configured_query = shared.configured_query
 
 
-def formatter_bytes(*, empty_literals=False):
+def formatter_bytes(*, empty_literals=False, rooted_env=False):
+    if rooted_env and not empty_literals:
+        raise ValueError("CrateInfo rooted environment requires empty-literal schema")
     raw = pinned(FORMATTER, FORMATTER_BYTES, FORMATTER_SHA256)
     if not empty_literals:
         return raw
@@ -62,6 +70,24 @@ def formatter_bytes(*, empty_literals=False):
         raw = raw.replace(before, after)
     if len(raw) != EMPTY_LITERAL_FORMATTER_BYTES or hashlib.sha256(raw).hexdigest() != EMPTY_LITERAL_FORMATTER_SHA256:
         raise ValueError("CrateInfo empty-literal formatter differs")
+    if not rooted_env:
+        return raw
+    fragment = pinned(ROOTED_ENV_FRAGMENT, ROOTED_ENV_FRAGMENT_BYTES, ROOTED_ENV_FRAGMENT_SHA256)
+    replacements = (
+        (b'_SECTION = "slug-crate-info-observable-empty-literals-v2"', b'_SECTION = "slug-crate-info-observable-rooted-env-v3"'),
+        (b'def _field(name, provider, budget, file_budget):', fragment + b'def _field(name, provider, budget, file_budget):'),
+        (b'    rows = []\n    size = len(\'["pairs",[]]\')\n    for key, member in value.items():\n        if not _env_key(key) or not _env_value(member):\n            return _open("unsupported_shape")', b'    rows = []\n    size = len(\'["rooted_pairs",[]]\')\n    rooted = False\n    for key, member in value.items():\n        if not _env_key(key):\n            return _open("unsupported_shape")\n        if name == "rustc_env" and key == "CARGO_MANIFEST_DIR":\n            if not _manifest_dir(provider, member):\n                return _open("unsupported_shape")\n            rooted = True\n        elif not _env_value(member):\n            return _open("unsupported_shape")'),
+        (b'    return _bounded(\'["pairs",[\' + ",".join(rows) + \']]\', budget)', b'    head = \'["rooted_pairs",[\' if rooted else \'["pairs",[\'\n    return _bounded(head + ",".join(rows) + \']]\', budget)'),
+        (b'    file_budget = [_MAX_ROWS]\n    for i, name in enumerate(_FIELDS):', b'    file_budget = [_MAX_ROWS]\n    owner_ready, root_ready = False, False\n    for i, name in enumerate(_FIELDS):'),
+        (b'        value = _field(name, provider, left - len(head) - 2, file_budget)\n        row = head + value + "]"', b'        value = _field(name, provider, left - len(head) - 2, file_budget)\n        if (name == "rustc_env" and value.startswith(\'["rooted_pairs",\')\n                and not (owner_ready and root_ready and getattr(provider, "owner", None) == target.label)):\n            value = _open("unsupported_shape")\n        row = head + value + "]"'),
+        (b'        if len(row) + 1 > left:\n            row = head + _open("wire_limit") + "]"\n        size += len(row) + 1\n        rows.append(row)', b'        if len(row) + 1 > left:\n            row = head + _open("wire_limit") + "]"\n        if name == "owner":\n            owner_ready = row.startswith(head + \'["label",\')\n        if name == "root":\n            root_ready = row.startswith(head + \'["file",\')\n        size += len(row) + 1\n        rows.append(row)'),
+    )
+    for before, after in replacements:
+        if raw.count(before) != 1:
+            raise ValueError("CrateInfo rooted environment formatter preimage")
+        raw = raw.replace(before, after)
+    if len(raw) != ROOTED_ENV_FORMATTER_BYTES or hashlib.sha256(raw).hexdigest() != ROOTED_ENV_FORMATTER_SHA256:
+        raise ValueError("CrateInfo rooted environment formatter differs")
     return raw
 
 
@@ -86,7 +112,22 @@ def _env_value(value):
     return _literal(value) and value not in (".", "..")
 
 
-def _field(name, body, *, empty_literals=False):
+def _manifest_dir_value(value):
+    return (isinstance(value, str) and len(value) <= shared.MAX_COORDINATE
+            and re.fullmatch(r"\$\{pwd\}(?:/[A-Za-z0-9_+.-]+)*", value) is not None
+            and all(part not in (".", "..") for part in value.split("/")[1:]))
+
+
+def _source_manifest_dir(owner, root):
+    if not owner.startswith("@@//") or not root[0].startswith("@@//") or root[1] != "" or not root[3] or root[4] or root[5]:
+        raise ValueError("CrateInfo manifest directory lacks main Source role")
+    package = owner[4:].split(":", 1)[0]
+    if root[0][4:].split(":", 1)[0] != package or package and not root[2].startswith(package + "/"):
+        raise ValueError("CrateInfo manifest directory Source owner differs")
+    return "${pwd}" + ("/" + package if package else "")
+
+
+def _field(name, body, *, empty_literals=False, rooted_env=False):
     covered = COVERED | LITERAL_FIELDS if empty_literals else COVERED
     if not isinstance(body, list) or not body:
         raise ValueError("invalid CrateInfo field evidence")
@@ -110,15 +151,23 @@ def _field(name, body, *, empty_literals=False):
                 return (tag, value)
             if tag == "empty_depset" and name in EMPTY_DEPSETS and isinstance(value, str) and value in shared.ORDERS:
                 return (tag, value)
-            if (tag == "pairs" and name in ("aliases", "rustc_env")
+            rooted = rooted_env and tag == "rooted_pairs" and name == "rustc_env"
+            if ((tag == "pairs" and name in ("aliases", "rustc_env") or rooted)
                     and isinstance(value, list) and len(value) <= MAX_FILE_MEMBERS
                     and (name != "aliases" or not value)):
                 keys = set()
                 for row in value:
                     if (not isinstance(row, list) or len(row) != 2
-                            or not _env_key(row[0]) or not _env_value(row[1]) or row[0] in keys):
+                            or not _env_key(row[0]) or row[0] in keys):
                         raise ValueError("invalid CrateInfo ordered literal dictionary")
+                    manifest = rooted and row[0] == "CARGO_MANIFEST_DIR"
+                    if not (_manifest_dir_value(row[1]) if manifest else _env_value(row[1])):
+                        raise ValueError("invalid CrateInfo environment role")
                     keys.add(row[0])
+                if rooted and "CARGO_MANIFEST_DIR" not in keys:
+                    raise ValueError("CrateInfo rooted environment lacks manifest directory")
+                if rooted_env and tag == "pairs" and "CARGO_MANIFEST_DIR" in keys:
+                    raise ValueError("CrateInfo manifest directory lacks rooted role")
                 return (tag, tuple(tuple(row) for row in value))
         if tag == "text" and name in LITERALS and _literal(value):
             return (tag, value)
@@ -139,12 +188,15 @@ def _field(name, body, *, empty_literals=False):
     raise ValueError("invalid CrateInfo typed field evidence")
 
 
-def decode_capture(raw, labels, configuration, *, empty_literals=False):
+def decode_capture(raw, labels, configuration, *, empty_literals=False, rooted_env=False):
     """Bind a supervised command's bytes to its exact selected configuration.
 
     The caller supplies the established label catalog for the selected nodes.
     This decoder cannot establish that a query actually used that selection.
     """
+    if rooted_env and not empty_literals:
+        raise ValueError("CrateInfo rooted environment schema")
+    expected_section = ROOTED_ENV_SECTION if rooted_env else EMPTY_LITERAL_SECTION if empty_literals else SECTION
     expected = set(_selected(labels))
     if not isinstance(configuration, str) or not BAZEL_CONFIGURATION.fullmatch(configuration):
         raise ValueError("invalid configured CrateInfo capture identity")
@@ -165,7 +217,7 @@ def decode_capture(raw, labels, configuration, *, empty_literals=False):
         if not isinstance(row, list) or len(row) != 5:
             raise ValueError("invalid CrateInfo capture row")
         section, label, provider, complete, fields = row
-        if (section != (EMPTY_LITERAL_SECTION if empty_literals else SECTION) or not _label(label) or label not in expected or label in rows
+        if (section != expected_section or not _label(label) or label not in expected or label in rows
                 or type(complete) is not bool or not isinstance(fields, list)):
             raise ValueError("CrateInfo capture differs from selected configured nodes")
         if provider is None and not complete and not fields:
@@ -177,7 +229,7 @@ def decode_capture(raw, labels, configuration, *, empty_literals=False):
         for name, field in zip(FIELDS, fields):
             if not isinstance(field, list) or len(field) != 2 or field[0] != name:
                 raise ValueError("CrateInfo field order differs")
-            evidence = _field(name, field[1], empty_literals=empty_literals)
+            evidence = _field(name, field[1], empty_literals=empty_literals, rooted_env=rooted_env)
             if complete and name in REQUIRED and evidence[0] == "absent":
                 raise ValueError("CrateInfo required field absent")
             if evidence[0] == "file":
@@ -188,23 +240,29 @@ def decode_capture(raw, labels, configuration, *, empty_literals=False):
                 file_rows += len(evidence[1])
             if file_rows > MAX_FILE_MEMBERS:
                 raise ValueError("CrateInfo configured File coordinate limit")
-            if evidence[0] == "pairs":
+            if evidence[0] in ("pairs", "rooted_pairs"):
                 literal_rows += len(evidence[1])
                 if literal_rows > MAX_FILE_MEMBERS:
                     raise ValueError("CrateInfo configured literal dictionary limit")
             normalized[name] = evidence
+        if normalized["rustc_env"][0] == "rooted_pairs":
+            if normalized["owner"] != ("label", label) or normalized["root"][0] != "file":
+                raise ValueError("CrateInfo rooted environment lacks selected owner and File")
+            expected_manifest = _source_manifest_dir(label, normalized["root"][1])
+            if next(value for key, value in normalized["rustc_env"][1] if key == "CARGO_MANIFEST_DIR") != expected_manifest:
+                raise ValueError("CrateInfo rooted environment manifest differs")
         rows[label] = (complete, normalized)
     return configuration, rows
 
 
-def fixture_sidecar(raw, labels, configuration, fixture, *, empty_literals=False):
+def fixture_sidecar(raw, labels, configuration, fixture, *, empty_literals=False, rooted_env=False):
     """Prepare the bounded manifest entry for a supervised Bazel capture.
 
     The caller publishes raw bytes to the returned reserved sibling path
     under the existing private output custody. This helper performs no I/O.
     """
     labels = _selected(labels)
-    _, rows = decode_capture(raw, labels, configuration, empty_literals=empty_literals)
+    _, rows = decode_capture(raw, labels, configuration, empty_literals=empty_literals, rooted_env=rooted_env)
     if not isinstance(fixture, dict):
         raise ValueError("CrateInfo requires a protected fixture manifest")
     graph = fixture.get("bazel_graph")
@@ -218,8 +276,8 @@ def fixture_sidecar(raw, labels, configuration, fixture, *, empty_literals=False
             or any(not isinstance(flag, str) or not 0 < len(flag) <= 4096 for flag in flags)):
         raise ValueError("CrateInfo capture lacks the protected graph scope")
     entry = {
-        "scope": EMPTY_LITERAL_SECTION if empty_literals else SECTION,
-        "formatter_sha256": EMPTY_LITERAL_FORMATTER_SHA256 if empty_literals else FORMATTER_SHA256,
+        "scope": ROOTED_ENV_SECTION if rooted_env else EMPTY_LITERAL_SECTION if empty_literals else SECTION,
+        "formatter_sha256": ROOTED_ENV_FORMATTER_SHA256 if rooted_env else EMPTY_LITERAL_FORMATTER_SHA256 if empty_literals else FORMATTER_SHA256,
         "configuration_flags": flags.copy(),
         "bazel_graph_sha256": graph_sha,
         "configuration": configuration,
@@ -245,9 +303,11 @@ def verify_protected_report(stdout, returncode, *, bazel_raw, fixture, action_pa
     if not isinstance(sidecar, dict):
         raise ValueError("CrateInfo fixture lacks capture binding")
     base = {key: value for key, value in fixture.items() if key != "crate_info_observable"}
-    empty_literals = sidecar.get("scope") == EMPTY_LITERAL_SECTION
+    rooted_env = sidecar.get("scope") == ROOTED_ENV_SECTION
+    empty_literals = rooted_env or sidecar.get("scope") == EMPTY_LITERAL_SECTION
     expected, rows = fixture_sidecar(bazel_raw, sidecar.get("labels", ()),
-                                     sidecar.get("configuration"), base, empty_literals=empty_literals)
+                                     sidecar.get("configuration"), base, empty_literals=empty_literals,
+                                     rooted_env=rooted_env)
     if sidecar != expected:
         raise ValueError("CrateInfo fixture changed after the Bazel capture")
     expected_pair = _configured_pair(action_pairing, expected["configuration"])
@@ -300,6 +360,24 @@ def empty_literal_schema():
         configured_query=configured_query, _selected=_selected,
         decode_capture=partial(decode_capture, empty_literals=True),
         fixture_sidecar=partial(fixture_sidecar, empty_literals=True),
+        _json_object=_json_object, _configured_pair=_configured_pair,
+        verify_protected_report=verify_protected_report,
+    )
+
+
+
+def rooted_env_schema():
+    """Require the selected main Source-root role for the manifest directory."""
+    from functools import partial
+    from types import SimpleNamespace
+    return SimpleNamespace(
+        SECTION=ROOTED_ENV_SECTION, FORMATTER=FORMATTER, SIDECAR=SIDECAR, MAX_WIRE=MAX_WIRE,
+        MAX_FIXTURE=MAX_FIXTURE, MAX_CHILD_OUTPUT=MAX_CHILD_OUTPUT,
+        FORMATTER_BYTES=ROOTED_ENV_FORMATTER_BYTES, FORMATTER_SHA256=ROOTED_ENV_FORMATTER_SHA256,
+        formatter_bytes=partial(formatter_bytes, empty_literals=True, rooted_env=True),
+        configured_query=configured_query, _selected=_selected,
+        decode_capture=partial(decode_capture, empty_literals=True, rooted_env=True),
+        fixture_sidecar=partial(fixture_sidecar, empty_literals=True, rooted_env=True),
         _json_object=_json_object, _configured_pair=_configured_pair,
         verify_protected_report=verify_protected_report,
     )

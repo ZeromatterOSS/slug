@@ -19,6 +19,15 @@ BUILD_INFO_FORMATTER_BYTES = 12073
 BUILD_INFO_FORMATTER_SHA256 = "0614149f4cd3273bc05599643c9e0b21147c4b327f025eded9d7104400ab40e0"
 BUILD_INFO_FRAGMENT_BYTES = 4077
 BUILD_INFO_FRAGMENT_SHA256 = "f7e6dbd609330b19ee600a284b6c20123a6f4eeff9a4a78816f6cdebc9705b6c"
+DIRECT_VARIANT_SECTION = "slug-dep-info-observable-direct-variants-v3"
+DIRECT_VARIANT_OWNER = "@@//app/slug_reapi_cache_v2:slug_reapi_cache_v2"
+DIRECT_VARIANT_FORMATTER_BYTES = 16332
+DIRECT_VARIANT_FORMATTER_SHA256 = "51a12110f41cae66da7dc136f2f2c609bfa1c413cf642d4c973defadbcec8600"
+DIRECT_VARIANT_FRAGMENT = Path(__file__).with_name("bootstrap_dep_info_direct_variants.bzl")
+DIRECT_VARIANT_FRAGMENT_BYTES = 3444
+DIRECT_VARIANT_FRAGMENT_SHA256 = "9b137e46d3b7093e7076dcf5254cbce9c34eb8d6afbc1dd78971269d37a1a119"
+DIRECT_VARIANT_BUILD_BYTES = 1111
+DIRECT_VARIANT_BUILD_SHA256 = "6a0a6c24491096477855208582fa97371c62d1d18cd8136fbdcc67dfefeb5cd2"
 BUILD_INFO_FIELDS = ("compile_data", "dep_env", "flags", "link_search_paths", "linker_flags", "out_dir", "rustc_env")
 MAX_BUILD_INFO_ROWS = 128
 PROVIDER = "@@rules_rust+//rust/private:providers.bzl%DepInfo"
@@ -44,7 +53,9 @@ SHA256 = BAZEL_CONFIGURATION
 COMPONENT = re.compile(r"[A-Za-z0-9_+.-]+")
 
 
-def formatter_bytes(*, build_infos=False):
+def formatter_bytes(*, build_infos=False, direct_variants=False):
+    if direct_variants and not build_infos:
+        raise ValueError("DepInfo direct-variant schema")
     raw = pinned(FORMATTER, FORMATTER_BYTES, FORMATTER_SHA256)
     if not build_infos:
         return raw
@@ -65,6 +76,24 @@ def formatter_bytes(*, build_infos=False):
         raw = raw.replace(before, after)
     if len(raw) != BUILD_INFO_FORMATTER_BYTES or hashlib.sha256(raw).hexdigest() != BUILD_INFO_FORMATTER_SHA256:
         raise ValueError("nested BuildInfo generated formatter differs")
+    if not direct_variants:
+        return raw
+    build = FORMATTER.parents[2] / "app/slug_reapi_cache_v2/BUILD.bazel"
+    pinned(build, DIRECT_VARIANT_BUILD_BYTES, DIRECT_VARIANT_BUILD_SHA256)
+    fragment = pinned(DIRECT_VARIANT_FRAGMENT, DIRECT_VARIANT_FRAGMENT_BYTES, DIRECT_VARIANT_FRAGMENT_SHA256)
+    replacements = (
+        (b'_SECTION = "slug-dep-info-observable-build-infos-v2"', b'_SECTION = "slug-dep-info-observable-direct-variants-v3"'),
+        (b'def _build_info_witnesses(available, dep):', fragment + b'def _build_info_witnesses(available, dep):'),
+        (b'    if _BUILD_PROVIDER in available:\n        witnesses.append(available[_BUILD_PROVIDER])\n    crates = []', b'    if _BUILD_PROVIDER in available:\n        witnesses.append(available[_BUILD_PROVIDER])\n    variants = _direct_variants(available)\n    if variants != None:\n        for variant in variants:\n            if variant.build_info != None:\n                witnesses.append(variant.build_info)\n                if len(witnesses) == _MAX_BUILD_INFO_ROWS:\n                    return witnesses\n    crates = []'),
+        (b'    if name == "transitive_build_infos":', b'    if name == "direct_crates":\n        value = getattr(provider, name, None)\n        if type(value) == "depset" and value:\n            return _direct_aliases(value, available, budget, file_budget)\n    if name == "transitive_build_infos":'),
+        (b'    available = providers(target)\n    if available == None or _PROVIDER not in available:', b'    available = providers(target)\n    if label != "@@//app/slug_reapi_cache_v2:slug_reapi_cache_v2" or available == None:\n        fail("DepInfo direct-variant producer scope")\n    crate = available.get(_CRATE_PROVIDER)\n    if crate == None or _canonical_label(getattr(crate, "owner", None)) != label:\n        fail("DepInfo direct-variant owner differs")\n    if available == None or _PROVIDER not in available:'),
+    )
+    for before, after in replacements:
+        if raw.count(before) != 1:
+            raise ValueError("DepInfo direct-variant formatter preimage")
+        raw = raw.replace(before, after)
+    if len(raw) != DIRECT_VARIANT_FORMATTER_BYTES or hashlib.sha256(raw).hexdigest() != DIRECT_VARIANT_FORMATTER_SHA256:
+        raise ValueError("DepInfo direct-variant formatter differs")
     return raw
 
 
@@ -116,10 +145,29 @@ def _file(value):
     return tuple(value)
 
 
-def _field(name, body, *, build_infos=False):
+def _field(name, body, *, build_infos=False, direct_variants=False):
     if not isinstance(body, list) or not body:
         raise ValueError("invalid DepInfo field evidence")
     tag = body[0]
+    if tag == "direct_aliases" and direct_variants and name == "direct_crates" and len(body) == 3:
+        _, order, members = body
+        if order != "default" or type(members) is not list or not 1 <= len(members) <= MAX_BUILD_INFO_ROWS:
+            raise ValueError("invalid direct alias depset")
+        rows = []
+        for row in members:
+            if type(row) is not list or len(row) != 5:
+                raise ValueError("invalid direct alias row")
+            alias, owner, output, metadata, pipelining = row
+            if (not isinstance(alias, str) or not 0 < len(alias) <= MAX_COORDINATE
+                    or COMPONENT.fullmatch(alias) is None or not _label(owner) or type(pipelining) is not bool):
+                raise ValueError("invalid direct alias fields")
+            output = _file(output)
+            metadata = _file(metadata) if metadata is not None else None
+            if any(file[3] or file[4] or file[5] or file[0] != owner
+                   for file in (output, metadata) if file is not None):
+                raise ValueError("direct alias generated File role")
+            rows.append((alias, owner, output, metadata, pipelining))
+        return ("direct_aliases", order, tuple(rows))
     if tag == "build_infos" and build_infos and name == "transitive_build_infos" and len(body) == 3:
         _, order, members = body
         if (type(order) is not str or order != "default" or type(members) is not list
@@ -166,6 +214,11 @@ def _file_coordinates(evidence):
         yield evidence[1]
     elif evidence[0] == "depset":
         yield from evidence[2]
+    elif evidence[0] == "direct_aliases":
+        for _, _, output, metadata, _ in evidence[2]:
+            yield output
+            if metadata is not None:
+                yield metadata
     elif evidence[0] == "build_infos":
         for _, fields in evidence[2]:
             for field in fields:
@@ -179,13 +232,16 @@ def file_coordinates(rows):
                 yield from _file_coordinates(evidence)
 
 
-def decode_capture(raw, labels, configuration, *, build_infos=False):
+def decode_capture(raw, labels, configuration, *, build_infos=False, direct_variants=False):
     """Bind a supervised command's bytes to its exact selected configuration.
 
     The caller supplies the established label catalog for the selected nodes.
     This decoder cannot establish that a query actually used that selection.
     """
     expected = set(_selected(labels))
+    if direct_variants and (not build_infos or expected != {DIRECT_VARIANT_OWNER}):
+        raise ValueError("DepInfo direct-variant producer scope")
+    expected_section = DIRECT_VARIANT_SECTION if direct_variants else BUILD_INFO_SECTION if build_infos else SECTION
     if not isinstance(configuration, str) or not BAZEL_CONFIGURATION.fullmatch(configuration):
         raise ValueError("invalid configured DepInfo capture identity")
     if type(raw) is not bytes or not 0 < len(raw) <= MAX_WIRE or not raw.endswith(b"\n"):
@@ -205,7 +261,7 @@ def decode_capture(raw, labels, configuration, *, build_infos=False):
         if not isinstance(row, list) or len(row) != 5:
             raise ValueError("invalid DepInfo capture row")
         section, label, provider, complete, fields = row
-        if (section != (BUILD_INFO_SECTION if build_infos else SECTION) or not _label(label) or label not in expected or label in rows
+        if (section != expected_section or not _label(label) or label not in expected or label in rows
                 or type(complete) is not bool or not isinstance(fields, list)):
             raise ValueError("DepInfo capture differs from selected configured nodes")
         if provider is None and not complete and not fields:
@@ -217,7 +273,7 @@ def decode_capture(raw, labels, configuration, *, build_infos=False):
         for name, field in zip(FIELDS, fields):
             if not isinstance(field, list) or len(field) != 2 or field[0] != name:
                 raise ValueError("DepInfo field order differs")
-            evidence = _field(name, field[1], build_infos=build_infos)
+            evidence = _field(name, field[1], build_infos=build_infos, direct_variants=direct_variants)
             if complete and evidence[:2] == ("open", "field_absent"):
                 raise ValueError("DepInfo complete schema has a missing field")
             file_rows += sum(1 for _ in _file_coordinates(evidence))
@@ -230,14 +286,14 @@ def decode_capture(raw, labels, configuration, *, build_infos=False):
     return configuration, rows
 
 
-def fixture_sidecar(raw, labels, configuration, fixture, *, build_infos=False):
+def fixture_sidecar(raw, labels, configuration, fixture, *, build_infos=False, direct_variants=False):
     """Prepare the bounded manifest entry for a supervised Bazel capture.
 
     The caller publishes raw bytes to the returned reserved sibling path
     under the existing private output custody. This helper performs no I/O.
     """
     labels = _selected(labels)
-    _, rows = decode_capture(raw, labels, configuration, build_infos=build_infos)
+    _, rows = decode_capture(raw, labels, configuration, build_infos=build_infos, direct_variants=direct_variants)
     if not isinstance(fixture, dict):
         raise ValueError("DepInfo requires a protected fixture manifest")
     graph = fixture.get("bazel_graph")
@@ -251,8 +307,8 @@ def fixture_sidecar(raw, labels, configuration, fixture, *, build_infos=False):
             or any(not isinstance(flag, str) or not 0 < len(flag) <= 4096 for flag in flags)):
         raise ValueError("DepInfo capture lacks the protected graph scope")
     entry = {
-        "scope": BUILD_INFO_SECTION if build_infos else SECTION,
-        "formatter_sha256": BUILD_INFO_FORMATTER_SHA256 if build_infos else FORMATTER_SHA256,
+        "scope": DIRECT_VARIANT_SECTION if direct_variants else BUILD_INFO_SECTION if build_infos else SECTION,
+        "formatter_sha256": DIRECT_VARIANT_FORMATTER_SHA256 if direct_variants else BUILD_INFO_FORMATTER_SHA256 if build_infos else FORMATTER_SHA256,
         "configuration_flags": flags.copy(),
         "bazel_graph_sha256": graph_sha,
         "configuration": configuration,
@@ -314,9 +370,11 @@ def verify_protected_report(stdout, returncode, *, bazel_raw, fixture, action_pa
     if not isinstance(sidecar, dict):
         raise ValueError("DepInfo fixture lacks capture binding")
     base = {key: value for key, value in fixture.items() if key != "dep_info_observable"}
-    build_infos = sidecar.get("scope") == BUILD_INFO_SECTION
+    direct_variants = sidecar.get("scope") == DIRECT_VARIANT_SECTION
+    build_infos = direct_variants or sidecar.get("scope") == BUILD_INFO_SECTION
     expected, rows = fixture_sidecar(bazel_raw, sidecar.get("labels", ()),
-                                     sidecar.get("configuration"), base, build_infos=build_infos)
+                                     sidecar.get("configuration"), base, build_infos=build_infos,
+                                     direct_variants=direct_variants)
     if sidecar != expected:
         raise ValueError("DepInfo fixture changed after the Bazel capture")
     expected_pair = _configured_pair(action_pairing, expected["configuration"])
@@ -333,6 +391,8 @@ def verify_protected_report(stdout, returncode, *, bazel_raw, fixture, action_pa
             "configuration_pair", "configured_rows", "fields", "matched"}
     if build_infos:
         keys.add("build_info_members")
+    if direct_variants:
+        keys.add("direct_alias_members")
     if (not isinstance(report, dict)
             or set(report) != keys
             or report["bazel_capture_sha256"] != expected["sha256"]
@@ -347,6 +407,7 @@ def verify_protected_report(stdout, returncode, *, bazel_raw, fixture, action_pa
     verdicts = report["fields"]
     for name, counts in verdicts.items():
         open_rows = sum(not complete or fields[name][0] == "open"
+                        or fields[name][0] == "direct_aliases"
                         or fields[name][0] == "build_infos" and any(
                             not nominal or any(field[0] == "open" for field in body)
                             for nominal, body in fields[name][2])
@@ -375,6 +436,23 @@ def verify_protected_report(stdout, returncode, *, bazel_raw, fixture, action_pa
                 or verdicts["transitive_build_infos"]["matched"] == len(rows)
                    and stats["complete"] != len(members)):
             raise ValueError("nested BuildInfo body/nominal conservation")
+    if direct_variants:
+        aliases = [member for complete, fields in rows.values() if complete
+                   and fields["direct_crates"][0] == "direct_aliases"
+                   for member in fields["direct_crates"][2]]
+        stats = report["direct_alias_members"]
+        if (type(stats) is not dict or set(stats) != {"members", "body", "nominal", "consumer"}
+                or type(stats["members"]) is not int or stats["members"] != len(aliases)
+                or type(stats["body"]) is not list or len(stats["body"]) != 3
+                or type(stats["nominal"]) is not list or len(stats["nominal"]) != 2
+                or any(type(n) is not int or not 0 <= n <= len(aliases) for n in (*stats["body"], *stats["nominal"]))
+                or sum(stats["body"]) != len(aliases) or stats["nominal"][0] != len(aliases)
+                or type(stats["consumer"]) is not bool
+                or stats["consumer"] and (not aliases or stats["body"][0] != len(aliases)
+                   or stats["nominal"][1] != len(aliases)
+                   or action_pairing.get("cache_rustc_contributor_groups", {}).get("matched") is not True
+                   or action_pairing["cache_rustc_contributor_groups"].get("direct_alias_roles", {}).get("members") != len(aliases))):
+            raise ValueError("direct alias body/nominal/consumer conservation")
     complete = all(counts["matched"] == len(rows) for counts in verdicts.values())
     if report["matched"] != complete:
         raise ValueError("DepInfo overall verdict differs from its fields")
@@ -393,6 +471,24 @@ def nested_build_info_schema():
         configured_query=configured_query,
         decode_capture=partial(decode_capture, build_infos=True),
         fixture_sidecar=partial(fixture_sidecar, build_infos=True),
+        file_coordinates=file_coordinates, _json_object=_json_object,
+        _configured_pair=_configured_pair, verify_protected_report=verify_protected_report,
+    )
+
+
+
+def direct_variant_schema():
+    """Optional pinned cache direct-variant identity and consumed alias scope."""
+    from functools import partial
+    from types import SimpleNamespace
+    return SimpleNamespace(
+        SECTION=DIRECT_VARIANT_SECTION, FORMATTER=FORMATTER, SIDECAR=SIDECAR, MAX_WIRE=MAX_WIRE,
+        MAX_FIXTURE=MAX_FIXTURE, MAX_CHILD_OUTPUT=MAX_CHILD_OUTPUT,
+        FORMATTER_BYTES=DIRECT_VARIANT_FORMATTER_BYTES, FORMATTER_SHA256=DIRECT_VARIANT_FORMATTER_SHA256,
+        formatter_bytes=partial(formatter_bytes, build_infos=True, direct_variants=True),
+        configured_query=configured_query, _selected=_selected,
+        decode_capture=partial(decode_capture, build_infos=True, direct_variants=True),
+        fixture_sidecar=partial(fixture_sidecar, build_infos=True, direct_variants=True),
         file_coordinates=file_coordinates, _json_object=_json_object,
         _configured_pair=_configured_pair, verify_protected_report=verify_protected_report,
     )

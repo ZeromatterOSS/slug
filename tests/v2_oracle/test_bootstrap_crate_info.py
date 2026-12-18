@@ -113,3 +113,33 @@ class ObservableCrateInfoTests(unittest.TestCase):
         counts["deps"] = {"matched": 1, "different": 0, "open": 0}
         with self.assertRaises(ValueError):
             verify()
+
+
+    def test_rooted_env_requires_exact_main_source_and_owner(self):
+        schema = crate.rooted_env_schema()
+        self.assertEqual(len(schema.formatter_bytes()), schema.FORMATTER_BYTES)
+        self.assertEqual(len(crate.empty_literal_schema().formatter_bytes()), crate.EMPTY_LITERAL_FORMATTER_BYTES)
+        selected = "@@//pkg:crate"
+        config = "a" * 64
+        source = ["@@//pkg:lib.rs", "", "pkg/lib.rs", True, False, False]
+        def capture(owner, root, manifest):
+            fields = [[name, ["open", "unsupported_shape", None, None]] for name in crate.FIELDS]
+            fields[crate.FIELDS.index("owner")][1] = ["label", owner]
+            fields[crate.FIELDS.index("root")][1] = ["file", root]
+            fields[crate.FIELDS.index("rustc_env")][1] = ["rooted_pairs", [["CARGO_MANIFEST_DIR", manifest], ["MODE", "opt"]]]
+            return (json.dumps([schema.SECTION, selected, crate.PROVIDER, True, fields])+"\n").encode()
+        raw = capture(selected, source, "${pwd}/pkg")
+        _, rows = schema.decode_capture(raw, [selected], config)
+        self.assertEqual(rows[selected][1]["rustc_env"][0], "rooted_pairs")
+        for owner, root, manifest in (
+            ("@@//other:crate", source, "${pwd}/pkg"),
+            (selected, ["@@//other:lib.rs", "", "other/lib.rs", True, False, False], "${pwd}/pkg"),
+            (selected, source, "${pwd}/pkg/.."),
+            (selected, source, "${pwd}/elsewhere"),
+        ):
+            with self.subTest(owner=owner, root=root, manifest=manifest), self.assertRaises(ValueError):
+                schema.decode_capture(capture(owner, root, manifest), [selected], config)
+        with self.assertRaises(ValueError):
+            crate._field("rustc_env", ["rooted_pairs", [["CARGO_MANIFEST_DIR", "${pwd}/pkg"]]], empty_literals=True)
+        with self.assertRaises(ValueError):
+            crate._field("rustc_env", ["rooted_pairs", [["CARGO_MANIFEST_DIR", "${pwd}/pkg"], ["FOREIGN", "x/y"]]], empty_literals=True, rooted_env=True)

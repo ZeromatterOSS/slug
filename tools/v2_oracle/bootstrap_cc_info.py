@@ -16,6 +16,12 @@ MERGE_ORDER_OWNER = "@@//app/slug_reapi_cache_v2:slug_reapi_cache_v2"
 MERGE_ORDER_FIELD = "linking_context.linker_inputs.order"
 MERGE_ORDER_FORMATTER_BYTES = 14207
 MERGE_ORDER_FORMATTER_SHA256 = "198ac1a31616da830ad226d7e5240669a619785f00f24a8ffecfddf5699e2a03"
+EMPTY_FIELD_SECTION = "slug-cc-info-observable-empty-fields-v3"
+EMPTY_FIELD_FORMATTER_BYTES = 16275
+EMPTY_FIELD_FORMATTER_SHA256 = "99364c4343afcb3789bab9d1b32fb4f6b7c162118fb7bab0b1a44486f778b503"
+EMPTY_FIELD_FRAGMENT = Path(__file__).with_name("bootstrap_cc_info_empty_fields.bzl")
+EMPTY_FIELD_FRAGMENT_BYTES = 2010
+EMPTY_FIELD_FRAGMENT_SHA256 = "7afd39d6e80e71221b276aefe228c4caafa2287f5199984a2120e442c8999327"
 MERGE_ORDER_BUILD_BYTES = 1111
 MERGE_ORDER_BUILD_SHA256 = "6a0a6c24491096477855208582fa97371c62d1d18cd8136fbdcc67dfefeb5cd2"
 PROVIDER = "@@rules_cc+//cc/private:cc_info.bzl%CcInfo"
@@ -72,6 +78,19 @@ FIELDS = (
     ('dep_info.transitive_noncrates.linkstamps', 'EmptyLinkstamps'),
     ('dep_info.transitive_noncrates.private_library_payload', 'Open'),
 )
+EMPTY_SETS = frozenset((
+    "compilation_context.includes",
+    "compilation_context.quote_includes",
+    "compilation_context.system_includes",
+    "compilation_context.framework_includes",
+    "compilation_context.external_includes",
+    "compilation_context._direct_module_maps",
+    "compilation_context._exporting_module_maps",
+    "compilation_context._virtual_to_original_headers",
+    "linking_context.linker_inputs.private_library_payload",
+    "_legacy_transitive_native_libraries.private_library_payload",
+    "dep_info.transitive_noncrates.private_library_payload",
+))
 KNOWN_FLAGS = frozenset(("-pthread", "-static", "-static-libgcc", "-static-libstdc++", "-shared", "-s", "-pie", "-no-pie", "-rdynamic", "-Wl,--gc-sections", "-Wl,--as-needed", "-Wl,--no-as-needed", "-Wl,--no-undefined", "-Wl,--start-group", "-Wl,--end-group", "-Wl,--whole-archive", "-Wl,--no-whole-archive",))
 MAX_NODES = 65_536
 MAX_WIRE = common.MAX_WIRE
@@ -85,7 +104,9 @@ _configured_pair = common._configured_pair
 LITERAL = re.compile(r"""[A-Za-z0-9_ +.,='"/():*\-]*""")
 LIB_NAME = re.compile(r"[A-Za-z0-9_+.-]*[A-Za-z0-9][A-Za-z0-9_+.-]*")
 
-def formatter_bytes(*, merge_order=False):
+def formatter_bytes(*, merge_order=False, empty_fields=False):
+    if empty_fields and not merge_order:
+        raise ValueError("CcInfo empty-field capture requires reviewed merge producer")
     raw = common.pinned(FORMATTER, FORMATTER_BYTES, FORMATTER_SHA256)
     if not merge_order:
         return raw
@@ -132,6 +153,20 @@ def formatter_bytes(*, merge_order=False):
         raw = raw.replace(before, after)
     if len(raw) != MERGE_ORDER_FORMATTER_BYTES or hashlib.sha256(raw).hexdigest() != MERGE_ORDER_FORMATTER_SHA256:
         raise ValueError("CcInfo merge-order formatter differs")
+    if not empty_fields:
+        return raw
+    fragment = common.pinned(EMPTY_FIELD_FRAGMENT, EMPTY_FIELD_FRAGMENT_BYTES, EMPTY_FIELD_FRAGMENT_SHA256)
+    for before, after in (
+        (b'_SECTION = "slug-cc-info-observable-merge-order-v2"', b'_SECTION = "slug-cc-info-observable-empty-fields-v3"'),
+        (b'if part in ("core", "order", "linkstamps"):', b'if part in ("core", "order", "linkstamps", "private_library_payload"):'),
+        (b'def _capture(root, dep, name, mode, budget):', fragment + b'def _capture(root, dep, name, mode, budget):'),
+        (b'    if mode == "Open":\n        return ("open",)', b'    if mode == "Open":\n        return _capture_empty(root, dep, name, budget)'),
+    ):
+        if raw.count(before) != 1:
+            raise ValueError("CcInfo empty-field formatter preimage")
+        raw = raw.replace(before, after)
+    if len(raw) != EMPTY_FIELD_FORMATTER_BYTES or hashlib.sha256(raw).hexdigest() != EMPTY_FIELD_FORMATTER_SHA256:
+        raise ValueError("CcInfo empty-field formatter differs")
     return raw
 
 def configured_query(labels, checksum):
@@ -184,6 +219,18 @@ def _linker(row):
         _flag(flag)
     return sum(_library(v) for v in _members(libraries)) + _files(additional)
 
+def _mode(name, mode, empty_fields):
+    if not empty_fields:
+        return mode
+    if name in EMPTY_SETS:
+        return "EmptySet"
+    if name == "compilation_context._module_map":
+        return "NoneOnly"
+    if name == "linking_context._extra_link_time_libraries":
+        return "EmptyExtras"
+    return mode
+
+
 def _field(mode, row):
     row = _members(row)
     if row == ["open"]:
@@ -213,6 +260,13 @@ def _field(mode, row):
         return 0
     if mode=="EmptyLinkstamps" and tag=="empty_linkstamps" and len(row)==2 and type(row[1]) is int and 0<=row[1]<=common.MAX_FILE_MEMBERS:
         return 0
+    if mode == "EmptySet" and tag == "empty_set" and len(row) == 2:
+        _order(row[1])
+        return 0
+    if mode in ("NoneOnly", "EmptyExtras") and row == ["none"]:
+        return 0
+    if mode == "EmptyExtras" and row == ["empty_extras"]:
+        return 0
     raise ValueError("invalid CcInfo field shape")
 
 def _nodes(value, depth, budget):
@@ -223,7 +277,10 @@ def _nodes(value, depth, budget):
         for row in value:
             _nodes(row,depth-1,budget)
 
-def decode_capture(raw, labels, configuration, *, merge_order=False):
+def decode_capture(raw, labels, configuration, *, merge_order=False, empty_fields=False):
+    if empty_fields and not merge_order:
+        raise ValueError("CcInfo empty-field producer scope")
+    expected_section = EMPTY_FIELD_SECTION if empty_fields else MERGE_ORDER_SECTION if merge_order else SECTION
     labels=set(common._selected(labels))
     if merge_order and labels != {MERGE_ORDER_OWNER}:
         raise ValueError("CcInfo merge-order producer scope")
@@ -241,7 +298,7 @@ def decode_capture(raw, labels, configuration, *, merge_order=False):
         row=json.loads(line)
         _nodes(row,20,nodes)
         section, owner, provider, schema, values = _members(row,5)
-        if section!=(MERGE_ORDER_SECTION if merge_order else SECTION) or not common._label(owner) or owner not in labels or owner in rows or type(schema) is not bool:
+        if section!=expected_section or not common._label(owner) or owner not in labels or owner in rows or type(schema) is not bool:
             raise ValueError("CcInfo selected owner")
         if provider is None and not schema and values==[]:
             rows[owner]=(False,None)
@@ -253,7 +310,7 @@ def decode_capture(raw, labels, configuration, *, merge_order=False):
             actual, body=_members(field,2)
             if actual!=name or not schema and body!=["open"]:
                 raise ValueError("CcInfo field schema")
-            file_count += _field(mode,body)
+            file_count += _field(_mode(name, mode, empty_fields),body)
             if file_count>common.MAX_FILE_MEMBERS:
                 raise ValueError("CcInfo File coordinate limit")
             parsed[name]=body
@@ -288,9 +345,9 @@ def file_coordinates(rows):
                 yield from field_file_coordinates(evidence)
 
 
-def fixture_sidecar(raw, labels, configuration, fixture, *, merge_order=False):
+def fixture_sidecar(raw, labels, configuration, fixture, *, merge_order=False, empty_fields=False):
     labels=common._selected(labels)
-    _,rows=decode_capture(raw,labels,configuration,merge_order=merge_order)
+    _,rows=decode_capture(raw,labels,configuration,merge_order=merge_order,empty_fields=empty_fields)
     graph=fixture.get("bazel_graph")
     graph_sha=fixture.get("bazel_graph_sha256")
     flags=fixture.get("configuration_flags")
@@ -300,8 +357,8 @@ def fixture_sidecar(raw, labels, configuration, fixture, *, merge_order=False):
             or not isinstance(flags,list) or not 1<=len(flags)<=32
             or any(not isinstance(flag,str) or not 0<len(flag)<=4096 for flag in flags)):
         raise ValueError("CcInfo capture lacks protected graph scope")
-    entry={"scope":MERGE_ORDER_SECTION if merge_order else SECTION,
-           "formatter_sha256":MERGE_ORDER_FORMATTER_SHA256 if merge_order else FORMATTER_SHA256,"configuration_flags":flags.copy(),
+    entry={"scope":EMPTY_FIELD_SECTION if empty_fields else MERGE_ORDER_SECTION if merge_order else SECTION,
+           "formatter_sha256":EMPTY_FIELD_FORMATTER_SHA256 if empty_fields else MERGE_ORDER_FORMATTER_SHA256 if merge_order else FORMATTER_SHA256,"configuration_flags":flags.copy(),
            "bazel_graph_sha256":graph_sha,"configuration":configuration,"labels":list(labels),
            "path":str(Path(graph).with_name(SIDECAR)),"sha256":hashlib.sha256(raw).hexdigest()}
     if len(json.dumps({**fixture,"cc_info_observable":entry}).encode("ascii"))>common.MAX_FIXTURE:
@@ -314,10 +371,11 @@ def verify_protected_report(stdout, returncode, *, bazel_raw, fixture, action_pa
     sidecar=fixture.get("cc_info_observable")
     if not isinstance(sidecar,dict):
         raise ValueError("CcInfo fixture binding")
-    merge_order=sidecar.get("scope")==MERGE_ORDER_SECTION
+    empty_fields = sidecar.get("scope") == EMPTY_FIELD_SECTION
+    merge_order = empty_fields or sidecar.get("scope") == MERGE_ORDER_SECTION
     entry,rows=fixture_sidecar(bazel_raw,sidecar.get("labels",()),sidecar.get("configuration"),
                                {key:value for key,value in fixture.items() if key!="cc_info_observable"},
-                               merge_order=merge_order)
+                               merge_order=merge_order, empty_fields=empty_fields)
     if entry!=sidecar:
         raise ValueError("CcInfo sidecar changed")
     if not isinstance(action_pairing,dict) or action_pairing.get("bazel_graph_sha256") != entry["bazel_graph_sha256"]:
@@ -362,6 +420,24 @@ def merge_order_schema():
         formatter_bytes=partial(formatter_bytes, merge_order=True), configured_query=configured_query,
         decode_capture=partial(decode_capture, merge_order=True),
         fixture_sidecar=partial(fixture_sidecar, merge_order=True),
+        file_coordinates=file_coordinates, _json_object=_json_object,
+        _configured_pair=_configured_pair, verify_protected_report=verify_protected_report,
+    )
+
+
+
+def empty_field_schema():
+    """Extend the reviewed merge-order capture with exact typed empty fields."""
+    from functools import partial
+    from types import SimpleNamespace
+    return SimpleNamespace(
+        SECTION=EMPTY_FIELD_SECTION, FORMATTER=FORMATTER, SIDECAR=SIDECAR, MAX_WIRE=MAX_WIRE,
+        MAX_FIXTURE=MAX_FIXTURE, MAX_CHILD_OUTPUT=MAX_CHILD_OUTPUT,
+        FORMATTER_BYTES=EMPTY_FIELD_FORMATTER_BYTES, FORMATTER_SHA256=EMPTY_FIELD_FORMATTER_SHA256,
+        formatter_bytes=partial(formatter_bytes, merge_order=True, empty_fields=True),
+        configured_query=configured_query, _selected=_selected,
+        decode_capture=partial(decode_capture, merge_order=True, empty_fields=True),
+        fixture_sidecar=partial(fixture_sidecar, merge_order=True, empty_fields=True),
         file_coordinates=file_coordinates, _json_object=_json_object,
         _configured_pair=_configured_pair, verify_protected_report=verify_protected_report,
     )

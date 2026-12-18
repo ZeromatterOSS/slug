@@ -64,21 +64,25 @@ Its post-baseline Cquery suffix preserved the exact prior provider digest,
 117 terminal Source writes and 11 paired rows, then charged 5,895,400 visits
 for 530 DepInfo attempts with zero new rows. The first refusal was occurrence
 unavailable, with 6,737 of 14,425 definitions and frozen frontier 22,431.
-Resolve exact retained occurrence admission and packed ordinal limits. The
-selected Toolchain body first refused a configured-rule callable at definition
-29; both raw roots were bound. Preserve the existing source and owner proof.
+The retained `9144176a…` suffix preserved its prior digest, all 164 Source
+rows and seven tag 26 pairs; 5,895,309 visits added four whole CcInfo rows.
+The historical minimum of eleven pairs refused. The selected Toolchain owner
+advanced to a paid callable-owner limit at definition 29. Qualify fair body
+leases, exact prepared-index reuse and the parent owner-work loan next.
 
-The clean `7a6ad3db…` comparison paired 4,027 actions, including 1,659 exact
-canonical fixed environments and 1,651 exact recorded orders. Candidate
-`52d530cd…` passed 22 O3 Rust and 26 Python controls. All 126 CargoBuildScriptRun
-logical argvs matched; eight CppCompile rows remain open. For the cache target,
-23 CrateInfo fields, 34 CcInfo groups and seven DepInfo fields matched;
-2, 14 and 3 fields remain open. All 16 nested BuildInfo bodies matched,
-with Bazel nominal identity still open. Seven extern and 106 dirname members
-paired. Of 209 selected Rustc logical words, 57 matched raw bytes and 150
-typed roles; two remain open. Same-render Slug parameter commitment is 134
-lines, 19,302 bytes (`029d775c…`), for the independent selected CAS witness.
-Stage 10.3 and 10.4 remain open. Scratch and output custody were restored.
+The clean comparison paired 4,027 actions, including 1,659 exact canonical
+fixed environments and 1,651 exact orders. Candidate `58540faa…` passed 28
+O3 Rust and 29 Python controls, preserving all prior count floors and the
+8M Aquery lane. All 126 CargoBuildScriptRun logical commands matched; eight
+CppCompile commands remain open, with the first pair matching 11 of 32 words
+and differing at the quote-include role. At the cache target, 46/48 CcInfo,
+24/25 CrateInfo and 7/10 DepInfo fields matched. All 16 nested BuildInfo
+bodies matched (Bazel/Slug nominal 1/16 and 16/16); seven direct CrateInfo
+alias bodies and nominal identities matched. Whole collections remain open.
+Selected Rustc matched 208/209 words (57 raw, 151 typed), including the
+compiler, seven externs and 106 dirname members; word 92 remains open.
+The same-render parameter is 134 lines, 19,302 bytes (`029d775c…`).
+Stage 10.3 and 10.4 remain open; scratch and output custody were restored.
 
 Installed O3 qualification at `7e4edac6e` used Stage 0 image
 `a3a27e3b…/98651392` and the verified 39-file source overlay `b4226769…`.

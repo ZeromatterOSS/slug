@@ -64,6 +64,36 @@ class CcInfoObservableTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 schema.decode_capture(capture(cc.MERGE_ORDER_OWNER, altered), [cc.MERGE_ORDER_OWNER], "a"*64)
 
+    def test_optional_empty_fields_require_exact_shape_and_preserve_v2(self):
+        import hashlib
+        schema = cc.empty_field_schema()
+        self.assertEqual(hashlib.sha256(schema.formatter_bytes()).hexdigest(), schema.FORMATTER_SHA256)
+        self.assertEqual(hashlib.sha256(cc.merge_order_schema().formatter_bytes()).hexdigest(), cc.MERGE_ORDER_FORMATTER_SHA256)
+        for name in cc.EMPTY_SETS:
+            with self.subTest(name=name):
+                mode = cc._mode(name, "Open", True)
+                self.assertEqual(cc._field(mode, ["empty_set", "postorder"]), 0)
+                for wrong in (["empty_set", "bad"], ["empty_set", "default", []], ["none"]):
+                    with self.assertRaises(ValueError):
+                        cc._field(mode, wrong)
+                with self.assertRaises(ValueError):
+                    cc._field(cc._mode(name, "Open", False), ["empty_set", "default"])
+        self.assertEqual(cc._field("NoneOnly", ["none"]), 0)
+        self.assertEqual(cc._field("EmptyExtras", ["empty_extras"]), 0)
+        for mode, body in (("NoneOnly", ["empty_extras"]), ("EmptyExtras", ["empty_extras", []]),
+                           (cc._mode("compilation_context._header_info.deps", "Open", True), ["empty_set", "default"])):
+            with self.assertRaises(ValueError):
+                cc._field(mode, body)
+        label = cc.MERGE_ORDER_OWNER
+        fields = [[name, ["empty_set", "default"] if name in cc.EMPTY_SETS else ["open"]]
+                  for name, _ in cc.FIELDS]
+        raw = (json.dumps([schema.SECTION, label, cc.PROVIDER, True, fields]) + "\n").encode()
+        _, rows = schema.decode_capture(raw, [label], "a" * 64)
+        self.assertEqual(rows[label][1]["dep_info.transitive_noncrates.private_library_payload"],
+                         ["empty_set", "default"])
+        with self.assertRaises(ValueError):
+            cc.merge_order_schema().decode_capture(raw, [label], "a" * 64)
+
     def test_formatter_pin(self):
         self.assertEqual(len(cc.formatter_bytes()),cc.FORMATTER_BYTES)
 
