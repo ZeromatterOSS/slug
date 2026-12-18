@@ -59,8 +59,14 @@ The clean O3 candidate `7a6ad3db…` qualified the 8M late Aquery allowance
 with unchanged required writer and allocation limits. It preserved all earlier
 tracked memberships, required digests, five roots and 2,571 prerequisites,
 adding eight Cargo operands and callbacks. Whole recipe omissions remained
-1,073. Preserve prior Cquery commitments before additional provider work;
-compare the exact finalized prefix and member set.
+1,073. Candidate `cd00faf3…` passed 30 O3 controls and ordinary Aquery.
+Its post-baseline Cquery suffix preserved the exact prior provider digest,
+117 terminal Source writes and 11 paired rows, then charged 5,895,400 visits
+for 530 DepInfo attempts with zero new rows. The first refusal was occurrence
+unavailable, with 6,737 of 14,425 definitions and frozen frontier 22,431.
+Resolve exact retained occurrence admission and packed ordinal limits. The
+selected Toolchain body first refused a configured-rule callable at definition
+29; both raw roots were bound. Preserve the existing source and owner proof.
 
 The clean `7a6ad3db…` comparison paired 4,027 actions. For the cache target,
 18 CrateInfo fields, 33 CcInfo groups and seven DepInfo fields matched;
