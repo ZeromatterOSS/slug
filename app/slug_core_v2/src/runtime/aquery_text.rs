@@ -30,6 +30,7 @@ use starlark_map::small_set::SmallSet;
 use super::aquery_file_action_fields::FileActionFields;
 use super::aquery_receipt::ActionFields;
 use super::aquery_receipt::selected_bootstrap_rustc;
+use super::aquery_receipt::selected_cache_rustc;
 use super::build_info_aquery_text::append_build_info;
 use super::cpp_compile_aquery_text::append_cpp_compile;
 use super::dice::BuildCommandEvaluation;
@@ -436,6 +437,7 @@ fn append_spawn(
     append_environment(output, spawn.environment());
 
     let selected_rustc = fields.is_some() && selected_bootstrap_rustc(owner, spawn);
+    let selected_cache = fields.is_some() && selected_cache_rustc(owner, spawn);
     // allArguments query expansion, not execution's spilled argv/virtual files.
     // Drop the complete rendered argv at the end of this action, not command.
     {
@@ -452,10 +454,11 @@ fn append_spawn(
             let ends = fields.spawn_segment_ends(
                 spawn,
                 selected_rustc,
-                selected_calls.is_some() || wrapper_calls.is_some(),
+                selected_cache,
+                selected_calls.is_some() || wrapper_calls.is_some() || fields.wants_rustc_family(),
             );
             #[cfg(not(all(test, feature = "installed-cquery-diagnostic")))]
-            let ends = fields.spawn_segment_ends(spawn, selected_rustc);
+            let ends = fields.spawn_segment_ends(spawn, selected_rustc, selected_cache);
             ends
         });
         let render_error = |error| format!("{} {target}: {error}", spawn.mnemonic());
@@ -510,8 +513,11 @@ fn append_spawn(
             if wrapper_calls.is_some() {
                 fields.capture_rustc_wrapper(action, observed.as_ref(), std::mem::take(&mut call_ranges));
             }
+            if selected_cache {
+                fields.observe_cache_rustc(spawn, argv, observed.as_ref());
+            }
             #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
-            fields.observe_family_spawn(action, argv);
+            fields.observe_family_spawn(action, argv, observed.as_ref());
             fields.spawn(
                 spawn,
                 argv,

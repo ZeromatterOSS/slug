@@ -946,10 +946,129 @@ fn cpp_trace_bytes(words: usize) -> Option<usize> {
     words.checked_mul(2 * std::mem::size_of::<CppWordFingerprint>() + 8 * std::mem::size_of::<CppWordOrigin>())
 }
 
-fn cpp_project(fields: &DeclaredSpawnFields<'_>, typed: Option<[&str;3]>, origins: Option<&[CppWordOrigin]>, trace: bool) -> Result<CppProjection,CppIssue> {
+#[derive(Clone, Copy)]
+struct CppRoots<'a> {
+    owner: &'a str,
+    outputs: &'a [OutputPath],
+    // Slug's independently typed root; Bazel supplies the two actual raw
+    // File paths and their already paired bin-relative coordinates.
+    typed_bin: Option<&'a str>,
+}
+
+fn canonical_path_component(value: &str) -> bool {
+    !value.is_empty() && value != "." && value != ".."
+        && value.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b,b'_'|b'-'|b'.'|b'+'|b'~'))
+}
+
+fn selected_tool_path(path: &str) -> bool {
+    // The native selected-tool operand is itself observable. Exact lexical
+    // equality proves this command word only, without claiming File/content
+    // authority or rewriting a path. Bare PATH lookup stays open.
+    path.contains('/') && !path.is_empty()
+        && path.strip_prefix('/').unwrap_or(path).split('/').all(canonical_path_component)
+}
+
+fn cpp_literal_control(word: &str, origin: impl Fn(CppWordOrigin)->bool) -> bool {
+    // No normalized string substitution. Slug's actual native expansion
+    // must supply literal chunks, or the known preprocessor definition
+    // variable. Bazel supplies the exact ordered observable word, and the
+    // raw word commitment must agree. Unclassified path-shaped words and
+    // all other variable-derived words stay open.
+    if let Some(macro_text)=word.strip_prefix("-D") {
+        let name=macro_text.split_once('=').map_or(macro_text,|(name,_)|name);
+        let mut bytes=name.bytes();
+        return bytes.next().is_some_and(|b| b.is_ascii_alphabetic() || b==b'_')
+            && bytes.all(|b| b.is_ascii_alphanumeric() || b==b'_')
+            && (origin(CppWordOrigin::Literal) || origin(CppWordOrigin::PreprocessorDefine)
+                || (!word.contains('/') && !word.contains('\\') && origin(CppWordOrigin::UserCompileFlag)));
+    }
+    !word.contains('/') && !word.contains('\\')
+        && (origin(CppWordOrigin::Literal)
+            || (word.starts_with('-') && !word.contains('=')
+                && !["-B", "-L", "-I", "-F"].iter().any(|prefix| word.starts_with(*prefix))
+                && origin(CppWordOrigin::UserCompileFlag)))
+}
+
+fn compiler_parent_word(tool:&str,path:&str)->bool {
+    // Unix autoconfigure emits -B from the absolute selected compiler's
+    // dirname. These exact lexical words compare only the invocation, not
+    // the filesystem contents or toolchain directory as a declared artifact.
+    tool.starts_with('/') && path.starts_with('/') && selected_tool_path(tool)
+        && selected_tool_path(path) && tool.rsplit_once('/').is_some_and(|(parent,_)|parent==path)
+}
+
+fn cpp_output_bin<'a>(fields: &DeclaredSpawnFields<'a>, roots: CppRoots<'_>) -> Option<&'a str> {
+    let mut bin = None;
+    if roots.outputs.len() != fields.outputs.len() { return None; }
+    let FieldArtifactId::Produced {action: primary_action, ..} = fields.primary else {return None;};
+    for file in fields.outputs {
+        let FieldArtifactId::Produced { action, output } = file.id else { return None; };
+        if action != primary_action {return None;}
+        let OutputPath::Bin(relative) = roots.outputs.get(output)? else { return None; };
+        let root = file.path.strip_suffix(relative.as_str())?.strip_suffix('/')?;
+        let mut components = root.split('/');
+        if components.next() != Some("bazel-out") || !components.next().is_some_and(canonical_path_component)
+            || components.next() != Some("bin") || components.next().is_some()
+            || roots.typed_bin.is_some_and(|typed| typed != root)
+            || bin.is_some_and(|previous| previous != root)
+        { return None; }
+        bin = Some(root);
+    }
+    bin
+}
+
+#[derive(Clone, Copy)]
+struct CppOwnerRoots<'a, 'b> {
+    bin: &'a str,
+    repo: &'b str,
+}
+
+fn cpp_owner_roots<'a, 'b>(fields: &DeclaredSpawnFields<'a>, roots: CppRoots<'b>) -> Option<CppOwnerRoots<'a, 'b>> {
+    let (repo, label) = roots.owner.strip_prefix("@@")?.split_once("//")?;
+    if label.is_empty() || (!repo.is_empty() && !canonical_path_component(repo)) { return None; }
+    let bin = cpp_output_bin(fields, roots)?;
+    if !repo.is_empty() {
+        let suffix_matches = |path: &str| path.strip_prefix("external/")
+            .and_then(|path| path.strip_prefix(repo)).is_some_and(|tail| tail.starts_with('/') && tail.len()>1);
+        if !roots.outputs.iter().all(|output| matches!(output,OutputPath::Bin(path) if suffix_matches(path))) {return None;}
+    }
+    Some(CppOwnerRoots {bin,repo})
+}
+
+impl<'b> CppOwnerRoots<'_, 'b> {
+    fn role(self, path: &str) -> Option<(&'static str, &'b str)> {
+        let repo_path = |path: &str| if self.repo.is_empty() { matches!(path,""|".") }
+            else { path.strip_prefix("external/") == Some(self.repo) };
+        if repo_path(path) { return Some(("owner_repo_root",self.repo)); }
+        // The pinned rules_cc helper supplies exactly repo_path and
+        // get_relative_path(binfiles_dir, repo_path). No other generated
+        // directory prefix is projected here.
+        if self.repo.is_empty() {
+            (path == self.bin).then_some(("owner_bin_root",self.repo))
+        } else {
+            path.strip_prefix(self.bin)?.strip_prefix('/').filter(|path| repo_path(path))
+                .map(|_|("owner_bin_root",self.repo))
+        }
+    }
+}
+
+fn write_cpp_owner_root(hash: &mut sha2::Sha256, affix: &str, role: &str, repo: &str, primary: FieldArtifactId<'_>, lexical: &str) {
+    use sha2::Digest;
+    // A root role is distinct from an artifact role. In particular a bin
+    // root is not itself a declared Directory output. Repo-root lexical
+    // spelling remains exact (including the empty main repository spelling).
+    hash.update([2]);
+    for field in [affix, role, repo, lexical] {
+        hash.update((field.len() as u32).to_be_bytes()); hash.update(field.as_bytes());
+    }
+    let FieldArtifactId::Produced { action, output } = primary else { unreachable!("checked C++ primary") };
+    hash.update((action as u32).to_be_bytes()); hash.update((output as u32).to_be_bytes());
+}
+
+fn cpp_project(fields: &DeclaredSpawnFields<'_>, typed: Option<[&str;3]>, origins: Option<&[CppWordOrigin]>, roots: Option<CppRoots<'_>>, trace: bool) -> Result<CppProjection,CppIssue> {
     use sha2::{Digest, Sha256};
     let issue=|code,word,role| CppIssue::new(code,word,role);
-    if fields.outputs.len()!=2 || fields.outputs.iter().any(|row| row.kind!=FieldArtifactKind::File) {
+    if !matches!(fields.primary,FieldArtifactId::Produced { .. }) || fields.outputs.len()!=2 || fields.outputs.iter().any(|row| row.kind!=FieldArtifactKind::File) {
         return Err(issue("output_roster",None,"command"));
     }
     if origins.is_some_and(|origins| origins.len().checked_add(1)!=Some(fields.argv.len())) {
@@ -992,6 +1111,7 @@ fn cpp_project(fields: &DeclaredSpawnFields<'_>, typed: Option<[&str;3]>, origin
         if words.try_reserve_exact(fields.argv.len()).is_ok() && words.capacity()==fields.argv.len() { Some(words) } else { None }
     } else { None };
     let mut first_unproved=None;
+    let owner_roots=roots.and_then(|roots|cpp_owner_roots(fields,roots));
     for (position,word) in fields.argv.iter().enumerate() {
         let exact = if position==source_at { Some(("source","-c",source,FieldArtifactKind::File)) }
             else if position==object_at { Some(("object","-o",object,FieldArtifactKind::File)) }
@@ -1033,9 +1153,28 @@ fn cpp_project(fields: &DeclaredSpawnFields<'_>, typed: Option<[&str;3]>, origin
                 write_role(&mut hash,affix,id,Some(kind),"");
                 if let Some(word_hash)=word_hash.as_mut(){write_role(word_hash,affix,id,Some(kind),"");}
                 (role,true)
+            } else if position==0 && roots.is_some() && selected_tool_path(word) {
+                write_raw_word(&mut hash,word);
+                if let Some(word_hash)=word_hash.as_mut(){write_raw_word(word_hash,word);}
+                ("compiler_path",true)
+            } else if let Some((role,affix,path,expected,_,split))=directory
+                && matches!(role,"quote_include"|"system_include"|"include"|"framework_include")
+                && origin_matches(position,expected) && (!split || origin_matches(position-1,CppWordOrigin::Literal))
+                && let Some((root,repo))=owner_roots.and_then(|roots| roots.role(path))
+            {
+                let lexical=if root=="owner_repo_root" { path } else { "" };
+                write_cpp_owner_root(&mut hash,affix,root,repo,fields.primary,lexical);
+                if let Some(word_hash)=word_hash.as_mut(){write_cpp_owner_root(word_hash,affix,root,repo,fields.primary,lexical);}
+                (root,true)
+            } else if roots.is_some() && let Some(path)=word.strip_prefix("-B")
+                && fields.argv.first().is_some_and(|tool|compiler_parent_word(tool,path))
+                && (origin_matches(position,CppWordOrigin::Literal) || origin_matches(position,CppWordOrigin::ToolchainDirectory))
+            {
+                write_raw_word(&mut hash,word);
+                if let Some(word_hash)=word_hash.as_mut(){write_raw_word(word_hash,word);}
+                ("compiler_directory_path",true)
             } else {
-                let control=role=="literal" && matches!(word.as_str(),"-c"|"-o"|"-MF"|"-MD"|"-fPIC"|"-iquote"|"-isystem"|"-include")
-                    && origin_matches(position,CppWordOrigin::Literal);
+                let control=role=="literal" && cpp_literal_control(word,|origin|origin_matches(position,origin));
                 if !control { first_unproved.get_or_insert(issue(refusal,Some(position),role)); }
                 write_raw_word(&mut hash,word);
                 if let Some(word_hash)=word_hash.as_mut(){write_raw_word(word_hash,word);}
@@ -1050,10 +1189,10 @@ fn cpp_project(fields: &DeclaredSpawnFields<'_>, typed: Option<[&str;3]>, origin
     })
 }
 
-fn cpp_fingerprint(fields:&CapturedSpawnFields, inverse:Option<&[usize]>, typed:Option<[&str;3]>, origins:Option<&[CppWordOrigin]>, trace:bool) -> Result<CppProjection,CppIssue> {
+fn cpp_fingerprint(fields:&CapturedSpawnFields, inverse:Option<&[usize]>, typed:Option<[&str;3]>, origins:Option<&[CppWordOrigin]>, roots: CppRoots<'_>, trace:bool) -> Result<CppProjection,CppIssue> {
     fields.with_fields(inverse,|fields| {
         validate_fields(fields).ok_or(CppIssue::new("field_schema",None,"command"))?;
-        cpp_project(fields,typed,origins,trace)
+        cpp_project(fields,typed,origins,Some(roots),trace)
     }).map_err(|_|CppIssue::new("producer_coordinates",None,"command"))?
 }
 
@@ -1063,7 +1202,7 @@ fn cargo_fingerprint(fields: &CapturedSpawnFields, inverse: Option<&[usize]>, ru
 
 #[cfg(test)]
 fn cpp_normalized(fields:&DeclaredSpawnFields<'_>,typed:Option<[&str;3]>) -> Option<ProjectionFingerprint> {
-    cpp_project(fields,typed,None,false).ok().map(|projection|projection.fingerprint)
+    cpp_project(fields,typed,None,None,false).ok().map(|projection|projection.fingerprint)
 }
 
 impl CommandFingerprint {
@@ -1089,6 +1228,7 @@ pub(super) struct BazelFamilyCommands {
     rows: std::collections::BTreeMap<u32,RawFamilyCommand>,
     fingerprints: std::collections::BTreeMap<usize, (CommandFamily, Result<CommandFingerprint,&'static str>)>,
     cpp_trace_left: usize,
+    rustc: Option<Result<RustcFamilyCapture, &'static str>>,
     roster: [usize;2],
     graph_sha256: [u8;32],
     evidence: [u8;32],
@@ -1135,15 +1275,31 @@ impl BazelFamilyCommands {
             rows.insert(primary,RawFamilyCommand{family,rule,configuration,key,discovers,argv});
         }
         if counts!=roster { return Err(FAMILY_REFUSAL); }
-        Ok(Self { rows,fingerprints:Default::default(),cpp_trace_left:MAX_FIELD_BYTES - bytes.len(),roster,graph_sha256,evidence:Sha256::digest(bytes).into(),invalid:false })
+        Ok(Self { rows,fingerprints:Default::default(),cpp_trace_left:MAX_FIELD_BYTES - bytes.len(),rustc:None,roster,graph_sha256,evidence:Sha256::digest(bytes).into(),invalid:false })
     }
+    pub(super) fn with_rustc(&mut self, bytes: Result<Vec<u8>, &'static str>) {
+        self.rustc = Some(bytes.and_then(|bytes| {
+            self.cpp_trace_left = self.cpp_trace_left.checked_sub(bytes.len()).ok_or(RUSTC_FAMILY_REFUSAL)?;
+            RustcFamilyCapture::read(&bytes, &self.graph_sha256)
+        }));
+    }
+    pub(super) fn bind_rustc(&mut self, primary:u32, ordinal:usize, name:&str, key:&str, config:&str, rule:&str, discovers:bool,
+            resolve: impl FnMut(u32, usize)->Option<(usize,usize,String)>) {
+        if let Some(Ok(capture)) = self.rustc.as_mut() {
+            if let Some(family) = rustc_family_index(name) {
+                if capture.bind(primary,ordinal,family,key,config,rule,discovers,resolve).is_err() { capture.invalid=true; }
+            }
+        }
+    }
+    pub(super) fn refuse_rustc(&mut self) { if let Some(Ok(capture)) = self.rustc.as_mut() { capture.invalid=true; } }
+    pub(super) fn wants_rustc(&self) -> bool { self.rustc.as_ref().is_some_and(Result::is_ok) }
     pub(super) fn refuse(&mut self) { self.invalid=true; }
     pub(super) fn take(&mut self, primary:u32, family:CommandFamily, key:&str, configuration:&str, rule:&str, discovers:bool) -> Option<RawFamilyCommand> {
         let row=self.rows.remove(&primary);
         if row.as_ref().is_none_or(|row| row.family!=family || row.key!=key || row.configuration!=configuration || row.rule!=rule || row.discovers!=discovers) { self.invalid=true; return None; }
         row
     }
-    pub(super) fn record(&mut self, ordinal:usize, row:RawFamilyCommand, fields:Result<CapturedSpawnFields,String>, runner:&impl Fn(usize)->bool) {
+    pub(super) fn record(&mut self, ordinal:usize, action:&super::edges::EdgeAction, row:RawFamilyCommand, fields:Result<CapturedSpawnFields,String>, runner:&impl Fn(usize)->bool) {
         let fingerprint=(|| {
             let mut raw=raw_fingerprint(row.argv.iter().map(|word|word.as_str().expect("validated words")))?;
             if row.family==CommandFamily::Cargo {
@@ -1161,7 +1317,8 @@ impl BazelFamilyCommands {
                 "Bazel cache-leaf field references an unsupported artifact kind"=>"bazel_artifact_kind",
                 "Bazel cache-leaf action lacks its primary artifact"|"Bazel cache-leaf primary artifact is owned by another action"=>"bazel_primary_artifact",
                 _=>"bazel_fields",
-            })).and_then(|fields|cpp_fingerprint(&fields,None,None,None,quote.is_some()));
+            })).and_then(|fields|cpp_fingerprint(&fields,None,None,None,
+                CppRoots { owner:&action.owner, outputs:&action.outputs, typed_bin:None },quote.is_some()));
             if proof.as_ref().is_ok_and(|projection|projection.words.is_some()) {
                 self.cpp_trace_left-=quote.expect("paid C++ word trace");
             }
@@ -1186,6 +1343,9 @@ struct FamilyTotals {
     open: usize,
     first_open: Option<([usize;2], &'static str)>,
     cpp_first_open_detail: Option<serde_json::Value>,
+    // Per-action observable tool word, exact declared executable File,
+    // and at least one paired typed repository/bin include root.
+    cpp_role_coverage: [usize;3],
 }
 
 // Raw equality is independent evidence. It never closes an unproved role.
@@ -1232,6 +1392,7 @@ pub(super) struct FamilyComparison<'a> {
     evidence: [u8;32],
     invalid: bool,
     work: usize,
+    rustc: Option<Result<RustcFamilyComparison, &'static str>>,
 }
 impl<'a> FamilyComparison<'a> {
     pub(super) fn new(mut capture:BazelFamilyCommands,bazel:&'a EdgeGraph,slug:&'a EdgeGraph,counterparts:&[usize]) -> Result<Self,&'static str> {
@@ -1252,7 +1413,8 @@ impl<'a> FamilyComparison<'a> {
             pending.insert(right,(left,family,fingerprint));
         }
         if [totals[0].roster,totals[1].roster]!=capture.roster || !capture.fingerprints.is_empty() { return Err(FAMILY_REFUSAL); }
-        Ok(Self {pending,totals,bazel,slug,inverse,graph_sha256:capture.graph_sha256,evidence:capture.evidence,invalid:false,work:super::edges::MAX_INPUT_WORK})
+        let rustc = capture.rustc.take().map(|row| row.and_then(|capture| RustcFamilyComparison::new(capture,bazel,slug,counterparts)));
+        Ok(Self {pending,totals,bazel,slug,inverse,graph_sha256:capture.graph_sha256,evidence:capture.evidence,invalid:false,work:super::edges::MAX_INPUT_WORK,rustc})
     }
     fn runner(&self, ordinal:usize)->bool {
         self.bazel.actions.get(ordinal).is_some_and(|row| row.owner==CARGO_RUNNER&&row.family=="Rustc"&&row.role==super::inventory::ConfigurationRole::Exec)
@@ -1262,6 +1424,19 @@ impl<'a> FamilyComparison<'a> {
         if family!=expected_family { self.invalid=true; return; }
         let totals=&mut self.totals[family.index()];
         let reason=compare_family_words(totals,&expected,&actual);
+        if family==CommandFamily::Cpp {
+            if let (Ok(a),Ok(b))=(&expected,&actual)
+                && let Some((left,right))=a.cpp_words.as_deref().zip(b.cpp_words.as_deref())
+            {
+                let same=|a:&CppWordFingerprint,b:&CppWordFingerprint| a.proved && b.proved && a==b;
+                if let Some((a,b))=left.first().zip(right.first()).filter(|(a,b)|same(a,b)) {
+                    totals.cpp_role_coverage[0]+=usize::from(matches!(a.role,"compiler"|"compiler_path"));
+                    totals.cpp_role_coverage[1]+=usize::from(a.role=="compiler" && b.role=="compiler");
+                }
+                totals.cpp_role_coverage[2]+=usize::from(left.iter().zip(right).any(|(a,b)|
+                    same(a,b) && matches!(a.role,"owner_repo_root"|"owner_bin_root")));
+            }
+        }
         if let Some(reason)=reason {
             totals.open+=1;
             if totals.first_open.is_none() && family==CommandFamily::Cpp {
@@ -1283,10 +1458,15 @@ impl<'a> FamilyComparison<'a> {
         let row=|totals:&FamilyTotals| serde_json::json!({"roster":totals.roster,"raw_exact":totals.raw,
             "projection_equal":totals.projection_equal,"normalized":totals.normalized,"open":totals.open,"first_open":totals.first_open,
             "matched":totals.roster>0&&totals.normalized==totals.roster&&totals.open==0});
-        serde_json::json!({"scope":"paired_family_logical_argv","matched":self.totals.iter().all(|t|t.roster>0&&t.open==0),
+        let mut report = serde_json::json!({"scope":"paired_family_logical_argv","matched":self.totals.iter().all(|t|t.roster>0&&t.open==0),
             "release_graph_sha256":hex::encode(self.graph_sha256),"sidecar_sha256":hex::encode(self.evidence),
             "families":{"CargoBuildScriptRun":row(&self.totals[0]),"CppCompile":row(&self.totals[1])},
-            "cpp_first_open_detail":self.totals[1].cpp_first_open_detail})
+            "cpp_first_open_detail":self.totals[1].cpp_first_open_detail,
+            "cpp_role_coverage":self.totals[1].cpp_role_coverage});
+        if let Some(rustc) = self.rustc.take() {
+            report["rustc_family_argv"] = match rustc { Ok(capture)=>capture.finish(), Err(reason)=>serde_json::json!({"matched":false,"reason":reason}) };
+        }
+        report
     }
 }
 
@@ -1366,6 +1546,60 @@ fn capture_slug_rendered_fields(
 }
 
 impl FamilyCommandObserver for FamilyComparison<'_> {
+    fn wants_rustc_family(&self, ordinal: u32) -> bool {
+        self.rustc.as_ref().is_some_and(Result::is_ok) && self.slug.actions.get(ordinal as usize).is_some_and(|row|rustc_family_index(&row.family).is_some())
+    }
+    fn admit_rustc_roles(&mut self, ordinal:u32, argv:&[String]) -> (bool,bool) {
+        let Some(Ok(capture)) = self.rustc.as_mut() else { return (false,false); };
+        let Some((_,_,Some(expected)))=capture.pending.get(&(ordinal as usize)) else {return (false,false);};
+        let Some(scan)=rustc_family_word_quote(argv,&mut capture.work) else { return (false,false); };
+        if expected.roles.is_empty() {return (true,false);}
+        // primary_output_words visits at most MAX_WORDS retained calls,
+        // two metered mapper checks and at most seven complete argv position
+        // scans (four scalar roles plus one duplicate, two mapped roles).
+        // The separate donor admission/launch checks cap each at VISITS=4096.
+        const STRUCTURE: usize = 4096 + 2*256 + 2*4096 + 16;
+        let quote=STRUCTURE+7*scan;
+        let Some(work)=capture.work.checked_sub(quote) else { return (true,false); };
+        capture.work=work;
+        (true,true)
+    }
+    fn rustc_family(&mut self, ordinal:u32, argv:&[String], observed:&[crate::runtime::aquery_receipt::FamilyRustcRole<'_>], summary_paid:bool) {
+        let Some(Ok(capture))=self.rustc.as_mut() else { return; };
+        let ordinal=ordinal as usize;
+        let Some((left,family,expected))=capture.pending.remove(&ordinal) else { capture.invalid=true; return; };
+        let total=&mut capture.totals[family];
+        total.rendered+=1;
+        let Some(expected)=expected else {total.first_open.get_or_insert(([left,ordinal],"rustc_family_not_captured"));return;};
+        total.captured+=1;
+        for role in &expected.roles { total.offered[role.role]+=1; }
+        for (count,open) in total.opened.iter_mut().zip(expected.summary.opened) { *count+=open; }
+        if !summary_paid {total.first_open.get_or_insert(([left,ordinal],"rustc_family_work_bound"));return;}
+        let mut roles=Vec::new();
+        for role in observed {
+            let Some(kind)=rustc_role(role.role) else {continue};
+            let producer=role.producer as usize;
+            let Some(producer_row)=self.slug.actions.get(producer) else {continue};
+            let Ok(slot)=producer_row.outputs.binary_search_by(|path|match path {OutputPath::Bin(path)=>path.as_str().cmp(role.output.root_relative_path()),OutputPath::Other(_)=>std::cmp::Ordering::Greater}) else {continue};
+            if kind < 2 {
+                let Ok(packed)= (InputRef::Produced{action:producer,output:slot}).pack() else {continue};
+                if !self.slug.actions[ordinal].inputs.as_ref().is_some_and(|inputs| inputs.binary_search(&packed).is_ok()) {continue;}
+            } else if producer!=ordinal {continue;}
+            let Some(&paired)=self.inverse.get(producer) else {continue};
+            roles.push(RustcRole{position:usize::from(role.position),role:kind,producer:paired,slot});
+        }
+        roles.sort_unstable_by_key(|role|role.position);
+        if roles.windows(2).any(|rows|rows[0].position==rows[1].position) {roles.clear();}
+        let Ok(actual)=rustc_summary(argv,&roles) else {total.first_open.get_or_insert(([left,ordinal],"rustc_family_word_bound"));return;};
+        if actual.words==expected.summary.words && actual.raw==expected.summary.raw {total.raw+=1;}
+        let literals=actual.literal_count==expected.summary.literal_count && actual.literal==expected.summary.literal;
+        if literals {total.literals+=1;total.literal_words+=actual.literal_count;}
+        let mut role_equal=0;
+        for role in &expected.roles {if roles.contains(role) {total.matched[role.role]+=1;role_equal+=1;}}
+        if literals && role_equal==roles.len() && role_equal==expected.roles.len() && actual.words==expected.summary.words
+            && actual.opened==[0;3] && expected.summary.opened==[0;3] { total.complete+=1; }
+        else {total.first_open.get_or_insert(([left,ordinal],"rustc_family_roles_or_words_open"));}
+    }
     fn spawn(&mut self,ordinal:u32,action:&ConfiguredAction,argv:&[String],coordinate:&dyn Fn(&AnalysisArtifact)->Option<(u32,u32)>,cargo_authority:bool) {
         if action.spawn_spec().is_none_or(|spawn|spawn.mnemonic()!=FAMILY){return;}
         let ordinal=ordinal as usize;
@@ -1392,9 +1626,11 @@ impl FamilyCommandObserver for FamilyComparison<'_> {
             let trace=self.pending.get(&ordinal).and_then(|(_,_,expected)|expected.as_ref().ok())
                 .and_then(|expected|expected.cpp_words.as_ref()).is_some_and(|words|words.len()==raw.words);
             let source=view.source().path();
+            let row=self.slug.actions.get(ordinal).ok_or("slug_action_coordinate")?;
+            let roots=CppRoots {owner:&row.owner,outputs:&row.outputs,typed_bin:Some(view.object_output().root().path())};
             let proof=capture_slug_rendered_fields(ordinal,view.action(),&argv,self.slug,coordinate,&mut self.work)
                 .map_err(issue).and_then(|fields|cpp_fingerprint(&fields,Some(&self.inverse),
-                    Some([source.as_ref(),view.object_output().path(),view.dotd_output().path()]),Some(origins),trace));
+                    Some([source.as_ref(),view.object_output().path(),view.dotd_output().path()]),Some(origins),roots,trace));
             Ok(raw.cpp(proof))
         })();
         self.record(ordinal,CommandFamily::Cpp,result);
@@ -1436,6 +1672,7 @@ fn family_cpp_roles_only_normalize_exact_source_object_and_dotd() {
 
 #[test]
 fn family_cpp_directory_roles_require_exact_origin_and_declared_tree() {
+    check_cpp_owner_include_roots();
     use CppWordOrigin::*;
     fn proof(root:&str, origin:CppWordOrigin, declared:bool) -> CommandFingerprint {
         let object=format!("{root}/object.o");
@@ -1451,7 +1688,7 @@ fn family_cpp_directory_roles_require_exact_origin_and_declared_tree() {
             FieldArtifact{path:&object,id:primary,kind:FieldArtifactKind::File}];
         let origins=[Literal,Source,Literal,Object,Literal,Dotd,origin];
         let projection=cpp_project(&DeclaredSpawnFields{argv:&argv,fixed:&[],inputs:&inputs,outputs:&outputs,primary},
-            Some(["pkg/source.cc",&object,&dotd]),Some(&origins),true);
+            Some(["pkg/source.cc",&object,&dotd]),Some(&origins),None,true);
         raw_fingerprint(argv.iter()).unwrap().cpp(projection)
     }
     let left=proof("bazel-out/opt/bin",Include,true);
@@ -1469,4 +1706,336 @@ fn family_cpp_directory_roles_require_exact_origin_and_declared_tree() {
         assert_eq!(detail["word_difference"][0],7);
         assert_eq!(detail["authority"][1][0],reason);
     }
+}
+
+// Optional compact Rustc cohort. The previous Cargo/C++ receipt remains independent.
+const RUSTC_FAMILY_SCOPE: &str = "bazel_rustc_family_logical_words";
+const RUSTC_FAMILY_REFUSAL: &str = "rustc_family_capture_unavailable";
+const RUSTC_ROLE_NAMES: [&str; 8] = ["wrapper", "compiler", "wrapper_output", "emit_link", "emit_metadata", "emit_dep_info", "primary_out_dir", "primary_bin_remap"];
+fn rustc_family_index(name: &str) -> Option<usize> {
+    match name { "Rustc" => Some(0), "RustcMetadata" => Some(1), _ => None }
+}
+fn rustc_sha(value: &str) -> Result<[u8; 32], &'static str> {
+    if value.len() != 64 || !value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) { return Err(RUSTC_FAMILY_REFUSAL); }
+    let mut digest = [0; 32];
+    hex::decode_to_slice(value, &mut digest).map_err(|_| RUSTC_FAMILY_REFUSAL)?;
+    Ok(digest)
+}
+fn rustc_role(name: &str) -> Option<usize> { RUSTC_ROLE_NAMES.iter().position(|candidate| *candidate == name) }
+fn rustc_role_word(role: usize, path: &str) -> Option<String> {
+    Some(match role {
+        0 | 1 | 2 => path.to_owned(),
+        3 => format!("--emit=link={path}"),
+        4 => format!("--emit=metadata={path}"),
+        5 => format!("--emit=dep-info={path}"),
+        6 => format!("--out-dir={}", path.rsplit_once('/')?.0),
+        7 => {
+            let mut parts = path.splitn(4, '/');
+            let (Some("bazel-out"), Some(config), Some("bin"), Some(_)) = (parts.next(), parts.next(), parts.next(), parts.next()) else { return None };
+            format!("--remap-path-prefix=bazel-out/{config}/bin/=")
+        }
+        _ => return None,
+    })
+}
+fn rustc_literal(word: &str) -> bool {
+    if matches!(word, "--" | "--test" | "--crate-name" | "--crate-type" | "--edition" | "--cfg" | "--emit" | "-O" | "-g" |
+        "--emit=link" | "--emit=metadata" | "--color=never" | "--color=always" | "--error-format=json" | "--error-format=human") { return true; }
+    let value = ["--crate-name=", "--crate-type=", "--edition=", "--color=", "--error-format=", "--cap-lints=",
+        "--codegen=opt-level=", "--codegen=debuginfo=", "--codegen=metadata=", "--codegen=extra-filename=", "--codegen=panic=",
+        "-Copt-level=", "-Cdebuginfo=", "-Cmetadata=", "-Cextra-filename="].into_iter().find_map(|prefix| word.strip_prefix(prefix))
+        .or_else(|| word.strip_prefix("--cfg=feature=\"").and_then(|value| value.strip_suffix('"')));
+    value.is_some_and(|value| !value.is_empty() && !matches!(value, "." | "..")
+        && value.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'+' | b'.' | b'-')))
+}
+struct RustcFamilyWire {
+    version: u8, scope: String, release_graph_sha256: String, roster: std::collections::BTreeMap<String, usize>,
+    all: Vec<(u32, String)>, actions: Vec<RustcRawRow>, cohorts: Vec<(usize, usize, String)>,
+}
+type RustcRawRow = (u32, String, String, String, String, bool, (usize, String, usize, String, [usize; 3]), Vec<(usize, String, u32, String)>);
+#[derive(Clone)]
+struct RustcSummary { words: usize, raw: [u8; 32], literal_count: usize, literal: [u8; 32], opened: [usize; 3] }
+#[derive(Clone, Copy, Eq, PartialEq)]
+struct RustcRole { position: usize, role: usize, producer: usize, slot: usize }
+struct RustcFingerprint { summary: RustcSummary, roles: Vec<RustcRole> }
+struct RustcFamilyCapture {
+    all: std::collections::BTreeMap<u32, usize>, raw: std::collections::BTreeMap<u32, RustcRawRow>,
+    bound: std::collections::BTreeMap<usize, (usize, Option<RustcFingerprint>)>, roster: [usize; 2],
+    evidence: [u8; 32], invalid: bool,
+}
+impl RustcFamilyCapture {
+    fn read(bytes: &[u8], graph: &[u8; 32]) -> Result<Self, &'static str> {
+        use sha2::{Digest, Sha256};
+        if bytes.is_empty() || bytes.len() > MAX_FIELD_BYTES { return Err(RUSTC_FAMILY_REFUSAL); }
+        let mut value:serde_json::Value=serde_json::from_slice(bytes).map_err(|_|RUSTC_FAMILY_REFUSAL)?;
+        if value.as_object().is_none_or(|row|row.len()!=7) || serde_json::to_vec(&value).map_err(|_|RUSTC_FAMILY_REFUSAL)?!=bytes {return Err(RUSTC_FAMILY_REFUSAL);}
+        let row=RustcFamilyWire {
+            version:serde_json::from_value(std::mem::take(&mut value["version"])).map_err(|_|RUSTC_FAMILY_REFUSAL)?,
+            scope:serde_json::from_value(std::mem::take(&mut value["scope"])).map_err(|_|RUSTC_FAMILY_REFUSAL)?,
+            release_graph_sha256:serde_json::from_value(std::mem::take(&mut value["release_graph_sha256"])).map_err(|_|RUSTC_FAMILY_REFUSAL)?,
+            roster:serde_json::from_value(std::mem::take(&mut value["roster"])).map_err(|_|RUSTC_FAMILY_REFUSAL)?,
+            all:serde_json::from_value(std::mem::take(&mut value["all"])).map_err(|_|RUSTC_FAMILY_REFUSAL)?,
+            actions:serde_json::from_value(std::mem::take(&mut value["actions"])).map_err(|_|RUSTC_FAMILY_REFUSAL)?,
+            cohorts:serde_json::from_value(std::mem::take(&mut value["cohorts"])).map_err(|_|RUSTC_FAMILY_REFUSAL)?,
+        };
+        if row.version != 1 || row.scope != RUSTC_FAMILY_SCOPE || rustc_sha(&row.release_graph_sha256)? != *graph || row.roster.len() != 2
+            || row.all.is_empty() || row.all.len() > 8192 || row.actions.len() > row.all.len() || row.cohorts.len() > 32 { return Err(RUSTC_FAMILY_REFUSAL); }
+        let mut census = [0usize; 2];
+        let mut all = std::collections::BTreeMap::new();
+        let mut prior = 0;
+        for (primary, family) in row.all {
+            let kind = rustc_family_index(&family).ok_or(RUSTC_FAMILY_REFUSAL)?;
+            if primary <= prior { return Err(RUSTC_FAMILY_REFUSAL); }
+            prior = primary;
+            census[kind] += 1;
+            all.insert(primary, kind);
+        }
+        if row.roster.get("Rustc") != Some(&census[0]) || row.roster.get("RustcMetadata") != Some(&census[1]) { return Err(RUSTC_FAMILY_REFUSAL); }
+        let mut inspected = 0usize;
+        let mut captured = 0usize;
+        for (count, admitted, digest) in row.cohorts {
+            if count == 0 || admitted != 0 && (count > 64 || admitted != count || rustc_sha(&digest).is_err())
+                || admitted == 0 && !matches!(digest.as_str(), "owner_bound" | "work_bound" | "cohort_refused" | "query_refused") { return Err(RUSTC_FAMILY_REFUSAL); }
+            inspected = inspected.checked_add(count).ok_or(RUSTC_FAMILY_REFUSAL)?;
+            captured = captured.checked_add(admitted).ok_or(RUSTC_FAMILY_REFUSAL)?;
+        }
+        if inspected > all.len() || captured != row.actions.len() { return Err(RUSTC_FAMILY_REFUSAL); }
+        let mut raw = std::collections::BTreeMap::new();
+        prior = 0;
+        for action in row.actions {
+            let (words, _, literals, _, opened) = &action.6;
+            if action.0 <= prior || all.get(&action.0).copied() != rustc_family_index(&action.1) || !all.contains_key(&action.0)
+                || !(1..=4096).contains(words) || *literals > *words || opened.iter().any(|n| n > words)
+                || action.7.len() > 8 || *literals + opened.iter().sum::<usize>() + action.7.len() != *words
+                || action.2.is_empty() || action.2.len() > 128 || !action.2.is_ascii() { return Err(RUSTC_FAMILY_REFUSAL); }
+            for digest in [&action.3, &action.4, &action.6.1, &action.6.3] { rustc_sha(digest)?; }
+            let mut positions = None;
+            let mut roles = [false; 8];
+            for (position, name, artifact, digest) in &action.7 {
+                let role = rustc_role(name).ok_or(RUSTC_FAMILY_REFUSAL)?;
+                if *position >= *words || positions.is_some_and(|prior| prior >= *position) || roles[role] || *artifact == 0
+                    || (role == 0) != (*position == 0) || role >= 2 && *artifact != action.0 { return Err(RUSTC_FAMILY_REFUSAL); }
+                positions = Some(*position); roles[role] = true; rustc_sha(digest)?;
+            }
+            prior = action.0;
+            raw.insert(action.0, action);
+        }
+        Ok(Self { all, raw, bound: Default::default(), roster: census, evidence: Sha256::digest(bytes).into(), invalid: false })
+    }
+    fn bind(&mut self, primary: u32, ordinal: usize, family: usize, key: &str, config: &str, rule: &str, discovers: bool,
+            mut resolve: impl FnMut(u32, usize) -> Option<(usize, usize, String)>) -> Result<(), &'static str> {
+        use sha2::{Digest, Sha256};
+        if self.all.remove(&primary) != Some(family) { return Err(RUSTC_FAMILY_REFUSAL); }
+        let fingerprint = self.raw.remove(&primary).map(|row| {
+            if row.2 != rule || row.3 != config || row.4 != key || row.5 != discovers { return Err(RUSTC_FAMILY_REFUSAL); }
+            let mut roles = Vec::new();
+            for (position, name, artifact, digest) in row.7 {
+                let role = rustc_role(&name).ok_or(RUSTC_FAMILY_REFUSAL)?;
+                let (producer, slot, path) = resolve(artifact, role).ok_or(RUSTC_FAMILY_REFUSAL)?;
+                let word = rustc_role_word(role, &path).ok_or(RUSTC_FAMILY_REFUSAL)?;
+                let actual: [u8; 32] = Sha256::digest(word.as_bytes()).into();
+                if actual != rustc_sha(&digest)? { return Err(RUSTC_FAMILY_REFUSAL); }
+                roles.push(RustcRole { position, role, producer, slot });
+            }
+            Ok(RustcFingerprint { summary: RustcSummary { words: row.6.0, raw: rustc_sha(&row.6.1)?, literal_count: row.6.2, literal: rustc_sha(&row.6.3)?, opened: row.6.4 }, roles })
+        }).transpose()?;
+        if self.bound.insert(ordinal, (family, fingerprint)).is_some() { return Err(RUSTC_FAMILY_REFUSAL); }
+        Ok(())
+    }
+}
+#[derive(Default)]
+struct RustcFamilyTotals {
+    roster: usize, captured: usize, rendered: usize, raw: usize, literals: usize, literal_words: usize,
+    offered: [usize; 8], matched: [usize; 8], opened: [usize; 3], complete: usize,
+    first_open: Option<([usize; 2], &'static str)>,
+}
+struct RustcFamilyComparison {
+    pending: std::collections::BTreeMap<usize, (usize, usize, Option<RustcFingerprint>)>,
+    totals: [RustcFamilyTotals; 2], evidence: [u8; 32], work: usize, invalid: bool,
+}
+impl RustcFamilyComparison {
+    fn new(capture: RustcFamilyCapture, bazel: &EdgeGraph, slug: &EdgeGraph, counterparts: &[usize]) -> Result<Self, &'static str> {
+        if capture.invalid || !capture.all.is_empty() || !capture.raw.is_empty() || capture.bound.len() != capture.roster.iter().sum::<usize>() { return Err(RUSTC_FAMILY_REFUSAL); }
+        let mut totals = [RustcFamilyTotals::default(), RustcFamilyTotals::default()];
+        let mut pending = std::collections::BTreeMap::new();
+        let mut bound = capture.bound;
+        for (left, &right) in counterparts.iter().enumerate() {
+            let Some(family) = rustc_family_index(&bazel.actions[left].family) else { continue };
+            if rustc_family_index(&slug.actions[right].family) != Some(family) { return Err(RUSTC_FAMILY_REFUSAL); }
+            let (kind, fingerprint) = bound.remove(&left).ok_or(RUSTC_FAMILY_REFUSAL)?;
+            if kind != family || pending.insert(right, (left, family, fingerprint)).is_some() { return Err(RUSTC_FAMILY_REFUSAL); }
+            totals[family].roster += 1;
+        }
+        if !bound.is_empty() || [totals[0].roster, totals[1].roster] != capture.roster { return Err(RUSTC_FAMILY_REFUSAL); }
+        Ok(Self { pending, totals, evidence: capture.evidence, work: super::edges::MAX_INPUT_WORK, invalid: false })
+    }
+    fn finish(mut self) -> serde_json::Value {
+        if self.invalid { return serde_json::json!({"matched":false,"reason":"rustc_family_roster"}); }
+        for (right, (left, family, fingerprint)) in self.pending {
+            let total = &mut self.totals[family];
+            total.first_open.get_or_insert(([left, right], "rustc_family_not_rendered"));
+            if let Some(fingerprint)=fingerprint {
+                total.captured += 1;
+                for role in &fingerprint.roles {total.offered[role.role]+=1;}
+                for (count,open) in total.opened.iter_mut().zip(fingerprint.summary.opened) {*count+=open;}
+            }
+        }
+        let row=|total:&RustcFamilyTotals| serde_json::json!({"roster":total.roster,"captured":total.captured,"rendered":total.rendered,
+            "raw_exact":total.raw,"literal_projection_equal":total.literals,"literal_words":total.literal_words,
+            "role_offered":total.offered,"role_matched":total.matched,"bazel_open_words":total.opened,
+            "complete":total.complete,"open":total.roster-total.complete,"first_open":total.first_open});
+        serde_json::json!({"scope":"paired_rustc_family_logical_words","matched":self.totals.iter().all(|t| t.complete==t.roster),
+            "sidecar_sha256":hex::encode(self.evidence),"role_names":RUSTC_ROLE_NAMES,
+            "families":{"Rustc":row(&self.totals[0]),"RustcMetadata":row(&self.totals[1])}})
+    }
+}
+/// Admit the actual bounded argv before any optional producer/primary scan.
+/// Pay one word encounter plus both possible length-framed SHA writes. The
+/// resulting scan quote also covers every byte a typed position match can read.
+fn rustc_family_word_quote(argv: &[String], work: &mut usize) -> Option<usize> {
+    if !(1..=4096).contains(&argv.len()) { return None; }
+    let mut bytes = 0usize;
+    let mut scan = 0usize;
+    for word in argv {
+        let framed = word.len().checked_add(4)?;
+        bytes = bytes.checked_add(framed)?;
+        if bytes > 4 << 20 { return None; }
+        *work = work.checked_sub(1 + 2 * framed.div_ceil(256))?;
+        scan = scan.checked_add(1 + framed.div_ceil(64))?;
+    }
+    Some(scan)
+}
+fn rustc_summary(argv: &[String], roles: &[RustcRole]) -> Result<RustcSummary, &'static str> {
+    use sha2::{Digest, Sha256};
+    if argv.is_empty() || argv.len() > 4096 { return Err(RUSTC_FAMILY_REFUSAL); }
+    let mut raw = Sha256::new(); raw.update(b"slug.stage103.logical-argv\0v1");
+    let mut literal = Sha256::new(); literal.update(b"slug.stage103.rustc-family-literals\0v1");
+    let mut literal_count = 0;
+    let mut opened = [0; 3];
+    let mut size = 0usize;
+    for (position, word) in argv.iter().enumerate() {
+        size = size.checked_add(word.len() + 4).ok_or(RUSTC_FAMILY_REFUSAL)?;
+        if size > 4 << 20 || word.contains('\0') { return Err(RUSTC_FAMILY_REFUSAL); }
+        let len = (word.len() as u32).to_be_bytes();
+        raw.update(len); raw.update(word.as_bytes());
+        if roles.iter().any(|row| row.position == position) { continue; }
+        if rustc_literal(word) {
+            literal.update((position as u32).to_be_bytes()); literal.update(len); literal.update(word.as_bytes()); literal_count += 1;
+        } else { opened[if word.starts_with("--extern=") { 0 } else if word.starts_with("-Ldependency=") { 1 } else { 2 }] += 1; }
+    }
+    Ok(RustcSummary { words: argv.len(), raw: raw.finalize().into(), literal_count, literal: literal.finalize().into(), opened })
+}
+
+#[test]
+fn rustc_family_compact_literal_and_exact_role_controls() {
+    use sha2::{Digest, Sha256};
+    let words = ["wrapper", "--edition=2024", "--extern=x=foreign/obj", "-Ldependency=foreign/lib", "unknown/path"]
+        .into_iter().map(str::to_owned).collect::<Vec<_>>();
+    let roles = [RustcRole{position:0,role:0,producer:2,slot:0}];
+    let actual = rustc_summary(&words,&roles).unwrap();
+    let mut work=1024;
+    let scan=rustc_family_word_quote(&words,&mut work).unwrap();
+    let used=1024-work;
+    assert!(scan>=words.len());
+    let mut exact=used;
+    assert_eq!(rustc_family_word_quote(&words,&mut exact),Some(scan));
+    assert_eq!(exact,0);
+    let mut short=used-1;
+    assert_eq!(rustc_family_word_quote(&words,&mut short),None);
+    assert!(short<used-1);
+    assert_eq!(rustc_family_word_quote(&vec![String::new();4097],&mut 1024),None);
+    assert_eq!(actual.literal_count,1);
+    assert_eq!(actual.opened,[1,1,1]);
+    let mut literal = Sha256::new(); literal.update(b"slug.stage103.rustc-family-literals\0v1");
+    literal.update(1u32.to_be_bytes()); literal.update(14u32.to_be_bytes()); literal.update(b"--edition=2024");
+    let expected: [u8;32]=literal.finalize().into(); assert_eq!(actual.literal,expected);
+    let graph = [7u8;32];
+    let raw = serde_json::json!({"version":1,"scope":RUSTC_FAMILY_SCOPE,"release_graph_sha256":hex::encode(graph),
+        "roster":{"Rustc":1,"RustcMetadata":1},"all":[[1,"Rustc"],[3,"RustcMetadata"]],
+        "actions":[[1,"Rustc","rust_library",hex::encode(graph),hex::encode(graph),false,
+            [actual.words,hex::encode(actual.raw),actual.literal_count,hex::encode(actual.literal),actual.opened],
+            [[0,"wrapper",2,hex::encode(Sha256::digest(b"wrapper"))]]]],"cohorts":[[2,0,"cohort_refused"]]});
+    let mut raw=raw; let digest=hex::encode(graph);
+    assert!(RustcFamilyCapture::read(&serde_json::to_vec(&raw).unwrap(),&graph).is_err());
+    raw["cohorts"]=serde_json::json!([[1,1,digest],[1,0,"cohort_refused"]]);
+    let mut one_family=raw.clone();
+    one_family["roster"]["RustcMetadata"]=serde_json::json!(0);
+    assert!(RustcFamilyCapture::read(&serde_json::to_vec(&one_family).unwrap(),&graph).is_err());
+    one_family["all"]=serde_json::json!([[1,"Rustc"]]);
+    one_family["cohorts"]=serde_json::json!([[1,1,digest]]);
+    let single=RustcFamilyCapture::read(&serde_json::to_vec(&one_family).unwrap(),&graph).unwrap();
+    assert_eq!(single.roster,[1,0]);
+    let mut foreign=one_family.clone();
+    foreign["all"]=serde_json::json!([[1,"Other"]]);
+    assert!(RustcFamilyCapture::read(&serde_json::to_vec(&foreign).unwrap(),&graph).is_err());
+    one_family["roster"]["Rustc"]=serde_json::json!(0);
+    for name in ["all","actions","cohorts"] {one_family[name]=serde_json::json!([]);}
+    assert!(RustcFamilyCapture::read(&serde_json::to_vec(&one_family).unwrap(),&graph).is_err());
+    let mut capture=RustcFamilyCapture::read(&serde_json::to_vec(&raw).unwrap(),&graph).unwrap();
+    assert!(capture.bind(1,0,0,&digest,&digest,"rust_library",false,|_,_|Some((2,0,"foreign".into()))).is_err());
+    let mut capture=RustcFamilyCapture::read(&serde_json::to_vec(&raw).unwrap(),&graph).unwrap();
+    capture.bind(1,0,0,&digest,&digest,"rust_library",false,|id,role|{assert_eq!((id,role),(2,0));Some((2,0,"wrapper".into()))}).unwrap();
+    assert!(capture.bind(3,1,1,&digest,&digest,"rust_library",false,|_,_|panic!("missing capture should not bind roles")).is_ok());
+    assert_eq!(capture.bound.len(),2); assert!(capture.all.is_empty());
+}
+
+#[cfg(test)]
+fn check_cpp_owner_include_roots() {
+    use CppWordOrigin::*;
+    assert!(cpp_literal_control("-fstack-protector",|origin|origin==Literal));
+    assert!(cpp_literal_control("-DNAME=\"exact/path\"",|origin|origin==PreprocessorDefine));
+    assert!(!cpp_literal_control("-DNAME=\"exact/path\"",|origin|origin==Unknown));
+    assert!(!cpp_literal_control("-D/path=other",|origin|origin==Literal));
+    assert!(!cpp_literal_control("-fprofile-use=generated/file",|origin|origin==Literal));
+    assert!(!cpp_literal_control("-fstack-protector",|origin|origin==Unknown));
+    assert!(cpp_literal_control("-g0",|origin|origin==UserCompileFlag));
+    assert!(cpp_literal_control("-fstack-protector",|origin|origin==UserCompileFlag));
+    assert!(!cpp_literal_control("-fprofile-use=generated/file",|origin|origin==UserCompileFlag));
+    assert!(!cpp_literal_control("@operand",|origin|origin==UserCompileFlag));
+    assert!(!cpp_literal_control("-Brelative",|origin|origin==UserCompileFlag));
+    assert!(cpp_literal_control("-DLOCAL=1",|origin|origin==UserCompileFlag));
+    assert!(!cpp_literal_control("-DLOCAL=generated/path",|origin|origin==UserCompileFlag));
+    assert!(!cpp_literal_control("-fprofile-use=relative",|origin|origin==UserCompileFlag));
+    assert!(!cpp_literal_control("word",|origin|origin==UserCompileFlag));
+    let chunks=slug_build_api_v2::cc_features::parse_cc_string("%{user_compile_flags}").unwrap();
+    assert_eq!(CppWordOrigin::from_chunks(&chunks,true),UserCompileFlag);
+    assert_eq!(CppWordOrigin::from_chunks(&chunks,false),Unknown);
+    assert!(cpp_literal_control("-fnew-literal-option",|origin|origin==Literal));
+    assert!(compiler_parent_word("/usr/bin/gcc","/usr/bin"));
+    assert!(!compiler_parent_word("/usr/bin/gcc","/opt/bin"));
+    assert!(!compiler_parent_word("/usr/../bin/gcc","/usr/../bin"));
+    fn proof(root:&str, include:&str, owner:&str, typed:&str, compiler:&str, origin:CppWordOrigin, wrong_dotd:bool) -> CommandFingerprint {
+        let rel="external/rules_cc+/pkg/object.o";
+        let dotd_rel="external/rules_cc+/pkg/object.d";
+        let object=format!("{root}/{rel}");
+        let dotd=format!("{}/{dotd_rel}",if wrong_dotd {"bazel-out/foreign/bin"} else {root});
+        let argv=vec![compiler.into(),"-c".into(),"external/rules_cc+/pkg/source.cc".into(),"-o".into(),object.clone(),
+            "-MF".into(),dotd.clone(),"-iquote".into(),include.into(),"-O2".into(),
+            "-DNAME=\"literal/value\"".into(), format!("-B{}",compiler.rsplit_once('/').unwrap().0)];
+        let inputs=[FieldArtifact{path:"external/rules_cc+/pkg/source.cc",id:FieldArtifactId::Source("external/rules_cc+/pkg/source.cc"),kind:FieldArtifactKind::File}];
+        let primary=FieldArtifactId::Produced{action:2,output:1};
+        let outputs=[FieldArtifact{path:&dotd,id:FieldArtifactId::Produced{action:2,output:0},kind:FieldArtifactKind::File},
+            FieldArtifact{path:&object,id:primary,kind:FieldArtifactKind::File}];
+        let paired=[OutputPath::Bin(dotd_rel.into()),OutputPath::Bin(rel.into())];
+        let origins=[Literal,Source,Literal,Object,Literal,Dotd,Literal,origin,Literal,PreprocessorDefine,Literal];
+        let roots=CppRoots {owner,outputs:&paired,typed_bin:Some(typed)};
+        raw_fingerprint(argv.iter()).unwrap().cpp(cpp_project(&DeclaredSpawnFields{argv:&argv,fixed:&[],inputs:&inputs,outputs:&outputs,primary},
+            Some(["external/rules_cc+/pkg/source.cc",&object,&dotd]),Some(&origins),Some(roots),true))
+    }
+    let left=proof("bazel-out/opt/bin","bazel-out/opt/bin/external/rules_cc+","@@rules_cc+//pkg:lib","bazel-out/opt/bin","/usr/bin/gcc",QuoteInclude,false);
+    let right=proof("bazel-out/slug/bin","bazel-out/slug/bin/external/rules_cc+","@@rules_cc+//pkg:lib","bazel-out/slug/bin","/usr/bin/gcc",QuoteInclude,false);
+    assert!(left.normalized.is_some_and(|row|row.complete));
+    assert_eq!(left.normalized,right.normalized);
+    assert_eq!(left.cpp_words.as_ref().unwrap()[0].role,"compiler_path");
+    assert_eq!(left.cpp_words.as_ref().unwrap()[8].role,"owner_bin_root");
+    assert_eq!(left.cpp_words.as_ref().unwrap()[11].role,"compiler_directory_path");
+    for bad in [
+        proof("bazel-out/slug/bin","bazel-out/foreign/bin/external/rules_cc+","@@rules_cc+//pkg:lib","bazel-out/slug/bin","/usr/bin/gcc",QuoteInclude,false),
+        proof("bazel-out/slug/bin","bazel-out/slug/bin/external/rules_cc+/foreign","@@rules_cc+//pkg:lib","bazel-out/slug/bin","/usr/bin/gcc",QuoteInclude,false),
+        proof("bazel-out/slug/bin","bazel-out/slug/bin/external/rules_cc+","@@other//pkg:lib","bazel-out/slug/bin","/usr/bin/gcc",QuoteInclude,false),
+        proof("bazel-out/slug/bin","bazel-out/slug/bin/external/rules_cc+","@@rules_cc+//pkg:lib","bazel-out/foreign/bin","/usr/bin/gcc",QuoteInclude,false),
+        proof("bazel-out/slug/bin","bazel-out/slug/bin/external/rules_cc+","@@rules_cc+//pkg:lib","bazel-out/slug/bin","/usr/bin/gcc",Unknown,false),
+        proof("bazel-out/slug/bin","bazel-out/slug/bin/external/rules_cc+","@@rules_cc+//pkg:lib","bazel-out/slug/bin","/usr/bin/gcc",QuoteInclude,true),
+    ] { assert!(bad.normalized.is_some_and(|row|!row.complete)); }
+    let foreign_tool=proof("bazel-out/slug/bin","bazel-out/slug/bin/external/rules_cc+","@@rules_cc+//pkg:lib","bazel-out/slug/bin","/opt/bin/gcc",QuoteInclude,false);
+    assert_ne!(left.normalized,foreign_tool.normalized);
 }

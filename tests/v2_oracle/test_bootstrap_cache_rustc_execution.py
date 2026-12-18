@@ -346,3 +346,116 @@ class BootstrapFamilyCommandCaptureTest(unittest.TestCase):
         with self.assertRaises(ValueError):family.decode(raw,sha,_encode(foreign))
         foreign=copy.deepcopy(narrow);foreign["actions"][0]["actionKey"]="f"*64
         with self.assertRaises(ValueError):family.decode(raw,sha,_encode(foreign))
+
+    def test_rustc_family_compact_roster_and_cohort_refusal(self):
+        from pathlib import Path
+        from tools.v2_oracle import bootstrap_action_family_commands as family
+        from tools.v2_oracle_lib.bounded_process import DiskGrowthExceeded
+        broad, _, paths = _fixture()
+        broad["targets"] = [{"id":1,"label":"@@//pkg:rust","ruleClassId":1}]
+        broad["ruleClasses"]=[{"id":1,"name":"rust_library"}]
+        def action(mnemonic, primary):
+            return {"mnemonic":mnemonic,"targetId":1,"configurationId":2,"executionPlatform":"@@//:platform",
+                    "actionKey":hex(primary)[2:]*64,"primaryOutputId":primary,"outputIds":[primary],"inputDepSetIds":[1]}
+        broad["actions"]=[action("Rustc",6),action("RustcMetadata",7)]
+        narrow=copy.deepcopy(broad)
+        for row in narrow["actions"]:
+            primary=paths[row["primaryOutputId"]-1]
+            row["arguments"]=["wrapper","--output-file",primary,"--","compiler","--edition=2024",
+                              "--emit=link="+primary,"--extern=x=unknown/obj","-Ldependency=unknown/dir"]
+        narrow["actions"].reverse()
+        raw=_encode(broad); digest=hashlib.sha256(raw).hexdigest()
+        root=Path('/virtual-held-release'); base=root/'bazel'
+        api={"read_file":lambda path,cap:raw,"EDGE_CONFIGURATION_FLAGS":["--keep_going"],
+             "MAX_EDGE_GRAPH_BYTES":family.graph.CAPTURE_BYTES,"TARGET":"//pkg:root"}
+        calls=[]
+        def capture(candidate, cap=family.MAX_SIDECAR):
+            def run(argv,timeout,*,limit):
+                calls.append(argv)
+                if isinstance(candidate,Exception):raise candidate
+                return _encode(candidate)
+            return json.loads(family.capture_rustc(root,base,run,[f'--output_base={base}'],['--keep_going'],
+                            root/'release-edges.json',digest,api,max_wire=cap))
+        result=capture(narrow)
+        self.assertEqual(result['roster'],{'Rustc':1,'RustcMetadata':1})
+        self.assertEqual(result['all'],[[6,'Rustc'],[7,'RustcMetadata']])
+        self.assertEqual(len(calls),1)  # same owner, both configurations/families in one cohort
+        self.assertIn('filter("^(//pkg:rust)$"',calls[0][2])
+        self.assertEqual([row[0] for row in result['actions']],[6,7])
+        self.assertEqual([role[1] for role in result['actions'][0][7]],['wrapper_output','emit_link'])
+        self.assertEqual(result['actions'][0][6][2],2)  # exact delimiter and literal edition
+        self.assertEqual(result['actions'][0][6][4],[1,1,3])
+        for invalid in ('missing','foreign','duplicate'):
+            bad=copy.deepcopy(narrow)
+            if invalid=='missing':bad['actions'].pop()
+            elif invalid=='foreign':bad['depSetOfFiles'][0]['directArtifactIds'].pop()
+            else:bad['actions'][1]=copy.deepcopy(bad['actions'][0])
+            refused=capture(bad)
+            self.assertEqual(refused['all'],result['all'])
+            self.assertEqual(refused['actions'],[])
+            self.assertEqual(refused['cohorts'],[[2,0,'cohort_refused']])
+        limited=capture(narrow,512)
+        self.assertEqual(limited['all'],result['all']);self.assertEqual(limited['actions'],[])
+        seen=[]
+        def no_query(*args,**kwargs):self.fail("zero wire must not run a narrow command")
+        with self.assertRaises(ValueError):
+            family.capture_rustc(root,base,no_query,[f'--output_base={base}'],['--keep_going'],
+                            root/'release-edges.json',digest,api,max_wire=0,observe_roster=seen.append)
+        self.assertEqual(seen,[result['roster']])
+
+        def census_case(graph, selected=None, *, cap=family.MAX_SIDECAR, wrong_digest=False):
+            raw=_encode(graph); digest=hashlib.sha256(raw).hexdigest()
+            seen=[]; phases=[]; attempts=[]
+            def run(*args,**kwargs):
+                attempts.append(args)
+                if selected is None:self.fail("unadmitted rows must not run a narrow command")
+                return _encode(selected)
+            try:
+                value=json.loads(family.capture_rustc(root,base,run,[f'--output_base={base}'],['--keep_going'],
+                    root/'release-edges.json','0'*64 if wrong_digest else digest,
+                    {**api,'read_file':lambda path,cap:raw},max_wire=cap,observe_roster=seen.append,
+                    observe_progress=phases.append))
+            except family.RustcFamilyCaptureRefusal as error:
+                return seen,phases[-1],str(error),attempts
+            return seen,phases[-1],value,attempts
+
+        only=copy.deepcopy(broad);only['actions'].pop()
+        selected=copy.deepcopy(narrow);selected['actions']=[row for row in selected['actions'] if row['mnemonic']=='Rustc']
+        census,phase,row,attempts=census_case(only,selected)
+        self.assertEqual(census,[{'Rustc':1,'RustcMetadata':0}])
+        self.assertEqual(row['roster'],census[0]);self.assertEqual(row['all'],[[6,'Rustc']]);self.assertEqual(len(row['actions']),1)
+        self.assertEqual(phase,'serialize');self.assertEqual(len(attempts),1)
+        empty=copy.deepcopy(only);empty['actions'][0]['mnemonic']='Other'
+        self.assertEqual(census_case(empty),([{'Rustc':0,'RustcMetadata':0}],'roster','empty_family',[]))
+        self.assertEqual(census_case(only,wrong_digest=True),([],'release_graph','release_digest',[]))
+        malformed=copy.deepcopy(broad);del malformed['actions'][0]['primaryOutputId']
+        self.assertEqual(census_case(malformed),([result['roster']],'primaries','primary_id',[]))
+        duplicate=copy.deepcopy(broad);duplicate['actions'][1]['primaryOutputId']=6;duplicate['actions'][1]['outputIds']=[6]
+        self.assertEqual(census_case(duplicate),([result['roster']],'primaries','primary_ambiguity',[]))
+        wide=copy.deepcopy(only);wide['actions'][0]['outputIds']=[6,7]
+        from unittest.mock import patch
+        with patch.object(family.graph,'MAX_ACTION_OUTPUTS',1):
+            census,phase,row,attempts=census_case(wide)
+        self.assertEqual(census,[{'Rustc':1,'RustcMetadata':0}]);self.assertEqual(row['all'],[[6,'Rustc']]);self.assertEqual(row['actions'],[])
+        self.assertEqual(attempts,[])
+        # Two owners, one row per cohort, and one actual command refusal.
+        # The second owner remains in the denominator without another command.
+        other=copy.deepcopy(broad)
+        other['targets'].append({'id':2,'label':'@@//pkg:other','ruleClassId':1})
+        other['actions'][1]['targetId']=2
+        other_raw=_encode(other);other_sha=hashlib.sha256(other_raw).hexdigest()
+        other_api={**api,'read_file':lambda path,cap:other_raw}
+        attempts=[]
+        def failed(argv,*args,**kwargs):
+            attempts.append(argv);raise RuntimeError('refused query')
+        from unittest.mock import patch
+        with patch.object(family,'MAX_RUSTC_COHORT_ROWS',1):
+            refused=json.loads(family.capture_rustc(root,base,failed,[f'--output_base={base}'],['--keep_going'],
+                root/'release-edges.json',other_sha,other_api,max_wire=family.MAX_SIDECAR))
+        self.assertEqual(len(attempts),1)
+        self.assertEqual(refused['all'],result['all'])
+        self.assertEqual(refused['cohorts'],[[1,0,'query_refused']])
+        self.assertEqual(refused['actions'],[])
+        with self.assertRaises(DiskGrowthExceeded):capture(DiskGrowthExceeded('test'))
+        self.assertTrue(family.rustc_literal('--edition=2024'))
+        self.assertFalse(family.rustc_literal('--codegen=metadata=../foreign'))

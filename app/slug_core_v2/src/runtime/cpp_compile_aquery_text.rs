@@ -106,7 +106,7 @@ pub(super) fn append_cpp_compile(
         #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
         let options = if origins.is_some() {
             use super::aquery_receipt::CppWordOrigin;
-            view.spec().expand_command_line_options_observed(|chunks| {
+            view.spec().expand_command_line_options_typed_observed(|chunks, literal_user_flag| {
                 // This per-action one-byte origin lane is independent of the
                 // serialized family sidecar. Retire it on the first refusal;
                 // the ordinary command continues with the identical renderer.
@@ -124,7 +124,7 @@ pub(super) fn append_cpp_compile(
                         return;
                     }
                 }
-                rows.push(CppWordOrigin::from_chunks(chunks));
+                rows.push(CppWordOrigin::from_chunks(chunks, literal_user_flag));
             })
         } else {
             view.spec().expand_command_line_options()

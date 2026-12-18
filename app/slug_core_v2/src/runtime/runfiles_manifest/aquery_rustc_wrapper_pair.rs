@@ -69,6 +69,75 @@ struct BoundContributors {
     dirnames: Vec<PackedInputRef>,
 }
 
+use crate::runtime::aquery_receipt::rustc_wrapper::{MAX_STDLIB_FILES,StdlibSearchObservation};
+const STDLIB_SEARCH: &str="rustc_stdlib_search_pair";
+
+struct BoundStdlibSearch {
+    range:[usize;2],
+    // Actual same-donor generated inputs under each observed directory,
+    // ordered by operand position and exact packed producer coordinate.
+    members:Vec<(usize,PackedInputRef)>,
+}
+
+fn stdlib_debit(work:&mut usize,amount:usize)->Result<(),&'static str> {
+    *work=work.checked_sub(amount).ok_or(STDLIB_SEARCH)?;
+    Ok(())
+}
+
+fn bind_stdlib_search_words(words:&LogicalWords,source_position:usize,
+    visit:impl FnOnce(&mut usize,&mut dyn FnMut(PackedInputRef,[u8;32],&mut usize)->Result<(),&'static str>)->Result<(),&'static str>,
+)->Result<BoundStdlibSearch,&'static str> {
+    let mut work=crate::runtime::aquery_receipt::RUSTC_FILE_ROLE_VISITS;
+    stdlib_debit(&mut work,words.hashes.len())?;
+    let flag:[u8;32]=Sha256::digest(b"-L").into();
+    let mut positions=Vec::new();
+    positions.try_reserve_exact(MAX_STDLIB_FILES).map_err(|_|STDLIB_SEARCH)?;
+    if positions.capacity()!=MAX_STDLIB_FILES {return Err(STDLIB_SEARCH);}
+    for (index,pair) in words.hashes.windows(2).enumerate() {
+        if index>source_position && pair[0]==flag {
+            if positions.len()==positions.capacity(){return Err(STDLIB_SEARCH);}
+            positions.push((index+1,pair[1]));
+        }
+    }
+    let mut members:Vec<(usize,PackedInputRef)>=Vec::new();
+    members.try_reserve_exact(MAX_STDLIB_FILES).map_err(|_|STDLIB_SEARCH)?;
+    if members.capacity()!=MAX_STDLIB_FILES {return Err(STDLIB_SEARCH);}
+    visit(&mut work,&mut |input,hash,work| {
+        stdlib_debit(work,positions.len())?;
+        let mut matching=positions.iter().filter(|(_,expected)|*expected==hash);
+        let Some(&(position,_))=matching.next() else {return Ok(());};
+        if matching.next().is_some() || members.len()==members.capacity() {return Err(STDLIB_SEARCH);}
+        let member=(position,input);
+        // Pay each actual comparison and shifted row in the tiny bounded
+        // ordered set. No unaccounted sort or duplicate admission.
+        let mut lower=0;
+        let mut upper=members.len();
+        while lower<upper {
+            let middle=lower+(upper-lower)/2;
+            stdlib_debit(work,1)?;
+            match members[middle].cmp(&member) {
+                std::cmp::Ordering::Less=>lower=middle+1,
+                std::cmp::Ordering::Greater=>upper=middle,
+                std::cmp::Ordering::Equal=>return Err(STDLIB_SEARCH),
+            }
+        }
+        stdlib_debit(work,1+members.len()-lower)?;
+        members.insert(lower,member);
+        Ok(())
+    })?;
+    if members.is_empty(){return Err(STDLIB_SEARCH);}
+    let first=members[0].0;
+    let mut position=first;
+    for rows in members.windows(2) {
+        if rows[0]==rows[1] {return Err(STDLIB_SEARCH);}
+        if rows[1].0!=position {
+            if rows[1].0!=position+2 {return Err(STDLIB_SEARCH);}
+            position=rows[1].0;
+        }
+    }
+    Ok(BoundStdlibSearch {range:[first-1,position+1],members})
+}
+
 pub(super) struct BazelWanted {
     primary: u32,
     pub(super) key: String,
@@ -92,6 +161,7 @@ pub(super) struct BazelBound {
     contributors: Option<Result<BoundContributors, &'static str>>,
     env_files: Vec<(u16, PackedInputRef)>,
     tree_roles: Vec<(u16, TreeRole, PackedInputRef)>,
+    stdlib_search: Option<Result<BoundStdlibSearch,&'static str>>,
 }
 
 impl BazelWanted {
@@ -110,7 +180,7 @@ impl BazelWanted {
         if self.paths.is_some() != paths.is_some() {
             return Err(INVALID);
         }
-        Ok(BazelBound { action, primary_slot, wrapper, files, paths, contributors: None, env_files: Vec::new(), tree_roles: Vec::new() })
+        Ok(BazelBound { action, primary_slot, wrapper, files, paths, contributors: None, env_files: Vec::new(), tree_roles: Vec::new(),stdlib_search:None })
     }
 
     pub(super) fn bind_env_files(
@@ -137,6 +207,14 @@ impl BazelWanted {
                 bound.tree_roles.push((position, role, artifact));
             }
         }
+    }
+
+    pub(super) fn bind_stdlib_search(
+        &self, bound:&mut BazelBound,
+        visit:impl FnOnce(&mut usize,&mut dyn FnMut(PackedInputRef,[u8;32],&mut usize)->Result<(),&'static str>)->Result<(),&'static str>,
+    ) {
+        let (Some(words),Some(Ok(paths)))=(self.logical_words.as_ref(),bound.paths.as_ref()) else {return;};
+        bound.stdlib_search=Some(bind_stdlib_search_words(words,usize::from(paths.positions[0]),visit));
     }
 
     pub(super) fn bind_contributors(
@@ -497,6 +575,7 @@ impl BazelCapture {
             "bazel_action": row.action, "slug_action": selected,
             "operands": row.files.len(), "sha256": hex::encode(digest.finalize()),
         });
+        let mut stdlib_donors=None;
         match (row.paths, observed.paths) {
             (None, None) => {}
             (Some(left), Some(right)) => {
@@ -530,8 +609,9 @@ impl BazelCapture {
                         return Err("rustc_wrapper_source_pair");
                     }
                     let InputRef::Produced { action: bazel_producer, output: bazel_output } = left.donor.unpack() else { return Err(PAIR) };
-                    let InputRef::Produced { action: slug_producer, output: slug_output } =
-                        pair_output(bazel, slug, counterparts, left.donor, &right.donor)?.unpack() else { return Err(PAIR) };
+                    let paired_donor=pair_output(bazel, slug, counterparts, left.donor, &right.donor)?;
+                    let InputRef::Produced { action: slug_producer, output: slug_output } = paired_donor.unpack() else { return Err(PAIR) };
+                    stdlib_donors=Some((left.donor,paired_donor));
                     if let Some([lhs, rhs]) = logical_roles.as_mut() {
                         let source = WordIdentity::Artifact(FieldArtifactId::Source(SOURCE_PATH));
                         let donor = WordIdentity::Artifact(FieldArtifactId::Produced { action: slug_producer, output: slug_output });
@@ -689,6 +769,40 @@ impl BazelCapture {
                             "direct_alias_roles":direct_alias_roles}),
                         Err(reason) => json!({"matched": false, "reason": reason}),
                     };
+                }
+                if row.stdlib_search.is_some() || observed.stdlib_search.is_some() {
+                    let matched=(|| {
+                        let bound=row.stdlib_search.ok_or(STDLIB_SEARCH)??;
+                        let local=observed.stdlib_search.ok_or(STDLIB_SEARCH)??;
+                        let donors=stdlib_donors.ok_or(STDLIB_SEARCH)?;
+                        let (cohort,groups)=compare_stdlib_search(bazel,slug,counterparts,row.action,selected,donors,&bound,&local)?;
+                        let evidence=self.logical_evidence.ok_or(STDLIB_SEARCH)?;
+                        if left.len()+groups>MAX_WORDS || right.len()+groups>MAX_WORDS {return Err(STDLIB_SEARCH);}
+                        for group in 0..groups {
+                            let position=local.range[0]+2*group+1;
+                            if position>=left_words.hashes.len() || position>=right_words.hashes.len()
+                                || left.iter().any(|role|role.position==position) || right.iter().any(|role|role.position==position)
+                                || left_words.primary_roles.iter().any(|&(at,_)|usize::from(at)==position)
+                                || right_words.primary_roles.iter().any(|&(at,_)|usize::from(at)==position)
+                            {return Err(STDLIB_SEARCH);}
+                        }
+                        left.try_reserve_exact(groups).map_err(|_|STDLIB_SEARCH)?;
+                        right.try_reserve_exact(groups).map_err(|_|STDLIB_SEARCH)?;
+                        for group in 0..groups {
+                            let position=local.range[0]+2*group+1;
+                            let identity=WordIdentity::Group {cohort,group:group as u16};
+                            let role=WordRole {position,identity,affix:"-L:rust_std.dirname"};
+                            left.push(role);right.push(role);
+                        }
+                        Ok(json!({"matched":true,"scope":"paired_rustc_stdlib_search_words",
+                            "bazel_action":row.action,"slug_action":selected,"range":local.range,
+                            "groups":groups,"members":[local.members.len(),bound.members.len()],
+                            "cohort_sha256":hex::encode(cohort),"local_sha256":hex::encode(local.digest),
+                            "logical_sidecar_sha256":hex::encode(evidence),
+                            "raw_sha256":[hex::encode(left_words.raw_sha256),hex::encode(right_words.raw_sha256)],
+                            "declarations_sha256":hex::encode(observed.declarations),"bazel_provider_body":"open"}))
+                    })();
+                    result["stdlib_search"]=matched.unwrap_or_else(|reason:&'static str|json!({"matched":false,"reason":reason}));
                 }
                 let identity = logical_artifact(paired_primary)?;
                 for (roles, words) in [(&mut left, &left_words), (&mut right, &right_words)] {
@@ -853,6 +967,111 @@ fn compare_contributors(
     Ok((ranges, cohort.finalize().into(), direct_alias_roles.finish()))
 }
 
+fn compare_stdlib_search(
+    bazel:&EdgeGraph,slug:&EdgeGraph,counterparts:&[usize],bazel_action:usize,slug_action:usize,
+    (left_donor,right_donor):(PackedInputRef,PackedInputRef),bound:&BoundStdlibSearch,local:&StdlibSearchObservation<'_>,
+)->Result<([u8;32],usize),&'static str> {
+    if bound.range!=local.range || local.range[0]>=local.range[1] || local.range[1]>MAX_WORDS
+        || (local.range[1]-local.range[0])%2!=0 || bound.members.is_empty() || local.members.is_empty()
+        || local.members.len()>MAX_STDLIB_FILES || bound.members.len()>MAX_STDLIB_FILES {return Err(STDLIB_SEARCH);}
+    let groups=(local.range[1]-local.range[0])/2;
+    let InputRef::Produced {action:left_anchor,..}=left_donor.unpack() else {return Err(STDLIB_SEARCH);};
+    let InputRef::Produced {action:right_anchor,..}=right_donor.unpack() else {return Err(STDLIB_SEARCH);};
+    let same_toolchain=|graph:&EdgeGraph,anchor:usize,action:usize| {
+        graph.actions.get(anchor).zip(graph.actions.get(action)).is_some_and(|(anchor,action)|
+            anchor.family=="FileWrite" && action.family=="Symlink"
+            && anchor.owner_id==action.owner_id && anchor.config_id==action.config_id)
+    };
+    let mut covered=[false;MAX_STDLIB_FILES];
+    let mut work=crate::runtime::aquery_receipt::RUSTC_FILE_ROLE_VISITS;
+    let mut digest=Sha256::new();
+    digest.update(b"slug.stage103.rustc-stdlib-observable-group-pair\0v1");
+    digest.update(local.digest);
+    for value in [left_anchor,right_anchor,local.range[0],local.range[1],local.members.len(),groups] {
+        digest.update((value as u32).to_be_bytes());
+    }
+    let mut seen_groups=0usize;
+    for member in &local.members {
+        let group=usize::from(member.group);
+        if group>=groups || group>seen_groups {return Err(STDLIB_SEARCH);}
+        if group==seen_groups {seen_groups+=1;}
+        let position=local.range[0]+2*group+1;
+        let mut found=None;
+        for (index,&(at,input)) in bound.members.iter().enumerate() {
+            stdlib_debit(&mut work,1)?;
+            if at!=position {continue;}
+            let InputRef::Produced {action,..}=input.unpack() else {return Err(STDLIB_SEARCH);};
+            if counterparts.get(action).copied()!=Some(member.file.producer) {continue;}
+            let left_inputs=bazel.actions.get(bazel_action).and_then(|row|row.inputs.as_ref()).ok_or(STDLIB_SEARCH)?;
+            let right_inputs=slug.actions.get(slug_action).and_then(|row|row.inputs.as_ref()).ok_or(STDLIB_SEARCH)?;
+            stdlib_debit(&mut work,4+left_inputs.len().max(1).ilog2() as usize
+                +right_inputs.len().max(1).ilog2() as usize+member.file.output.root_relative_path().len().div_ceil(64))?;
+            let paired=pair_output(bazel,slug,counterparts,input,&member.file).map_err(|_|STDLIB_SEARCH)?;
+            if !same_toolchain(bazel,left_anchor,action) || !same_toolchain(slug,right_anchor,member.file.producer)
+                || !has_input(bazel,bazel_action,input) || !has_input(slug,slug_action,paired)
+                || found.replace((index,paired)).is_some() {return Err(STDLIB_SEARCH);}
+        }
+        let (index,paired)=found.ok_or(STDLIB_SEARCH)?;
+        covered[index]=true;
+        let InputRef::Produced {action,output}=paired.unpack() else {return Err(STDLIB_SEARCH);};
+        digest.update((action as u32).to_be_bytes());digest.update((output as u32).to_be_bytes());digest.update(member.group.to_be_bytes());
+    }
+    if seen_groups!=groups || covered[..bound.members.len()].contains(&false) {return Err(STDLIB_SEARCH);}
+    Ok((digest.finalize().into(),groups))
+}
+
+#[cfg(test)]
+fn check_paired_stdlib_search_groups() {
+    use crate::runtime::aquery_receipt::rustc_wrapper::StdlibSearchMember;
+    use super::{edges::EdgeAction,inventory::ConfigurationRole};
+    use slug_build_api_v2::{ActionOutput,ActionOutputKind};
+    let root=crate::runtime::configured_output::test_root();
+    let outputs=["lib.rlib","toolchain/rust.sysroot","toolchain/lib/a/one.rlib","toolchain/lib/b/two.rlib","toolchain/lib/a/three.rlib"]
+        .map(|path|ActionOutput::new(root.clone(),path,ActionOutputKind::File));
+    let input=|action|InputRef::Produced {action,output:0}.pack().unwrap();
+    let graph=|| {
+        let mut inputs=vec![input(2),input(3),input(4)];inputs.sort_unstable();
+        EdgeGraph {actions:outputs.iter().enumerate().map(|(action,output)|EdgeAction {
+            owner:(if action==0 {"@@//:crate"} else {"@@//:toolchain"}).into(),
+            owner_id:usize::from(action!=0),config_id:1,role:ConfigurationRole::Target,
+            family:(if action==0 {"Rustc"} else if action==1 {"FileWrite"} else {"Symlink"}).into(),
+            outputs:vec![OutputPath::Bin(output.root_relative_path().into())],solib_portable_output:None,
+            inputs:Some(if action==0 {inputs.clone().into_boxed_slice()} else {Box::default()}),
+            source_inputs:Box::default(),source_symlink:None,repeated:0,
+        }).collect(),source_paths:Vec::new(),source_visits:0}
+    };
+    let words=|argv:&[&str]|LogicalWords::capture(&argv.iter().map(|word|(*word).to_owned()).collect::<Vec<_>>(),Vec::new()).unwrap();
+    let argv=["rustc","root.rs","-L","bazel-out/opt/bin/toolchain/lib/a","-L","bazel-out/opt/bin/toolchain/lib/b"];
+    let hashes=[argv[3],argv[5]].map(|path|<[u8;32]>::from(Sha256::digest(path.as_bytes())));
+    let bound=|argv:&[&str],rows:&[(usize,usize)]|bind_stdlib_search_words(&words(argv),1,|work,record| {
+        for &(action,group) in rows {record(input(action),hashes[group],work)?;} Ok(())
+    });
+    let candidate=bound(&argv,&[(4,0),(2,0),(3,1)]).unwrap();
+    let member=|action:usize,group|StdlibSearchMember {group,file:ArtifactSlot {producer:action,output:&outputs[action]}};
+    let local=StdlibSearchObservation {range:[2,6],members:vec![member(2,0),member(3,1),member(4,0)],digest:[1;32]};
+    let compare=|bazel:&EdgeGraph,slug:&EdgeGraph,bound:&BoundStdlibSearch,local:&StdlibSearchObservation<'_>|
+        compare_stdlib_search(bazel,slug,&[0,1,2,3,4],0,0,(input(1),input(1)),bound,local);
+    let exact=compare(&graph(),&graph(),&candidate,&local).unwrap();
+    assert_eq!(exact.1,2);
+    let alternate=bound(&argv,&[(2,0),(3,1),(4,0)]).unwrap();
+    assert_eq!(compare(&graph(),&graph(),&alternate,&local),Ok(exact));
+    let missing=bound(&argv,&[(2,0),(3,1)]).unwrap();
+    assert!(compare(&graph(),&graph(),&missing,&local).is_err());
+    let extra_local=StdlibSearchObservation {range:[2,6],members:vec![member(2,0),member(3,1)],digest:[1;32]};
+    assert!(compare(&graph(),&graph(),&candidate,&extra_local).is_err());
+    let reordered=StdlibSearchObservation {range:[2,6],members:vec![member(3,1),member(2,0),member(4,0)],digest:[1;32]};
+    assert!(compare(&graph(),&graph(),&candidate,&reordered).is_err());
+    let mut foreign=graph();foreign.actions[3].config_id=2;
+    assert!(compare(&graph(),&foreign,&candidate,&local).is_err());
+    let mut absent=graph();absent.actions[0].inputs=Some(vec![input(2),input(4)].into_boxed_slice());
+    assert!(compare(&absent,&graph(),&candidate,&local).is_err());
+    let mut repeated=argv.to_vec();repeated.extend(["-L",argv[3]]);
+    assert!(bound(&repeated,&[(2,0),(3,1),(4,0)]).is_err());
+    assert!(bound(&argv,&[(2,0),(2,0),(3,1)]).is_err());
+    let changed=["rustc","root.rs","-L","foreign/a","-L",argv[5]];
+    assert!(compare(&graph(),&graph(),&bound(&changed,&[(2,0),(3,1),(4,0)]).unwrap(),&local).is_err());
+}
+
 fn logical_artifact(input: PackedInputRef) -> Result<WordIdentity<'static>, &'static str> {
     match input.unpack() {
         InputRef::Produced { action, output } => Ok(WordIdentity::Artifact(FieldArtifactId::Produced { action, output })),
@@ -961,6 +1180,8 @@ fn compare_logical_words(
 
 #[test]
 fn logical_word_pair_only_normalizes_authenticated_ordered_artifacts() {
+    crate::runtime::aquery_receipt::rustc_wrapper::check_logical_stdlib_grammar_names_only_exact_observed_call_range();
+    check_paired_stdlib_search_groups();
     let make = |values: &[&str]| LogicalWords::capture(&values.iter().map(|word| (*word).to_owned()).collect::<Vec<_>>(), Vec::new()).unwrap();
     let left = make(&["--arg-file", "left/file", "--target=x", "--arg-file", "left/file"]);
     let right = make(&["--arg-file", "right/file", "--target=x", "--arg-file", "right/file"]);
@@ -1143,7 +1364,7 @@ fn wrapper_pair_preserves_repeated_word_slots_and_refuses_equal_path_foreign_pro
             range: 1..7,
             logical_words: None,
             env_files: Vec::new(),
-            tree_roles: Vec::new(),
+            tree_roles: Vec::new(), stdlib_search:None,
             paths: path_producer.map(|producer| declared_source.map(|_| crate::runtime::aquery_receipt::rustc_wrapper::PathRoles {
                 source: path_source,
                 source_position: 11,

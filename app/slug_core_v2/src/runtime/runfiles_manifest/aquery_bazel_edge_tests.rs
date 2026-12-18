@@ -572,7 +572,7 @@ pub(super) fn collect_bazel_edges_with_configurations(
     bytes: &[u8],
     configuration_tokens: Option<&mut ConfigurationTokens>,
 ) -> Result<EdgeGraph, String> {
-    collect_bazel_projection(bytes, false, configuration_tokens, None, None, None, None, None, None, None, None)
+    collect_bazel_projection(bytes, false, configuration_tokens, None, None, None, None, None, None, None, None, None)
         .map(|(graph, _)| graph)
 }
 
@@ -582,7 +582,7 @@ pub(super) fn collect_bazel_dep_info_edges(
     tokens: &mut ConfigurationTokens,
     files: &mut super::dep_info::BazelFiles<'_>,
 ) -> Result<EdgeGraph, String> {
-    collect_bazel_projection(bytes, false, Some(tokens), None, None, None, None, Some(files), None, None, None)
+    collect_bazel_projection(bytes, false, Some(tokens), None, None, None, None, Some(files), None, None, None, None)
         .map(|(graph, _)| graph)
 }
 
@@ -590,7 +590,9 @@ pub(super) fn collect_bazel_dep_info_edges(
 pub(super) fn collect_bazel_cargo_fields(
     bytes: &[u8],
 ) -> Result<(EdgeGraph, Result<cargo_fields::CapturedSpawnFields, String>), String> {
-    let (graph, capture) = collect_bazel_projection(bytes, true, None, None, None, None, None, None, None, None, None)?;
+    let (graph, capture) = collect_bazel_projection(
+        bytes, true, None, None, None, None, None, None, None, None, None, None,
+    )?;
     Ok((
         graph,
         capture.unwrap_or_else(|| Err("Bazel cache-leaf target action is absent".into())),
@@ -680,7 +682,7 @@ pub(super) fn collect_bazel_file_fields(
 > {
     collect_bazel_file_fields_with_dirnames(
         bytes, configuration_tokens, compare_manifest, compare_file_write, crate_root, file_write_text, None, None, None, None,
-        None,
+        None, None,
     )
 }
 
@@ -696,6 +698,7 @@ pub(super) fn collect_bazel_file_fields_with_dirnames(
     dep_info: Option<&mut super::dep_info::BazelFiles<'_>>,
     wrapper: Option<&mut super::rustc_wrapper_pair::BazelCapture>,
     fixed: Option<&mut Option<Result<super::fixed_environment::BazelCapture, &'static str>>>,
+    native_text: Option<Result<super::fixed_environment::NativeTextRoster<'_>, &'static str>>,
     family_commands: Option<&mut cargo_fields::BazelFamilyCommands>,
 ) -> Result<(EdgeGraph, Option<RepoMappingCapture>, Option<FileWriteCapture>), String> {
     let mut manifest = None;
@@ -733,6 +736,7 @@ pub(super) fn collect_bazel_file_fields_with_dirnames(
         dep_info,
         wrapper,
         fixed,
+        native_text,
         family_commands,
     )?;
     let manifest = compare_manifest
@@ -921,6 +925,7 @@ fn collect_bazel_projection(
     mut dep_info: Option<&mut super::dep_info::BazelFiles<'_>>,
     mut wrapper: Option<&mut super::rustc_wrapper_pair::BazelCapture>,
     fixed: Option<&mut Option<Result<super::fixed_environment::BazelCapture, &'static str>>>,
+    native_text: Option<Result<super::fixed_environment::NativeTextRoster<'_>, &'static str>>,
     mut family_commands: Option<&mut cargo_fields::BazelFamilyCommands>,
 ) -> Result<
     (
@@ -932,6 +937,7 @@ fn collect_bazel_projection(
     use inventory::OutputPath;
 
     let raw_graph = read_graph(bytes)?;
+    let mut rustc_family_work = MAX_INPUT_WORK;
     let rule_classes = family_commands.as_ref().and_then(|_| index(&raw_graph, "ruleClasses").ok());
     let index = BazelGraph::new(&raw_graph)?;
     let raw_actions = rows(&raw_graph, "actions")?;
@@ -1069,8 +1075,55 @@ fn collect_bazel_projection(
 
     if let Some(fixed) = fixed {
         // Use the same logical rows as the graph, after exact repeated-source
-        // symlink folding. Optional field refusals do not change the graph.
-        *fixed = Some(super::fixed_environment::BazelCapture::capture(&originals));
+        // symlink folding. No declared-input/table traversal is repeated.
+        let native_text = native_text.map(|roster| {
+            let mut roster = roster?;
+            for (ordinal, (raw, action)) in originals.iter().zip(&actions).enumerate() {
+                if !matches!(
+                    action.family.as_str(),
+                    "SourceSymlinkManifest" | "RepoMappingManifest" | "SymlinkTree"
+                ) {
+                    continue;
+                }
+                let config = u32::try_from(action.config_id)
+                    .ok()
+                    .and_then(|id| index.configs.get(&id).copied());
+                let configuration = config
+                    .and_then(|row| row["mnemonic"].as_str())
+                    .unwrap_or("");
+                let platform = raw["executionPlatform"].as_str();
+                let sole = raw["outputIds"].as_array().is_some_and(|rows| {
+                    rows.len() == 1
+                        && rows[0] == raw["primaryOutputId"]
+                        && id(&rows[0])
+                            .ok()
+                            .and_then(|id| index.artifacts.get(&id).copied())
+                            .is_some_and(|artifact| flag(artifact, "isTreeArtifact") == Ok(false))
+                });
+                let shape = sole
+                    && action.outputs.len() == 1
+                    && matches!(raw.get("executionPlatform"), None | Some(Value::String(_)))
+                    && matches!(raw.get("discoversInputs"), None | Some(Value::Bool(false)))
+                    && raw.get("unresolvedSymlinkTarget").is_none()
+                    && raw
+                        .get("arguments")
+                        .is_none_or(|v| v.as_array().is_some_and(Vec::is_empty));
+                roster.observe(
+                    &action.family,
+                    &action.owner,
+                    configuration,
+                    platform,
+                    raw["actionKey"].as_str().unwrap_or(""),
+                    ordinal,
+                    shape,
+                );
+            }
+            Ok(roster)
+        });
+        *fixed = Some(super::fixed_environment::BazelCapture::capture_with_text(
+            &originals,
+            native_text,
+        ));
     }
     if let Some(tokens) = configuration_tokens {
         tokens.capture_bazel_owner_platforms(&originals);
@@ -1349,6 +1402,45 @@ fn collect_bazel_projection(
                     let path = parts.join("/");
                     Ok((InputRef::Produced { action: producer, output }.pack()?, role.word_hash(&path)))
                 });
+                request.bind_stdlib_search(&mut bound,|work,record| {
+                    use sha2::Digest;
+                    const STDLIB:&str="rustc_stdlib_bazel_member";
+                    let paths=request.paths.as_ref().ok_or(STDLIB)?;
+                    let &(anchor,_)=producers.get(&paths.donor).ok_or(STDLIB)?;
+                    let donor=originals[anchor];
+                    let target=id(&donor["targetId"]).map_err(|_|STDLIB)?;
+                    let configuration=id(&donor["configurationId"]).map_err(|_|STDLIB)?;
+                    let artifact=index.artifacts.get(&paths.donor).ok_or(STDLIB)?;
+                    let path=metered_artifact_components(&index.fragments,
+                        id(&artifact["pathFragmentId"]).map_err(|_|STDLIB)?,inventory::MAX_PATH_BYTES,
+                        ||debit(work,1,"Bazel Rustc stdlib work limit"),
+                    ).map_err(|_|STDLIB)?;
+                    let (leaf,root)=path.split_last().ok_or(STDLIB)?;
+                    if *leaf!="rust.sysroot" || root.is_empty(){return Err(STDLIB);}
+                    for &artifact in &raw_inputs {
+                        debit(work,1,"Bazel Rustc stdlib work limit").map_err(|_|STDLIB)?;
+                        let Some(&(producer,output))=producers.get(&artifact) else {continue;};
+                        let row=originals[producer];
+                        if text(row,"mnemonic").ok()!=Some("Symlink") || id(&row["targetId"]).ok()!=Some(target)
+                            || id(&row["configurationId"]).ok()!=Some(configuration) {continue;}
+                        let member=index.artifacts.get(&artifact).ok_or(STDLIB)?;
+                        let [only]=rows(row,"outputIds").map_err(|_|STDLIB)? else {return Err(STDLIB);};
+                        if flag(member,"isTreeArtifact").map_err(|_|STDLIB)? || row.get("unresolvedSymlinkTarget").is_some()
+                            || !rows(row,"aspectDescriptorIds").map_err(|_|STDLIB)?.is_empty()
+                            || id(only).map_err(|_|STDLIB)?!=artifact || optional_id(row,"primaryOutputId").map_err(|_|STDLIB)?!=Some(artifact)
+                        {return Err(STDLIB);}
+                        let path=metered_artifact_components(&index.fragments,
+                            id(&member["pathFragmentId"]).map_err(|_|STDLIB)?,inventory::MAX_PATH_BYTES,
+                            ||debit(work,1,"Bazel Rustc stdlib work limit"),
+                        ).map_err(|_|STDLIB)?;
+                        let (_,parent)=path.split_last().ok_or(STDLIB)?;
+                        if !parent.starts_with(root){continue;}
+                        debit(work,1+component_bytes(parent).div_ceil(64),"Bazel Rustc stdlib work limit").map_err(|_|STDLIB)?;
+                        let hash=sha2::Sha256::digest(parent.join("/").as_bytes()).into();
+                        record(InputRef::Produced {action:producer,output}.pack()?,hash,work)?;
+                    }
+                    Ok(())
+                });
                 request.bind_contributors(&mut bound, |id, required| {
                     let &(producer, output) = producers.get(&id).ok_or(ROLE)?;
                     let raw = originals[producer];
@@ -1408,6 +1500,34 @@ fn collect_bazel_projection(
             }
         }
         if let Some(capture)=family_commands.as_deref_mut()
+            && capture.wants_rustc() && matches!(action.family.as_str(), "Rustc" | "RustcMetadata")
+        {
+            let captured=(||->Result<(),String>{
+                let primary=optional_id(raw,"primaryOutputId")?.ok_or("Rustc family primary")?;
+                let config=index.configs.get(&id(&raw["configurationId"])?).ok_or("Rustc family configuration")?;
+                let target=index.targets.get(&id(&raw["targetId"])?).ok_or("Rustc family owner")?;
+                let class=rule_classes.as_ref().and_then(|classes|id(&target["ruleClassId"]).ok().and_then(|id|classes.get(&id))).ok_or("Rustc family rule class")?;
+                capture.bind_rustc(primary,ordinal,&action.family,text(raw,"actionKey")?,text(config,"checksum")?,text(class,"name")?,flag(raw,"discoversInputs")?,|artifact,role|{
+                    if role<2 && !raw_inputs.contains(&artifact) || role>=2 && artifact!=primary {return None;}
+                    let &(producer,slot)=producers.get(&artifact)?;
+                    let row=index.artifacts.get(&artifact)?;
+                    if flag(row,"isTreeArtifact").ok()? {return None;}
+                    let producer_raw=originals[producer];
+                    if role==0 {
+                        let owner=index.targets.get(&id(&producer_raw["targetId"]).ok()?)?;
+                        if text(owner,"label").ok()? != "@@rules_rust+//util/process_wrapper:process_wrapper"
+                            || text(producer_raw,"mnemonic").ok()? != "Rustc"
+                            || configuration_role(&index,Some(optional_id(producer_raw,"configurationId").ok()??)).ok()?!=inventory::ConfigurationRole::Exec {return None;}
+                    } else if role==1 && text(producer_raw,"mnemonic").ok()? != "ExecutableSymlink" {return None;}
+                    let parts=metered_artifact_components(&index.fragments,id(&row["pathFragmentId"]).ok()?,inventory::MAX_PATH_BYTES,
+                        ||debit(&mut rustc_family_work,1,"Rustc family role path work")).ok()?;
+                    Some((producer,slot,parts.join("/")))
+                });
+                Ok(())
+            })();
+            if captured.is_err(){capture.refuse_rustc();}
+        }
+        if let Some(capture)=family_commands.as_deref_mut()
             && let Some(family)=cargo_fields::CommandFamily::read(&action.family)
         {
             let captured = (|| -> Result<(),String> {
@@ -1424,7 +1544,7 @@ fn collect_bazel_projection(
                         && text(raw,"mnemonic").ok()==Some("Rustc")
                         && optional_id(raw,"configurationId").ok().and_then(|config|configuration_role(&index,config).ok())==Some(inventory::ConfigurationRole::Exec)
                 };
-                capture.record(ordinal,row,fields,&runner);
+                capture.record(ordinal,action,row,fields,&runner);
             }
             Ok(())
             })();

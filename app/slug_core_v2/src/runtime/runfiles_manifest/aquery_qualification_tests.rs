@@ -590,6 +590,14 @@ fn installed_production_generated_edges() {
         .as_ref()
         .map(|bytes| bytes.as_ref().map(Vec::as_slice).map_err(String::as_str));
     let mut fixed_environment = None;
+    let native_text_bytes = fixture::bazel_native_environment_text(&fixture);
+    let native_text = native_text_bytes.as_ref().map(|bytes| {
+        bytes
+            .as_ref()
+            .map(Vec::as_slice)
+            .map_err(|_| "native_text_custody")
+            .and_then(fixed_environment::NativeTextRoster::parse)
+    });
     let contributor_capture = fixture::bazel_rustc_contributors(&fixture);
     let contributors_requested = contributor_capture.is_some();
     let contributor_status = contributor_capture.map(|bytes| {
@@ -601,6 +609,10 @@ fn installed_production_generated_edges() {
     let mut family_capture = fixture::bazel_family_commands(&fixture).map(|bytes| {
         cargo_build_script_fields::BazelFamilyCommands::read(&bytes?, fixture["bazel_graph_sha256"].as_str().ok_or("family_command_graph_digest")?)
     });
+    let inspect_rustc_family = fixture.get("inspect_rustc_family_commands").is_some_and(|value|value.as_bool().expect("inspect Rustc family commands boolean"));
+    if inspect_rustc_family && let Some(Ok(capture))=family_capture.as_mut() {
+        capture.with_rustc(fixture::rustc_family_commands(&fixture).unwrap_or(Err("rustc_family_capture_unavailable")));
+    }
     let (bazel_graph, manifest, file_writes) = bazel::collect_bazel_file_fields_with_dirnames(
         &fixture::bazel_graph(&fixture),
         bootstrap.then_some(&mut bazel_tokens),
@@ -612,6 +624,7 @@ fn installed_production_generated_edges() {
         dep_files.as_mut(),
         bazel_wrapper.as_mut().and_then(|capture| capture.as_mut().ok()),
         inspect_fixed_environment.then_some(&mut fixed_environment),
+        native_text,
         family_capture.as_mut().and_then(|row| row.as_mut().ok()),
     )
     .unwrap();
@@ -706,9 +719,22 @@ fn installed_production_generated_edges() {
         } else {
             Err("complete_edge_pairing_unavailable")
         };
-        report["canonical_fixed_environment"] = result.unwrap_or_else(|reason| {
-            serde_json::json!({"matched": false, "reason": reason})
-        });
+        match result {
+            Ok((fixed, native, census)) => {
+                report["canonical_native_environment_census"] = census;
+                report["canonical_fixed_environment"] = fixed;
+                report["canonical_native_environment_classes"] = serde_json::json!({
+                    "scope": "pinned_bazel_9_2_native_action_key",
+                    "paired_actions": report["canonical_fixed_environment"]["paired_actions"],
+                    "proved": native.iter().sum::<usize>(),
+                    "rows": native,
+                });
+            }
+            Err(reason) => {
+                report["canonical_fixed_environment"] =
+                    serde_json::json!({"matched": false, "reason": reason});
+            }
+        }
     }
     if let Some((fixture, capture)) = crate_root.as_ref().zip(bazel_crate_root) {
         report["rustc_crate_root"] = if report["configuration_pairs"].is_array()
@@ -742,6 +768,7 @@ fn installed_production_generated_edges() {
     });
     let mut family_rendered = false;
     let mut wrapper_observed = Err("rustc_wrapper_existing_terminal_unavailable");
+    let mut stage1_cache_projection = None;
     if let Some(capture) = bazel_dirnames {
         let proof = (|| {
             let bazel = capture?.finish()?;
@@ -760,7 +787,11 @@ fn installed_production_generated_edges() {
             family_rendered=family.is_some();
             let rendered=accepted.terminal().render_terminal_with_family(None,Some((request,&mut slug)),wrapper,family);
             if rendered.is_err() && family_rendered {family_comparison=Some(Err("family_command_render_unavailable"));}
-            drop(rendered.map_err(|_| "rustc_dirname_render_unavailable")?);
+            let (stdout, stderr) = rendered.map_err(|_| "rustc_dirname_render_unavailable")?;
+            drop(stdout);
+            if inspect_parameter_execution_link {
+                stage1_cache_projection = Some(cache_rustc_stage1_projection_packet(&stderr));
+            }
             let slug = slug?;
             report["rustc_dirname_slug_local"] = slug.report;
             rustc_dirname_pair::compare(
@@ -779,9 +810,17 @@ fn installed_production_generated_edges() {
         let family=family_comparison.as_ref().and_then(|value|value.as_ref().ok())
             .map(|observer| -> std::rc::Rc<std::cell::RefCell<dyn crate::runtime::aquery_receipt::FamilyCommandObserver + '_>> { observer.clone() });
         family_rendered=family.is_some();
-        if accepted.terminal().render_terminal_with_family(None,None,Some((*wrapper,&mut wrapper_observed)),family).is_err() {
-            wrapper_observed=Err("rustc_wrapper_render_unavailable");
-            if family_rendered {family_comparison=Some(Err("family_command_render_unavailable"));}
+        match accepted.terminal().render_terminal_with_family(None,None,Some((*wrapper,&mut wrapper_observed)),family) {
+            Ok((stdout, stderr)) => {
+                drop(stdout);
+                if inspect_parameter_execution_link {
+                    stage1_cache_projection = Some(cache_rustc_stage1_projection_packet(&stderr));
+                }
+            }
+            Err(_) => {
+                wrapper_observed=Err("rustc_wrapper_render_unavailable");
+                if family_rendered {family_comparison=Some(Err("family_command_render_unavailable"));}
+            }
         }
     }
     if inspect_family_commands {
@@ -789,12 +828,17 @@ fn installed_production_generated_edges() {
             let observer: std::rc::Rc<std::cell::RefCell<dyn crate::runtime::aquery_receipt::FamilyCommandObserver + '_>> = observer.clone();
             if accepted.terminal().render_terminal_with_family(None,None,None,Some(observer)).is_err(){family_comparison=Some(Err("family_command_render_unavailable"));}
         }
-        report["family_command_argv"] = match family_comparison.take() {
+        let mut family_result = match family_comparison.take() {
             Some(Ok(comparison))=>std::rc::Rc::try_unwrap(comparison).map(|comparison|comparison.into_inner().finish())
                 .unwrap_or_else(|_|serde_json::json!({"matched":false,"reason":"family_command_observer_held"})),
             Some(Err(reason))=>serde_json::json!({"matched":false,"reason":reason}),
             None=>serde_json::json!({"matched":false,"reason":"family_command_capture_unavailable"}),
         };
+        if inspect_rustc_family {
+            report["rustc_family_argv"] = family_result.as_object_mut().and_then(|row|row.remove("rustc_family_argv"))
+                .unwrap_or_else(||serde_json::json!({"matched":false,"reason":"rustc_family_capture_unavailable"}));
+        }
+        report["family_command_argv"] = family_result;
     }
     drop(family_comparison);
     if let Some(capture) = bazel_wrapper {
@@ -837,6 +881,9 @@ fn installed_production_generated_edges() {
         if let Some(compiler) = proof.as_object_mut().and_then(|row| row.remove("compiler_word_role")) {
             report["cache_rustc_compiler_word_role"] = compiler;
         }
+        if let Some(stdlib) = proof.as_object_mut().and_then(|row| row.remove("stdlib_search")) {
+            report["cache_rustc_stdlib_search"] = stdlib;
+        }
         if let Some(grammar) = proof.as_object_mut().and_then(|row| row.remove("logical_open_grammar")) {
             report["cache_rustc_open_word_grammar"] = grammar;
         }
@@ -857,6 +904,11 @@ fn installed_production_generated_edges() {
     if inspect_parameter_execution_link && report.get("cache_rustc_parameter_execution_link").is_none() {
         report["cache_rustc_parameter_execution_link"] = serde_json::json!({
             "matched": false, "reason": "rustc_parameter_execution_link_unavailable"
+        });
+    }
+    if inspect_parameter_execution_link {
+        report["cache_rustc_stage1_projection"] = stage1_cache_projection.unwrap_or_else(|| {
+            serde_json::json!({"status":"open","reason":"render_unavailable"})
         });
     }
     if inspect_pinned_mapper {
@@ -1404,12 +1456,16 @@ fn installed_bootstrap_resolves_input_drift_producer() {
 /// authored order. Digests retain exact strings and distinguish empty values.
 #[cfg(feature = "installed-cquery-diagnostic")]
 mod fixed_environment {
+    use std::collections::BTreeMap;
+
     use serde_json::{Value, json};
     use sha2::{Digest, Sha256};
     use slug_analysis_v2::{
         ConfiguredAction, ConfiguredCppCompileActionView, ConfiguredSpawnActionView,
+        ConfiguredSymlinkActionView,
     };
-    use slug_build_api_v2::{ActionKind, RunfilesSupportActionSpec};
+    use slug_build_api_v2::{ActionKind, ActionOutputKind, ActionSpec, AnalysisArtifact,
+        RunfilesSupportActionSpec, SymlinkTarget};
 
     use super::{BuildCommandEvaluation, bazel, edges, inventory, repo_mapping};
 
@@ -1447,13 +1503,131 @@ mod fixed_environment {
         }
     }
 
+    #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+    #[repr(u8)]
+    enum NativeClass {
+        #[default]
+        Unproved,
+        ArtifactSymlink,
+        ExecutableSymlink,
+        RunfilesTree,
+        SourceManifest,
+        RepoManifest,
+        TreeFixedMap,
+    }
+
+    impl NativeClass {
+        fn matches_spec(self, action: &ActionSpec) -> bool {
+            let [output] = action.outputs() else { return false };
+            match self {
+                Self::ArtifactSymlink | Self::ExecutableSymlink => {
+                    action.symlink_spec().is_some_and(|spec| {
+                        spec.output() == output && output.kind() == ActionOutputKind::File
+                            && matches!(spec.target(), SymlinkTarget::Artifact {
+                                require_executable, use_exec_root_for_source: false, ..
+                            } if *require_executable == (self == Self::ExecutableSymlink))
+                    })
+                }
+                Self::RunfilesTree => {
+                    matches!(action.runfiles_support_spec(),
+                        Some(RunfilesSupportActionSpec::RunfilesTree { support, output: tree })
+                        if tree == output && output.kind() == ActionOutputKind::RunfilesTree
+                            && matches!(&support.tree, AnalysisArtifact::Derived { output: artifact, .. }
+                                if artifact == tree))
+                }
+                Self::Unproved | Self::SourceManifest | Self::RepoManifest | Self::TreeFixedMap => {
+                    false
+                }
+            }
+        }
+
+        fn index(self) -> Option<usize> {
+            match self {
+                Self::ArtifactSymlink => Some(0),
+                Self::ExecutableSymlink => Some(1),
+                Self::RunfilesTree => Some(2),
+                Self::Unproved | Self::SourceManifest | Self::RepoManifest | Self::TreeFixedMap => {
+                    None
+                }
+            }
+        }
+    }
+
+    // Pinned Bazel 9.2: ActionKeyComputer#getKey appends the selected
+    // PlatformInfo, action exec properties, then ACTION_KEY_UNIQUIFIER.
+    // SymlinkAction and RunfilesTreeAction override platform to
+    // EMPTY_PLATFORM_INFO and return no exec properties. Its exact
+    // PlatformInfo#addTo body uses ConstraintCollection#addToFingerprint;
+    // Fingerprint.addString writes protobuf string length and UTF-8 bytes.
+    // A nonzero key uniquifier, different inputPath, or different action
+    // class does not match this exact digest. In particular each pinned
+    // CommandAction key starts with a distinct own GUID or UUID.
+    const SYMLINK_GUID: &str = "7f4fab4d-d0a7-4f0f-8649-1d0337a21fee";
+    const INTERNAL_PLATFORM: &str = "@@bazel_tools//tools:internal_platform";
+
+    fn bazel_native_action_key(guid: Option<&str>) -> String {
+        fn string(hash: &mut Sha256, text: &str) {
+            assert!(text.len() < 128); // these two pinned protobuf strings
+            hash.update([text.len() as u8]);
+            hash.update(text.as_bytes());
+        }
+        let mut hash = Sha256::new();
+        if let Some(guid) = guid { string(&mut hash, guid); }
+        hash.update([1]); // execution platform present
+        string(&mut hash, INTERNAL_PLATFORM);
+        hash.update([0, 0]); // no constraint parent, zero constraint settings
+        hash.update([1, 0]); // non-null empty remoteExecutionProperties
+        hash.update([0, 0, 0, 0]); // platform exec properties, flags, required settings, allowed toolchains
+        hash.update([0, 0]); // checkToolchainTypes false, missing-toolchain message absent
+        hash.update([0, 0]); // action exec properties and key uniquifier
+        hex::encode(hash.finalize())
+    }
+
+    struct NativeKeys {
+        symlink: String,
+        runfiles_tree: String,
+    }
+
+    impl NativeKeys {
+        fn new() -> Self {
+            Self {
+                symlink: bazel_native_action_key(Some(SYMLINK_GUID)),
+                runfiles_tree: bazel_native_action_key(None),
+            }
+        }
+
+        fn classify(&self, action: &Value) -> NativeClass {
+            // The broad graph's ordinary producer and owner pairing is
+            // independent of this exact class certificate. These classes
+            // each have one primary output and no discovery/command words.
+            if !matches!(action.get("discoversInputs"), None | Some(Value::Bool(false)))
+                || action.get("unresolvedSymlinkTarget").is_some()
+                || action.get("arguments").is_some_and(|value| value.as_array().is_none_or(|rows| !rows.is_empty()))
+                || action["outputIds"].as_array().is_none_or(|rows| rows.len() != 1
+                    || rows[0].as_u64().is_none_or(|id| id == 0)
+                    || rows[0] != action["primaryOutputId"])
+            {
+                return NativeClass::Unproved;
+            }
+            match (action["mnemonic"].as_str(), action["actionKey"].as_str()) {
+                (Some("Symlink"), Some(key)) if key == self.symlink => NativeClass::ArtifactSymlink,
+                (Some("ExecutableSymlink"), Some(key)) if key == self.symlink => NativeClass::ExecutableSymlink,
+                (Some("RunfilesTree"), Some(key)) if key == self.runfiles_tree => NativeClass::RunfilesTree,
+                _ => NativeClass::Unproved,
+            }
+        }
+    }
+
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
     struct FixedMap {
         count: usize,
         keys: [u8; 32],
         values: [u8; 32],
         order: Option<[u8; 32]>,
+        native: NativeClass,
     }
+    // The one-byte class certificate fits the prior row's alignment padding.
+    const _: () = assert!(std::mem::size_of::<FixedMap>() <= 112);
 
     fn framed(hash: &mut Sha256, text: &str) {
         // All text has already been debited from the 4 MiB bound.
@@ -1516,6 +1690,7 @@ mod fixed_environment {
                 keys: keys.finalize().into(),
                 values: values(&sorted),
                 order,
+                native: NativeClass::Unproved,
             })
         }
 
@@ -1532,10 +1707,276 @@ mod fixed_environment {
         }
     }
 
-    pub(super) struct BazelCapture(Vec<Result<FixedMap, Reason>>);
+    pub(super) const NATIVE_TEXT_BYTES: usize = 2 << 20;
+    const NATIVE_TEXT_ROWS: usize = 1024;
+    const NATIVE_TEXT_LINE: usize = 4096;
+
+    // The text formatter emits this positive marker only for the pinned
+    // FileContentsProvider interface. Its only implementations are
+    // FileWriteAction, SourceManifestAction and RepoMappingManifestAction.
+    // The latter two distinct native mnemonics identify the concrete class.
+    // Environment text alone is a positive AbstractAction fixed-map
+    // observation, not a certificate of SymlinkTree's concrete native class.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum TextClaim<'a> {
+        SourceManifest,
+        RepoManifest,
+        TreePair(&'a str, &'a str),
+    }
+
+    #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+    struct TextKey {
+        family: &'static str,
+        owner: String,
+        configuration: String,
+        platform: Option<slug_identity_v2::CanonicalLabel>,
+        action_key: [u8; 32],
+    }
+
+    impl TextKey {
+        fn read(
+            family: &'static str,
+            owner: &str,
+            configuration: &str,
+            platform: Option<&str>,
+            key: &str,
+        ) -> Result<Self, Reason> {
+            if configuration.is_empty()
+                || configuration.len() > NATIVE_TEXT_LINE
+                || !configuration.bytes().all(|byte| byte.is_ascii_graphic())
+                || key.len() != 64
+                || !key
+                    .bytes()
+                    .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+            {
+                return Err("native_text_identity");
+            }
+            let mut action_key = [0; 32];
+            hex::decode_to_slice(key, &mut action_key).map_err(|_| "native_text_identity")?;
+            let owner = super::file_write_text::label(owner).map_err(|_| "native_text_identity")?;
+            let platform = platform
+                .map(super::file_write_text::label)
+                .transpose()
+                .map_err(|_| "native_text_identity")?;
+            Ok(Self {
+                family,
+                owner: owner.to_string(),
+                configuration: configuration.to_owned(),
+                platform,
+                action_key,
+            })
+        }
+    }
+
+    fn text_family(family: &str) -> Option<&'static str> {
+        match family {
+            "SourceSymlinkManifest" => Some("SourceSymlinkManifest"),
+            "RepoMappingManifest" => Some("RepoMappingManifest"),
+            "SymlinkTree" => Some("SymlinkTree"),
+            _ => None,
+        }
+    }
+
+    struct TextRow<'a> {
+        claim: Option<TextClaim<'a>>,
+        text_duplicate: bool,
+        raw_matches: usize,
+        ordinal: Option<usize>,
+    }
+
+    pub(super) struct NativeTextRoster<'a> {
+        rows: BTreeMap<TextKey, TextRow<'a>>,
+        text_count: usize,
+        raw_count: usize,
+    }
+
+    // The formatter does not escape its comma-delimited entry separator.
+    // A singleton with unescaped ASCII and no delimiter is unambiguous.
+    // Do not split more than one apparent row or infer empty from absence.
+    fn text_pair(value: &str) -> Option<(&str, &str)> {
+        let value = value.strip_prefix("  Environment: [")?.strip_suffix(']')?;
+        if !value
+            .bytes()
+            .all(|byte| (b' '..=b'~').contains(&byte) && !b",[]\\".contains(&byte))
+        {
+            return None;
+        }
+        let (key, value) = value.split_once('=')?;
+        if key.is_empty()
+            || !key
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        {
+            return None;
+        }
+        Some((key, value))
+    }
+
+    impl<'a> NativeTextRoster<'a> {
+        pub(super) fn parse(bytes: &'a [u8]) -> Result<Self, Reason> {
+            if bytes.is_empty() || bytes.len() > NATIVE_TEXT_BYTES {
+                return Err("native_text_byte_limit");
+            }
+            let text = std::str::from_utf8(bytes).map_err(|_| "native_text_utf8")?;
+            let body = text.strip_suffix("\n\n").ok_or("native_text_framing")?;
+            let mut result = Self {
+                rows: BTreeMap::new(),
+                text_count: 0,
+                raw_count: 0,
+            };
+            for block in body.split("\n\n") {
+                result.text_count += 1;
+                if result.text_count > NATIVE_TEXT_ROWS
+                    || block.split('\n').any(|line| {
+                        line.len() > NATIVE_TEXT_LINE || line.chars().any(char::is_control)
+                    })
+                {
+                    return Err("native_text_row_limit");
+                }
+                let mut lines = block.split('\n').peekable();
+                if !lines
+                    .next()
+                    .is_some_and(|line| line.starts_with("action '") && line.ends_with('\''))
+                {
+                    return Err("native_text_title");
+                }
+                let mut field = |prefix| lines.next().and_then(|line| line.strip_prefix(prefix));
+                let family = text_family(field("  Mnemonic: ").ok_or("native_text_mnemonic")?)
+                    .ok_or("native_text_mnemonic")?;
+                let owner = field("  Target: ").ok_or("native_text_identity")?;
+                let configuration = field("  Configuration: ").ok_or("native_text_identity")?;
+                let platform = if lines
+                    .peek()
+                    .is_some_and(|line| line.starts_with("  Execution platform: "))
+                {
+                    lines
+                        .next()
+                        .and_then(|line| line.strip_prefix("  Execution platform: "))
+                } else {
+                    None
+                };
+                let action_key = lines
+                    .next()
+                    .and_then(|line| line.strip_prefix("  ActionKey: "))
+                    .ok_or("native_text_identity")?;
+                let key = TextKey::read(family, owner, configuration, platform, action_key)?;
+                let environment = if lines
+                    .peek()
+                    .is_some_and(|line| line.starts_with("  Environment: "))
+                {
+                    lines.next()
+                } else {
+                    None
+                };
+                if lines
+                    .peek()
+                    .is_some_and(|line| line.starts_with("  ExecutionInfo: {"))
+                {
+                    if !lines.next().is_some_and(|line| line.ends_with('}')) {
+                        return Err("native_text_execution_info");
+                    }
+                }
+                let marker = lines.next();
+                if lines.next().is_some() {
+                    return Err("native_text_unknown_field");
+                }
+                let claim = match (family, environment, marker) {
+                    ("SourceSymlinkManifest", None, Some("  IsExecutable: false")) => {
+                        Some(TextClaim::SourceManifest)
+                    }
+                    ("RepoMappingManifest", None, Some("  IsExecutable: false")) => {
+                        Some(TextClaim::RepoManifest)
+                    }
+                    ("SymlinkTree", Some(text), None) => {
+                        text_pair(text).map(|(key, value)| TextClaim::TreePair(key, value))
+                    }
+                    (_, _, None | Some("  IsExecutable: false" | "  IsExecutable: true")) => None,
+                    _ => return Err("native_text_unknown_field"),
+                };
+                match result.rows.entry(key) {
+                    std::collections::btree_map::Entry::Vacant(slot) => {
+                        slot.insert(TextRow {
+                            claim,
+                            text_duplicate: false,
+                            raw_matches: 0,
+                            ordinal: None,
+                        });
+                    }
+                    std::collections::btree_map::Entry::Occupied(mut slot) => {
+                        let row = slot.get_mut();
+                        row.text_duplicate = true;
+                        row.claim = None;
+                    }
+                }
+            }
+            Ok(result)
+        }
+
+        // Match the unique complete identity on the exact paired raw graph.
+        // Even an ineligible duplicate raw row poisons the identity.
+        pub(super) fn observe(
+            &mut self,
+            family: &str,
+            owner: &str,
+            configuration: &str,
+            platform: Option<&str>,
+            action_key: &str,
+            ordinal: usize,
+            shape: bool,
+        ) {
+            let Some(family) = text_family(family) else {
+                return;
+            };
+            self.raw_count += 1;
+            let Ok(key) = TextKey::read(family, owner, configuration, platform, action_key) else {
+                return;
+            };
+            if let Some(row) = self.rows.get_mut(&key) {
+                row.raw_matches += 1;
+                row.ordinal = (row.raw_matches == 1 && shape).then_some(ordinal);
+            }
+        }
+
+        fn finish(self) -> (Vec<(usize, TextClaim<'a>)>, Value) {
+            let mut claims = Vec::new();
+            let mut duplicates = 0;
+            let mut unavailable = 0;
+            for row in self.rows.into_values() {
+                if row.text_duplicate || row.raw_matches > 1 {
+                    duplicates += 1;
+                } else if let (Some(ordinal), Some(claim)) = (row.ordinal, row.claim) {
+                    claims.push((ordinal, claim));
+                } else {
+                    unavailable += 1;
+                }
+            }
+            claims.sort_unstable_by_key(|(ordinal, _)| *ordinal);
+            let report = json!({"status":"captured","text_rows":self.text_count,
+                "raw_rows":self.raw_count,"joined":claims.len(),"ambiguous":duplicates,
+                "unavailable":unavailable});
+            (claims, report)
+        }
+    }
+
+    pub(super) struct BazelCapture(Vec<Result<FixedMap, Reason>>, Value);
+
 
     impl BazelCapture {
+        #[cfg(test)]
         pub(super) fn capture(actions: &[&Value]) -> Result<Self, Reason> {
+            Self::capture_with_text(actions, None)
+        }
+
+        pub(super) fn capture_with_text(
+            actions: &[&Value],
+            roster: Option<Result<NativeTextRoster<'_>, Reason>>,
+        ) -> Result<Self, Reason> {
+            let (claims, text_report) = match roster {
+                Some(Ok(roster)) => roster.finish(),
+                Some(Err(reason)) => (Vec::new(), json!({"status":"open","reason":reason})),
+                None => (Vec::new(), json!({"status":"not_requested"})),
+            };
+            let mut claims = claims.into_iter().peekable();
             if actions.is_empty() || actions.len() > inventory::MAX_ACTIONS {
                 return Err("fixed_environment_action_count");
             }
@@ -1544,11 +1985,17 @@ mod fixed_environment {
                 .try_reserve_exact(actions.len())
                 .map_err(|_| "fixed_environment_storage")?;
             let mut allowance = Allowance::default();
-            for action in actions {
+            let native_keys = NativeKeys::new();
+            for (ordinal, action) in actions.iter().enumerate() {
+                let claim = if claims.peek().is_some_and(|(index, _)| *index == ordinal) {
+                    claims.next().map(|(_, claim)| claim)
+                } else {
+                    None
+                };
                 let captured = (|| {
                     let rows = bazel::rows(action, "environmentVariables")
                         .map_err(|_| "invalid_bazel_fixed_environment")?;
-                    FixedMap::capture(
+                    let mut fixed = FixedMap::capture(
                         rows.iter().map(|row| {
                             let object =
                                 row.as_object().ok_or("invalid_bazel_fixed_environment")?;
@@ -1564,11 +2011,34 @@ mod fixed_environment {
                         }),
                         &mut allowance,
                         true,
-                    )
+                    )?;
+                    if fixed.count == 0 {
+                        fixed.native = native_keys.classify(action);
+                        if fixed.native == NativeClass::Unproved {
+                            match claim {
+                                Some(TextClaim::SourceManifest) => {
+                                    fixed.native = NativeClass::SourceManifest
+                                }
+                                Some(TextClaim::RepoManifest) => {
+                                    fixed.native = NativeClass::RepoManifest
+                                }
+                                Some(TextClaim::TreePair(key, value)) => {
+                                    fixed = FixedMap::capture(
+                                        std::iter::once(Ok((key, value))),
+                                        &mut allowance,
+                                        true,
+                                    )?;
+                                    fixed.native = NativeClass::TreeFixedMap;
+                                }
+                                None => {}
+                            }
+                        }
+                    }
+                    Ok(fixed)
                 })();
                 output.push(captured);
             }
-            Ok(Self(output))
+            Ok(Self(output, text_report))
         }
 
         pub(super) fn compare(
@@ -1577,7 +2047,7 @@ mod fixed_environment {
             slug: &edges::EdgeGraph,
             counterparts: &[usize],
             report: &Value,
-        ) -> Result<Value, Reason> {
+        ) -> Result<(Value, [usize; 3], Value), Reason> {
             let count = self.0.len();
             let inverse = invert(counterparts, count, slug.actions.len())?;
             let mut allowance = Allowance::default();
@@ -1637,10 +2107,38 @@ mod fixed_environment {
                 ) {
                     Err("fixed_environment_command_unavailable")
                 } else {
-                    if left.count == 0 && proved_non_command(action, row, report) {
+                    if left.count == 0
+                        && let Some(index) = proved_native_action_key(action, row, left.native)
+                    {
                         totals.native_inapplicable += 1;
+                        totals.native_key_classes[index] += 1;
+                    } else if left.count == 0 && proved_non_command(action, row, report) {
+                        totals.native_inapplicable += 1;
+                    } else if left.count == 0
+                        && let Some(index) = proved_manifest_text(action, row, left.native)
+                    {
+                        totals.native_inapplicable += 1;
+                        totals.manifest_text_classes[index] += 1;
                     } else {
                         totals.native_unproved += 1;
+                        totals.native_unproved_mnemonics.add(&row.family);
+                        if left.native == NativeClass::TreeFixedMap {
+                            let result = if let Some(RunfilesSupportActionSpec::SymlinkTree {
+                                environment,
+                                ..
+                            }) = action.runfiles_support_spec()
+                            {
+                                FixedMap::capture(
+                                    environment.declared_fixed().map(Ok),
+                                    &mut allowance,
+                                    true,
+                                )
+                                .and_then(|right| left.compare(right))
+                            } else {
+                                Err("native_text_tree_type")
+                            };
+                            totals.tree_fixed_observed[usize::from(result.is_err())] += 1;
+                        }
                         totals.note(
                             coordinate,
                             if left.count == 0 {
@@ -1653,14 +2151,22 @@ mod fixed_environment {
                     continue;
                 };
                 match right {
-                    Ok(right) => totals.command(coordinate, left, right),
+                    Ok(right) => totals.command(coordinate, &row.family, left, right),
                     Err(reason) => totals.refuse(coordinate, reason),
                 }
             }
             if actions.next().is_some() || totals.covered() != count {
                 return Err("fixed_environment_action_count");
             }
-            Ok(totals.report(count))
+            let census = json!({"scope":"paired_fixed_environment_residual_v1",
+                "paired_actions":count,
+                "native_unproved":totals.native_unproved_mnemonics.rows,
+                "value_unresolved":totals.value_unresolved_mnemonics.rows,
+                "manifest_text_classes":totals.manifest_text_classes,
+                "tree_fixed_observed":totals.tree_fixed_observed,
+                "text":self.1,
+            });
+            Ok((totals.report(count), totals.native_key_classes, census))
         }
     }
 
@@ -1685,6 +2191,79 @@ mod fixed_environment {
         Ok(inverse)
     }
 
+    fn proved_native_action_key(
+        action: &ConfiguredAction,
+        row: &edges::EdgeAction,
+        native: NativeClass,
+    ) -> Option<usize> {
+        let index = native.index()?;
+        if !native.matches_spec(action) {
+            return None;
+        }
+        match native {
+            NativeClass::ArtifactSymlink | NativeClass::ExecutableSymlink => {
+                let view = ConfiguredSymlinkActionView::from_configured_action(action).ok()?;
+                (view.mnemonic() == row.family.as_str()).then_some(index)
+            }
+            NativeClass::RunfilesTree => {
+                // The ordinary graph collector already walked this exact
+                // support action's declared inputs. A RunfilesTree carries
+                // its typed support/output but no launch environment.
+                let RunfilesSupportActionSpec::RunfilesTree { support, output } =
+                    action.runfiles_support_spec()? else { return None };
+                let AnalysisArtifact::Derived { owner, output: tree } = &support.tree else { return None };
+                (row.family == "RunfilesTree"
+                    && owner == &action.context().owner().artifact_owner()
+                    && tree == output
+                    && action.context().execution_platform().is_some()).then_some(index)
+            }
+            NativeClass::Unproved
+            | NativeClass::SourceManifest
+            | NativeClass::RepoManifest
+            | NativeClass::TreeFixedMap => None,
+        }
+    }
+
+    fn proved_manifest_text(
+        action: &ConfiguredAction,
+        row: &edges::EdgeAction,
+        native: NativeClass,
+    ) -> Option<usize> {
+        let (index, output, artifact) = match (native, action.runfiles_support_spec()?) {
+            (
+                NativeClass::SourceManifest,
+                RunfilesSupportActionSpec::SourceSymlinkManifest {
+                    support, output, ..
+                },
+            ) if row.family == "SourceSymlinkManifest" => (0, output, &support.input_manifest),
+            (
+                NativeClass::RepoManifest,
+                RunfilesSupportActionSpec::RepoMappingManifest {
+                    support, output, ..
+                },
+            ) if row.family == "RepoMappingManifest" => {
+                (1, output, support.repo_mapping_manifest.as_ref()?)
+            }
+            _ => return None,
+        };
+        let [sole] = action.outputs() else {
+            return None;
+        };
+        let AnalysisArtifact::Derived {
+            owner,
+            output: artifact,
+        } = artifact
+        else {
+            return None;
+        };
+        (sole == output
+            && artifact == output
+            && output.kind() == ActionOutputKind::File
+            && owner == &action.context().owner().artifact_owner()
+            && action.context().execution_platform().is_some())
+        .then_some(index)
+    }
+
     fn proved_non_command(
         action: &ConfiguredAction,
         row: &edges::EdgeAction,
@@ -1707,10 +2286,40 @@ mod fixed_environment {
             return repo_mapping::selects(row)
                 && report["repo_mapping_manifest"]["matched"].as_bool() == Some(true);
         }
-        // The graph has no positive CommandAction class discriminant for
-        // other families. In particular SymlinkTree and RunfilesTree retain
-        // launch environments outside the visible command field.
+        // SymlinkTree retains a real launch environment outside Bazel's
+        // visible CommandAction map. Its absent repeated field supplies no
+        // proof of the actual environment. Other unsupported classes remain open.
         false
+    }
+
+    // Retain at most 32 distinct ordinary mnemonic names in each census.
+    // Refuse arbitrary path/text in the report and aggregate overflow into
+    // an explicit other bucket.
+    #[derive(Default)]
+    struct Mnemonics {
+        rows: BTreeMap<String, usize>,
+    }
+
+    impl Mnemonics {
+        fn add(&mut self, mnemonic: &str) {
+            const MAX_MNEMONICS: usize = 32;
+            let bounded = !mnemonic.is_empty()
+                && mnemonic.len() <= 64
+                && mnemonic.as_bytes()[0].is_ascii_alphabetic()
+                && mnemonic
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_');
+            if bounded && let Some(count) = self.rows.get_mut(mnemonic) {
+                *count += 1;
+            } else {
+                let key = if bounded && self.rows.len() < MAX_MNEMONICS {
+                    mnemonic
+                } else {
+                    "other"
+                };
+                *self.rows.entry(key.to_owned()).or_default() += 1;
+            }
+        }
     }
 
     #[derive(Default)]
@@ -1720,7 +2329,12 @@ mod fixed_environment {
         key_differences: usize,
         value_unresolved: usize,
         native_inapplicable: usize,
+        native_key_classes: [usize; 3],
         native_unproved: usize,
+        native_unproved_mnemonics: Mnemonics,
+        value_unresolved_mnemonics: Mnemonics,
+        manifest_text_classes: [usize; 2],
+        tree_fixed_observed: [usize; 2],
         refused: usize,
         ordered_exact: usize,
         ordered_differences: usize,
@@ -1749,7 +2363,13 @@ mod fixed_environment {
             self.note(coordinate, reason);
         }
 
-        fn command(&mut self, coordinate: [usize; 2], left: FixedMap, right: FixedMap) {
+        fn command(
+            &mut self,
+            coordinate: [usize; 2],
+            mnemonic: &str,
+            left: FixedMap,
+            right: FixedMap,
+        ) {
             match left.compare(right) {
                 Ok(()) => {
                     self.command_exact += 1;
@@ -1769,6 +2389,7 @@ mod fixed_environment {
                 }
                 Err(reason @ "fixed_environment_value_unresolved") => {
                     self.value_unresolved += 1;
+                    self.value_unresolved_mnemonics.add(mnemonic);
                     self.first_value_unresolved.get_or_insert(coordinate);
                     self.note(coordinate, reason);
                 }
@@ -1801,6 +2422,215 @@ mod fixed_environment {
                 },
             })
         }
+    }
+
+    fn native_environment_text_requires_unique_identity_and_positive_marker() {
+        let key = "a".repeat(64);
+        let row = |family: &str, body: &str| {
+            format!(
+                "action 'manifest'\n  Mnemonic: {family}\n  Target: @@//:bin\n  Configuration: opt\n  Execution platform: @@//:platform\n  ActionKey: {key}\n{body}\n"
+            )
+        };
+        let source = row("SourceSymlinkManifest", "  IsExecutable: false\n");
+        let repo = row("RepoMappingManifest", "  IsExecutable: false\n");
+        let tree = row("SymlinkTree", "  Environment: [PATH=/usr/bin]\n");
+        let raw = [source.as_str(), repo.as_str(), tree.as_str()].concat();
+        let mut roster = NativeTextRoster::parse(raw.as_bytes()).unwrap();
+        roster.observe(
+            "SourceSymlinkManifest",
+            "@@//:bin",
+            "opt",
+            Some("@@//:platform"),
+            &key,
+            1,
+            true,
+        );
+        roster.observe(
+            "RepoMappingManifest",
+            "@@//:bin",
+            "opt",
+            Some("@@//:platform"),
+            &key,
+            2,
+            true,
+        );
+        roster.observe(
+            "SymlinkTree",
+            "@@//:bin",
+            "opt",
+            Some("@@//:platform"),
+            &key,
+            3,
+            true,
+        );
+        let (claims, report) = roster.finish();
+        assert_eq!(
+            claims,
+            [
+                (1, TextClaim::SourceManifest),
+                (2, TextClaim::RepoManifest),
+                (3, TextClaim::TreePair("PATH", "/usr/bin"))
+            ]
+        );
+        assert_eq!(report["joined"], 3);
+        let repeated = [source.as_str(), source.as_str(), repo.as_str()].concat();
+        let mut roster = NativeTextRoster::parse(repeated.as_bytes()).unwrap();
+        roster.observe(
+            "SourceSymlinkManifest",
+            "@@//:bin",
+            "opt",
+            Some("@@//:platform"),
+            &key,
+            1,
+            true,
+        );
+        roster.observe(
+            "RepoMappingManifest",
+            "@@//:bin",
+            "opt",
+            Some("@@//:platform"),
+            &key,
+            2,
+            true,
+        );
+        roster.observe(
+            "RepoMappingManifest",
+            "@@//:bin",
+            "opt",
+            Some("@@//:platform"),
+            &key,
+            3,
+            false,
+        );
+        let (claims, report) = roster.finish();
+        assert!(claims.is_empty());
+        assert_eq!(report["ambiguous"], 2);
+        let mut roster = NativeTextRoster::parse(source.as_bytes()).unwrap();
+        roster.observe(
+            "SourceSymlinkManifest",
+            "@@//:other",
+            "opt",
+            Some("@@//:platform"),
+            &key,
+            1,
+            true,
+        );
+        roster.observe(
+            "SourceSymlinkManifest",
+            "@@//:bin",
+            "dbg",
+            Some("@@//:platform"),
+            &key,
+            2,
+            true,
+        );
+        roster.observe(
+            "SourceSymlinkManifest",
+            "@@//:bin",
+            "opt",
+            Some("@@//:other"),
+            &key,
+            3,
+            true,
+        );
+        roster.observe(
+            "SourceSymlinkManifest",
+            "@@//:bin",
+            "opt",
+            Some("@@//:platform"),
+            &key,
+            4,
+            false,
+        );
+        assert!(roster.finish().0.is_empty());
+        let absent = row("SourceSymlinkManifest", "");
+        let mut roster = NativeTextRoster::parse(absent.as_bytes()).unwrap();
+        roster.observe(
+            "SourceSymlinkManifest",
+            "@@//:bin",
+            "opt",
+            Some("@@//:platform"),
+            &key,
+            1,
+            true,
+        );
+        assert!(roster.finish().0.is_empty());
+        let mut roster = NativeTextRoster::parse(source.as_bytes()).unwrap();
+        roster.observe(
+            "SourceSymlinkManifest",
+            "@@//:bin",
+            "opt",
+            Some("@@//:platform"),
+            &"b".repeat(64),
+            1,
+            true,
+        );
+        assert!(roster.finish().0.is_empty());
+        assert!(text_pair("  Environment: [A=x, B=y]").is_none());
+        assert!(text_pair("  Environment: [A=one\\u1234]").is_none());
+        assert!(text_pair("  Environment: [A=one]two]").is_none());
+    }
+
+    #[test]
+    fn native_environment_keys_require_exact_bazel_class_and_slug_action_kind() {
+        native_environment_text_requires_unique_identity_and_positive_marker();
+        use slug_build_api_v2::{ActionOutput, ArtifactInputs, DerivedArtifactRoot,
+            RetainedCommandLine, RetainedSpawnInvocation, SpawnExecutable, SpawnSpec, SymlinkSpec};
+        use slug_configuration_v2::SlugConfiguration;
+        use slug_configuration_v2::native::host::{AutoCpuToken, HostConversionInputs, HostPathFlavor};
+        use slug_identity_v2::CanonicalLabel;
+        use std::sync::Arc;
+
+        let keys = NativeKeys::new();
+        assert_eq!(keys.symlink, "c90914cc1e7ea06f84518cf4f179e63dbd20dad9358a550644494828e4a4ed28");
+        // This value occurs in the pinned rules-rust-073-toolchain-owner
+        // oracle's actual RunfilesTree rows, in addition to the source codec.
+        assert_eq!(keys.runfiles_tree, "64524680ae352918974e5de22f89166472d4f41ef8c12369e8c62a2141413139");
+        let raw = |mnemonic: &str, key: &str| json!({
+            "mnemonic": mnemonic, "actionKey": key, "outputIds": [1], "primaryOutputId": 1,
+        });
+        let link = raw("Symlink", &keys.symlink);
+        let executable = raw("ExecutableSymlink", &keys.symlink);
+        let tree = raw("RunfilesTree", &keys.runfiles_tree);
+        let wrong = raw("Symlink", &keys.runfiles_tree);
+        // Actual different Spawn key from the pinned oracle cannot authenticate
+        // the native class even if its mnemonic is replaced.
+        let spawn = raw("Symlink", "b250e7fb4b1b5dc85396ae35eff3010711737d1e0b9fbe6d6517c243bbe0a3a4");
+        let symlink_tree = raw("SymlinkTree", &keys.runfiles_tree);
+        let mut nonempty = link.clone();
+        nonempty["environmentVariables"] = json!([{"key": "A", "value": ""}]);
+        let mut command = link.clone();
+        command["arguments"] = json!(["cmd"]);
+        let mut absent_output = link.clone();
+        absent_output.as_object_mut().unwrap().remove("primaryOutputId");
+        let captured = BazelCapture::capture(&[&link, &executable, &tree, &wrong, &spawn,
+            &symlink_tree, &nonempty, &command, &absent_output]).unwrap();
+        assert_eq!(captured.0.iter().map(|row| row.unwrap().native).collect::<Vec<_>>(), [
+            NativeClass::ArtifactSymlink, NativeClass::ExecutableSymlink, NativeClass::RunfilesTree,
+            NativeClass::Unproved, NativeClass::Unproved, NativeClass::Unproved,
+            NativeClass::Unproved, NativeClass::Unproved, NativeClass::Unproved,
+        ]);
+        assert_eq!(captured.0[6].unwrap().count, 1);
+
+        // The matching Slug side is a nominal action spec, never just a mnemonic.
+        let host = HostConversionInputs::new(Some(AutoCpuToken::K8), Some(HostPathFlavor::Unix),
+            None, Arc::from([]), Arc::from([])).unwrap();
+        let root = DerivedArtifactRoot::bin(SlugConfiguration::default_target(&host).unwrap()).unwrap();
+        let output = ActionOutput::new(root, "link", ActionOutputKind::File);
+        let input = AnalysisArtifact::Source(CanonicalLabel::parse("@@//:input").unwrap());
+        let symlink = ActionSpec::symlink(SymlinkSpec::new(output.clone(),
+            SymlinkTarget::Artifact { input: input.clone(), require_executable: false, use_exec_root_for_source: false },
+            None::<&str>));
+        let spawn = ActionSpec::spawn(SpawnSpec::new(
+            RetainedSpawnInvocation::Executable(SpawnExecutable::Artifact(input)),
+            RetainedCommandLine::new(Vec::new()),
+            ArtifactInputs::new(Vec::new()), ArtifactInputs::new(Vec::new()),
+            vec![output], None, Default::default(), Default::default(), "Symlink", None::<&str>,
+        ));
+        assert!(NativeClass::ArtifactSymlink.matches_spec(&symlink));
+        assert!(!NativeClass::ArtifactSymlink.matches_spec(&spawn));
+        assert!(!NativeClass::ExecutableSymlink.matches_spec(&symlink));
+        assert!(!NativeClass::RunfilesTree.matches_spec(&symlink));
     }
 
     #[test]
@@ -1852,7 +2682,7 @@ mod fixed_environment {
         assert_eq!(parsed.0[1], Err("duplicate_fixed_environment_key"));
         assert_eq!(parsed.0[2], Err("invalid_bazel_fixed_environment"));
         let mut totals = Totals::default();
-        totals.command([1, 0], left, reordered);
+        totals.command([1, 0], "Rustc", left, reordered);
         let report = totals.report(1);
         assert_eq!(report["matched"], true);
         assert_eq!(report["declaration_order"]["matched"], false);
@@ -1861,4 +2691,63 @@ mod fixed_environment {
             json!([1, 0])
         );
     }
+}
+
+
+// The host decodes the original terminal lines as one independent projection.
+// This private fixture neither executes the selected action nor observes CAS.
+fn cache_rustc_stage1_projection_packet(stderr: &str) -> serde_json::Value {
+    let mut packet = [None; 3];
+    let open = |reason| serde_json::json!({"status":"open","reason":reason});
+    for line in stderr.lines() {
+        let (slot, max) = if line.starts_with(r#"{"slug_cache_rustc_parameter_projection":"#) {
+            (2, 4096)
+        } else if line.starts_with(r#"{"slug_aquery_prerequisites":"#) {
+            (1, 256)
+        } else if line.starts_with(r#"{"slug_graph_receipt":"#) {
+            if line.len() >= 4096 {
+                return open("terminal_section_invalid");
+            }
+            let Ok(row) = serde_json::from_str::<serde_json::Value>(line) else {
+                return open("terminal_section_invalid");
+            };
+            if row["slug_graph_receipt"]["section"].as_str() != Some("aquery_declarations") {
+                continue;
+            }
+            (0, 512)
+        } else {
+            continue;
+        };
+        if line.len() >= max || packet[slot].replace(line).is_some() {
+            return open("terminal_packet_invalid");
+        }
+    }
+    match packet {
+        [Some(declaration), Some(prerequisites), Some(projection)] => {
+            serde_json::json!({"status":"projection_only","packet":[declaration,prerequisites,projection]})
+        }
+        _ => open("terminal_projection_unavailable"),
+    }
+}
+
+#[test]
+fn cache_rustc_stage1_packet_is_bounded_and_rejects_duplicate_anchors() {
+    let declaration = r#"{"slug_graph_receipt":{"section":"aquery_declarations"}}"#;
+    let prerequisites = r#"{"slug_aquery_prerequisites":{}}"#;
+    let projection = r#"{"slug_cache_rustc_parameter_projection":{}}"#;
+    let raw = [declaration, prerequisites, projection].join("\n");
+    let packet = cache_rustc_stage1_projection_packet(&raw);
+    assert_eq!(packet["status"], "projection_only");
+    assert_eq!(packet["packet"], serde_json::json!([declaration, prerequisites, projection]));
+    assert_eq!(
+        cache_rustc_stage1_projection_packet(&format!("{raw}\n{projection}"))["reason"],
+        "terminal_packet_invalid",
+    );
+    assert_eq!(
+        cache_rustc_stage1_projection_packet(declaration)["reason"],
+        "terminal_projection_unavailable",
+    );
+    let oversized = format!("{declaration}\n{prerequisites}\n{{\"slug_cache_rustc_parameter_projection\":\"{}\"}}",
+        "a".repeat(4096));
+    assert_eq!(cache_rustc_stage1_projection_packet(&oversized)["reason"], "terminal_packet_invalid");
 }

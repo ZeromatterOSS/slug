@@ -10,6 +10,7 @@ COVERAGE_PREFIX = b'{"slug_graph_coverage":'
 REFUSAL_PREFIX = b'{"slug_graph_receipt_refusal":'
 NO_CONFIG_PREFIX = b'{"slug_cquery_no_config":'
 CQUERY_REFUSAL_COVERAGE = "configured_graph_receipt_unprojected"
+CACHE_RUSTC_PARAMETER_PREFIX = b'{"slug_cache_rustc_parameter_projection":'
 RUSTC_PARAMETER_PREFIX = b'{"slug_rustc_parameter_projection":'
 RUSTC_PARAMETER_COVERAGE_PREFIX = b'{"slug_rustc_parameter_coverage":'
 RUSTC_CRATE_ROOT_PREFIX = b'{"slug_rustc_crate_root_projection":'
@@ -209,6 +210,103 @@ def decode_aquery_prerequisites(stderr, declarations, action_limit):
             or not isinstance(row["sha256"], str) or SHA256.fullmatch(row["sha256"]) is None):
         raise ValueError("invalid Aquery prerequisite commitment")
     return row["count"], row["sha256"]
+
+
+def decode_cache_rustc_parameter_projection(stderr, declarations, prerequisites):
+    key = "slug_cache_rustc_parameter_projection"
+    row = None
+    for line in BytesIO(stderr):
+        if not line.startswith(CACHE_RUSTC_PARAMETER_PREFIX):
+            continue
+        if row is not None or not 0 < len(line) <= MAX_RECEIPT_BYTES:
+            raise ValueError("duplicate or oversized cache Rustc projection")
+        envelope = json.loads(line, object_pairs_hook=_unique_object)
+        if not isinstance(envelope, dict) or set(envelope) != {key}:
+            raise ValueError("invalid cache Rustc projection envelope")
+        row = envelope[key]
+        if not isinstance(row, dict):
+            raise ValueError("invalid cache Rustc projection")
+    if row is None:
+        raise ValueError("missing cache Rustc projection")
+
+    fields = {"version", "owner", "configuration", "action_count", "action", "local",
+              "producer_sha256", "declarations_sha256", "prerequisite_count", "prerequisite_sha256",
+              "primary", "path", "argument", "digest", "lines", "argv_sha256", "outputs"}
+    if (set(row) != fields or type(row["version"]) is not int or row["version"] != 1
+            or row["owner"] != "@@//app/slug_reapi_cache_v2:slug_reapi_cache_v2"
+            or not isinstance(row["configuration"], str)
+            or re.fullmatch(r"slugcfg-v2:[0-9a-f]{64}", row["configuration"]) is None
+            or any(type(row[name]) is not int for name in ("action_count", "action", "local", "prerequisite_count"))
+            or not 0 <= row["local"] <= row["action"] < row["action_count"] <= 8192
+            or not 0 < row["prerequisite_count"] <= 4096
+            or not isinstance(declarations, dict)
+            or type(declarations.get("rows")) is not int or 2 * row["action_count"] > declarations["rows"]
+            or row["declarations_sha256"] != declarations.get("sha256")
+            or (row["prerequisite_count"], row["prerequisite_sha256"]) != prerequisites
+            or any(not isinstance(row[name], str) or SHA256.fullmatch(row[name]) is None
+                   for name in ("producer_sha256", "declarations_sha256", "prerequisite_sha256", "argv_sha256"))):
+        raise ValueError("cache Rustc projection lacks its exact declaration and prerequisite identity")
+
+    prefix = "bazel-out/" + row["configuration"].replace(":", "-", 1) + "/bin/"
+    outputs = row["outputs"]
+    if (not isinstance(outputs, list) or not 0 < len(outputs) <= 64
+            or any(not isinstance(path, str) or not path.startswith(prefix)
+                   or len(path) > 1024 or not re.fullmatch(r"[a-zA-Z0-9_./-]+", path)
+                   or any(part in ("", ".", "..") for part in path.split("/"))
+                   for path in outputs)
+            or len(set(outputs)) != len(outputs)
+            or row["primary"] != outputs[0] or row["path"] != outputs[0] + "-0.params"
+            or row["path"] in outputs
+            or type(row["argument"]) is not int or not 0 < row["argument"] < 65_536
+            or type(row["lines"]) is not int or not 0 < row["lines"] <= 65_536
+            or not isinstance(row["digest"], str)
+            or not re.fullmatch(r"[0-9a-f]{64}/[1-9][0-9]{0,6}", row["digest"])
+            or int(row["digest"].split("/")[1]) > 4 << 20):
+        raise ValueError("invalid cache Rustc File roster or forced parameter")
+    return row
+
+
+def decode_cache_rustc_stage1_projection_packet(value, link):
+    # Verify the paired analysis render's selected cache Rustc declaration.
+    # The accepted Build and live CAS witness remain separate obligations.
+    if (type(value) is dict and set(value) == {"status", "reason"}
+            and value["status"] == "open" and type(value["reason"]) is str and value["reason"] in {
+                "render_unavailable", "terminal_section_invalid",
+                "terminal_packet_invalid", "terminal_projection_unavailable",
+            }):
+        return {"matched": False, "reason": value["reason"]}
+    if (type(value) is not dict or set(value) != {"status", "packet"}
+            or value["status"] != "projection_only"
+            or type(value["packet"]) is not list or len(value["packet"]) != 3):
+        raise ValueError("invalid cache Rustc projection packet")
+    prefixes = (DIGEST_PREFIX, b'{"slug_aquery_prerequisites":', CACHE_RUSTC_PARAMETER_PREFIX)
+    sizes = (512, 256, MAX_RECEIPT_BYTES)
+    lines = []
+    for line, prefix, limit in zip(value["packet"], prefixes, sizes, strict=True):
+        if type(line) is not str or "\n" in line or "\r" in line:
+            raise ValueError("invalid cache Rustc terminal packet line")
+        raw = line.encode("ascii") + b"\n"
+        if len(raw) > limit or not raw.startswith(prefix):
+            raise ValueError("invalid cache Rustc terminal packet line")
+        lines.append(raw)
+    stderr = b"".join(lines)
+    sections, coverage, refusal = decode_graph_sidecar(stderr, "aquery")
+    if set(sections) != {"aquery_declarations"} or coverage or refusal is not None:
+        raise ValueError("invalid cache Rustc terminal declaration")
+    declarations = sections["aquery_declarations"]
+    prerequisites = decode_aquery_prerequisites(stderr, declarations, 4096)
+    projection = decode_cache_rustc_parameter_projection(stderr, declarations, prerequisites)
+    if (type(link) is not dict or link.get("matched") is not True
+            or link.get("scope") != "cache_rustc_same_render_parameter"
+            or type(link.get("slug_action")) is not int
+            or link["slug_action"] != projection["action"]
+            or any(link.get(key) != projection[key] for key in (
+                "declarations_sha256", "configuration", "primary", "path", "digest", "argv_sha256",
+            ))
+            or any(type(link.get(key)) is not int or link[key] != projection[key]
+                   for key in ("argument", "lines"))):
+        return {"matched": False, "reason": "paired_parameter_projection_differs"}
+    return {"matched": True, "scope": "cache_rustc_stage1_projection", "projection": projection}
 
 
 def decode_rustc_parameter_projection(stderr):

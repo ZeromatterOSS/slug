@@ -176,12 +176,31 @@ impl FileOwnerFrame {
         action_ordinal: u32,
         coordinate: &impl Fn(&AnalysisArtifact) -> Option<(u32, u32)>,
     ) -> Result<(), GraphReceiptError> {
+        self.write_with_node_bound(row, action_ordinal, coordinate, MAX_NODES)
+    }
+
+    pub(super) fn write_direct(
+        self,
+        row: &mut GraphReceiptRecord<'_>,
+        action_ordinal: u32,
+        coordinate: &impl Fn(&AnalysisArtifact) -> Option<(u32, u32)>,
+    ) -> Result<(), GraphReceiptError> {
+        self.write_with_node_bound(row, action_ordinal, coordinate, 1)
+    }
+
+    fn write_with_node_bound(
+        self,
+        row: &mut GraphReceiptRecord<'_>,
+        action_ordinal: u32,
+        coordinate: &impl Fn(&AnalysisArtifact) -> Option<(u32, u32)>,
+        node_bound: usize,
+    ) -> Result<(), GraphReceiptError> {
         row.field(1, |value| value.u32(action_ordinal))?;
         row.field(2, |value| {
             value.bytes_parts([&self.segment.to_be_bytes(), &self.call.to_be_bytes()])
         })?;
         row.field(3, |value| {
-            write_definitions(value, self.binding, |value, file| {
+            write_definitions_with_bound(value, self.binding, node_bound, |value, file| {
                 write_field_artifact_reference(value, file, coordinate)
             })
         })
@@ -189,8 +208,16 @@ impl FileOwnerFrame {
 }
 
 pub(super) fn definition_scratch() -> Result<(usize, usize), GraphReceiptError> {
-    Nodes::fresh_reservation_quote(MAX_NODES)
-        .zip(FileOccurrenceOrdinals::fresh_reservation_quote(MAX_NODES))
+    definition_scratch_with_bound(MAX_NODES)
+}
+
+pub(super) fn direct_definition_scratch() -> Result<(usize, usize), GraphReceiptError> {
+    definition_scratch_with_bound(1)
+}
+
+fn definition_scratch_with_bound(bound: usize) -> Result<(usize, usize), GraphReceiptError> {
+    Nodes::fresh_reservation_quote(bound)
+        .zip(FileOccurrenceOrdinals::fresh_reservation_quote(bound))
         .and_then(|((node_work, node_bytes), (alias_work, alias_bytes))| {
             Some((
                 node_work.checked_add(alias_work)?,
@@ -206,10 +233,19 @@ pub(super) fn write_definitions(
     binding: AnalysisDepsetNodeIdentity,
     write_file: impl FnMut(GraphReceiptValue<'_>, &AnalysisArtifact) -> Written,
 ) -> Written {
-    definition_scratch()?;
-    let mut nodes = Nodes::with_capacity(MAX_NODES);
+    write_definitions_with_bound(value, binding, MAX_NODES, write_file)
+}
+
+fn write_definitions_with_bound(
+    value: GraphReceiptValue<'_>,
+    binding: AnalysisDepsetNodeIdentity,
+    node_bound: usize,
+    write_file: impl FnMut(GraphReceiptValue<'_>, &AnalysisArtifact) -> Written,
+) -> Written {
+    definition_scratch_with_bound(node_bound)?;
+    let mut nodes = Nodes::with_capacity(node_bound);
     nodes.insert(binding, ());
-    write_definition_rows(value, nodes, write_file)
+    write_definition_rows(value, nodes, node_bound, write_file)
 }
 
 pub(super) fn joined_definition_scratch() -> Result<(usize, usize), GraphReceiptError> {
@@ -247,22 +283,23 @@ pub(super) fn write_joined_definitions(
         row.field(1, |value| value.bytes_parts([
             &roots[0].to_be_bytes()[..], &roots[1].to_be_bytes()[..],
         ]))?;
-        row.field(2, |value| write_definition_rows(value, nodes, write_file))
+        row.field(2, |value| write_definition_rows(value, nodes, MAX_NODES, write_file))
     })
 }
 
 fn write_definition_rows(
     value: GraphReceiptValue<'_>,
     mut nodes: Nodes,
+    node_bound: usize,
     mut write_file: impl FnMut(GraphReceiptValue<'_>, &AnalysisArtifact) -> Written,
 ) -> Written {
-    let mut occurrences = FileOccurrenceOrdinals::with_capacity(MAX_NODES);
-    value.streaming_sequence(MAX_NODES, |items| {
+    let mut occurrences = FileOccurrenceOrdinals::with_capacity(node_bound);
+    value.streaming_sequence(node_bound, |items| {
         let mut ordinal = 0;
         while let Some((key, _)) = nodes.get_index(ordinal) {
             let depset = key.depset().clone();
             let occurrence =
-                file_occurrence_ordinal(&mut occurrences, MAX_NODES, depset.occurrence(), |_| {
+                file_occurrence_ordinal(&mut occurrences, node_bound, depset.occurrence(), |_| {
                     Ok(())
                 })?;
             let order = match depset.order() {
@@ -284,13 +321,16 @@ fn write_definition_rows(
                                     match native_file_slot(slot, "authored File depset leaf")? {
                                         NativeFileSlot::Direct(file) => write_file(value, file),
                                         NativeFileSlot::Transitive(child) => {
+                                            if node_bound == 1 {
+                                                return Err(SHAPE);
+                                            }
                                             let key = child.node_identity();
                                             let index =
                                                 if let Some(index) = nodes.get_index_of(&key) {
                                                     index
                                                 } else {
                                                     let index = nodes.len();
-                                                    if index == MAX_NODES {
+                                                    if index == node_bound {
                                                         return Err(GraphReceiptError::Limit(
                                                             GraphReceiptLimit::Rows,
                                                         ));
@@ -314,6 +354,39 @@ fn write_definition_rows(
         }
         Ok(())
     })
+}
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+pub(super) fn check_direct_definition_sizing() {
+    use slug_build_api_v2::AnalysisValue;
+    use slug_identity_v2::CanonicalLabel;
+    use slug_query_v2::receipt::{GraphReceiptLimits, GraphReceiptVerb, GraphReceiptWriter};
+    let members = (0..36).map(|n| AnalysisValue::artifact(AnalysisArtifact::Source(
+        CanonicalLabel::parse(&format!("@@//pkg:stdlib_{n}")).unwrap(),
+    ))).collect::<Vec<_>>();
+    let direct = AnalysisDepset::new(DepsetOrder::Default, members, vec![]).unwrap();
+    let transitive = AnalysisDepset::new(DepsetOrder::Default, vec![AnalysisValue::artifact(AnalysisArtifact::Source(
+        CanonicalLabel::parse("@@//:extra").unwrap(),
+    ))], vec![direct.clone()]).unwrap();
+    let prove = |depset: &AnalysisDepset, compact: bool, visits: usize| {
+        let mut writer = GraphReceiptWriter::new(GraphReceiptVerb::Aquery, "file_owner",
+            GraphReceiptLimits::new(1, visits, 128 << 10, 16)).unwrap();
+        let work = if compact { direct_definition_scratch() } else { definition_scratch() }?.0;
+        writer.record(2, |row| {
+            row.charge_shape_visits(work)?;
+            let frame = FileOwnerFrame::new(2, 3, depset.node_identity());
+            if compact { frame.write_direct(row, 7, &|_| None) } else { frame.write(row, 7, &|_| None) }
+        })?;
+        writer.finish()
+    };
+    let old = prove(&direct, false, 8192).unwrap();
+    let exact = prove(&direct, true, 8192).unwrap();
+    assert_eq!((old.sha256, old.encoded_bytes, old.rows), (exact.sha256, exact.encoded_bytes, exact.rows));
+    assert_eq!(old.visits - exact.visits, definition_scratch().unwrap().0 - direct_definition_scratch().unwrap().0);
+    assert!(old.visits > exact.visits);
+    assert_eq!(prove(&direct, true, exact.visits).unwrap().sha256, exact.sha256);
+    assert_eq!(prove(&direct, true, exact.visits - 1), Err(GraphReceiptError::Limit(GraphReceiptLimit::Visits)));
+    assert!(prove(&transitive, true, 8192).is_err());
 }
 
 pub(super) fn refusal(error: GraphReceiptError) -> &'static str {

@@ -60,29 +60,36 @@ and six whole CrateInfo rows reduced omissions to 2,692 with no prior losses
 (`a5155750…`). The 5,895,400 late visits included 10,363 frozen-prefix lookups
 and 4,488,318 charged lookup visits using 33,846 reserved bytes. DepInfo still
 owes its nested BuildInfo body; the selected Toolchain proof stops at
-definition 29. Clean candidate `de3038fc…` passed 12 O3 controls, then refused
-the installed `legacy_prefix` gate. Qualify the separate provider-prefix,
-Source and pair predicates before committing the clean suffix.
+definition 29. Clean `d5cbaa03…` passed 13 O3 controls and authenticated
+three lanes: 162 Source proofs in both baseline and candidate, tag 26 improved
+from seven to eight, and two whole CcInfo rows were added with all seven
+required sections and prior provider prefix unchanged. Source and pair floors
+refused. The active Source replay had 180 more paid visits; qualify compact
+exact Source lookup and pair preparation before the clean suffix.
 
 Clean `58540faa…` passed 28 O3 Rust and 29 Python controls. Candidate
-`45f7d87a…` passed 33 Rust and 32 Python controls, preserved all earlier
-floors and the 8M Aquery lane. All 126 CargoBuildScriptRun commands and four
-of eight CppCompile commands matched. All eight CppCompile projections
-matched, with explicit compiler-word and owner-include roles; executable
-File identity remains open. The 4,027 paired actions include 1,659 exact
-fixed maps and 1,651 exact orders. Native action key proofs classified 1,334
-more absent command environments, leaving 776 native unproved, 127 unresolved
-values and eight unavailable orders. At the cache target, 46/48 CcInfo,
-24/25 CrateInfo and 7/10 DepInfo fields matched. All three private library
-body projections matched; complete Cc nominal and HeaderInfo dependency
-proofs remain open. All 16 nested BuildInfo bodies matched (Bazel/Slug nominal
-1/16 and 16/16); seven direct CrateInfo alias projections and nominal
-identities matched. Selected Rustc matched 208/209 words (57 raw, 151 typed);
-word 92 is an authenticated stdlib dirname call whose bounded proof refused.
-Its Stage 1 projection matched the declarations, selected producer and 2,571
-prerequisites, 134 lines and 19,302 bytes (`029d775c…`). Actual Slug CAS
-execution remains open. Broad Rustc roster capture was unavailable. Stage 10.3
-and 10.4 remain open; scratch and output custody were restored.
+`45f7d87a…` resolved 1,334 native action environment classes and four C++
+commands but refused the Rustc family roster. Clean `d97eeb67…` passed 33
+Rust and 32 Python controls, preserving all prior floors and the 8M Aquery
+lane. All 126 CargoBuildScriptRun and eight CppCompile logical commands
+matched; C++ executable File identity remains open. The 4,027 paired actions
+include 1,659 exact fixed maps, 1,651 exact orders and 1,974 proved native
+inapplicable maps. Exact text joined 765 rows, classifying 255 Source and
+254 RepoMapping manifests. Residual native classes are 255 SymlinkTree,
+eight TranslateBuildInfo and four SolibSymlink. Fixed values remain unresolved
+in 126 Cargo actions and one Rustc; eight orders remain unavailable.
+At the cache target, 46/48 CcInfo, 24/25 CrateInfo and 7/10 DepInfo fields
+matched, including all three private library body projections, 16 nested
+BuildInfo bodies (Bazel/Slug nominal 1/16 and 16/16) and seven direct CrateInfo
+alias projections and nominal identities. Whole provider collections remain
+open. The selected Rustc matched 208/209 words (57 raw, 151 typed); word 92
+is a stdlib dirname call with a member-visit refusal. The actual Rustc
+roster is 947 Rustc and zero RustcMetadata. All 947 rendered; 127 captured
+literal projections and all offered typed roles matched, zero whole Rustc
+commands. The selected Stage 1 projection matched declarations, producer and
+2,571 prerequisites, 134 lines and 19,302 bytes (`029d775c…`); actual CAS
+execution remains open. Stage 10.3 and 10.4 remain open; scratch and output
+custody were restored.
 
 Installed O3 qualification at `7e4edac6e` used Stage 0 image
 `a3a27e3b…/98651392` and the verified 39-file source overlay `b4226769…`.

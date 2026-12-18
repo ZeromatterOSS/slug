@@ -23,6 +23,9 @@ pub trait CcVariableAccess: Sized {
     ) -> Result<Self::Sequence, CcFeatureError>;
     fn truthy(&mut self, value: &Self::Value) -> Result<bool, CcFeatureError>;
 
+    /// True only for an actual text value, not a File or boolean converted to text.
+    fn is_literal_string(&self, _value: &Self::Value) -> bool { false }
+
     /// A fresh native Single scope, including its own dotted lookup cache.
     /// The binding is already an adapted value, not a raw sequence container.
     fn with_binding(&self, name: &str, value: Self::Value) -> Self;
@@ -94,14 +97,14 @@ impl CcFeatureConfiguration {
         action: &str,
         variables: &mut impl CcVariableAccess,
     ) -> Result<Vec<CompactString>, CcFeatureError> {
-        self.get_command_line_observed(action, variables, |_| {})
+        self.get_command_line_observed(action, variables, |_, _| {})
     }
 
     pub(crate) fn get_command_line_observed(
         &self,
         action: &str,
         variables: &mut impl CcVariableAccess,
-        mut observe: impl FnMut(&[CcStringChunk]),
+        mut observe: impl FnMut(&[CcStringChunk], bool),
     ) -> Result<Vec<CompactString>, CcFeatureError> {
         let mut output = Vec::new();
         if self.action_is_enabled(action) {
@@ -142,7 +145,7 @@ impl CcFeatureConfiguration {
                             continue;
                         }
                     }
-                    output.push((entry.key.clone(), expand_chunks(&entry.value, variables)?));
+                    output.push((entry.key.clone(), expand_chunks(&entry.value, variables, false)?.0));
                 }
             }
         }
@@ -175,14 +178,14 @@ impl CcFeatureConfiguration {
         action: &str,
         variables: &mut impl CcVariableAccess,
         output: &mut Vec<CompactString>,
-        observe: &mut impl FnMut(&[CcStringChunk]),
+        observe: &mut impl FnMut(&[CcStringChunk], bool),
     ) -> Result<(), CcFeatureError> {
         for set in sets {
             if !self.predicates_match(&set.with_features) || !set.actions.contains(action) {
                 continue;
             }
             for group in &set.flag_groups {
-                expand_group(group, variables, output, observe)?;
+                expand_group(group, variables, output, false, observe)?;
             }
         }
         Ok(())
@@ -201,8 +204,10 @@ fn required<A: CcVariableAccess>(
 fn expand_chunks(
     chunks: &[CcStringChunk],
     variables: &mut impl CcVariableAccess,
-) -> Result<CompactString, CcFeatureError> {
+    iterating_user_flags: bool,
+) -> Result<(CompactString, bool), CcFeatureError> {
     let mut output = String::new();
+    let mut literal_user_flag = false;
     for chunk in chunks {
         match chunk {
             CcStringChunk::Literal(value) | CcStringChunk::RelativePath(value) => {
@@ -211,18 +216,22 @@ fn expand_chunks(
             }
             CcStringChunk::Variable(name) => {
                 let value = required(variables, name)?;
+                if iterating_user_flags && chunks.len() == 1 && name.as_str() == "user_compile_flags" {
+                    literal_user_flag = variables.is_literal_string(&value);
+                }
                 output.push_str(&variables.string(&value, name)?);
             }
         }
     }
-    Ok(output.into())
+    Ok((output.into(), literal_user_flag))
 }
 
 fn expand_group(
     group: &CcFlagGroup,
     variables: &mut impl CcVariableAccess,
     output: &mut Vec<CompactString>,
-    observe: &mut impl FnMut(&[CcStringChunk]),
+    iterating_user_flags: bool,
+    observe: &mut impl FnMut(&[CcStringChunk], bool),
 ) -> Result<(), CcFeatureError> {
     if let Some(name) = &group.expand_if_available {
         if variables.lookup(name, false)?.is_none() {
@@ -267,10 +276,10 @@ fn expand_group(
             // Native Sequence adapts each raw element when its iterator advances,
             // before this element's child guards, not before earlier expansions.
             let mut nested = variables.with_binding(name, value?);
-            expand_children(&group.expandables, &mut nested, output, observe)?;
+            expand_children(&group.expandables, &mut nested, output, iterating_user_flags || name.as_str() == "user_compile_flags", observe)?;
         }
     } else {
-        expand_children(&group.expandables, variables, output, observe)?;
+        expand_children(&group.expandables, variables, output, iterating_user_flags, observe)?;
     }
     Ok(())
 }
@@ -279,15 +288,17 @@ fn expand_children(
     children: &[CcExpandable],
     variables: &mut impl CcVariableAccess,
     output: &mut Vec<CompactString>,
-    observe: &mut impl FnMut(&[CcStringChunk]),
+    iterating_user_flags: bool,
+    observe: &mut impl FnMut(&[CcStringChunk], bool),
 ) -> Result<(), CcFeatureError> {
     for child in children {
         match child {
             CcExpandable::Flag(chunks) => {
-                output.push(expand_chunks(chunks, variables)?);
-                observe(chunks);
+                let (word, literal_user_flag) = expand_chunks(chunks, variables, iterating_user_flags)?;
+                output.push(word);
+                observe(chunks, literal_user_flag);
             }
-            CcExpandable::Group(group) => expand_group(group, variables, output, observe)?,
+            CcExpandable::Group(group) => expand_group(group, variables, output, iterating_user_flags, observe)?,
         }
     }
     Ok(())

@@ -27,7 +27,16 @@ impl CppCompileSpec {
     /// Neither the retained variables nor the selection changes between routes.
     #[doc(hidden)]
     pub fn expand_command_line_options_observed(
-        &self, observe: impl FnMut(&[crate::cc_features::CcStringChunk]),
+        &self, mut observe: impl FnMut(&[crate::cc_features::CcStringChunk]),
+    ) -> Result<Vec<CompactString>, CcFeatureError> {
+        self.expand_command_line_options_typed_observed(|chunks, _| observe(chunks))
+    }
+
+    /// Reports whether the whole word is an actual string from the iterated
+    /// user_compile_flags binding in the same ordinary expansion.
+    #[doc(hidden)]
+    pub fn expand_command_line_options_typed_observed(
+        &self, observe: impl FnMut(&[crate::cc_features::CcStringChunk], bool),
     ) -> Result<Vec<CompactString>, CcFeatureError> {
         let data = self.data();
         // CppCompileAction.getOverwrittenVariables returns an empty Variables

@@ -242,6 +242,9 @@ impl CcVariableAccess for OwnedCcVariableAccess<'_> {
             value => Ok(Some(value)),
         }
     }
+    fn is_literal_string(&self, value: &Entry) -> bool {
+        matches!(value, Entry::Value(value) if matches!(value.kind(), AnalysisValueKind::String(_)))
+    }
     fn string(&mut self, value: &Entry, name: &str) -> Result<CompactString, CcFeatureError> {
         if let Entry::Value(value) = value {
             match value.kind() {

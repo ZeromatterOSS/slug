@@ -42,7 +42,7 @@ use super::rustc_mapper::PinnedFileMapper;
 use super::rustc_mapper::pinned_file_mapper;
 
 pub(super) const SUPPLEMENT: u16 = 3;
-const MAX_SLOTS: usize = 128;
+pub(in crate::runtime) const MAX_SLOTS: usize = 128;
 const MAX_DESCRIPTORS: usize = 2 * (MAX_SLOTS + 1) + 1;
 type FileDescriptors = SmallMap<PublishedValueIdentity, ()>;
 const MAX_RECIPE_VISITS: usize = 4096;
@@ -360,13 +360,29 @@ impl RustFileMapperOwner<'_> {
         coordinate: &impl Fn(&AnalysisArtifact) -> Option<(u32, u32)>,
         out_dir_work: &mut usize,
     ) -> Result<Option<[u32; 2]>, GraphReceiptError> {
+        self.write_with_bounds(row, action, coordinate, out_dir_work, false, MAX_DESCRIPTORS)
+    }
+
+    fn write_with_bounds(
+        self,
+        row: &mut GraphReceiptRecord<'_>,
+        action: u32,
+        coordinate: &impl Fn(&AnalysisArtifact) -> Option<(u32, u32)>,
+        out_dir_work: &mut usize,
+        direct: bool,
+        descriptor_capacity: usize,
+    ) -> Result<Option<[u32; 2]>, GraphReceiptError> {
         if self.mapped.successors().any(|slot| {
             matches!(native_file_slot(slot, "Rust stdlib File"),
                 Ok(NativeFileSlot::Direct(file @ AnalysisArtifact::Derived { .. })) if coordinate(file).is_none())
         }) {
             return Err(BINDING);
         }
-        self.files.write(row, action, coordinate)?;
+        if direct {
+            self.files.write_direct(row, action, coordinate)?;
+        } else {
+            self.files.write(row, action, coordinate)?;
+        }
         row.field(4, |value| {
             value.record(1, |row| {
                 row.field(1, |value| value.u32(self.route.source))?;
@@ -398,12 +414,12 @@ impl RustFileMapperOwner<'_> {
         // By construction tag 3 denotes pinned _get_dirname and the exact
         // AddAll options above. Descriptor IDs are local to this proof and
         // include the original leaf aliases across both guarded roots.
-        if !FileDescriptors::storage_bytes_for_capacity(MAX_DESCRIPTORS)
+        if !FileDescriptors::storage_bytes_for_capacity(descriptor_capacity)
             .is_some_and(|bytes| bytes <= 32 << 10)
         {
             return Err(GraphReceiptError::Limit(GraphReceiptLimit::Bytes));
         }
-        let mut descriptors = FileDescriptors::with_capacity(MAX_DESCRIPTORS);
+        let mut descriptors = FileDescriptors::with_capacity(descriptor_capacity);
         row.field(7, |value| {
             write_descriptor(value, self.args_original, self.mapped, &mut descriptors)
         })?;
@@ -449,6 +465,8 @@ impl RustFileMapperOwner<'_> {
 impl<'a> RustFileMapperOwner<'a> {
     /// The out-dir call is only a candidate until the body writer binds its
     /// pinned mapper and exact primary producer.
+    pub(super) fn stdlib_file_count(&self) -> usize { self.mapped.successors().len() }
+
     pub(super) fn range_coordinates(&self) -> ([usize; 2], Option<[usize; 2]>) {
         (self.files.coordinate(), self.out_dir.as_ref().map(|out| out.position.map(|i| i as usize)))
     }
@@ -462,19 +480,98 @@ impl<'a> RustFileMapperOwner<'a> {
         action: u32,
         coordinate: &impl Fn(&AnalysisArtifact) -> Option<(u32, u32)>,
         out_dir_work: &mut usize,
+        compact: bool,
+        phase: &mut super::RustcFileRoleProofPhase,
     ) -> Result<BoundRustcFileRoles<'a>, GraphReceiptError> {
         let spawn = self.spawn;
         let stdlib = (self.files.coordinate(), self.mapped);
         let out_dir = self.out_dir.as_ref().map(|out| (out.position, out.artifact));
-        let (file_setup, _) = super::plain_file_owner::definition_scratch()?;
-        let (descriptor_setup, _) = FileDescriptors::fresh_reservation_quote(MAX_DESCRIPTORS)
+        *phase = super::RustcFileRoleProofPhase::Scratch;
+        // admit proved the exact Args / provider / input occurrence, a single
+        // native node of direct Files. Descriptor roots may still differ and
+        // aliases may span them; reserve every possible distinct descriptor.
+        let descriptor_capacity = if compact {
+            direct_descriptor_capacity(self.mapped.successors().len(), self.provider_original.is_some(), self.out_dir.is_some())?
+        } else { MAX_DESCRIPTORS };
+        let (file_setup, _) = if compact {
+            super::plain_file_owner::direct_definition_scratch()
+        } else { super::plain_file_owner::definition_scratch() }?;
+        let (descriptor_setup, _) = FileDescriptors::fresh_reservation_quote(descriptor_capacity)
             .ok_or(GraphReceiptError::Limit(GraphReceiptLimit::Bytes))?;
         row.charge_shape_visits(file_setup + descriptor_setup)?;
-        let written = self.write(row, action, coordinate, out_dir_work)?;
+        *phase = super::RustcFileRoleProofPhase::OwnerBody;
+        let written = self.write_with_bounds(row, action, coordinate, out_dir_work, compact, descriptor_capacity)?;
         let out_dir = out_dir.filter(|(position, _)| Some(*position) == written)
             .map(|(position, artifact)| (position.map(|i| i as usize), artifact));
         Ok(BoundRustcFileRoles { spawn, stdlib, out_dir })
     }
+}
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+fn direct_descriptor_capacity(files: usize, provider: bool, out_dir: bool) -> Result<usize, GraphReceiptError> {
+    if !(1..=MAX_SLOTS).contains(&files) { return Err(SHAPE); }
+    let capacity = (files + 1) * (1 + usize::from(provider)) + usize::from(out_dir);
+    debug_assert!(capacity <= MAX_DESCRIPTORS);
+    Ok(capacity)
+}
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+fn check_compact_descriptor_aliases() {
+    use std::sync::Arc;
+    use slug_build_api_v2::{AnalysisValue, DepsetOrder};
+    use slug_build_api_v2::published_value::*;
+    use slug_query_v2::receipt::{GraphReceiptLimits, GraphReceiptVerb, GraphReceiptWriter};
+    #[derive(Debug)]
+    struct OriginalSlots;
+    impl PublishedOriginalBinding for OriginalSlots {
+        fn as_any(&self) -> &dyn std::any::Any { self }
+        fn root_count(&self) -> usize { 5 }
+        fn imported_arenas(&self) -> &[PublishedValueArena] { &[] }
+    }
+    let values = ["@@//:first", "@@//:second"].map(|label| AnalysisValue::artifact(
+        AnalysisArtifact::Source(CanonicalLabel::parse(label).unwrap()),
+    ));
+    let depset = AnalysisDepset::new(DepsetOrder::Default, values.to_vec(), vec![]).unwrap();
+    let mut builder = PublishedValueArenaBuilder::new();
+    let args = builder.reserve().unwrap();
+    let provider = builder.reserve().unwrap();
+    let [shared, left, right] = [0,1,1].map(|index| {
+        let leaf = builder.reserve().unwrap();
+        builder.set_source_artifact(leaf, &values[index]).unwrap();
+        builder.set_original_slot(leaf, PublishedRootSlot::new(leaf.index()).unwrap()).unwrap();
+        leaf
+    });
+    for (root, second) in [(args,left),(provider,right)] {
+        builder.set_depset(root, depset.order(), AnalysisValueType::Artifact, depset.depth(), depset.occurrence(),
+            &[PublishedDepsetInput::direct(PublishedEdge::Local(shared)), PublishedDepsetInput::direct(PublishedEdge::Local(second))]).unwrap();
+        builder.set_original_slot(root, PublishedRootSlot::new(root.index()).unwrap()).unwrap();
+    }
+    let arena = builder.seal(Arc::new(OriginalSlots)).unwrap();
+    let [args, provider, shared, left, right] = [args,provider,shared,left,right].map(|id| arena.value(id).unwrap());
+    let prove = |capacity: usize, visits: usize| {
+        let work = FileDescriptors::fresh_reservation_quote(capacity).unwrap().0;
+        let mut writer = GraphReceiptWriter::new(GraphReceiptVerb::Aquery, "file_descriptors",
+            GraphReceiptLimits::new(1, visits, 4096, 16)).unwrap();
+        writer.record(3, |row| {
+            row.charge_shape_visits(work)?;
+            let mut ids = FileDescriptors::with_capacity(capacity);
+            row.field(1, |value| write_descriptor(value, &args, &depset, &mut ids))?;
+            row.field(2, |value| write_descriptor(value, &provider, &depset, &mut ids))?;
+            assert_eq!(ids.len(), 5);
+            for (ordinal, value) in [&args,&shared,&left,&provider,&right].into_iter().enumerate() {
+                assert_eq!(ids.get_index_of(&value.identity()), Some(ordinal));
+            }
+            Ok(())
+        })?;
+        writer.finish()
+    };
+    let bound = direct_descriptor_capacity(2,true,false).unwrap();
+    let old = prove(MAX_DESCRIPTORS,8192).unwrap();
+    let compact = prove(bound,8192).unwrap();
+    assert_eq!((old.sha256,old.encoded_bytes), (compact.sha256,compact.encoded_bytes));
+    assert_eq!(old.visits - compact.visits, FileDescriptors::fresh_reservation_quote(MAX_DESCRIPTORS).unwrap().0 - FileDescriptors::fresh_reservation_quote(bound).unwrap().0);
+    assert_eq!(prove(bound,compact.visits).unwrap().sha256, compact.sha256);
+    assert_eq!(prove(bound,compact.visits-1), Err(GraphReceiptError::Limit(GraphReceiptLimit::Visits)));
 }
 
 #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
@@ -498,12 +595,10 @@ const ROLE_RANGE: GraphReceiptError = GraphReceiptError::Unsupported("rustc_file
 impl BoundRustcFileRoles<'_> {
     /// The caller supplies the ordinary observer's exact range for this
     /// coordinate and binds its forced parameter interval to the File body.
-    pub(super) fn verify_range(
-        &self,
-        observed: &ObservedSpawnArguments<'_>,
-        coordinate: [usize; 2],
-        range: std::ops::Range<usize>,
-        work: &mut usize,
+    pub(super) fn verify_range_with_members(
+        &self, observed: &ObservedSpawnArguments<'_>, coordinate: [usize; 2],
+        range: std::ops::Range<usize>, work: &mut usize,
+        visit: impl FnMut(&AnalysisArtifact, u16, &mut usize) -> Result<(),GraphReceiptError>,
     ) -> Result<RenderedRustcFileRole, GraphReceiptError> {
         if !observed.execution_directories_for(self.spawn) {
             return Err(ROLE_RANGE);
@@ -516,7 +611,7 @@ impl BoundRustcFileRoles<'_> {
         }
         let words = observed.argv().get(range).ok_or(ROLE_RANGE)?;
         if coordinate == self.stdlib.0 {
-            return verify_stdlib_words(self.stdlib.1, words, work);
+            return verify_stdlib_words_with_members(self.stdlib.1, words, work, visit);
         }
         let (position, artifact) = self.out_dir.ok_or(ROLE_RANGE)?;
         if coordinate != position {
@@ -544,9 +639,15 @@ fn checked_role_dirname(file: &AnalysisArtifact, work: &mut usize) -> Result<Str
 
 #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
 fn verify_stdlib_words(
-    files: &AnalysisDepset,
-    words: &[String],
-    work: &mut usize,
+    files: &AnalysisDepset, words: &[String], work: &mut usize,
+) -> Result<RenderedRustcFileRole, GraphReceiptError> {
+    verify_stdlib_words_with_members(files,words,work,|_,_,_|Ok(()))
+}
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+fn verify_stdlib_words_with_members(
+    files: &AnalysisDepset, words: &[String], work: &mut usize,
+    mut visit: impl FnMut(&AnalysisArtifact,u16,&mut usize)->Result<(),GraphReceiptError>,
 ) -> Result<RenderedRustcFileRole, GraphReceiptError> {
     let slots = files.successors();
     let file_count = slots.len();
@@ -565,15 +666,16 @@ fn verify_stdlib_words(
         // The admitted default-order row has only direct Files. Removing a
         // repeated File cannot change the first occurrence of its directory.
         // The already verified output prefix supplies the deduplication keys.
-        let mut seen = false;
-        for pair in words[..consumed].chunks_exact(2) {
+        let mut seen = None;
+        for (group,pair) in words[..consumed].chunks_exact(2).enumerate() {
             charge(work, 1 + dirname.len().min(pair[1].len()).div_ceil(64))?;
             if pair[1] == dirname {
-                seen = true;
+                seen = Some(group);
                 break;
             }
         }
-        if seen {
+        if let Some(group)=seen {
+            visit(file,group as u16,work)?;
             continue;
         }
         let [flag, operand] = words.get(consumed..consumed + 2).ok_or(ROLE_RANGE)? else {
@@ -583,6 +685,7 @@ fn verify_stdlib_words(
         if flag != "-L" || operand != &dirname {
             return Err(ROLE_RANGE);
         }
+        visit(file,(consumed/2) as u16,work)?;
         consumed += 2;
     }
     if consumed != words.len() {
@@ -835,6 +938,33 @@ fn pinned_stdlib_role_uses_the_selected_type_and_exact_spawn_input() {
         wrong.bind(&foreign, &mut remaining).err(),
         Some(GraphReceiptError::Unsupported("input_occurrence_absent")),
     );
+}
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+pub(super) fn check_stdlib_member_groups() {
+    super::plain_file_owner::check_direct_definition_sizing();
+    assert_eq!(direct_descriptor_capacity(36,true,true),Ok(75));
+    assert_eq!(direct_descriptor_capacity(36,false,true),Ok(38));
+    assert_eq!(direct_descriptor_capacity(MAX_SLOTS,true,true),Ok(MAX_DESCRIPTORS));
+    assert!(direct_descriptor_capacity(0,true,true).is_err());
+    assert!(direct_descriptor_capacity(MAX_SLOTS+1,true,true).is_err());
+    assert!(FileDescriptors::fresh_reservation_quote(75).unwrap().0 < FileDescriptors::fresh_reservation_quote(MAX_DESCRIPTORS).unwrap().0);
+    check_compact_descriptor_aliases();
+    use slug_build_api_v2::{AnalysisValue, DepsetOrder};
+    let file=|label|AnalysisValue::artifact(AnalysisArtifact::Source(CanonicalLabel::parse(label).unwrap()));
+    let members=[file("@@//z:first"),file("@@foreign+//a:one"),file("@@//z:other")];
+    let stdlib=AnalysisDepset::new(DepsetOrder::Default,members.to_vec(),vec![]).unwrap();
+    let words=["-L","z","-L","external/foreign+/a"].map(str::to_owned);
+    let mut groups=Vec::new();
+    assert_eq!(verify_stdlib_words_with_members(&stdlib,&words,&mut 1024,|file,group,_| {
+        groups.push((file.dirname(),group)); Ok(())
+    }),Ok(RenderedRustcFileRole::StdlibSpawnInput {files:3,directories:2}));
+    assert_eq!(groups,[("z".to_owned(),0),("external/foreign+/a".to_owned(),1),("z".to_owned(),0)]);
+    let mut calls=0;
+    assert!(verify_stdlib_words_with_members(&stdlib,&words,&mut 1024,|_,_,_| {
+        calls+=1; if calls==2 {Err(ROLE_RANGE)} else {Ok(())}
+    }).is_err());
+    assert_eq!(calls,2);
 }
 
 #[cfg(all(test, feature = "installed-cquery-diagnostic"))]

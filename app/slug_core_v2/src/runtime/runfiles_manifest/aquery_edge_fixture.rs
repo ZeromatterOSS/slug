@@ -203,6 +203,19 @@ pub(super) fn bazel_family_commands(fixture: &Value) -> Option<Result<Vec<u8>, &
     })
 }
 
+pub(super) fn rustc_family_commands(fixture: &Value) -> Option<Result<Vec<u8>, &'static str>> {
+    fixture.get("rustc_family_commands").map(|request| {
+        const INVALID: &str = "family_command_fixture_custody";
+        if !is_installed_bootstrap(fixture) || request.as_object().is_none_or(|row| row.len()!=2) {return Err(INVALID);}
+        let path=Path::new(request["path"].as_str().ok_or(INVALID)?);
+        let graph=Path::new(fixture["bazel_graph"].as_str().ok_or(INVALID)?);
+        if path.parent()!=graph.parent() || path.file_name()!=Some(std::ffi::OsStr::new("bazel-rustc-family-commands.json")){return Err(INVALID);}
+        let bytes=try_read_bounded(path,"Bazel Rustc compact family logical words",4<<20).map_err(|_|INVALID)?;
+        if request["sha256"].as_str()!=Some(hex::encode(Sha256::digest(&bytes)).as_str()){return Err(INVALID);}
+        Ok(bytes)
+    })
+}
+
 pub(super) fn bazel_graph(fixture: &Value) -> Vec<u8> {
     if is_installed_bootstrap(fixture) {
         return read_pinned(
@@ -276,6 +289,46 @@ pub(super) fn bazel_file_write_text(fixture: &Value) -> Option<Result<Vec<u8>, S
         let actual: [u8; 32] = Sha256::digest(&bytes).into();
         if actual != expected {
             return Err("Bazel FileWrite text SHA-256 differs from the fixture".into());
+        }
+        Ok(bytes)
+    })
+}
+
+pub(super) fn bazel_native_environment_text(fixture: &Value) -> Option<Result<Vec<u8>, String>> {
+    fixture.get("bazel_native_environment_text").map(|value| {
+        let fields = value
+            .as_object()
+            .ok_or("invalid Bazel native environment witness manifest")?;
+        if fixture["production_edge_profile"].as_str() != Some("installed_bootstrap")
+            || fixture["compare_fixed_environment_map"].as_bool() != Some(true)
+            || fields.len() != 5
+            || value["scope"].as_str() != Some("installed_bootstrap_native_environment_text_v1")
+            || value["configuration_flags"].as_array().is_none()
+            || value["configuration_flags"] != fixture["configuration_flags"]
+            || value["bazel_graph_sha256"].as_str().is_none()
+            || value["bazel_graph_sha256"] != fixture["bazel_graph_sha256"]
+        {
+            return Err(
+                "Bazel native environment witness differs from the protected graph scope".into(),
+            );
+        }
+        let mut expected = [0; 32];
+        let digest = value["sha256"]
+            .as_str()
+            .ok_or("missing Bazel native environment text digest")?;
+        hex::decode_to_slice(digest, &mut expected)
+            .map_err(|_| "invalid Bazel native environment text digest")?;
+        let path = value["path"]
+            .as_str()
+            .ok_or("missing Bazel native environment text path")?;
+        let bytes = try_read_bounded(
+            Path::new(path),
+            "Bazel native environment text",
+            super::fixed_environment::NATIVE_TEXT_BYTES as u64,
+        )?;
+        let actual: [u8; 32] = Sha256::digest(&bytes).into();
+        if actual != expected {
+            return Err("Bazel native environment text SHA-256 differs from the fixture".into());
         }
         Ok(bytes)
     })

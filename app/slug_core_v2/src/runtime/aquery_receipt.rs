@@ -75,6 +75,9 @@ use super::symlink_action_equivalence::equivalent_artifact_symlinks;
 
 #[path = "aquery_authored_args.rs"]
 mod authored_args;
+#[path = "aquery_cache_rustc.rs"]
+mod cache_rustc;
+pub(super) use cache_rustc::selected as selected_cache_rustc;
 #[path = "aquery_cargo_manifest_inputs.rs"]
 mod cargo_manifest_inputs;
 #[cfg(all(
@@ -282,9 +285,13 @@ impl<'a> PrerequisiteCapture<'a> {
         producers: &Producers<'_>,
         seeds: PendingActions,
         budget: &mut (usize, usize),
+        cache_ordinal: Option<u32>,
         #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
         provider_membership: &mut [u32; 2],
-    ) -> Result<prerequisite_membership::Commitment, (&'static str, GraphReceiptError)> {
+    ) -> Result<
+        (prerequisite_membership::Commitment, Option<cache_rustc::Binding<'a>>),
+        (&'static str, GraphReceiptError),
+    > {
         use prerequisite_membership::Commitment;
         use prerequisite_membership::charge;
         const SCOPE: GraphReceiptError =
@@ -308,12 +315,14 @@ impl<'a> PrerequisiteCapture<'a> {
                 &mut None,
             )
             .map_err(|error| ("walk", error))?;
-        let mut owners = self.evaluation.analyses();
+        let selected_evaluation: &'a BuildCommandEvaluation = self.evaluation;
+        let mut owners = selected_evaluation.analyses();
         let mut owner = owners.next().ok_or(("fingerprint", SCOPE))?;
         let mut start = 0;
         let mut end = owner.actions().len();
         let mut phase = "fingerprint";
         let mut coupled_peer = None;
+        let mut cache_binding = None;
         let fingerprint = |global: usize,
                            budget: &mut (usize, usize),
                            structural: &mut prerequisite_membership::StructuralVisits| {
@@ -366,6 +375,9 @@ impl<'a> PrerequisiteCapture<'a> {
                 _ => SCOPE,
             })?;
             charge(budget, 0, bytes)?;
+            if cache_ordinal.is_some_and(|selected| selected as usize == global) {
+                cache_binding = cache_rustc::Binding::new(action, owner, global, ordinal, fingerprint);
+            }
             Ok(fingerprint)
         };
         let mut members = Commitment::fingerprint_membership(
@@ -379,7 +391,7 @@ impl<'a> PrerequisiteCapture<'a> {
             .finish_commitment(&mut members, budget)
             .map_err(|error| ("sort", error))?;
         charge(budget, 1, 256).map_err(|error| ("envelope", error))?;
-        Ok(result)
+        Ok((result, cache_binding))
     }
 }
 
@@ -417,8 +429,8 @@ impl<'a> AqueryDeclarationReceipt<'a> {
                 seeds.insert(ordinal);
             }
         })?;
-        let commitment = capture.close(
-            evaluation, &self.producers, seeds, budget,
+        let (commitment, _) = capture.close(
+            evaluation, &self.producers, seeds, budget, None,
             #[cfg(feature = "installed-cquery-diagnostic")]
             &mut [0; 2],
         ).map_err(|(_, error)| error)?;
@@ -501,6 +513,7 @@ impl<'a> AqueryDeclarationReceipt<'a> {
             ordinal: 0,
             coverage,
             rustc_parameter: RustcParameterProjection::default(),
+            cache_rustc: cache_rustc::Projection::default(),
             #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
             rustc_call_range: None,
             #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
@@ -663,6 +676,12 @@ impl<'a> AqueryDeclarationReceipt<'a> {
             "requested roots residual unavailable",
         ));
         let mut prerequisites = None;
+        let mut fields = fields;
+        let cache_rustc = if fields.ordinal as usize == self.action_count {
+            std::mem::take(&mut fields.cache_rustc)
+        } else {
+            cache_rustc::Projection::Refused
+        };
         let (fields, mut coverage, rustc_parameter) = fields.finish(self.action_count);
         let mut samples = std::mem::take(&mut coverage.samples);
         if let Some(fields) = fields {
@@ -944,6 +963,7 @@ impl<'a> AqueryDeclarationReceipt<'a> {
                         &self.producers,
                         seeds.expect("capture owns seed table"),
                         &mut remaining,
+                        cache_rustc.ordinal(),
                         #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
                         &mut samples.prerequisite_provider_membership,
                     )
@@ -1012,6 +1032,15 @@ impl<'a> AqueryDeclarationReceipt<'a> {
                 output.push_str(
                     &authored.terminal_json(GraphReceiptVerb::Aquery, authored_args::SECTION)?,
                 );
+                if roots.is_ok() {
+                    cache_rustc::append_completed(
+                        &cache_rustc,
+                        &self.declarations.sha256,
+                        self.action_count,
+                        prerequisites.as_ref().and_then(|result| result.as_ref().ok()),
+                        &mut output,
+                    );
+                }
                 // Literal savings are a separate future whole-recipe pool.
                 // They were withheld from legacy proof admission and tag 7.
                 let (visits, bytes) = saved_authored.literals;
@@ -1064,7 +1093,7 @@ impl<'a> AqueryDeclarationReceipt<'a> {
         }
         requested_roots::append_terminal(&mut output, &self.declarations.sha256, roots);
         match (prerequisites, prerequisite_capture) {
-            (Some(Ok(proof)), _) => proof.append_terminal(&self.declarations.sha256, &mut output),
+            (Some(Ok((proof, _))), _) => proof.append_terminal(&self.declarations.sha256, &mut output),
             (Some(Err((phase, error))), _) => {
                 samples.prerequisite_capture_refusal = Some((phase, refusal_reason(error)));
             }
@@ -1634,6 +1663,7 @@ pub(super) struct ActionFields<'a> {
     ordinal: u32,
     coverage: FieldCoverage,
     rustc_parameter: RustcParameterProjection,
+    cache_rustc: cache_rustc::Projection,
     #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
     pub(super) rustc_call_range: Option<RustcCallRangeProbe<'a>>,
     #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
@@ -1649,14 +1679,14 @@ pub(super) struct ActionFields<'a> {
 #[repr(u8)]
 pub(in crate::runtime) enum CppWordOrigin {
     Literal, Source, Object, Dotd, Seed, Include, QuoteInclude, SystemInclude,
-    FrameworkInclude, Sysroot, ForcedInclude, ToolchainDirectory, Unknown,
+    FrameworkInclude, Sysroot, ForcedInclude, ToolchainDirectory, Unknown, PreprocessorDefine, UserCompileFlag,
 }
 
 #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
 impl CppWordOrigin {
     pub(super) const MAX_WORDS: usize = 65_536;
 
-    pub(super) fn from_chunks(chunks: &[slug_build_api_v2::cc_features::CcStringChunk]) -> Self {
+    pub(super) fn from_chunks(chunks: &[slug_build_api_v2::cc_features::CcStringChunk], literal_user_flag: bool) -> Self {
         use slug_build_api_v2::cc_features::CcStringChunk::{Literal, RelativePath, Variable};
         match chunks {
             [Variable(name)] => match name.as_str() {
@@ -1666,6 +1696,7 @@ impl CppWordOrigin {
                 "quote_include_paths" => Self::QuoteInclude,
                 "system_include_paths" => Self::SystemInclude,
                 "includes" => Self::ForcedInclude,
+                "user_compile_flags" if literal_user_flag => Self::UserCompileFlag,
                 _ => Self::Unknown,
             },
             [Literal(prefix), Variable(name)] => match (prefix.as_str(), name.as_str()) {
@@ -1673,6 +1704,7 @@ impl CppWordOrigin {
                 ("-I", "include_paths") => Self::Include,
                 ("-F", "framework_include_paths") => Self::FrameworkInclude,
                 ("--sysroot=", "sysroot") => Self::Sysroot,
+                ("-D", "preprocessor_defines") => Self::PreprocessorDefine,
                 _ => Self::Unknown,
             },
             [Literal(prefix), RelativePath(_)] if prefix.as_str() == "-B" => Self::ToolchainDirectory,
@@ -1684,10 +1716,21 @@ impl CppWordOrigin {
 
 #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
 pub(in crate::runtime) trait FamilyCommandObserver {
+    fn wants_rustc_family(&self, _ordinal:u32) -> bool { false }
+    fn admit_rustc_roles(&mut self, _ordinal:u32, _argv:&[String]) -> (bool,bool) { (false,false) }
+    fn rustc_family(&mut self, _ordinal:u32, _argv:&[String], _roles:&[FamilyRustcRole<'_>], _summary_paid:bool) {}
     fn spawn(&mut self, ordinal:u32, action:&ConfiguredAction, argv:&[String],
         coordinate:&dyn Fn(&AnalysisArtifact)->Option<(u32,u32)>, cargo_authority:bool);
     fn cpp(&mut self, ordinal:u32, view:ConfiguredCppCompileActionView<'_>, options:&[CompactString],
         origins: Option<&[CppWordOrigin]>, coordinate:&dyn Fn(&AnalysisArtifact)->Option<(u32,u32)>);
+}
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+pub(in crate::runtime) struct FamilyRustcRole<'a> {
+    pub(in crate::runtime) position: u16,
+    pub(in crate::runtime) role: &'static str,
+    pub(in crate::runtime) producer: u32,
+    pub(in crate::runtime) output: &'a ActionOutput,
 }
 
 #[derive(Default)]
@@ -2093,7 +2136,28 @@ impl<'a> RustcCallRangeProbe<'a> {
 }
 
 #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
-const RUSTC_FILE_ROLE_VISITS: usize = 8192;
+pub(in crate::runtime) const RUSTC_FILE_ROLE_VISITS: usize = 8192;
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+#[derive(Clone, Copy)]
+enum RustcFileRoleProofPhase { Initial, Scratch, OwnerBody, StdlibRange, MemberCoordinate, OutDirRange, FinalFields, Finish }
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+impl RustcFileRoleProofPhase {
+    fn limit_reason(self, limit: GraphReceiptLimit) -> &'static str {
+        const CODES: [[&str; 4]; 8] = [
+            ["rustc_stdlib_search_initial_rows", "rustc_stdlib_search_initial_visits", "rustc_stdlib_search_initial_bytes", "rustc_stdlib_search_initial_depth"],
+            ["rustc_stdlib_search_scratch_rows", "rustc_stdlib_search_scratch_visits", "rustc_stdlib_search_scratch_bytes", "rustc_stdlib_search_scratch_depth"],
+            ["rustc_stdlib_search_owner_rows", "rustc_stdlib_search_owner_visits", "rustc_stdlib_search_owner_bytes", "rustc_stdlib_search_owner_depth"],
+            ["rustc_stdlib_search_range_rows", "rustc_stdlib_search_range_visits", "rustc_stdlib_search_range_bytes", "rustc_stdlib_search_range_depth"],
+            ["rustc_stdlib_search_member_rows", "rustc_stdlib_search_member_visits", "rustc_stdlib_search_member_bytes", "rustc_stdlib_search_member_depth"],
+            ["rustc_stdlib_search_out_dir_rows", "rustc_stdlib_search_out_dir_visits", "rustc_stdlib_search_out_dir_bytes", "rustc_stdlib_search_out_dir_depth"],
+            ["rustc_stdlib_search_fields_rows", "rustc_stdlib_search_fields_visits", "rustc_stdlib_search_fields_bytes", "rustc_stdlib_search_fields_depth"],
+            ["rustc_stdlib_search_finish_rows", "rustc_stdlib_search_finish_visits", "rustc_stdlib_search_finish_bytes", "rustc_stdlib_search_finish_depth"],
+        ];
+        CODES[self as usize][match limit { GraphReceiptLimit::Rows => 0, GraphReceiptLimit::Visits => 1, GraphReceiptLimit::Bytes => 2, GraphReceiptLimit::Depth => 3 }]
+    }
+}
 
 #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
 struct PreparedRustcFileRoles<'a> {
@@ -2130,6 +2194,15 @@ impl<'a> PreparedRustcFileRoles<'a> {
         ranges: &RustcObservedCallRanges,
         producers: &Producers<'_>,
     ) -> Result<serde_json::Value, GraphReceiptError> {
+        self.prove_with_members(captured, calls, ranges, producers, false, &mut RustcFileRoleProofPhase::Initial, |_,_,_|Ok(())).map(|(report,_)|report)
+    }
+
+    fn prove_with_members(
+        self, captured: &RustcRenderedCalls<'_>, calls: RustcObservedCalls,
+        ranges: &RustcObservedCallRanges, producers: &Producers<'_>,
+        compact: bool, phase: &mut RustcFileRoleProofPhase,
+        mut visit: impl FnMut(&AnalysisArtifact,u16,&mut usize)->Result<(),GraphReceiptError>,
+    ) -> Result<(serde_json::Value,[u8;32]), GraphReceiptError> {
         use rust_dirname_owner::RenderedRustcFileRole;
         const SHAPE: GraphReceiptError = GraphReceiptError::Unsupported("rustc_file_role_shape");
         let Self { owner, stdlib, out_dir, work_left } = self;
@@ -2146,18 +2219,26 @@ impl<'a> PreparedRustcFileRoles<'a> {
                 row,
                 captured.ordinal,
                 &|artifact| declared_artifact_coordinate(producers, artifact),
-                &mut out_dir_work,
+                &mut out_dir_work, compact, phase,
             )?;
             row.charge_shape_visits(out_dir_work)?;
             let offered = row.remaining_visits();
             let mut remaining = offered;
-            let (stdlib_span, stdlib_role) = RustcFileRoleRange::bind(
-                captured, &bindings, stdlib, calls.range(ranges, stdlib), &mut remaining,
+            *phase = RustcFileRoleProofPhase::StdlibRange;
+            let (stdlib_span, stdlib_role) = RustcFileRoleRange::bind_with_members(
+                captured, &bindings, stdlib, calls.range(ranges, stdlib), &mut remaining, |file, group, work| {
+                    *phase = RustcFileRoleProofPhase::MemberCoordinate;
+                    visit(file, group, work)?;
+                    *phase = RustcFileRoleProofPhase::StdlibRange;
+                    Ok(())
+                },
             )?;
+            *phase = RustcFileRoleProofPhase::OutDirRange;
             let (out_dir_span, out_dir_role) = RustcFileRoleRange::bind(
                 captured, &bindings, out_dir, calls.range(ranges, out_dir), &mut remaining,
             )?;
             row.charge_shape_visits(offered - remaining)?;
+            *phase = RustcFileRoleProofPhase::FinalFields;
             let RenderedRustcFileRole::StdlibSpawnInput { files, directories } = stdlib_role else {
                 return Err(SHAPE);
             };
@@ -2178,15 +2259,16 @@ impl<'a> PreparedRustcFileRoles<'a> {
             summary = Some((stdlib_span.positions, out_dir_span.positions, files, directories));
             Ok(())
         })?;
+        *phase = RustcFileRoleProofPhase::Finish;
         let digest = writer.finish()?;
         let (stdlib, out_dir, files, directories) = summary.ok_or(SHAPE)?;
-        Ok(serde_json::json!({
+        Ok((serde_json::json!({
             "status": "proved",
             "mask": 3,
             "stdlib": [stdlib, [files, directories]],
             "out_dir": out_dir,
             "sha256": hex::encode(digest.sha256),
-        }))
+        }),digest.sha256))
     }
 }
 
@@ -2205,6 +2287,14 @@ impl<'a> RustcFileRoleRange<'a> {
         range: Option<std::ops::Range<usize>>,
         work: &mut usize,
     ) -> Result<(Self, rust_dirname_owner::RenderedRustcFileRole), GraphReceiptError> {
+        Self::bind_with_members(captured,bindings,coordinate,range,work,|_,_,_|Ok(()))
+    }
+
+    fn bind_with_members(
+        captured: &'a RustcRenderedCalls<'_>, bindings: &rust_dirname_owner::BoundRustcFileRoles<'_>,
+        coordinate:[usize;2], range:Option<std::ops::Range<usize>>, work:&mut usize,
+        visit:impl FnMut(&AnalysisArtifact,u16,&mut usize)->Result<(),GraphReceiptError>,
+    ) -> Result<(Self,rust_dirname_owner::RenderedRustcFileRole),GraphReceiptError> {
         const RANGE: GraphReceiptError = GraphReceiptError::Unsupported("rustc_file_role_range");
         let range = range.ok_or(RANGE)?;
         let (lines, words) = rustc_parameter_words(
@@ -2214,7 +2304,7 @@ impl<'a> RustcFileRoleRange<'a> {
             coordinate[0],
             range.clone(),
         ).map_err(GraphReceiptError::Unsupported)?;
-        let role = bindings.verify_range(captured.observed, coordinate, range.clone(), work)?;
+        let role = bindings.verify_range_with_members(captured.observed, coordinate, range.clone(), work, visit)?;
         let mut positions = [0; 6];
         for (slot, position) in positions.iter_mut()
             .zip([coordinate[0], coordinate[1], range.start, range.end, lines.start, lines.end])
@@ -3446,6 +3536,7 @@ impl ActionFields<'_> {
         &self,
         spec: &SpawnSpec,
         selected_rustc: bool,
+        selected_cache: bool,
         #[cfg(all(test, feature = "installed-cquery-diagnostic"))] observe_call: bool,
     ) -> Option<Vec<usize>> {
         const MAX_OFFSETS: usize = 4096;
@@ -3454,6 +3545,7 @@ impl ActionFields<'_> {
         if self.writer.is_none()
             && !observe_call
             && !(selected_rustc && matches!(self.rustc_parameter, RustcParameterProjection::Unseen))
+            && !(selected_cache && matches!(self.cache_rustc, cache_rustc::Projection::Unseen))
         {
             return None;
         }
@@ -3524,13 +3616,68 @@ impl ActionFields<'_> {
         }
     }
 
+    pub(super) fn observe_cache_rustc(
+        &mut self,
+        spec: &SpawnSpec,
+        argv: &[String],
+        observed: Option<&ObservedSpawnArguments<'_>>,
+    ) {
+        self.cache_rustc.observe(
+            self.ordinal, spec, argv, observed.map(ObservedSpawnArguments::segment_ends),
+        );
+    }
+
     #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
-    pub(super) fn observe_family_spawn(&mut self, action:&ConfiguredAction, argv:&[String]) {
+    pub(super) fn wants_rustc_family(&self) -> bool {
+        self.family_command.as_ref().is_some_and(|observer|observer.borrow().wants_rustc_family(self.ordinal))
+    }
+
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    pub(super) fn observe_family_spawn(&mut self, action:&ConfiguredAction, argv:&[String], observed:Option<&ObservedSpawnArguments<'_>>) {
         if let Some(observer) = self.family_command.as_ref() {
+            let mut rustc = observer.borrow_mut();
+            if rustc.wants_rustc_family(self.ordinal) {
+                let (summary_paid, roles_paid)=rustc.admit_rustc_roles(self.ordinal, argv);
+                let roles = if roles_paid {
+                    self.family_rustc_roles(action, observed)
+                } else { Vec::new() };
+                rustc.rustc_family(self.ordinal, argv, &roles, summary_paid);
+                return;
+            }
+            drop(rustc);
             let coordinate=|artifact:&AnalysisArtifact| declared_artifact_coordinate(&self.producers,artifact);
             let authority=cargo_manifest_inputs::pinned_command_authority(action,self.ordinal,argv,&coordinate);
             observer.borrow_mut().spawn(self.ordinal,action,argv,&coordinate,authority);
         }
+    }
+
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    fn family_rustc_roles<'a>(&'a self, action:&'a ConfiguredAction, observed:Option<&ObservedSpawnArguments<'_>>) -> Vec<FamilyRustcRole<'a>> {
+        use slug_build_api_v2::{RetainedSpawnInvocation, SpawnExecutable};
+        let Some(spawn)=action.spawn_spec() else {return Vec::new()};
+        let Some(observed)=observed.filter(|row|row.execution_directories_for(spawn)) else {return Vec::new()};
+        let Some(primary)=action.outputs().first() else {return Vec::new()};
+        let Some(declaration)=self.producers.get(&(action.context().owner().artifact_owner(),primary)) else {return Vec::new()};
+        if !std::ptr::eq(declaration.declaration,action) || declaration.ordinal!=self.ordinal || declaration.slot!=0 || primary.kind()!=ActionOutputKind::File {return Vec::new();}
+        let mut rows=Vec::new();
+        if rows.try_reserve_exact(8).is_err() || rows.capacity()!=8 {return rows;}
+        let executable=match spawn.invocation() {
+            RetainedSpawnInvocation::Executable(SpawnExecutable::Artifact(file))=>Some(file),
+            RetainedSpawnInvocation::Executable(SpawnExecutable::FilesToRun(run))=>run.executable(),
+            _=>None,
+        };
+        if let Some(file)=executable && let Ok((slot,_))=rustc_wrapper::ArtifactSlot::resolve(&self.producers,file)
+            && observed.argv().first().map(String::as_str)==Some(slot.output.path()) {
+            rows.push(FamilyRustcRole{position:0,role:"wrapper",producer:slot.producer as u32,output:slot.output});
+        }
+        if let Some(&end)=observed.segment_ends().get(2) && let Ok(donor)=rustc_sysroot::SysrootDonor::admit(action)
+            && let Ok((coordinate,position,output))=donor.compiler_word(action,observed,&self.producers,end) {
+            rows.push(FamilyRustcRole{position,role:"compiler",producer:u32::from(coordinate[0]),output});
+        }
+        if let Ok(primary_roles)=rustc_wrapper::primary_output_words(action,observed,primary) {
+            for (position,role) in primary_roles { rows.push(FamilyRustcRole{position,role,producer:self.ordinal,output:primary}); }
+        }
+        rows
     }
 
     pub(super) fn spawn(
@@ -5432,6 +5579,7 @@ fn aquery_rustc_parameter_survives_field_writer_refusal() {
         ordinal: 0,
         coverage: FieldCoverage::default(),
         rustc_parameter: RustcParameterProjection::default(),
+        cache_rustc: cache_rustc::Projection::default(),
         #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
         rustc_call_range: None,
         #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
@@ -5446,13 +5594,13 @@ fn aquery_rustc_parameter_survives_field_writer_refusal() {
     });
     assert!(fields.writer.is_none());
     assert!(fields.spawn_segment_ends(
-        &spec, false,
+        &spec, false, false,
         #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
         false,
     ).is_none());
 
     let ends = fields.spawn_segment_ends(
-        &spec, true,
+        &spec, true, false,
         #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
         false,
     ).unwrap();
@@ -5511,6 +5659,11 @@ fn aquery_rustc_parameter_survives_field_writer_refusal() {
         format!("{:x}/{}", sha2::Sha256::digest(body), body.len()),
     );
 
+    let mut cache = cache_rustc::Projection::default();
+    cache.observe(7, &spec, argv, Some(ends));
+    assert_eq!(cache.ordinal(), Some(7));
+    cache.observe(8, &spec, argv, Some(ends));
+    assert_eq!(cache.ordinal(), None);
     let mut duplicate = RustcParameterProjection::default();
     duplicate.observe(&spec, argv, Some(ends), &Producers::new());
     duplicate.observe(&spec, argv, None, &Producers::new());
