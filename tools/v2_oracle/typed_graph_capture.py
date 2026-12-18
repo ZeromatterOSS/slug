@@ -47,6 +47,7 @@ def decode_graph_sidecar(stderr, verb):
     refusal = None
     bytes_seen = 0
     encoded_bytes = 0
+    aquery_required_visits = aquery_total_visits = 0
     for line in BytesIO(stderr):
         if not line.startswith((DIGEST_PREFIX, COVERAGE_PREFIX, REFUSAL_PREFIX)):
             continue
@@ -94,12 +95,20 @@ def decode_graph_sidecar(stderr, verb):
         sha256 = receipt["sha256"]
         if not isinstance(sha256, str) or not SHA256.fullmatch(sha256):
             raise ValueError("malformed graph receipt digest")
-        for name, limit in (("rows", 2_000_000), ("visits", 2_000_000), ("encoded_bytes", 64 << 20)):
+        authored_aquery = verb == "aquery" and section == "aquery_authored_args"
+        visit_limit = 8_000_000 if authored_aquery else 2_000_000
+        for name, limit in (("rows", 2_000_000), ("visits", visit_limit), ("encoded_bytes", 64 << 20)):
             count = receipt[name]
             if type(count) is not int or not 0 <= count <= limit:
                 raise ValueError("graph receipt count exceeds its bound")
         if receipt["encoded_bytes"] == 0:
             raise ValueError("graph receipt is missing its canonical section frame")
+        if verb == "aquery":
+            aquery_total_visits += receipt["visits"]
+            if not authored_aquery:
+                aquery_required_visits += receipt["visits"]
+            if aquery_required_visits > 2_000_000 or aquery_total_visits > 8_000_000:
+                raise ValueError("combined Aquery receipt visits exceed their bound")
         encoded_bytes += receipt["encoded_bytes"]
         if encoded_bytes > 64 << 20:
             raise ValueError("combined graph receipt encoding exceeds its byte bound")

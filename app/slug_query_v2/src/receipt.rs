@@ -238,6 +238,22 @@ impl GraphReceiptWriter {
         Ok((self.visits, bytes))
     }
 
+    /// Observe the finalized section commitment without consuming its writer.
+    /// The section trailer is checked against the same byte bound as finish.
+    #[doc(hidden)]
+    pub fn current_digest(&self) -> Result<GraphReceiptDigest, GraphReceiptError> {
+        let (visits, encoded_bytes) = self.finished_usage()?;
+        let mut hash = self.hash.clone();
+        hash.update([Wire::EndSection as u8]);
+        hash.update(count_bytes(self.rows));
+        Ok(GraphReceiptDigest {
+            rows: self.rows,
+            visits,
+            encoded_bytes,
+            sha256: hash.finalize().into(),
+        })
+    }
+
     /// Write one optional row if it fits the live section and caller's budget.
     /// Only the fixed-size hash state and counters are copied. The caller
     /// stops the optional sequence on a limit without retrying the row.

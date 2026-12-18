@@ -189,6 +189,10 @@ pub(super) fn check_bootstrap_aquery(
                 .as_bool()
                 .expect("require_rustc_dirname_binding must be a boolean")
         });
+    let expanded_terminal = manifest.get("inspect_expanded_terminal_work")
+        .is_some_and(|value| value.as_bool().expect("inspect_expanded_terminal_work must be a boolean"));
+    assert!(!expanded_terminal || (require_terminal && require_dirname_binding),
+        "expanded terminal comparison requires the ordinary Cargo, prerequisites and dirname proof");
     let inspect_terminal = manifest
         .get("inspect_aquery_terminal")
         .is_some_and(|value| {
@@ -251,7 +255,7 @@ pub(super) fn check_bootstrap_aquery(
             Err("rustc_call_unbound")
         };
         let expected_dirname = bootstrap_request.as_ref().ok().map(|request| request.ordinal);
-        let rustc_probe = if inspect_rustc {
+        let rustc_probe = if inspect_rustc || expanded_terminal {
             let request = if inspect_cache_rustc_mapper_pair {
                 super::rustc_crate_root::pinned_cache_mapper_pair_request(evaluation)
             } else if inspect_cache_extern {
@@ -269,10 +273,34 @@ pub(super) fn check_bootstrap_aquery(
         } else {
             None
         };
+        let baseline = if expanded_terminal {
+            let repeated_request = rustc_probe.as_ref().map(|(request, _)| *request);
+            let mut old_probe = CargoCallbackProbe::new(cargo_ordinal.expect("selected Cargo action"));
+            old_probe.observe_terminal_work(false);
+            let mut old_range = Err("rustc_call_unbound");
+            let rendered = terminal.render_terminal_inner(Some(&mut old_probe),
+                repeated_request.map(|request| (request, &mut old_range)), None);
+            rendered.ok().and_then(|(stdout, stderr)| {
+                use sha2::Digest as _;
+                let stdout_sha: [u8;32] = sha2::Sha256::digest(stdout.as_bytes()).into();
+                drop(stdout);
+                let mut proof = terminal_receipt_status(evaluation, &stderr, expected_callback, expected_dirname).ok()?;
+                append_cargo_normalized_observation(&mut proof, &stderr, &old_probe);
+                Some((old_probe, stdout_sha, expanded_range_digest(&old_range)?, proof))
+            })
+        } else { None };
+        if expanded_terminal {
+            probe.as_mut().expect("selected Cargo action").observe_terminal_work(true);
+        }
         let rendered = terminal.render_terminal_inner(probe.as_mut(), rustc_probe, None);
         let render_succeeded = rendered.is_ok();
+        let mut expanded_stdout = None;
         report["aquery_terminal"] = match rendered {
             Ok((stdout, stderr)) => {
+                if expanded_terminal {
+                    use sha2::Digest as _;
+                    expanded_stdout = Some(<[u8;32]>::from(sha2::Sha256::digest(stdout.as_bytes())));
+                }
                 drop(stdout);
                 let mut terminal = terminal_receipt_status(evaluation, &stderr, expected_callback, expected_dirname)
                     .unwrap_or_else(|reason| json!({"status": "unavailable", "reason": reason}));
@@ -283,6 +311,54 @@ pub(super) fn check_bootstrap_aquery(
             }
             Err(_) => json!({"status": "unavailable", "reason": "terminal_render_refused"}),
         };
+        if expanded_terminal {
+            let compared = (|| {
+                let (old_probe, old_stdout, old_range, before) = baseline?;
+                let new_probe = probe.as_ref()?;
+                let new_stdout = expanded_stdout?;
+                let new_range = expanded_range_digest(&rustc_range)?;
+                let after = &report["aquery_terminal"];
+                let mut comparison = old_probe.compare_terminal_work(new_probe)?;
+                let required_proofs = terminal_proof_matches(&before) && terminal_proof_matches(after)
+                    && before["prerequisites"] == after["prerequisites"]
+                    && before["rustc_dirname_binding"]["matched"] == true
+                    && after["rustc_dirname_binding"]["matched"] == true
+                    && ["ordinal", "escrow", "spent"].into_iter().all(|key|
+                        before["rustc_dirname_binding"][key] == after["rustc_dirname_binding"][key]);
+                let required = [&before, after].map(|proof| json!({
+                    "prerequisites": proof["prerequisites"]["build_membership"],
+                    "dirname": [proof["rustc_dirname_binding"]["ordinal"].clone(),
+                        proof["rustc_dirname_binding"]["escrow"].clone(), proof["rustc_dirname_binding"]["spent"].clone()],
+                }));
+                let normalized = [&before, after].map(|proof| proof["cargo_normalized_operand_admission"].clone());
+                let normalized_positive = before.get("cargo_normalized_operand_refusal").is_none()
+                    && after.get("cargo_normalized_operand_refusal").is_none()
+                    && normalized[0].is_array()
+                    && normalized[1][4][1].as_u64().is_some_and(|n| n != 0);
+                let same_stdout = old_stdout == new_stdout;
+                let range_equal = old_range == new_range;
+                let preserved = required_proofs && normalized_positive && same_stdout && range_equal
+                    && ["required_equal", "prior_members", "callback_equal", "mapper_preserved", "roots_equal",
+                        "recipe_conservation", "cpp_conservation", "fixed_coverage"].into_iter().all(|key| comparison[key] == true);
+                comparison["stdout_sha256"] = json!([old_stdout,new_stdout].map(hex::encode));
+                comparison["range_sha256"] = json!([old_range,new_range].map(hex::encode));
+                comparison["same_stdout"] = json!(same_stdout);
+                comparison["range_equal"] = json!(range_equal);
+                comparison["prior_required_proofs"] = json!(required_proofs);
+                comparison["proofs"] = json!(required);
+                comparison["normalized"] = json!(normalized);
+                comparison["normalized_positive"] = json!(normalized_positive);
+                comparison["preserved"] = json!(preserved);
+                comparison["qualified"] = json!(preserved && comparison["positive"] == true);
+                Some(comparison)
+            })();
+            let comparison = compared.unwrap_or_else(|| json!({"version": 1, "scope": "clean_post_required_aquery", "qualified": false, "reason": "capture"}));
+            if comparison.to_string().len() <= 3072 {
+                println!("SLUG_AQUERY_EXPANDED_TERMINAL_WORK {comparison}");
+            } else {
+                println!("SLUG_AQUERY_EXPANDED_TERMINAL_WORK_REFUSAL report_bound");
+            }
+        }
         if inspect_rustc {
             let field = if inspect_cache_rustc_mapper_pair {
                 "cache_rustc_mapper_pair"
@@ -396,6 +472,19 @@ pub(super) fn check_bootstrap_aquery(
             "terminal Cargo callback or Build/Aquery prerequisites were not proved",
         );
     }
+}
+
+fn expanded_range_digest(range: &Result<crate::runtime::aquery_receipt::RustcCallRangeObservation, &'static str>) -> Option<[u8;32]> {
+    use sha2::Digest as _;
+    let range = range.as_ref().ok()?;
+    let report = &range.report;
+    let observed = |row: &Value| row["status"] == "observed" && row["contributor_projection"]["status"] == "observed";
+    if report["status"] != "observed" || if report.get("extern").is_some() {
+        !observed(&report["extern"]) || !observed(&report["dirname"])
+    } else { !observed(report) } { return None; }
+    let encoded = report.to_string();
+    if encoded.len() > 8192 { return None; }
+    Some(sha2::Sha256::digest(encoded.as_bytes()).into())
 }
 
 fn terminal_proof_matches(terminal: &Value) -> bool {
@@ -542,7 +631,7 @@ fn dirname_binding_balance(row: &Value) -> Option<[u64; 2]> {
         return None;
     };
     Some([
-        visits.as_u64().filter(|&n| n <= 2_000_000)?,
+        visits.as_u64().filter(|&n| n <= crate::runtime::aquery_receipt::TERMINAL_VISITS as u64)?,
         bytes.as_u64().filter(|&n| n <= 64 << 20)?,
     ])
 }

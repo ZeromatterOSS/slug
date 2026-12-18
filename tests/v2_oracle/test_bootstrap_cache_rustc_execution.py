@@ -172,3 +172,30 @@ class BootstrapCacheRustcExecutionTest(unittest.TestCase):
             with self.subTest(code=code, expected=expected):
                 refusal = compact_decoder_exit(code, stderr)
                 self.assertEqual((str(refusal), refusal.exit_code), (expected, code))
+
+
+class BootstrapAqueryTerminalAllowanceTest(unittest.TestCase):
+    def test_expanded_authored_visits_do_not_widen_required_receipt_limits(self):
+        from tools.v2_oracle import typed_graph_capture as typed
+
+        def row(section, visits, verb="aquery", rows=1, encoded_bytes=32):
+            return json.dumps({"slug_graph_receipt": {"version":1, "verb":verb, "section":section,
+                "rows":rows, "visits":visits, "encoded_bytes":encoded_bytes, "sha256":"a"*64}},
+                separators=(",", ":")).encode() + b"\n"
+
+        declared = row("aquery_declarations", 1_000_000)
+        authored = row("aquery_authored_args", 7_000_000)
+        self.assertEqual(typed.decode_sections(declared + authored, "aquery")[0]["aquery_authored_args"]["visits"], 7_000_000)
+        self.assertEqual(typed.decode_sections(row("aquery_authored_args", 8_000_000), "aquery")[0]["aquery_authored_args"]["visits"], 8_000_000)
+        for data, verb in (
+            (declared + row("aquery_authored_args", 7_000_001), "aquery"),
+            (row("aquery_authored_args", 8_000_001), "aquery"),
+            (row("aquery_action_fields", 2_000_001), "aquery"),
+            (declared + row("aquery_action_fields", 1_000_001), "aquery"),
+            (row("aquery_authored_args", 2_000_001, verb="cquery"), "cquery"),
+            (row("aquery_authored_args", 2_000_000, rows=2_000_001), "aquery"),
+            (row("aquery_authored_args", 2_000_000, encoded_bytes=(64 << 20)+1), "aquery"),
+        ):
+            with self.subTest(verb=verb, wire=data):
+                with self.assertRaises(ValueError):
+                    typed.decode_sections(data, verb)

@@ -186,6 +186,9 @@ mod resource_witness;
 const MAX_ACTIONS: usize = 8_192;
 const MAX_OUTPUTS: usize = 32_768;
 const MAX_VISITS: usize = 2_000_000;
+// The declaration and primary rendered-field limits remain unchanged. Only
+// the post-required authored/owner traversal shares this larger allowance.
+pub(in crate::runtime) const TERMINAL_VISITS: usize = 8_000_000;
 // Keep the original logical row ceiling when a member no longer owns a
 // separate wire row. Every member still pays one typed scalar visit.
 const MIN_DECLARATION_ROW_VISITS: usize = 3;
@@ -664,7 +667,15 @@ impl<'a> AqueryDeclarationReceipt<'a> {
             let (field_visits, field_bytes) = fields.finished_usage()?;
             // Preserve the accepted argv/environment digest if the supplementary
             // authored projection cannot fit the rest of this verb's allowance.
-            let visits = MAX_VISITS.saturating_sub(
+            #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+            let visit_limit = cargo_probe.as_deref().map_or(TERMINAL_VISITS, CargoCallbackProbe::terminal_visit_limit);
+            #[cfg(not(all(test, feature = "installed-cquery-diagnostic")))]
+            let visit_limit = TERMINAL_VISITS;
+            #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+            if let Some(work) = cargo_probe.as_deref_mut().and_then(|probe| probe.terminal_work.as_mut()) {
+                work.required = Some([self.configurations, self.declarations, fields.current_digest()?]);
+            }
+            let visits = visit_limit.saturating_sub(
                 self.configurations.visits + self.declarations.visits + field_visits,
             );
             let bytes = (64usize << 20).saturating_sub(
@@ -728,6 +739,10 @@ impl<'a> AqueryDeclarationReceipt<'a> {
                             }
                         } else {
                             completed += 1;
+                            #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+                            if let Some(work) = cargo_probe.as_deref_mut().and_then(|probe| probe.terminal_work.as_mut()) {
+                                work.whole_recipes.insert(ordinal);
+                            }
                         }
                     }
                 },
@@ -745,6 +760,10 @@ impl<'a> AqueryDeclarationReceipt<'a> {
                     Some(authored)
                 }
                 Err((ordinal, error)) => {
+                    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+                    if let Some(work) = cargo_probe.as_deref_mut().and_then(|probe| probe.terminal_work.as_mut()) {
+                        work.whole_recipes = PendingActions::default();
+                    }
                     samples.note(Omission::AuthoredRefusal, ordinal, refusal_reason(error));
                     if let Some(first) = first_pending {
                         samples.note(
@@ -762,7 +781,14 @@ impl<'a> AqueryDeclarationReceipt<'a> {
                 visits - authored_visits - old_authored_cost.0,
                 bytes - authored_bytes - old_authored_cost.1,
             ));
-            let fields = self.finish_fields(fields, remaining.as_mut(), evaluation, &mut coverage, &mut samples)?;
+            let fields = self.finish_fields(fields, remaining.as_mut(), evaluation, &mut coverage, &mut samples,
+                #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+                cargo_probe.as_deref_mut().and_then(|probe| probe.terminal_work.as_mut()),
+            )?;
+            #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+            if let Some(work) = cargo_probe.as_deref_mut().and_then(|probe| probe.terminal_work.as_mut()) {
+                work.final_fields = Some(fields);
+            }
             output.push_str(&fields.terminal_json(GraphReceiptVerb::Aquery, FIELD_SECTION)?);
             if let Some(mut authored) = authored {
                 let mut remaining = remaining.expect("checked authored writer");
@@ -800,6 +826,10 @@ impl<'a> AqueryDeclarationReceipt<'a> {
                                 Ok(()) => {
                                     file_owners.remove(action_ordinal);
                                     coverage.spawn_recipe -= 1;
+                                    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+                                    if let Some(work) = cargo_probe.as_deref_mut().and_then(|probe| probe.terminal_work.as_mut()) {
+                                        work.whole_recipes.insert(action_ordinal);
+                                    }
                                     samples.authored_counts[file_blocker] -= 1;
                                     samples.authored_blocker_groups[file_blocker] -= 1;
                                 }
@@ -823,7 +853,13 @@ impl<'a> AqueryDeclarationReceipt<'a> {
                 {
                     // The selected mapper operand is partial evidence. Other
                     // callbacks and owner slots still require independent proof.
-                    self.try_rust_file_mapper_owner(&mut authored, &mut remaining, ordinal, action)?;
+                    let mapper = self.try_rust_file_mapper_owner(&mut authored, &mut remaining, ordinal, action)?;
+                    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+                    if mapper.0 && let Some(work) = cargo_probe.as_deref_mut().and_then(|probe| probe.terminal_work.as_mut()) {
+                        work.mapper = Some((ordinal, mapper.1));
+                    }
+                    #[cfg(not(all(test, feature = "installed-cquery-diagnostic")))]
+                    let _ = mapper;
                 }
                 // The authored pass left exactly the remaining mapped-sequence
                 // candidates in its original bitmap. Skip non-candidate actions
@@ -849,6 +885,10 @@ impl<'a> AqueryDeclarationReceipt<'a> {
                             match self.try_configured_sequence_mapper(&mut authored, &mut remaining, ordinal, action)? {
                                 Ok(()) => {
                                     coverage.spawn_recipe -= 1;
+                                    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+                                    if let Some(work) = cargo_probe.as_deref_mut().and_then(|probe| probe.terminal_work.as_mut()) {
+                                        work.whole_recipes.insert(ordinal);
+                                    }
                                     samples.authored_counts[mapped_sequence] -= 1;
                                     samples.authored_blocker_groups[mapped_sequence] -= 1;
                                 }
@@ -963,6 +1003,10 @@ impl<'a> AqueryDeclarationReceipt<'a> {
                     probe.normalized_admission = Some((deferred_cargo.0, deferred_cargo.1, normalized_offer, remaining));
                 }
                 let authored = authored.finish()?;
+                #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+                if let Some(work) = cargo_probe.as_deref_mut().and_then(|probe| probe.terminal_work.as_mut()) {
+                    work.authored = Some(authored);
+                }
                 output.push_str(
                     &authored.terminal_json(GraphReceiptVerb::Aquery, authored_args::SECTION)?,
                 );
@@ -991,7 +1035,7 @@ impl<'a> AqueryDeclarationReceipt<'a> {
                     ordinal,
                     witness: Some(witness),
                     ..
-                }) = cargo_probe
+                }) = cargo_probe.as_deref()
                 {
                     writeln!(
                         output,
@@ -1002,6 +1046,19 @@ impl<'a> AqueryDeclarationReceipt<'a> {
                     .unwrap();
                 }
             }
+        }
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+        if let Some(work) = cargo_probe.as_deref_mut().and_then(|probe| probe.terminal_work.as_mut())
+            && let Ok(roots) = &roots
+        {
+            let commitments = roots.commitments();
+            let mut digest = Sha256::new();
+            digest.update(b"slug-aquery-expanded-requested-roots-v1");
+            digest.update((commitments.len() as u64).to_be_bytes());
+            for commitment in commitments {
+                digest.update(commitment);
+            }
+            work.roots = Some((commitments.len(), digest.finalize().into()));
         }
         requested_roots::append_terminal(&mut output, &self.declarations.sha256, roots);
         match (prerequisites, prerequisite_capture) {
@@ -1016,6 +1073,11 @@ impl<'a> AqueryDeclarationReceipt<'a> {
                 samples.prerequisite_capture_refusal = Some(("residual", "residual_unavailable"));
             }
             (None, None) => {}
+        }
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+        if let Some(work) = cargo_probe.as_deref_mut().and_then(|probe| probe.terminal_work.as_mut()) {
+            work.coverage = [coverage.spawn_recipe, coverage.inherited, coverage.resources,
+                coverage.manifests, coverage.callbacks, coverage.other];
         }
         writeln!(output, concat!(
             r#"{{"slug_graph_coverage":{{"version":{},"verb":"aquery","input_roles_unprojected":{},"#,
@@ -1044,6 +1106,7 @@ impl<'a> AqueryDeclarationReceipt<'a> {
         evaluation: &BuildCommandEvaluation,
         coverage: &mut FieldCoverage,
         samples: &mut OmissionSamples,
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))] mut terminal_work: Option<&mut TerminalWorkProbe>,
     ) -> Result<GraphReceiptDigest, GraphReceiptError> {
         let pending = &coverage.pending_cpp_owner;
         let Some(first) = pending.first() else {
@@ -1098,6 +1161,10 @@ impl<'a> AqueryDeclarationReceipt<'a> {
             } else {
                 samples.cpp_owner.closed += 1;
                 coverage.other -= 1;
+                #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+                if let Some(work) = terminal_work.as_deref_mut() {
+                    work.cpp_closed.insert(ordinal);
+                }
             }
         }
         writer.finish()
@@ -2971,6 +3038,49 @@ fn cargo_normalized_suffix_requires_paid_eligibility_or_exhaustion() {
 }
 
 #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+struct TerminalWorkProbe {
+    visits: usize,
+    required: Option<[GraphReceiptDigest; 3]>,
+    final_fields: Option<GraphReceiptDigest>,
+    authored: Option<GraphReceiptDigest>,
+    coverage: [usize; 6],
+    whole_recipes: PendingActions,
+    cargo_operands: PendingActions,
+    cargo_callbacks: PendingActions,
+    cpp_closed: PendingActions,
+    mapper: Option<(u32, Option<[u32; 2]>)>,
+    roots: Option<(usize, [u8; 32])>,
+}
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+fn membership_comparison(before: &PendingActions, after: &PendingActions) -> [u32; 3] {
+    before.0.iter().zip(&after.0).fold([0; 3], |[old,new,lost], (&a,&b)| {
+        [old + a.count_ones(), new + b.count_ones(), lost + (a & !b).count_ones()]
+    })
+}
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+#[test]
+fn expanded_aquery_preserves_exact_members_and_required_digest_snapshot() {
+    let mut before = PendingActions::default();
+    before.insert(63); before.insert(64);
+    let mut after = PendingActions::default();
+    after.insert(63); after.insert(65);
+    assert_eq!(membership_comparison(&before, &after), [2, 2, 1]);
+    after.insert(64);
+    assert_eq!(membership_comparison(&before, &after), [2, 3, 0]);
+    let mut writer = GraphReceiptWriter::new(GraphReceiptVerb::Aquery, "snapshot_test", GraphReceiptLimits::new(1, 32, 256, 4)).unwrap();
+    writer.record(1, |row| row.field(1, |value| value.u32(7))).unwrap();
+    let prefix = writer.current_digest().unwrap();
+    let mut short = (0, 0);
+    assert!(writer.try_supplement_within(2, &mut short, |row| row.field(1, |value| value.u32(8))).unwrap().is_err());
+    assert_eq!(writer.current_digest().unwrap(), prefix);
+    assert_eq!(writer.finish().unwrap(), prefix);
+    assert_eq!(MAX_DECLARATION_ROWS, 2_000_000 / 3);
+    assert_eq!(TERMINAL_VISITS, 8_000_000);
+}
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
 pub(super) struct CargoCallbackProbe {
     ordinal: u32,
     witness: Option<[u8; 32]>,
@@ -2982,6 +3092,7 @@ pub(super) struct CargoCallbackProbe {
     pub(super) legacy_counts: [usize; 2],
     pub(super) normalized_counts: [usize; 3],
     pub(super) normalized_admission: Option<(usize, bool, (usize, usize), (usize, usize))>,
+    terminal_work: Option<TerminalWorkProbe>,
 }
 
 #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
@@ -2998,7 +3109,56 @@ impl CargoCallbackProbe {
             legacy_counts: [0; 2],
             normalized_counts: [0; 3],
             normalized_admission: None,
+            terminal_work: None,
         }
+    }
+
+    pub(super) fn observe_terminal_work(&mut self, expanded: bool) {
+        self.terminal_work = Some(TerminalWorkProbe {
+            visits: if expanded { TERMINAL_VISITS } else { MAX_VISITS },
+            required: None, final_fields: None, authored: None, coverage: [0; 6],
+            whole_recipes: PendingActions::default(), cargo_operands: PendingActions::default(),
+            cargo_callbacks: PendingActions::default(), cpp_closed: PendingActions::default(),
+            mapper: None, roots: None,
+        });
+    }
+
+    fn terminal_visit_limit(&self) -> usize {
+        self.terminal_work.as_ref().map_or(TERMINAL_VISITS, |work| work.visits)
+    }
+
+    pub(super) fn compare_terminal_work(&self, expanded: &Self) -> Option<serde_json::Value> {
+        let old = self.terminal_work.as_ref()?;
+        let new = expanded.terminal_work.as_ref()?;
+        if old.visits != MAX_VISITS || new.visits != TERMINAL_VISITS { return None; }
+        let digest = |value: GraphReceiptDigest| serde_json::json!([value.rows, value.visits, value.encoded_bytes, hex::encode(value.sha256)]);
+        let required = [old.required?, new.required?];
+        let sections = [[old.final_fields?, old.authored?], [new.final_fields?, new.authored?]];
+        let members = [membership_comparison(&old.whole_recipes, &new.whole_recipes),
+            membership_comparison(&old.cargo_operands, &new.cargo_operands),
+            membership_comparison(&old.cargo_callbacks, &new.cargo_callbacks),
+            membership_comparison(&old.cpp_closed, &new.cpp_closed)];
+        let roots = [old.roots, new.roots].map(|value| value.map(|(count, digest)| (count, hex::encode(digest))));
+        let required_equal = required[0] == required[1];
+        let prior_members = members.iter().all(|row| row[2] == 0);
+        let positive = members.iter().any(|row| row[1] > row[0]);
+        let callback_equal = self.witness.is_some() && self.witness == expanded.witness;
+        let mapper_preserved = old.mapper.is_none() || old.mapper == new.mapper;
+        let roots_equal = old.roots.is_some_and(|(count, _)| count != 0) && old.roots == new.roots;
+        let recipe_conservation = old.coverage[0] + members[0][0] as usize == new.coverage[0] + members[0][1] as usize;
+        let cpp_conservation = old.coverage[5] + members[3][0] as usize == new.coverage[5] + members[3][1] as usize;
+        let fixed_coverage = old.coverage[1..5] == new.coverage[1..5];
+        Some(serde_json::json!({
+            "version": 1, "scope": "clean_post_required_aquery",
+            "visits": [old.visits, new.visits], "required": required.map(|row| row.map(digest)),
+            "sections": sections.map(|row| row.map(digest)),
+            "required_equal": required_equal, "prior_members": prior_members, "positive": positive,
+            "members": members, "coverage": [old.coverage, new.coverage],
+            "callback_equal": callback_equal, "callback_sha256": [self.witness.map(hex::encode), expanded.witness.map(hex::encode)],
+            "mapper_preserved": mapper_preserved, "mapper": [old.mapper, new.mapper],
+            "roots_equal": roots_equal, "roots": roots, "recipe_conservation": recipe_conservation,
+            "cpp_conservation": cpp_conservation, "fixed_coverage": fixed_coverage,
+        }))
     }
 }
 
@@ -3078,6 +3238,14 @@ fn write_cargo_operands(
             let outcome = outcome?;
             #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
             if let Some(probe) = cargo_probe.as_deref_mut() {
+                if let Some(work) = probe.terminal_work.as_mut() {
+                    if matches!(&outcome, CargoProofOutcome::Operand | CargoProofOutcome::Callback(..)) {
+                        work.cargo_operands.insert(action);
+                    }
+                    if matches!(&outcome, CargoProofOutcome::Callback(..)) {
+                        work.cargo_callbacks.insert(action);
+                    }
+                }
                 if pass == CargoOperandPass::Legacy {
                     probe.legacy_counts[0] += 1;
                     probe.legacy_counts[1] += usize::from(matches!(&outcome, CargoProofOutcome::Operand | CargoProofOutcome::Callback(..)));
