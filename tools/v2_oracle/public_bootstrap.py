@@ -1504,9 +1504,11 @@ def main() -> int:
     options = parser.parse_args()
     if min(options.timeout, options.cas_retention_bytes, options.disk_growth_bytes) <= 0:
         parser.error("all resource limits must be positive")
-    if (not options.retained_probe and not options.warm_republish_only
-            and (not options.typed_graphs or options.action_witness_harness is None)):
-        parser.error("two-stage qualification requires --typed-graphs and --action-witness-harness")
+    if not options.retained_probe and not options.warm_republish_only:
+        if not options.typed_graphs or options.action_witness_harness is None:
+            parser.error("two-stage qualification requires --typed-graphs and --action-witness-harness")
+        if not options.worker_executable_custody or options.installed_executable_custody is None:
+            parser.error("two-stage qualification requires both executable custody observers")
     try:
         with checkout_output_scratch(REPO_ROOT, options.scratch_parent, options.disk_growth_bytes) as custody:
             result = run_stages(

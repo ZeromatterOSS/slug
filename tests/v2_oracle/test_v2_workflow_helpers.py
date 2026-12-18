@@ -1037,20 +1037,36 @@ class PublicBootstrapTest(unittest.TestCase):
     def test_plain_graphs_and_warm_hits_do_not_qualify_a_fixed_point(self) -> None:
         self._check_bootstrap_warm_retry("hit")
 
-    def test_fixed_point_cli_requires_typed_graphs_and_action_cas(self) -> None:
+    def test_fixed_point_cli_requires_typed_graphs_action_cas_and_executable_custody(self) -> None:
         from tools.v2_oracle import public_bootstrap
 
         required = [
             "--stage0", "image", "--stage0-digest", "digest", "--profile", "profile",
             "--nativelink", "native", "--repo-env", "PATH=/usr/bin", "--scratch-parent", ".",
         ]
-        for flags in (["--typed-graphs"], ["--action-witness-harness", "witness"]):
+        typed = ["--typed-graphs", "--action-witness-harness", "witness"]
+        worker = ["--worker-executable-custody"]
+        installed = ["--installed-executable-custody", f"{'a' * 64}/4096"]
+        for flags in (["--typed-graphs"], ["--action-witness-harness", "witness"],
+                      typed, [*typed, *worker], [*typed, *installed]):
             with self.subTest(flags=flags), mock.patch.object(sys, "argv", ["bootstrap", *required, *flags]):
                 with mock.patch.object(public_bootstrap, "checkout_output_scratch") as custody:
                     with self.assertRaises(SystemExit) as stopped:
                         public_bootstrap.main()
                     self.assertEqual(stopped.exception.code, 2)
                     custody.assert_not_called()
+        with mock.patch.object(sys, "argv", ["bootstrap", *required, *typed, *worker, *installed]):
+            with mock.patch.object(public_bootstrap, "checkout_output_scratch") as custody, \
+                    mock.patch.object(public_bootstrap, "run_stages",
+                                      return_value={"receipt_checks_passed": False}) as run, \
+                    mock.patch("builtins.print"):
+                self.assertEqual(public_bootstrap.main(), 2)
+                custody.assert_called_once()
+                run.assert_called_once()
+                options = run.call_args.args[1]
+                self.assertTrue(options.worker_executable_custody)
+                self.assertEqual(options.installed_executable_custody, installed[1])
+                self.assertTrue(run.call_args.kwargs["qualify"])
 
     def test_strict_matching_pair_passes_after_the_cleared_warm_replay(self) -> None:
         self._check_bootstrap_warm_retry("hit", qualify=True, directory_witness="bounded")
@@ -2339,6 +2355,18 @@ class PublicBootstrapTest(unittest.TestCase):
         ordinary["directory_paths_sha256"] = "5e62c966f60aad0660bda2fb47cab00836e25652d70df560ca53b933fd7b49c1"
         public_bootstrap.build_receipt(receipt(), warm=True, require_producer_outputs=True)
         row["bootstrap_receipt"]["published_outputs"].pop()
+
+        warm = public_bootstrap.build_receipt(receipt(), warm=True, require_producer_outputs=True)
+        row.update(ac_hits=0, ac_misses=1)
+        row["bootstrap_receipt"]["cache_hits_by_action"] = [False]
+        cold = public_bootstrap.build_receipt(receipt(), warm=False, require_producer_outputs=True)
+        self.assertEqual(cold, warm)
+        with self.assertRaisesRegex(RuntimeError, "cache disposition"):
+            public_bootstrap.build_receipt(receipt(), warm=True, require_producer_outputs=True)
+        row.update(ac_hits=1, ac_misses=0)
+        row["bootstrap_receipt"]["cache_hits_by_action"] = [True]
+        with self.assertRaisesRegex(RuntimeError, "cache disposition"):
+            public_bootstrap.build_receipt(receipt(), warm=False, require_producer_outputs=True)
 
         for key, malformed in (("reapi_actions", True), ("direct_local_actions", False),
                                ("ac_hits", 1.0), ("ac_misses", 0.0)):
