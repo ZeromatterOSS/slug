@@ -3,6 +3,7 @@
 import hashlib
 import json
 import re
+import subprocess
 
 
 CAPTURE_BYTES = 12 << 20
@@ -20,6 +21,8 @@ SYSROOT_ANCHOR = "rust.sysroot"
 WRAPPER_OWNER = "@@rules_rust+//util/process_wrapper:process_wrapper"
 SELECTED_LIMIT = 4 << 20
 REPORT_LIMIT = 8 << 10
+LOGICAL_REPORT_LIMIT = REPORT_LIMIT + 64 * 4096
+LOGICAL_WORD_BYTES = 4 << 20
 MAX_SELECTED = 8
 MAX_ACTION_OUTPUTS = 64
 MAX_OPERANDS = 32
@@ -218,11 +221,50 @@ def _path_roles(argv, delimiter, path_limit):
     return source_position, sysroot
 
 
+def logical_word_row(argv, primary, primary_path, delimiter, argv_sha256):
+    """Exact unspilled word hashes plus independently declared primary roles."""
+    if not 0 < len(argv) <= MAX_ARGV:
+        raise ValueError("Rustc logical word count")
+    raw = hashlib.sha256(b"slug.stage103.logical-argv\0v1")
+    hashes = []
+    total = 0
+    for word in argv:
+        if type(word) is not str or "\0" in word:
+            raise ValueError("Rustc logical word shape")
+        encoded = word.encode("utf-8")
+        total += len(encoded) + 4
+        if total > LOGICAL_WORD_BYTES:
+            raise ValueError("Rustc logical word byte limit")
+        raw.update(len(encoded).to_bytes(4, "big"))
+        raw.update(encoded)
+        hashes.append(_sha256(encoded))
+    roles = []
+    prefix = [position + 1 for position in range(1, delimiter, 2)
+              if argv[position] == "--output-file" and argv[position + 1] == primary_path]
+    if len(prefix) == 1:
+        roles.append([prefix[0], "wrapper_output"])
+    for name, affix in (("emit_link", "--emit=link="), ("emit_metadata", "--emit=metadata="),
+                        ("emit_dep_info", "--emit=dep-info=")):
+        found = [position for position in range(delimiter + 2, len(argv))
+                 if argv[position] == affix + primary_path]
+        if len(found) == 1:
+            roles.append([found[0], name])
+    roles.sort()
+    return {"primary_artifact": primary, "argv_sha256": argv_sha256,
+            "logical_sha256": raw.hexdigest(), "word_sha256s": "".join(hashes),
+            "primary_roles": roles}
+
+
 def decode_capture(release, release_sha256, selected, *, include_path_roles=False,
-                   on_path_refusal=None, execution=None):
+                   on_path_refusal=None, execution=None, logical_words=None, contributors=None):
     """Rejoin exact Bazel IDs. Version 2 adds logical Source and sysroot roles."""
-    if type(include_path_roles) is not bool:
+    if type(include_path_roles) is not bool or (logical_words is not None and not include_path_roles):
         raise ValueError("cache Rustc path role selection must be explicit")
+    if contributors is not None and logical_words is None:
+        raise ValueError("cache Rustc contributors require the logical words capture")
+    contributor_row = None
+    logical_rows = [] if logical_words is not None else None
+    logical_remaining = MAX_ARGV
     if type(release) is not bytes or not 0 < len(release) <= CAPTURE_BYTES:
         raise ValueError("Bazel release graph byte limit")
     if _sha256(release) != release_sha256:
@@ -477,6 +519,68 @@ def decode_capture(release, release_sha256, selected, *, include_path_roles=Fals
                         raise ValueError("ambiguous compact physical output coordinate")
             execution.select(selected_ordinals[primary], key, tuple(selected_paths),
                              tuple(argv), primary, row["argv_sha256"])
+        if logical_rows is not None:
+            logical_remaining -= len(argv)
+            if logical_remaining < 0 or path_refusal is not None:
+                logical_rows = None
+            else:
+                try:
+                    logical_rows.append(logical_word_row(argv, primary, path(broad_tables, primary), delimiter,
+                                                         row["argv_sha256"]))
+                except ValueError:
+                    logical_rows = None
+        if contributors is not None and len(narrow_actions) == 1 and logical_rows:
+            try:
+                from tools.v2_oracle import bootstrap_cache_rustc_contributors as carrier
+                configured, _ = contributors
+                raw = configured(key[0][0])
+                primary_file, direct, union, dirs = carrier.read_capture(raw)
+                all_files = set(dirs)
+                for members in (direct, union):
+                    for _, _, obj, meta, _ in members:
+                        all_files.add(obj)
+                        if meta is not None:
+                            all_files.add(meta)
+                wanted = {file[2] for file in all_files}
+                basenames = {name.rpartition("/")[2] for name in wanted}
+                broad_inputs = named_inputs(broad_tables, broad_action, set(), wanted)
+                narrow_inputs = named_inputs(narrow_tables, action, set(), wanted)
+                by_path = {}
+                for artifact, producer in producers.items():
+                    debit("contributor_output", 1)
+                    fragment = broad_tables["pathFragments"][graph_id(broad_tables["artifacts"][artifact]["pathFragmentId"])]
+                    if fragment["label"] not in basenames:
+                        continue
+                    name = path(broad_tables, artifact)
+                    if name in wanted:
+                        by_path[name] = None if name in by_path or producer is None else artifact
+                def resolve(file, required):
+                    name = file[2]
+                    artifact = by_path.get(name)
+                    if artifact is None or flag(broad_tables["artifacts"][artifact], "isTreeArtifact"):
+                        raise ValueError("Rustc contributor producer path")
+                    producer = generated_input(artifact)
+                    config = configuration(broad_tables, producer)
+                    if (owner(broad_tables, producer) != file[0]
+                            or (required and (broad_inputs.get(name) != artifact or narrow_inputs.get(name) is None))):
+                        raise ValueError("Rustc contributor producer/configuration/input join")
+                    # Actual graph-local producer identity, never an object address.
+                    return artifact, (config, graph_id(producer["targetId"]), tuple(rows(producer, "outputIds"))), producer["mnemonic"]
+                # Match the configured Cquery primary to the exact selected broad
+                # and narrow graph identity before authorizing any operand role.
+                if primary_file[2] != path(broad_tables, primary):
+                    raise ValueError("Rustc contributor primary")
+                contributor_row = carrier.select(raw, argv, primary_file[2], resolve, debit, delimiter=delimiter)
+                contributor_row.update({
+                    "primary_artifact": primary, "argv_sha256": row["argv_sha256"],
+                    "logical_sha256": logical_rows[-1]["logical_sha256"],
+                    "configured_sha256": _sha256(raw), "configuration_checksum": key[0][0],
+                })
+            except (ValueError, KeyError, TypeError, RuntimeError, OSError, RecursionError, subprocess.TimeoutExpired) as error:
+                from tools.v2_oracle_lib.bounded_process import DiskGrowthExceeded
+                if isinstance(error, DiskGrowthExceeded):
+                    raise
+                contributor_row = None
         observed.append(row)
     if candidates:
         raise ValueError("cache Rustc narrow capture omitted a broad action")
@@ -495,11 +599,30 @@ def decode_capture(release, release_sha256, selected, *, include_path_roles=Fals
     }
     if len(json.dumps(report, separators=(",", ":")).encode()) > REPORT_LIMIT:
         raise ValueError("cache Rustc wrapper report byte limit")
+    if logical_words is not None:
+        companion = (None if logical_rows is None or path_refusal is not None else {
+            "version": 1, "scope": "bazel_only",
+            "wrapper_sha256": _sha256(json.dumps(report, sort_keys=True, separators=(",", ":")).encode("ascii")),
+            "actions": sorted(logical_rows, key=lambda row: row["primary_artifact"]),
+        })
+        if companion is not None and len(json.dumps(companion, sort_keys=True, separators=(",", ":")).encode("ascii")) > LOGICAL_REPORT_LIMIT:
+            companion = None
+        logical_words(companion)
+    if contributors is not None:
+        carrier = (None if contributor_row is None or companion is None else {
+            "version": 1, "scope": "bazel_only",
+            "wrapper_sha256": companion["wrapper_sha256"],
+            "logical_words_sha256": _sha256(json.dumps(companion, sort_keys=True, separators=(",", ":")).encode("ascii")),
+            "selected": contributor_row,
+        })
+        if carrier is not None and len(json.dumps(carrier, sort_keys=True, separators=(",", ":")).encode("ascii")) > 1 << 20:
+            carrier = None
+        contributors[1](carrier)
     return report
 
 
 def capture(root, bazel_base, run_bazel, startup, common, release_graph, release_sha256, edge_tools,
-            *, include_path_roles=False, observe_stage=None, on_path_refusal=None, execution=None):
+            *, include_path_roles=False, observe_stage=None, on_path_refusal=None, execution=None, logical_words=None, contributors=None):
     """Call inside the held Stage 0 base after the release graph is captured."""
     if observe_stage is not None:
         observe_stage("scope")
@@ -522,5 +645,18 @@ def capture(root, bazel_base, run_bazel, startup, common, release_graph, release
     broad = edge_tools["read_file"](release_graph, CAPTURE_BYTES)
     if observe_stage is not None:
         observe_stage("join")
+    if contributors is not None:
+        from tools.v2_oracle import bootstrap_cache_rustc_contributors as carrier
+        from tools.v2_oracle.bootstrap_dep_info import configured_query
+        formatter = edge_tools["write_new"](root / "bootstrap_cache_rustc_contributors.bzl", carrier.formatter_bytes(), 16 << 10)
+        record = contributors
+        def configured(checksum):
+            return run_bazel([
+                *startup, "cquery", configured_query((SELECTED_OWNER,), checksum),
+                "--universe_scope=//app/slug_cli_v2:slug", "--noimplicit_deps", "--tool_deps",
+                "--output=starlark", f"--starlark:file={formatter}", *common,
+            ], 210, limit=carrier.MAX_WIRE)
+        contributors = (configured, record)
     return decode_capture(broad, release_sha256, selected, include_path_roles=include_path_roles,
-                          on_path_refusal=on_path_refusal, execution=execution)
+                          on_path_refusal=on_path_refusal, execution=execution, logical_words=logical_words,
+                          contributors=contributors)

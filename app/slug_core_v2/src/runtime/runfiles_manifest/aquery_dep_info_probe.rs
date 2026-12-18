@@ -52,14 +52,14 @@ fn nested(field: usize) -> bool {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Verdict {
+pub(super) enum Verdict {
     Matched = 0,
     Different = 1,
     Open = 2,
 }
 
 #[derive(Debug, Eq, Ord, PartialEq, PartialOrd)]
-struct File<'a> {
+pub(super) struct File<'a> {
     owner: &'a str,
     root: &'a str,
     path: &'a str,
@@ -79,7 +79,7 @@ fn relative(path: &str, empty: bool) -> bool {
             }))
 }
 
-fn label(value: &str) -> bool {
+pub(super) fn label(value: &str) -> bool {
     value.len() <= MAX_COORDINATE
         && value
             .bytes()
@@ -87,19 +87,19 @@ fn label(value: &str) -> bool {
         && CanonicalLabel::parse(value).is_ok_and(|label| label.to_string() == value)
 }
 
-fn items(value: &Value) -> Result<&[Value], &'static str> {
+pub(super) fn items(value: &Value) -> Result<&[Value], &'static str> {
     value.as_array().map(Vec::as_slice).ok_or("DepInfo array")
 }
 
-fn text(value: &Value) -> Result<&str, &'static str> {
+pub(super) fn text(value: &Value) -> Result<&str, &'static str> {
     value.as_str().ok_or("DepInfo string")
 }
 
-fn flag(value: &Value) -> Result<bool, &'static str> {
+pub(super) fn flag(value: &Value) -> Result<bool, &'static str> {
     value.as_bool().ok_or("DepInfo boolean")
 }
 
-fn file(value: &Value) -> Result<File<'_>, &'static str> {
+pub(super) fn file(value: &Value) -> Result<File<'_>, &'static str> {
     let [owner, root, path, source, directory, symlink] = items(value)? else {
         return Err("DepInfo File row width");
     };
@@ -125,7 +125,7 @@ fn file(value: &Value) -> Result<File<'_>, &'static str> {
     })
 }
 
-fn order(value: &Value) -> Result<DepsetOrder, &'static str> {
+pub(super) fn order(value: &Value) -> Result<DepsetOrder, &'static str> {
     match text(value)? {
         "default" => Ok(DepsetOrder::Default),
         "postorder" => Ok(DepsetOrder::Postorder),
@@ -266,28 +266,43 @@ pub(super) struct BazelFiles<'a> {
 
 impl<'a> BazelFiles<'a> {
     fn from_rows(rows: &Rows<'a>) -> Self {
-        let paths = rows
-            .values()
-            .flatten()
-            .flatten()
-            .flat_map(files)
-            .filter(|file| !file.source)
-            .map(|file| (file.path, FileSlot::Missing))
-            .collect();
-        let bin_names = rows
-            .values()
-            .flatten()
-            .flatten()
-            .flat_map(files)
-            .filter(|file| !file.source)
-            .filter_map(|file| file.path.strip_prefix(file.root)?.strip_prefix('/'))
-            .collect();
+        Self::from_files(rows.values().flatten().flatten().flat_map(files))
+    }
+
+    pub(super) fn from_files<'f>(files: impl IntoIterator<Item = &'f File<'a>>) -> Self
+    where
+        'a: 'f,
+    {
+        let mut paths = BTreeMap::new();
+        let mut bin_names = BTreeSet::new();
+        for file in files.into_iter().filter(|file| !file.source) {
+            paths.insert(file.path, FileSlot::Missing);
+            if let Some(name) = file.path.strip_prefix(file.root).and_then(|path| path.strip_prefix('/')) {
+                bin_names.insert(name);
+            }
+        }
         Self {
             paths,
             bin_names,
             path_bytes_left: MAX_WIRE,
         path_limit: false,
         }
+    }
+
+    pub(super) fn from_bounded_files<'f>(
+        files: impl IntoIterator<Item = &'f File<'a>>,
+    ) -> Result<Self, &'static str>
+    where
+        'a: 'f,
+    {
+        let mut selected = BTreeSet::new();
+        for file in files {
+            if selected.len() == MAX_MEMBERS && !selected.contains(file) {
+                return Err("combined_provider_file_limit");
+            }
+            selected.insert(file);
+        }
+        Ok(Self::from_files(selected))
     }
 
     pub(super) fn requests(&self, output: &OutputPath) -> bool {
@@ -401,12 +416,16 @@ impl FileJoins<'_> {
     }
 }
 
-type FileProofs<'a> = BTreeMap<&'a File<'a>, Option<AnalysisArtifact>>;
+pub(super) type FileProofs<'a> = BTreeMap<&'a File<'a>, Option<AnalysisArtifact>>;
 
-fn compare_file(expected: &File<'_>, observed: &AnalysisValue, proofs: &FileProofs<'_>) -> Verdict {
+pub(super) fn compare_file(expected: &File<'_>, observed: &AnalysisValue, proofs: &FileProofs<'_>) -> Verdict {
     let AnalysisValueKind::Artifact(observed) = observed.kind() else {
         return Verdict::Different;
     };
+    compare_artifact(expected, observed, proofs)
+}
+
+pub(super) fn compare_artifact(expected: &File<'_>, observed: &AnalysisArtifact, proofs: &FileProofs<'_>) -> Verdict {
     if matches!(observed, AnalysisArtifact::WorkspaceStatus(_)) {
         return Verdict::Open;
     }
@@ -465,7 +484,7 @@ fn compare_field(
     }
 }
 
-fn checksum(value: &str) -> Result<[u8; 32], &'static str> {
+pub(super) fn checksum(value: &str) -> Result<[u8; 32], &'static str> {
     let mut decoded = [0; 32];
     if value.bytes().any(|byte| byte.is_ascii_uppercase()) {
         return Err("DepInfo uppercase configuration checksum");
@@ -475,7 +494,7 @@ fn checksum(value: &str) -> Result<[u8; 32], &'static str> {
     Ok(decoded)
 }
 
-fn records(bytes: &[u8]) -> Result<Vec<Value>, &'static str> {
+pub(super) fn records(bytes: &[u8]) -> Result<Vec<Value>, &'static str> {
     let body = bytes
         .strip_suffix(b"\n")
         .ok_or("DepInfo missing final LF")?;
@@ -500,6 +519,10 @@ pub(super) struct DepInfoInputs<'a> {
 pub(super) struct SelectedRows<'a>(Rows<'a>);
 
 impl<'a> SelectedRows<'a> {
+    pub(super) fn files(&self) -> impl Iterator<Item = &File<'a>> {
+        self.0.values().flatten().flatten().flat_map(files)
+    }
+
     pub(super) fn bazel_files(&self) -> BazelFiles<'a> {
         BazelFiles::from_rows(&self.0)
     }
@@ -523,6 +546,116 @@ pub(super) struct PairedDepInfo<'a> {
     owners: BTreeMap<CanonicalLabel, (&'a str, ConfiguredTargetKey)>,
     proofs: FileProofs<'a>,
     work: usize,
+}
+
+/// Same selected configuration and exact Aquery File joins for a bounded
+/// provider field comparison. No accepted graph borrow escapes the join.
+pub(super) struct PairedProviderFiles<'a> {
+    pub(super) slug_configuration: String,
+    pub(super) owners: BTreeMap<CanonicalLabel, (&'a str, ConfiguredTargetKey)>,
+    pub(super) proofs: FileProofs<'a>,
+    pub(super) work: usize,
+}
+
+pub(super) fn pair_provider_files<'r>(
+    configuration: &str,
+    labels: &BTreeSet<&'r str>,
+    expected_files: BTreeSet<&'r File<'r>>,
+    aquery: PairedAquery<'_>,
+) -> Result<PairedProviderFiles<'r>, &'static str> {
+    let PairedAquery {
+        evaluation,
+        bazel,
+        slug,
+        bazel_tokens,
+        counterparts,
+        proof,
+        bazel_files,
+    } = aquery;
+    if proof["edges_equal"] != true || proof["source_exec_paths"]["edges_equal"] != true {
+        return Err("incomplete_action_pairing");
+    }
+    if bazel_files.path_limit {
+        return Err("generated_file_path_limit");
+    }
+    let pairs = items(&proof["configuration_pairs"]).unwrap();
+    let slug_configuration = pairs
+        .iter()
+        .find_map(|pair| {
+            let [left, right] = pair.as_array()?.as_slice() else {
+                return None;
+            };
+            (left.as_str()? == configuration)
+                .then(|| right.as_str())
+                .flatten()
+        })
+        .ok_or("missing_configuration_pair")?;
+    let bazel_checksum = checksum(configuration).unwrap();
+    assert_eq!(bazel.actions.len(), counterparts.len());
+    let actions: Vec<_> = evaluation
+        .analyses()
+        .flat_map(|node| node.actions())
+        .collect();
+    assert_eq!(actions.len(), slug.actions.len());
+    let mut owners = BTreeMap::<CanonicalLabel, (&str, ConfiguredTargetKey)>::new();
+    for (left, &right) in bazel.actions.iter().zip(counterparts) {
+        let Some(&selected) = labels.get(left.owner.as_str()) else {
+            continue;
+        };
+        if bazel_tokens.token(left.config_id) != Some(&bazel_checksum) {
+            continue;
+        }
+        let owner = actions[right].context().owner();
+        let matches_configuration = owner
+            .configuration()
+            .slug_configuration()
+            .is_some_and(|config| config.projection().display_token() == slug_configuration);
+        if !matches_configuration || owner.label().to_string() != selected {
+            return Err("paired_owner_identity");
+        }
+        if let Some((_, prior)) = owners.get(owner.label()) {
+            if prior != owner {
+                return Err("ambiguous_paired_owner");
+            }
+        } else {
+            owners.insert(owner.label().clone(), (selected, owner.clone()));
+        }
+    }
+    if owners.len() != labels.len() {
+        return Err("missing_paired_owner");
+    }
+
+    let mut sources: BTreeMap<_, _> = expected_files
+        .iter()
+        .filter(|file| file.source)
+        .map(|file| (file.path, 0))
+        .collect();
+    for (which, paths) in [(1, &bazel.source_paths), (2, &slug.source_paths)] {
+        for path in paths {
+            if let Some(mask) = sources.get_mut(path.as_str()) {
+                *mask |= which;
+            }
+        }
+    }
+    let mut work = edges::MAX_INPUT_WORK;
+    let joins = FileJoins {
+        bazel,
+        slug,
+        counterparts,
+        outputs: bazel_files,
+        actions: &actions,
+        sources,
+    };
+    let proofs: FileProofs<'_> = expected_files
+        .into_iter()
+        .map(|file| (file, joins.prove(file, &mut work)))
+        .collect();
+    Ok(PairedProviderFiles {
+        slug_configuration: slug_configuration.to_owned(),
+        owners,
+        proofs,
+        work,
+    })
 }
 
 impl<'a> DepInfoInputs<'a> {
@@ -574,108 +707,10 @@ impl<'a> DepInfoInputs<'a> {
         rows: &'r SelectedRows<'r>,
         aquery: PairedAquery<'_>,
     ) -> Result<PairedDepInfo<'r>, &'static str> {
-        let PairedAquery {
-            evaluation,
-            bazel,
-            slug,
-            bazel_tokens,
-            counterparts,
-            proof,
-            bazel_files,
-        } = aquery;
-        if proof["edges_equal"] != true || proof["source_exec_paths"]["edges_equal"] != true {
-            return Err("incomplete_action_pairing");
-        }
-        if bazel_files.path_limit {
-            return Err("generated_file_path_limit");
-        }
-        let pairs = items(&proof["configuration_pairs"]).unwrap();
-        let slug_configuration = pairs
-            .iter()
-            .find_map(|pair| {
-                let [left, right] = pair.as_array()?.as_slice() else {
-                    return None;
-                };
-                (left.as_str()? == self.configuration)
-                    .then(|| right.as_str())
-                    .flatten()
-            })
-            .ok_or("missing_configuration_pair")?;
-        let bazel_checksum = checksum(self.configuration).unwrap();
-        assert_eq!(bazel.actions.len(), counterparts.len());
-        let actions: Vec<_> = evaluation
-            .analyses()
-            .flat_map(|node| node.actions())
-            .collect();
-        assert_eq!(actions.len(), slug.actions.len());
-        let mut owners = BTreeMap::<CanonicalLabel, (&str, ConfiguredTargetKey)>::new();
-        for (left, &right) in bazel.actions.iter().zip(counterparts) {
-            let Some((&selected, _)) = rows.0.get_key_value(left.owner.as_str()) else {
-                continue;
-            };
-            if bazel_tokens.token(left.config_id) != Some(&bazel_checksum) {
-                continue;
-            }
-            let owner = actions[right].context().owner();
-            let matches_configuration = owner
-                .configuration()
-                .slug_configuration()
-                .is_some_and(|config| config.projection().display_token() == slug_configuration);
-            if !matches_configuration || owner.label().to_string() != selected {
-                return Err("paired_owner_identity");
-            }
-            if let Some((_, prior)) = owners.get(owner.label()) {
-                if prior != owner {
-                    return Err("ambiguous_paired_owner");
-                }
-            } else {
-                owners.insert(owner.label().clone(), (selected, owner.clone()));
-            }
-        }
-        if owners.len() != rows.0.len() {
-            return Err("missing_paired_owner");
-        }
-
-        let expected_files: BTreeSet<_> = rows
-            .0
-            .values()
-            .flatten()
-            .flatten()
-            .flat_map(files)
-            .collect();
-        let mut sources: BTreeMap<_, _> = expected_files
-            .iter()
-            .filter(|file| file.source)
-            .map(|file| (file.path, 0))
-            .collect();
-        for (which, paths) in [(1, &bazel.source_paths), (2, &slug.source_paths)] {
-            for path in paths {
-                if let Some(mask) = sources.get_mut(path.as_str()) {
-                    *mask |= which;
-                }
-            }
-        }
-        let mut work = edges::MAX_INPUT_WORK;
-        let joins = FileJoins {
-            bazel,
-            slug,
-            counterparts,
-            outputs: bazel_files,
-            actions: &actions,
-            sources,
-        };
-        let proofs: FileProofs<'_> = expected_files
-            .into_iter()
-            .map(|file| (file, joins.prove(file, &mut work)))
-            .collect();
-        Ok(PairedDepInfo {
-            origin: self,
-            rows,
-            slug_configuration: slug_configuration.to_owned(),
-            owners,
-            proofs,
-            work,
-        })
+        let expected_files = rows.0.values().flatten().flatten().flat_map(files).collect();
+        let PairedProviderFiles { slug_configuration, owners, proofs, work } =
+            pair_provider_files(self.configuration, &self.labels, expected_files, aquery)?;
+        Ok(PairedDepInfo { origin: self, rows, slug_configuration, owners, proofs, work })
     }
 
     pub(super) fn report_open(&self, reason: &'static str) {
@@ -692,8 +727,30 @@ impl<'a> DepInfoInputs<'a> {
     }
 }
 
+pub(super) fn with_cquery<T>(
+    inputs: &fixture::FixtureInputs,
+    compare: impl FnOnce(&crate::runtime::CqueryCommandEvaluation) -> T,
+) -> Result<T, &'static str> {
+    let cquery = inputs.try_prepare_bootstrap_cquery()?;
+    let evaluation = match cquery.terminal().as_ref().as_ref() {
+        Ok(evaluation) => evaluation,
+        Err(error @ CqueryCommandError::Infrastructure(_)) => {
+            panic!("protected Cquery terminal failed: {error}");
+        }
+        Err(_) => return Err("cquery_evaluation_refused"),
+    };
+    if evaluation.analyses().len() > 32_768 {
+        return Err("cquery_analysis_limit");
+    }
+    Ok(compare(evaluation))
+}
+
 impl PairedDepInfo<'_> {
     pub(super) fn finish(self, inputs: &fixture::FixtureInputs) -> Result<(), &'static str> {
+        with_cquery(inputs, |evaluation| self.compare(evaluation))?
+    }
+
+    pub(super) fn compare(self, evaluation: &crate::runtime::CqueryCommandEvaluation) -> Result<(), &'static str> {
         let Self {
             origin,
             rows,
@@ -702,14 +759,6 @@ impl PairedDepInfo<'_> {
             proofs,
             mut work,
         } = self;
-        let cquery = inputs.try_prepare_bootstrap_cquery()?;
-        let evaluation = match cquery.terminal().as_ref().as_ref() {
-            Ok(evaluation) => evaluation,
-            Err(error @ CqueryCommandError::Infrastructure(_)) => {
-                panic!("protected Cquery terminal failed: {error}");
-            }
-            Err(_) => return Err("cquery_evaluation_refused"),
-        };
         if evaluation.analyses().len() > 32_768 {
             return Err("cquery_analysis_limit");
         }

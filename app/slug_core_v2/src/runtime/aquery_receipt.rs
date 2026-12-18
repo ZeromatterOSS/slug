@@ -1664,6 +1664,7 @@ pub(in crate::runtime) struct RustcCallRangeRequest<'a> {
     paired_dirname: Option<RustcSelectedCall>,
     observed_calls: RustcObservedCalls,
     source_crate_root: Option<RustcSourceCrateRoot<'a>>,
+    contributor_words: bool,
 }
 
 #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
@@ -1745,6 +1746,7 @@ impl<'a> RustcCallRangeRequest<'a> {
             paired_dirname: None,
             observed_calls: RustcObservedCalls::new(call),
             source_crate_root: None,
+            contributor_words: false,
         }
     }
 
@@ -1775,6 +1777,7 @@ impl<'a> RustcCallRangeRequest<'a> {
             paired_dirname: None,
             observed_calls: RustcObservedCalls::new(bound.call),
             source_crate_root: None,
+            contributor_words: false,
         })
     }
 
@@ -1804,6 +1807,11 @@ impl<'a> RustcCallRangeRequest<'a> {
         Ok(request)
     }
 
+    pub(in crate::runtime) fn with_contributor_words(mut self) -> Self {
+        self.contributor_words = true;
+        self
+    }
+
     pub(in crate::runtime) fn observe_range(&mut self, call: [usize; 2]) -> Result<(), &'static str> {
         self.observed_calls.insert(call)
     }
@@ -1813,6 +1821,7 @@ impl<'a> RustcCallRangeRequest<'a> {
 pub(in crate::runtime) struct RustcCallRangeObservation {
     pub(in crate::runtime) report: serde_json::Value,
     pub(in crate::runtime) contributors: Result<Vec<u8>, &'static str>,
+    pub(in crate::runtime) logical_sha256: Option<Result<[u8; 32], &'static str>>,
 }
 
 #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
@@ -2019,6 +2028,8 @@ impl<'a> RustcCallRangeProbe<'a> {
                         "source_crate_root_declared_input": source_declared,
                     }),
                     contributors: second.contributors,
+                    logical_sha256: self.request.contributor_words.then(||
+                        rustc_wrapper::LogicalWords::digest(observed.argv(), |_| {})),
                 })
             } else {
                 Ok(first)
@@ -2353,8 +2364,95 @@ impl RustcRenderedCalls<'_> {
         Ok(RustcCallRangeObservation {
             report,
             contributors,
+            logical_sha256: None,
         })
     }
+}
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+pub(in crate::runtime) struct CacheExternContributor<'a> {
+    pub(in crate::runtime) alias: bool,
+    pub(in crate::runtime) name: &'a str,
+    pub(in crate::runtime) object: [u16; 2],
+    pub(in crate::runtime) selected: [u16; 2],
+    pub(in crate::runtime) role: u8,
+    pub(in crate::runtime) group: u16,
+}
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+pub(in crate::runtime) fn cache_extern_contributors_match<'a>(
+    report: &serde_json::Value,
+    count: usize,
+    rows: impl IntoIterator<Item = CacheExternContributor<'a>>,
+) -> bool {
+    let projection = &report["contributor_projection"];
+    let retained = &report["retained_cache_mapper"];
+    let branch = match projection["branch"].as_str() {
+        Some("objects") => 0,
+        Some("metadata") => 1,
+        _ => return false,
+    };
+    if count == 0 || count > 4096 || projection["contributors"].as_u64() != Some(count as u64) {
+        return false;
+    }
+    let mut body = Sha256::new();
+    body.update(b"slug-rustc-extern-selected-provider-v1\0");
+    body.update([branch]);
+    body.update((count as u16).to_be_bytes());
+    let mut roles = rustc_contributors::InputRoleWriter::new();
+    let mut seen = 0;
+    for row in rows {
+        seen += 1;
+        if seen > count || row.name.is_empty() || row.name.len() > MAX_PATH_BYTES {
+            return false;
+        }
+        let role = match row.role {
+            0 => rustc_contributors::CrateInputRole::Output,
+            1 if branch == 1 => rustc_contributors::CrateInputRole::MetadataCooutput,
+            2 if branch == 1 => rustc_contributors::CrateInputRole::MetadataSibling,
+            _ => return false,
+        };
+        body.update([u8::from(row.alias)]);
+        body.update((row.name.len() as u16).to_be_bytes());
+        body.update(row.name.as_bytes());
+        body.update(row.group.to_be_bytes());
+        roles.record(row.object, row.selected, role);
+    }
+    let roles = roles.finish();
+    seen == count && projection["provider_use_sha256"].as_str() == Some(hex::encode(body.finalize()).as_str())
+        && retained["input_role_sha256"].as_str() == Some(hex::encode(roles.sha256).as_str())
+        && retained["input_role_counts"] == serde_json::json!(roles.counts)
+}
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+#[test]
+fn cache_extern_contributor_comparison_requires_exact_order_and_roles() {
+    let a = [2, 1];
+    let b = [4, 0];
+    let mut body = Sha256::new();
+    body.update(b"slug-rustc-extern-selected-provider-v1\0");
+    body.update([1]);
+    body.update(2u16.to_be_bytes());
+    for (alias, name, group) in [(true, "a", 0u16), (false, "b", 1u16)] {
+        body.update([u8::from(alias)]);
+        body.update((name.len() as u16).to_be_bytes());
+        body.update(name.as_bytes());
+        body.update(group.to_be_bytes());
+    }
+    let mut roles = rustc_contributors::InputRoleWriter::new();
+    roles.record(a, [2, 0], rustc_contributors::CrateInputRole::MetadataCooutput);
+    roles.record(b, b, rustc_contributors::CrateInputRole::Output);
+    let roles = roles.finish();
+    let report = serde_json::json!({
+        "contributor_projection": {"branch": "metadata", "contributors": 2, "provider_use_sha256": hex::encode(body.finalize())},
+        "retained_cache_mapper": {"input_role_counts": roles.counts, "input_role_sha256": hex::encode(roles.sha256)},
+    });
+    let first = || CacheExternContributor { alias: true, name: "a", object: a, selected: [2, 0], role: 1, group: 0 };
+    let second = || CacheExternContributor { alias: false, name: "b", object: b, selected: b, role: 0, group: 1 };
+    assert!(cache_extern_contributors_match(&report, 2, [first(), second()]));
+    assert!(!cache_extern_contributors_match(&report, 2, [second(), first()]));
+    assert!(!cache_extern_contributors_match(&report, 2, [CacheExternContributor { selected: [3, 0], ..first() }, second()]));
+    assert!(!cache_extern_contributors_match(&report, 2, [CacheExternContributor { alias: false, ..first() }, second()]));
 }
 
 #[cfg(all(test, feature = "installed-cquery-diagnostic"))]

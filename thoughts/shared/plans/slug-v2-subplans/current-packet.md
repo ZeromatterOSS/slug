@@ -55,17 +55,22 @@ the DepInfo cutoff withheld 280,839 visits and added 96 rows but lost four
 BuildInfo, six Source and one compile pair. An extra 6M late visits added
 94 net provider rows, including 12 whole CrateInfo, but lost 22 BuildInfo,
 13 Source and all 11 prior pairs. Both Cquery comparisons refused.
-The independent expanded Aquery preserved all earlier tracked memberships,
-required digests, five publication roots and selected roles, and added eight
-Cargo operands and callbacks. Whole recipe omissions remained 1,073.
-Qualify that Aquery production allowance on clean main. Preserve prior
-Cquery commitments before additional provider work; compare exact membership.
+The clean O3 candidate `7a6ad3db…` qualified the 8M late Aquery allowance
+with unchanged required writer and allocation limits. It preserved all earlier
+tracked memberships, required digests, five roots and 2,571 prerequisites,
+adding eight Cargo operands and callbacks. Whole recipe omissions remained
+1,073. Preserve prior Cquery commitments before additional provider work;
+compare the exact finalized prefix and member set.
 
-The independent combined comparison at `c63a0ff42` with overlay `7c605711…`
-paired 4,027 actions and verified seven DepInfo fields for
-`@@//app/slug_reapi_cache_v2:slug_reapi_cache_v2`, with 1,629 Source and 241
-generated File joins. Direct crates, transitive crates and transitive build
-infos remain open. The single scratch slot retired and restored output custody.
+The clean `7a6ad3db…` comparison paired 4,027 actions. For the cache target,
+18 CrateInfo fields, 33 CcInfo groups and seven DepInfo fields matched;
+7, 15 and 3 fields remained open respectively. Across all actions, 1,659
+canonical fixed environments matched and 1,651 had exact recorded order.
+The selected Rustc seven extern and 106 dirname memberships paired. Of 209
+logical words, 57 matched raw bytes, 130 matched typed roles and 22 remained
+open. The same Slug render committed 134 parameter lines, 19,302 bytes
+(`029d775c…`), for subsequent selected CAS witness. Stage 10.3 and 10.4
+remain open. Scratch and output custody were restored.
 
 Installed O3 qualification at `7e4edac6e` used Stage 0 image
 `a3a27e3b…/98651392` and the verified 39-file source overlay `b4226769…`.

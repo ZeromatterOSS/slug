@@ -17,6 +17,12 @@ mod declared_args;
 #[path = "aquery_dep_info_probe.rs"]
 mod dep_info;
 #[cfg(feature = "installed-cquery-diagnostic")]
+#[path = "aquery_crate_info_probe.rs"]
+mod crate_info;
+#[cfg(feature = "installed-cquery-diagnostic")]
+#[path = "aquery_cc_info_probe.rs"]
+mod cc_info;
+#[cfg(feature = "installed-cquery-diagnostic")]
 #[path = "aquery_edges.rs"]
 mod edges;
 #[cfg(feature = "installed-cquery-diagnostic")]
@@ -482,7 +488,23 @@ fn installed_production_generated_edges() {
         "retained Cargo qualification requires the ordinary terminal and dirname proofs");
     let dep_info = fixture.get("dep_info_observable").map(|_| dep_info::DepInfoInputs::read(&fixture));
     let dep_rows = dep_info.as_ref().map(dep_info::DepInfoInputs::rows);
-    let mut dep_files = dep_rows.as_ref().map(dep_info::SelectedRows::bazel_files);
+    let crate_info = fixture.get("crate_info_observable").map(|_| crate_info::CrateInfoInputs::read(&fixture));
+    let crate_rows = crate_info.as_ref().map(crate_info::CrateInfoInputs::rows);
+    let cc_info = fixture
+        .get("cc_info_observable")
+        .map(|_| cc_info::CcInfoInputs::read(&fixture));
+    let cc_rows = cc_info.as_ref().map(cc_info::CcInfoInputs::rows);
+    let mut dep_files = if crate_rows.is_some() || cc_rows.is_some() {
+        Some(
+            dep_info::BazelFiles::from_bounded_files(
+                crate_rows.iter().flat_map(crate_info::SelectedRows::files)
+                    .chain(dep_rows.iter().flat_map(dep_info::SelectedRows::files))
+                    .chain(cc_rows.iter().flat_map(cc_info::SelectedRows::files)),
+            ).expect("combined provider File coordinate limit"),
+        )
+    } else {
+        dep_rows.as_ref().map(dep_info::SelectedRows::bazel_files)
+    };
     let compare_manifest = fixture
         .get("compare_repo_mapping_manifest")
         .is_some_and(|value| {
@@ -497,6 +519,19 @@ fn installed_production_generated_edges() {
                 .as_bool()
                 .expect("compare_file_write_fields must be a boolean")
         });
+    let inspect_fixed_environment = fixture
+        .get("compare_fixed_environment_map")
+        .is_some_and(|value| {
+            value
+                .as_bool()
+                .expect("compare_fixed_environment_map must be a boolean")
+        });
+    let inspect_parameter_execution_link = fixture
+        .get("compare_cache_rustc_parameter_execution_link")
+        .is_some_and(|value| {
+            value.as_bool().expect("compare_cache_rustc_parameter_execution_link must be a boolean")
+        });
+    assert!(!inspect_parameter_execution_link || bootstrap, "cache Rustc parameter link requires bootstrap");
     let inspect_pinned_mapper =
         fixture
             .get("inspect_pinned_rust_file_mapper")
@@ -522,6 +557,7 @@ fn installed_production_generated_edges() {
         bootstrap
             || !(compare_manifest
                 || compare_file_write
+                || inspect_fixed_environment
                 || crate_root.is_some()
                 || inspect_pinned_mapper
                 || inspect_cargo_provider_join),
@@ -542,11 +578,24 @@ fn installed_production_generated_edges() {
     let mut bazel_wrapper = fixture::bazel_rustc_wrapper(&fixture).map(|bytes| {
         rustc_wrapper_pair::BazelCapture::read(&bytes?, fixture["bazel_graph_sha256"].as_str())
     });
+    let logical_words = fixture::bazel_rustc_logical_words(&fixture);
+    let logical_words_requested = logical_words.is_some();
+    let logical_words_status = logical_words.map(|words| {
+        let capture = bazel_wrapper.as_mut().and_then(|row| row.as_mut().ok()).ok_or("rustc_logical_word_wrapper_scope")?;
+        capture.with_logical_words(&words?)
+    });
     let mut bazel_tokens = edges::ConfigurationTokens::default();
     let file_write_bytes = fixture::bazel_file_write_text(&fixture);
     let file_write_text = file_write_bytes
         .as_ref()
         .map(|bytes| bytes.as_ref().map(Vec::as_slice).map_err(String::as_str));
+    let mut fixed_environment = None;
+    let contributor_capture = fixture::bazel_rustc_contributors(&fixture);
+    let contributors_requested = contributor_capture.is_some();
+    let contributor_status = contributor_capture.map(|bytes| {
+        let capture = bazel_wrapper.as_mut().and_then(|row| row.as_mut().ok()).ok_or("rustc_cache_contributor_wrapper")?;
+        capture.with_contributors(&bytes?)
+    });
     let (bazel_graph, manifest, file_writes) = bazel::collect_bazel_file_fields_with_dirnames(
         &fixture::bazel_graph(&fixture),
         bootstrap.then_some(&mut bazel_tokens),
@@ -557,13 +606,15 @@ fn installed_production_generated_edges() {
         bazel_dirnames.as_mut().and_then(|capture| capture.as_mut().ok()),
         dep_files.as_mut(),
         bazel_wrapper.as_mut().and_then(|capture| capture.as_mut().ok()),
+        inspect_fixed_environment.then_some(&mut fixed_environment),
     )
     .unwrap();
     assert!(
         bazel_graph.has_owner(ROOT_OWNER),
         "Bazel graph omits the production root"
     );
-    let shared_fixture = (dep_info.is_some() || check_retained_cargo_normalized)
+    let shared_fixture = (dep_info.is_some() || crate_info.is_some() || cc_info.is_some()
+        || check_retained_cargo_normalized)
         .then(|| fixture::bootstrap_inputs(&fixture));
     let receipt_requested = check_retained_cargo_normalized
         || bazel_dirnames.as_ref().is_some_and(Result::is_ok)
@@ -633,6 +684,26 @@ fn installed_production_generated_edges() {
         };
         report["literal_file_write_fields"] = verdict;
     }
+    if inspect_fixed_environment {
+        let result = if error.is_none()
+            && report["configuration_pairs"].as_array().is_some()
+            && report["edges_equal"].as_bool() == Some(true)
+            && report["source_exec_paths"]["edges_equal"].as_bool() == Some(true)
+            && report["owner_execution_platforms"]["matched"].as_bool() == Some(true)
+        {
+            fixed_environment
+                .ok_or("missing_bazel_fixed_environment")
+                .and_then(|captured| captured)
+                .and_then(|captured| captured.compare(
+                    evaluation, &slug_graph, &counterparts, &report,
+                ))
+        } else {
+            Err("complete_edge_pairing_unavailable")
+        };
+        report["canonical_fixed_environment"] = result.unwrap_or_else(|reason| {
+            serde_json::json!({"matched": false, "reason": reason})
+        });
+    }
     if let Some((fixture, capture)) = crate_root.as_ref().zip(bazel_crate_root) {
         report["rustc_crate_root"] = if report["configuration_pairs"].is_array()
             && report["edges_equal"].as_bool() == Some(true)
@@ -652,7 +723,8 @@ fn installed_production_generated_edges() {
         };
     }
     let wrapper_request = bazel_wrapper.as_ref().and_then(|result| result.as_ref().ok())
-        .map(|capture| rustc_crate_root::pinned_cache_wrapper_request(evaluation, capture.wants_path_roles()));
+        .map(|capture| rustc_crate_root::pinned_cache_wrapper_request(evaluation, capture.wants_path_roles())
+            .map(|request| request.with_logical_words(capture.wants_logical_words())));
     let path_roles_requested = bazel_wrapper.as_ref().and_then(|result| result.as_ref().ok())
         .is_some_and(rustc_wrapper_pair::BazelCapture::wants_path_roles);
     let mut wrapper_observed = Err("rustc_wrapper_existing_terminal_unavailable");
@@ -694,7 +766,7 @@ fn installed_production_generated_edges() {
     }
     if let Some(capture) = bazel_wrapper {
         let proof = (|| {
-            let capture = capture?;
+            let mut capture = capture?;
             if report["configuration_pairs"].as_array().is_none()
                 || report["edges_equal"].as_bool() != Some(true)
                 || report["source_exec_paths"]["edges_equal"].as_bool() != Some(true)
@@ -702,10 +774,26 @@ fn installed_production_generated_edges() {
                 return Err("rustc_wrapper_edge_pairing");
             }
             wrapper_request.ok_or("rustc_wrapper_selected_action")??;
-            capture.compare(&bazel_graph, &slug_graph, &counterparts, wrapper_observed?)
+            if capture.wants_contributors() {
+                let result = (|| {
+                    let request = rustc_crate_root::pinned_cache_mapper_pair_request(evaluation)?.with_contributor_words();
+                    let mut observed = Err("rustc_cache_contributor_render");
+                    drop(accepted.terminal().render_terminal_inner(None, Some((request, &mut observed)), None)
+                        .map_err(|_| "rustc_cache_contributor_render")?);
+                    observed
+                })();
+                capture.set_local_contributors(result);
+            }
+            capture.compare_with_evaluation(&bazel_graph, &slug_graph, &counterparts, wrapper_observed?, Some(evaluation))
         })();
         let mut proof = proof.unwrap_or_else(|reason|
             serde_json::json!({"matched": false, "reason": reason}));
+        let execution_link = proof.as_object_mut().and_then(|row| row.remove("parameter_execution_link"));
+        if inspect_parameter_execution_link {
+            report["cache_rustc_parameter_execution_link"] = execution_link.unwrap_or_else(|| {
+                serde_json::json!({"matched": false, "reason": "rustc_parameter_execution_link_unavailable"})
+            });
+        }
         if let Some(paths) = proof.as_object_mut().and_then(|row| row.remove("path_roles")) {
             report["cache_rustc_path_roles"] = paths;
         } else if path_roles_requested {
@@ -713,7 +801,24 @@ fn installed_production_generated_edges() {
                 "matched": false, "reason": proof["reason"].as_str().unwrap_or("rustc_wrapper_path_roles_unavailable"),
             });
         }
+        if let Some(words) = proof.as_object_mut().and_then(|row| row.remove("logical_words")) {
+            report["cache_rustc_logical_words"] = words;
+        } else if logical_words_requested {
+            report["cache_rustc_logical_words"] = serde_json::json!({
+                "matched": false,
+                "reason": logical_words_status.and_then(Result::err).unwrap_or("rustc_logical_word_observation"),
+            });
+        }
+        if contributors_requested {
+            report["cache_rustc_contributor_groups"] = proof.as_object_mut().and_then(|row| row.remove("cache_contributors"))
+                .unwrap_or_else(|| serde_json::json!({"matched": false, "reason": contributor_status.and_then(Result::err).unwrap_or("rustc_cache_contributor_pair")}));
+        }
         report["cache_rustc_wrapper_arg_files"] = proof;
+    }
+    if inspect_parameter_execution_link && report.get("cache_rustc_parameter_execution_link").is_none() {
+        report["cache_rustc_parameter_execution_link"] = serde_json::json!({
+            "matched": false, "reason": "rustc_parameter_execution_link_unavailable"
+        });
     }
     if inspect_pinned_mapper {
         report["pinned_rust_file_mapper_inventory"] =
@@ -731,6 +836,9 @@ fn installed_production_generated_edges() {
                     serde_json::json!({"matched": false, "refusal": reason});
             }
         }
+    }
+    if dep_info.is_some() || crate_info.is_some() || cc_info.is_some() {
+        report["bazel_graph_sha256"] = fixture["bazel_graph_sha256"].clone();
     }
     println!("\nSLUG_GENERATED_EDGE_REPORT {report}");
     if let Some(error) = error {
@@ -756,20 +864,24 @@ fn installed_production_generated_edges() {
         );
     }
 
-    if check_retained_cargo_normalized || dep_info.is_some() {
-        let paired = dep_info.as_ref().map(|dep_info| {
-            dep_info.pair(
-                dep_rows.as_ref().unwrap(),
-                dep_info::PairedAquery {
-                    evaluation,
-                    bazel: &bazel_graph,
-                    slug: &slug_graph,
-                    bazel_tokens: &bazel_tokens,
-                    counterparts: &counterparts,
-                    proof: &report,
-                    bazel_files: dep_files.as_ref().unwrap(),
-                },
-            )
+    if check_retained_cargo_normalized || dep_info.is_some() || crate_info.is_some() || cc_info.is_some() {
+        let paired_aquery = || dep_info::PairedAquery {
+            evaluation,
+            bazel: &bazel_graph,
+            slug: &slug_graph,
+            bazel_tokens: &bazel_tokens,
+            counterparts: &counterparts,
+            proof: &report,
+            bazel_files: dep_files.as_ref().unwrap(),
+        };
+        let paired = dep_info.as_ref().zip(dep_rows.as_ref()).map(|(dep_info, rows)| {
+            dep_info.pair(rows, paired_aquery())
+        });
+        let paired_crate = crate_info.as_ref().zip(crate_rows.as_ref()).map(|(crate_info, rows)| {
+            crate_info.pair(rows, paired_aquery())
+        });
+        let paired_cc = cc_info.as_ref().zip(cc_rows.as_ref()).map(|(cc_info, rows)| {
+            cc_info.pair(rows, paired_aquery())
         });
         // The cross-system pairing precedes retirement of its projections.
         // DepInfo keeps only its existing admitted handles and bounded rows.
@@ -789,7 +901,58 @@ fn installed_production_generated_edges() {
             drop((accepted, projections));
         }
         // Both preceding Aquery uses have retired before any later Cquery.
-        if let Some((dep_info, paired)) = dep_info.as_ref().zip(paired)
+        if crate_info.is_some() || cc_info.is_some() {
+            let dep = dep_info.as_ref().zip(paired).and_then(|(origin, paired)| {
+                match paired {
+                    Ok(paired) => Some((origin, paired)),
+                    Err(reason) => { origin.report_open(reason); None }
+                }
+            });
+            let crate_pair = crate_info.as_ref().zip(paired_crate).and_then(|(origin, paired)| {
+                match paired {
+                    Ok(paired) => Some((origin, paired)),
+                    Err(reason) => { origin.report_open(reason); None }
+                }
+            });
+            let cc_pair = cc_info.as_ref().zip(paired_cc).and_then(|(origin, paired)| {
+                match paired {
+                    Ok(paired) => Some((origin, paired)),
+                    Err(reason) => { origin.report_open(reason); None }
+                }
+            });
+            let dep_origin = dep.as_ref().map(|(origin, _)| *origin);
+            let crate_origin = crate_pair.as_ref().map(|(origin, _)| *origin);
+            let cc_origin = cc_pair.as_ref().map(|(origin, _)| *origin);
+            if dep_origin.is_some() || crate_origin.is_some() || cc_origin.is_some() {
+                if let Err(reason) = dep_info::with_cquery(shared_fixture.as_ref().unwrap(), |evaluation| {
+                    if let Some((origin, paired)) = dep
+                        && let Err(reason) = paired.compare(evaluation)
+                    {
+                        origin.report_open(reason);
+                    }
+                    if let Some((origin, paired)) = crate_pair
+                        && let Err(reason) = paired.compare(evaluation)
+                    {
+                        origin.report_open(reason);
+                    }
+                    if let Some((origin, paired)) = cc_pair
+                        && let Err(reason) = paired.compare(evaluation)
+                    {
+                        origin.report_open(reason);
+                    }
+                }) {
+                    if let Some(origin) = dep_origin {
+                        origin.report_open(reason);
+                    }
+                    if let Some(origin) = crate_origin {
+                        origin.report_open(reason);
+                    }
+                    if let Some(origin) = cc_origin {
+                        origin.report_open(reason);
+                    }
+                }
+            }
+        } else if let Some((dep_info, paired)) = dep_info.as_ref().zip(paired)
             && let Err(reason) = paired.and_then(|paired| {
                 paired.finish(shared_fixture.as_ref().unwrap())
             })
@@ -1194,4 +1357,469 @@ fn installed_bootstrap_resolves_input_drift_producer() {
             json!(error.chars().take(256).collect::<String>());
     }
     println!("\nSLUG_BOOTSTRAP_PRODUCER {report}");
+}
+
+
+/// An independent declared fixed-map comparison over the authenticated fixture.
+/// Its optional diagnostics never revise the ordinary graph receipt or its
+/// authored order. Digests retain exact strings and distinguish empty values.
+#[cfg(feature = "installed-cquery-diagnostic")]
+mod fixed_environment {
+    use serde_json::{Value, json};
+    use sha2::{Digest, Sha256};
+    use slug_analysis_v2::{
+        ConfiguredAction, ConfiguredCppCompileActionView, ConfiguredSpawnActionView,
+    };
+    use slug_build_api_v2::{ActionKind, RunfilesSupportActionSpec};
+
+    use super::{BuildCommandEvaluation, bazel, edges, inventory, repo_mapping};
+
+    // The same field and text envelope as the existing selected Spawn
+    // comparator. It applies independently to each side's entire roster.
+    const MAX_FIELDS: usize = super::cargo_build_script_fields::MAX_FIELDS;
+    const MAX_BYTES: usize = super::cargo_build_script_fields::MAX_FIELD_BYTES;
+    type Reason = &'static str;
+
+    struct Allowance {
+        fields: usize,
+        bytes: usize,
+        exhausted: bool,
+    }
+
+    impl Default for Allowance {
+        fn default() -> Self {
+            Self {
+                fields: MAX_FIELDS,
+                bytes: MAX_BYTES,
+                exhausted: false,
+            }
+        }
+    }
+
+    impl Allowance {
+        fn take(&mut self, fields: usize, bytes: usize) -> Result<(), Reason> {
+            if self.exhausted || fields > self.fields || bytes > self.bytes {
+                self.exhausted = true;
+                return Err("fixed_environment_limit");
+            }
+            self.fields -= fields;
+            self.bytes -= bytes;
+            Ok(())
+        }
+    }
+
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    struct FixedMap {
+        count: usize,
+        keys: [u8; 32],
+        values: [u8; 32],
+        order: Option<[u8; 32]>,
+    }
+
+    fn framed(hash: &mut Sha256, text: &str) {
+        // All text has already been debited from the 4 MiB bound.
+        hash.update((text.len() as u32).to_be_bytes());
+        hash.update(text.as_bytes());
+    }
+
+    fn values(rows: &[(&str, &str)]) -> [u8; 32] {
+        let mut hash = Sha256::new();
+        hash.update(b"slug.stage103.fixed-environment.values\0v1");
+        hash.update((rows.len() as u32).to_be_bytes());
+        for (key, value) in rows {
+            framed(&mut hash, key);
+            framed(&mut hash, value);
+        }
+        hash.finalize().into()
+    }
+
+    impl FixedMap {
+        fn capture<'a>(
+            rows: impl ExactSizeIterator<Item = Result<(&'a str, &'a str), Reason>>,
+            allowance: &mut Allowance,
+            retain_order: bool,
+        ) -> Result<Self, Reason> {
+            let count = rows.len();
+            allowance.take(count, 0)?;
+            // At most MAX_FIELDS borrowed pairs, one action at a time.
+            let mut sorted = Vec::new();
+            sorted
+                .try_reserve_exact(count)
+                .map_err(|_| "fixed_environment_storage")?;
+            for row in rows {
+                let (key, value) = row?;
+                let bytes = key
+                    .len()
+                    .checked_add(value.len())
+                    .ok_or("fixed_environment_limit")?;
+                allowance.take(0, bytes)?;
+                if key.is_empty() || key.contains(['=', '\0']) || value.contains('\0') {
+                    return Err("invalid_fixed_environment_pair");
+                }
+                sorted.push((key, value));
+            }
+            if sorted.len() != count {
+                return Err("fixed_environment_count");
+            }
+            let order = retain_order.then(|| values(&sorted));
+            sorted.sort_unstable_by(|left, right| left.0.cmp(right.0));
+            if sorted.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+                return Err("duplicate_fixed_environment_key");
+            }
+            let mut keys = Sha256::new();
+            keys.update(b"slug.stage103.fixed-environment.keys\0v1");
+            keys.update((count as u32).to_be_bytes());
+            for (key, _) in &sorted {
+                framed(&mut keys, key);
+            }
+            Ok(Self {
+                count,
+                keys: keys.finalize().into(),
+                values: values(&sorted),
+                order,
+            })
+        }
+
+        fn compare(self, other: Self) -> Result<(), Reason> {
+            if self.count != other.count || self.keys != other.keys {
+                return Err("fixed_environment_keys_differ");
+            }
+            if self.values != other.values {
+                // A differing value may contain a generated path. Only an
+                // independent typed role could normalize a specific range.
+                return Err("fixed_environment_value_unresolved");
+            }
+            Ok(())
+        }
+    }
+
+    pub(super) struct BazelCapture(Vec<Result<FixedMap, Reason>>);
+
+    impl BazelCapture {
+        pub(super) fn capture(actions: &[&Value]) -> Result<Self, Reason> {
+            if actions.is_empty() || actions.len() > inventory::MAX_ACTIONS {
+                return Err("fixed_environment_action_count");
+            }
+            let mut output = Vec::new();
+            output
+                .try_reserve_exact(actions.len())
+                .map_err(|_| "fixed_environment_storage")?;
+            let mut allowance = Allowance::default();
+            for action in actions {
+                let captured = (|| {
+                    let rows = bazel::rows(action, "environmentVariables")
+                        .map_err(|_| "invalid_bazel_fixed_environment")?;
+                    FixedMap::capture(
+                        rows.iter().map(|row| {
+                            let object =
+                                row.as_object().ok_or("invalid_bazel_fixed_environment")?;
+                            if object.len() > 2
+                                || object
+                                    .keys()
+                                    .any(|key| !matches!(key.as_str(), "key" | "value"))
+                            {
+                                return Err("invalid_bazel_fixed_environment");
+                            }
+                            bazel::environment_pair(row)
+                                .map_err(|_| "invalid_bazel_fixed_environment")
+                        }),
+                        &mut allowance,
+                        true,
+                    )
+                })();
+                output.push(captured);
+            }
+            Ok(Self(output))
+        }
+
+        pub(super) fn compare(
+            self,
+            evaluation: &BuildCommandEvaluation,
+            slug: &edges::EdgeGraph,
+            counterparts: &[usize],
+            report: &Value,
+        ) -> Result<Value, Reason> {
+            let count = self.0.len();
+            let inverse = invert(counterparts, count, slug.actions.len())?;
+            let mut allowance = Allowance::default();
+            let mut totals = Totals::default();
+            // The graph collector borrowed this very evaluation, in this
+            // same flattened declaration order. No callback/argv replay.
+            let mut actions = evaluation.analyses().flat_map(|owner| owner.actions());
+            for (slug_action, row) in slug.actions.iter().enumerate() {
+                let action = actions.next().ok_or("fixed_environment_action_count")?;
+                if crate::runtime::aquery_text::text_mnemonic(action) != row.family.as_str()
+                    || action.outputs().len() != row.outputs.len()
+                {
+                    return Err("fixed_environment_action_identity");
+                }
+                let bazel_action = inverse[slug_action];
+                let coordinate = [bazel_action, slug_action];
+                if let Err(reason) = allowance.take(0, 0) {
+                    totals.refuse(coordinate, reason);
+                    continue;
+                }
+                let left = match self.0[bazel_action] {
+                    Ok(left) => left,
+                    Err(reason) => {
+                        totals.refuse(coordinate, reason);
+                        continue;
+                    }
+                };
+                let right = if action.spawn_spec().is_some() {
+                    ConfiguredSpawnActionView::from_configured_action(action)
+                        .map_err(|_| "fixed_environment_spawn_view")
+                        .and_then(|view| {
+                            FixedMap::capture(
+                                view.spec().environment().declared_fixed().map(Ok),
+                                &mut allowance,
+                                true,
+                            )
+                        })
+                } else if action.cpp_compile_spec().is_some() {
+                    ConfiguredCppCompileActionView::from_configured_action(action)
+                        .map_err(|_| "fixed_environment_cpp_view")
+                        .and_then(|view| {
+                            let fixed = view
+                                .spec()
+                                .effective_environment(&Default::default())
+                                .map_err(|_| "fixed_environment_cpp_expansion")?;
+                            // The shared effective map includes the original
+                            // Variables cache, PWD and feature overrides. Its
+                            // canonical order is not a declaration-order proof.
+                            FixedMap::capture(fixed.iter().map(Ok), &mut allowance, false)
+                        })
+                } else if matches!(
+                    action.kind(),
+                    ActionKind::Spawn
+                        | ActionKind::Run
+                        | ActionKind::RunShell { .. }
+                        | ActionKind::CppCompile
+                ) {
+                    Err("fixed_environment_command_unavailable")
+                } else {
+                    if left.count == 0 && proved_non_command(action, row, report) {
+                        totals.native_inapplicable += 1;
+                    } else {
+                        totals.native_unproved += 1;
+                        totals.note(
+                            coordinate,
+                            if left.count == 0 {
+                                "native_command_environment_unproved"
+                            } else {
+                                "native_command_environment_nonempty"
+                            },
+                        );
+                    }
+                    continue;
+                };
+                match right {
+                    Ok(right) => totals.command(coordinate, left, right),
+                    Err(reason) => totals.refuse(coordinate, reason),
+                }
+            }
+            if actions.next().is_some() || totals.covered() != count {
+                return Err("fixed_environment_action_count");
+            }
+            Ok(totals.report(count))
+        }
+    }
+
+    fn invert(counterparts: &[usize], bazel: usize, slug: usize) -> Result<Vec<usize>, Reason> {
+        if bazel == 0
+            || bazel != slug
+            || bazel != counterparts.len()
+            || bazel > inventory::MAX_ACTIONS
+        {
+            return Err("fixed_environment_pair_count");
+        }
+        let mut inverse = vec![usize::MAX; slug];
+        for (left, &right) in counterparts.iter().enumerate() {
+            let slot = inverse
+                .get_mut(right)
+                .ok_or("fixed_environment_pair_identity")?;
+            if *slot != usize::MAX {
+                return Err("fixed_environment_pair_identity");
+            }
+            *slot = left;
+        }
+        Ok(inverse)
+    }
+
+    fn proved_non_command(
+        action: &ConfiguredAction,
+        row: &edges::EdgeAction,
+        report: &Value,
+    ) -> bool {
+        // Existing positive body proofs distinguish native producers from
+        // arbitrary Spawn mnemonics with empty/missing environment arrays.
+        if let ActionKind::Write { content, .. } = action.kind() {
+            let proof = &report["literal_file_write_fields"];
+            return action.mnemonic() == "FileWrite"
+                && proof["matched"].as_bool() == Some(true)
+                && (proof["scope"].as_str() == Some("scalar content")
+                    || (!content.is_empty()
+                        && proof["scope"].as_str() == Some("nonempty scalar content")));
+        }
+        if matches!(
+            action.runfiles_support_spec(),
+            Some(RunfilesSupportActionSpec::RepoMappingManifest { .. })
+        ) {
+            return repo_mapping::selects(row)
+                && report["repo_mapping_manifest"]["matched"].as_bool() == Some(true);
+        }
+        // The graph has no positive CommandAction class discriminant for
+        // other families. In particular SymlinkTree and RunfilesTree retain
+        // launch environments outside the visible command field.
+        false
+    }
+
+    #[derive(Default)]
+    struct Totals {
+        command_exact: usize,
+        command_empty: usize,
+        key_differences: usize,
+        value_unresolved: usize,
+        native_inapplicable: usize,
+        native_unproved: usize,
+        refused: usize,
+        ordered_exact: usize,
+        ordered_differences: usize,
+        order_unavailable: usize,
+        first_open: Option<([usize; 2], Reason)>,
+        first_value_unresolved: Option<[usize; 2]>,
+        first_order_difference: Option<[usize; 2]>,
+    }
+
+    impl Totals {
+        fn covered(&self) -> usize {
+            self.command_exact
+                + self.key_differences
+                + self.value_unresolved
+                + self.native_inapplicable
+                + self.native_unproved
+                + self.refused
+        }
+
+        fn note(&mut self, coordinate: [usize; 2], reason: Reason) {
+            self.first_open.get_or_insert((coordinate, reason));
+        }
+
+        fn refuse(&mut self, coordinate: [usize; 2], reason: Reason) {
+            self.refused += 1;
+            self.note(coordinate, reason);
+        }
+
+        fn command(&mut self, coordinate: [usize; 2], left: FixedMap, right: FixedMap) {
+            match left.compare(right) {
+                Ok(()) => {
+                    self.command_exact += 1;
+                    self.command_empty += usize::from(left.count == 0);
+                    match (left.order, right.order) {
+                        (Some(left), Some(right)) if left == right => self.ordered_exact += 1,
+                        (Some(_), Some(_)) => {
+                            self.ordered_differences += 1;
+                            self.first_order_difference.get_or_insert(coordinate);
+                        }
+                        _ => self.order_unavailable += 1,
+                    }
+                }
+                Err(reason @ "fixed_environment_keys_differ") => {
+                    self.key_differences += 1;
+                    self.note(coordinate, reason);
+                }
+                Err(reason @ "fixed_environment_value_unresolved") => {
+                    self.value_unresolved += 1;
+                    self.first_value_unresolved.get_or_insert(coordinate);
+                    self.note(coordinate, reason);
+                }
+                Err(reason) => self.refuse(coordinate, reason),
+            }
+        }
+
+        fn report(&self, count: usize) -> Value {
+            let matched =
+                self.command_exact != 0 && self.command_exact + self.native_inapplicable == count;
+            json!({
+                "scope": "canonical_fixed_environment_map",
+                "matched": matched,
+                "paired_actions": count,
+                "command_exact": self.command_exact,
+                "empty_map_exact": self.command_empty,
+                "key_differences": self.key_differences,
+                "value_unresolved": self.value_unresolved,
+                "native_inapplicable": self.native_inapplicable,
+                "native_unproved": self.native_unproved,
+                "refused": self.refused,
+                "first_open": self.first_open,
+                "first_value_unresolved": self.first_value_unresolved,
+                "declaration_order": {
+                    "matched": matched && self.ordered_exact == self.command_exact,
+                    "exact": self.ordered_exact,
+                    "different": self.ordered_differences,
+                    "unavailable": self.order_unavailable,
+                    "first_difference": self.first_order_difference,
+                },
+            })
+        }
+    }
+
+    #[test]
+    fn fixed_map_comparison_preserves_keys_values_and_independent_order() {
+        fn read(raw: &[(&str, &str)]) -> FixedMap {
+            FixedMap::capture(raw.iter().copied().map(Ok), &mut Allowance::default(), true).unwrap()
+        }
+        let left = read(&[("B", ""), ("A", "bazel-out/one/bin/x")]);
+        let reordered = read(&[("A", "bazel-out/one/bin/x"), ("B", "")]);
+        assert_eq!(left.compare(reordered), Ok(()));
+        assert_ne!(left.order, reordered.order);
+        assert_eq!(
+            left.compare(read(&[("A", "bazel-out/one/bin/x")])),
+            Err("fixed_environment_keys_differ")
+        );
+        assert_eq!(
+            left.compare(read(&[("B", ""), ("A", "bazel-out/two/bin/x")])),
+            Err("fixed_environment_value_unresolved")
+        );
+        assert_eq!(
+            FixedMap::capture(
+                [Ok(("A", "")), Ok(("A", ""))].into_iter(),
+                &mut Allowance::default(),
+                true
+            ),
+            Err("duplicate_fixed_environment_key")
+        );
+        let mut limit = Allowance {
+            fields: 1,
+            bytes: 1,
+            exhausted: false,
+        };
+        assert_eq!(
+            FixedMap::capture([Ok(("A", "x"))].into_iter(), &mut limit, true),
+            Err("fixed_environment_limit")
+        );
+        assert_eq!(
+            FixedMap::capture(std::iter::empty(), &mut limit, true),
+            Err("fixed_environment_limit")
+        );
+        assert_eq!(invert(&[2, 0, 1], 3, 3), Ok(vec![1, 2, 0]));
+        assert!(invert(&[0, 0], 2, 2).is_err());
+        assert!(invert(&[0, 2], 2, 2).is_err());
+        let raw = json!({"environmentVariables": [{"key": "B"}, {"key": "A", "value": "bazel-out/one/bin/x"}]});
+        let duplicate = json!({"environmentVariables": [{"key": "A"}, {"key": "A"}]});
+        let unknown = json!({"environmentVariables": [{"key": "A", "unknown": "x"}]});
+        let parsed = BazelCapture::capture(&[&raw, &duplicate, &unknown]).unwrap();
+        assert_eq!(parsed.0[0], Ok(left));
+        assert_eq!(parsed.0[1], Err("duplicate_fixed_environment_key"));
+        assert_eq!(parsed.0[2], Err("invalid_bazel_fixed_environment"));
+        let mut totals = Totals::default();
+        totals.command([1, 0], left, reordered);
+        let report = totals.report(1);
+        assert_eq!(report["matched"], true);
+        assert_eq!(report["declaration_order"]["matched"], false);
+        assert_eq!(
+            report["declaration_order"]["first_difference"],
+            json!([1, 0])
+        );
+    }
 }

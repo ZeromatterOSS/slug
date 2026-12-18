@@ -12,6 +12,45 @@ from tools.v2_oracle.bootstrap_cache_rustc_execution import (
 )
 
 
+class LogicalWordTests(unittest.TestCase):
+    def test_logical_word_companion_keeps_order_and_only_exact_primary_output(self):
+        primary = "bazel-out/target/bin/cache.rlib"
+        argv = ["wrapper", "--output-file", primary, "--", "rustc", "source.rs", "--emit=link=" + primary, "-C", "opt-level=3"]
+        row = graph.logical_word_row(argv, 5, primary, 3, "a" * 64)
+        assert row["primary_roles"] == [[2, "wrapper_output"], [6, "emit_link"]]
+        raw = hashlib.sha256(b"slug.stage103.logical-argv\0v1")
+        for word in argv:
+            encoded = word.encode("utf-8")
+            raw.update(len(encoded).to_bytes(4, "big"))
+            raw.update(encoded)
+        assert row["logical_sha256"] == raw.hexdigest()
+        assert row["word_sha256s"] == "".join(hashlib.sha256(word.encode()).hexdigest() for word in argv)
+        repeated = argv + [argv[6]]
+        assert graph.logical_word_row(repeated, 5, primary, 3, "a" * 64)["primary_roles"] == [[2, "wrapper_output"]]
+        assert graph.logical_word_row(argv, 5, primary + ".foreign", 3, "a" * 64)["primary_roles"] == []
+        assert graph.logical_word_row(list(reversed(argv)), 5, primary, 3, "a" * 64)["logical_sha256"] != row["logical_sha256"]
+
+
+    def test_logical_companion_is_bound_to_the_unchanged_v2_capture(self):
+        broad, narrow, _ = _fixture()
+        raw = _encode(broad)
+        digest = hashlib.sha256(raw).hexdigest()
+        base = graph.decode_capture(raw, digest, _encode(narrow), include_path_roles=True)
+        captured = []
+        observed = graph.decode_capture(raw, digest, _encode(narrow), include_path_roles=True,
+                                        logical_words=captured.append)
+        self.assertEqual(observed, base)
+        self.assertEqual(len(captured), 1)
+        self.assertEqual(captured[0]["wrapper_sha256"], hashlib.sha256(json.dumps(base, sort_keys=True,
+            separators=(",", ":")).encode("ascii")).hexdigest())
+        row, = captured[0]["actions"]
+        self.assertEqual(row["primary_artifact"], base["actions"][0]["primary_artifact"])
+        self.assertEqual(row["argv_sha256"], base["actions"][0]["argv_sha256"])
+        self.assertEqual(len(row["word_sha256s"]), 64 * len(narrow["actions"][0]["arguments"]))
+        with self.assertRaises(ValueError):
+            graph.decode_capture(raw, digest, _encode(narrow), logical_words=captured.append)
+
+
 IMAGES = DecoderImages((Path("/reviewed/zstd"), "a" * 64 + "/128"),
                        (Path("/reviewed/libzstd.so"), "b" * 64 + "/256"))
 
@@ -199,3 +238,49 @@ class BootstrapAqueryTerminalAllowanceTest(unittest.TestCase):
             with self.subTest(verb=verb, wire=data):
                 with self.assertRaises(ValueError):
                     typed.decode_sections(data, verb)
+
+
+class BootstrapCacheRustcContributorTest(unittest.TestCase):
+    def test_configured_contributor_carrier_preserves_order_and_refuses_ambiguous_members(self):
+        from tools.v2_oracle import bootstrap_cache_rustc_contributors as carrier
+        import json
+
+        def file(owner, name):
+            path = "bazel-out/CFG/bin/pkg/" + name
+            return [owner, "bazel-out/CFG/bin", path, path.rpartition("/")[0]]
+
+        a = file("@@//pkg:a", "liba.rlib")
+        meta = file("@@//pkg:a", "liba.rmeta")
+        b = file("@@//pkg:b", "libb.rlib")
+        rows = [[True, "renamed", a, meta, True], [False, "b", b, None, False]]
+        payload = {"version": 1, "target": carrier.OWNER,
+                   "primary": file(carrier.OWNER, "libcache.rlib"), "direct": rows,
+                   "union": rows, "dirnames": [a, b, a]}
+        argv = ["wrapper", "--", "compiler", "--extern=renamed=" + meta[2], "--extern=b=" + b[2],
+                "-Ldependency=" + a[3], "--end"]
+        def resolve(row, required):
+            return {a[2]: (10, 1, "Rustc"), meta[2]: (11, 1, "Rustc"), b[2]: (12, 2, "Rustc")}[row[2]]
+        def selected():
+            return carrier.select(json.dumps(payload).encode(), argv, payload["primary"][2], resolve, lambda *_: None, delimiter=1)
+        result = selected()
+        assert result["extern"] == [[True, "renamed", 10, 11, 1, 0], [False, "b", 12, 12, 0, 1]]
+        assert result["dirnames"] == [[10, 0], [12, 0], [10, 0]]
+        assert result["extern_range"] == [3, 5] and result["dirname_range"] == [5, 6]
+        # The same emitted unique words can hide a second ordered member; neither
+        # candidate authorizes an exact ordered provider/producer witness.
+        payload["union"] = [rows[0], rows[0], rows[1]]
+        try:
+            selected()
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("accepted ambiguous ordered contributors")
+        # A second File owner cannot collapse to the same physical path.
+        payload["union"] = rows
+        foreign = ["@@//pkg:foreign", *a[1:]]
+        payload["dirnames"] = [a, foreign]
+        with self.assertRaisesRegex(ValueError, "ambiguous Rustc contributor File coordinate"):
+            selected()
+        payload["dirnames"] = [payload["primary"]]
+        with self.assertRaisesRegex(ValueError, "ambiguous Rustc contributor File coordinate"):
+            selected()

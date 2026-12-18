@@ -88,7 +88,7 @@ fn read_graph(json: &[u8]) -> Result<Value, String> {
     serde_json::from_slice(json).map_err(|error| error.to_string())
 }
 
-fn rows<'a>(record: &'a Value, field: &str) -> Result<&'a [Value], String> {
+pub(super) fn rows<'a>(record: &'a Value, field: &str) -> Result<&'a [Value], String> {
     match record.get(field) {
         None => Ok(&[]),
         Some(value) => value
@@ -104,7 +104,7 @@ fn text<'a>(record: &'a Value, field: &str) -> Result<&'a str, String> {
         .ok_or_else(|| format!("invalid Bazel {field} string"))
 }
 
-fn environment_pair(record: &Value) -> Result<(&str, &str), String> {
+pub(super) fn environment_pair(record: &Value) -> Result<(&str, &str), String> {
     let key = text(record, "key")?;
     if key.is_empty() {
         return Err("invalid Bazel empty environment key".into());
@@ -572,7 +572,7 @@ pub(super) fn collect_bazel_edges_with_configurations(
     bytes: &[u8],
     configuration_tokens: Option<&mut ConfigurationTokens>,
 ) -> Result<EdgeGraph, String> {
-    collect_bazel_projection(bytes, false, configuration_tokens, None, None, None, None, None, None)
+    collect_bazel_projection(bytes, false, configuration_tokens, None, None, None, None, None, None, None)
         .map(|(graph, _)| graph)
 }
 
@@ -582,7 +582,7 @@ pub(super) fn collect_bazel_dep_info_edges(
     tokens: &mut ConfigurationTokens,
     files: &mut super::dep_info::BazelFiles<'_>,
 ) -> Result<EdgeGraph, String> {
-    collect_bazel_projection(bytes, false, Some(tokens), None, None, None, None, Some(files), None)
+    collect_bazel_projection(bytes, false, Some(tokens), None, None, None, None, Some(files), None, None)
         .map(|(graph, _)| graph)
 }
 
@@ -590,7 +590,7 @@ pub(super) fn collect_bazel_dep_info_edges(
 pub(super) fn collect_bazel_cargo_fields(
     bytes: &[u8],
 ) -> Result<(EdgeGraph, Result<cargo_fields::CapturedSpawnFields, String>), String> {
-    let (graph, capture) = collect_bazel_projection(bytes, true, None, None, None, None, None, None, None)?;
+    let (graph, capture) = collect_bazel_projection(bytes, true, None, None, None, None, None, None, None, None)?;
     Ok((
         graph,
         capture.unwrap_or_else(|| Err("Bazel cache-leaf target action is absent".into())),
@@ -679,7 +679,7 @@ pub(super) fn collect_bazel_file_fields(
     String,
 > {
     collect_bazel_file_fields_with_dirnames(
-        bytes, configuration_tokens, compare_manifest, compare_file_write, crate_root, file_write_text, None, None, None,
+        bytes, configuration_tokens, compare_manifest, compare_file_write, crate_root, file_write_text, None, None, None, None,
     )
 }
 
@@ -694,6 +694,7 @@ pub(super) fn collect_bazel_file_fields_with_dirnames(
     dirnames: Option<&mut super::rustc_dirname_pair::BazelCapture<'_>>,
     dep_info: Option<&mut super::dep_info::BazelFiles<'_>>,
     wrapper: Option<&mut super::rustc_wrapper_pair::BazelCapture>,
+    fixed: Option<&mut Option<Result<super::fixed_environment::BazelCapture, &'static str>>>,
 ) -> Result<(EdgeGraph, Option<RepoMappingCapture>, Option<FileWriteCapture>), String> {
     let mut manifest = None;
     let mut file_write = (compare_file_write || file_write_text.is_some()).then(|| {
@@ -729,6 +730,7 @@ pub(super) fn collect_bazel_file_fields_with_dirnames(
         dirnames,
         dep_info,
         wrapper,
+        fixed,
     )?;
     let manifest = compare_manifest
         .then(|| manifest.unwrap_or_else(|| Err("Bazel root repository mapping is absent".into())));
@@ -915,6 +917,7 @@ fn collect_bazel_projection(
     mut dirnames: Option<&mut super::rustc_dirname_pair::BazelCapture<'_>>,
     mut dep_info: Option<&mut super::dep_info::BazelFiles<'_>>,
     mut wrapper: Option<&mut super::rustc_wrapper_pair::BazelCapture>,
+    fixed: Option<&mut Option<Result<super::fixed_environment::BazelCapture, &'static str>>>,
 ) -> Result<
     (
         EdgeGraph,
@@ -1059,6 +1062,11 @@ fn collect_bazel_projection(
         });
     }
 
+    if let Some(fixed) = fixed {
+        // Use the same logical rows as the graph, after exact repeated-source
+        // symlink folding. Optional field refusals do not change the graph.
+        *fixed = Some(super::fixed_environment::BazelCapture::capture(&originals));
+    }
     if let Some(tokens) = configuration_tokens {
         tokens.capture_bazel_owner_platforms(&originals);
         for action in &actions {
@@ -1266,7 +1274,7 @@ fn collect_bazel_projection(
                         donor: InputRef::Produced { action: producer, output }.pack()?,
                     })
                 });
-                request.resolve(ordinal, primary_slot, paths, |id, executable| {
+                let mut bound = request.resolve(ordinal, primary_slot, paths, |id, executable| {
                     let &(producer, output) = producers.get(&id).ok_or(ROLE)?;
                     let producer_row = originals[producer];
                     let artifact = index.artifacts.get(&id).ok_or(ROLE)?;
@@ -1288,7 +1296,20 @@ fn collect_bazel_projection(
                         }
                     }
                     InputRef::Produced { action: producer, output }.pack()
-                })
+                })?;
+                request.bind_contributors(&mut bound, |id, required| {
+                    let &(producer, output) = producers.get(&id).ok_or(ROLE)?;
+                    let raw = originals[producer];
+                    let artifact = index.artifacts.get(&id).ok_or(ROLE)?;
+                    if (required && !raw_inputs.contains(&id)) || flag(artifact, "isTreeArtifact").map_err(|_| ROLE)?
+                        || raw.get("unresolvedSymlinkTarget").is_some()
+                        || !rows(raw, "aspectDescriptorIds").map_err(|_| ROLE)?.is_empty()
+                        || !matches!(text(raw, "mnemonic").map_err(|_| ROLE)?, "Rustc" | "RustcMetadata") {
+                        return Err(ROLE);
+                    }
+                    InputRef::Produced { action: producer, output }.pack()
+                });
+                Ok(bound)
             });
         }
         membership_storage.admit(inputs.len(), source_inputs.len())?;
