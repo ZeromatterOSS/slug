@@ -16,6 +16,14 @@ const SECTION: &str = "slug-cc-info-observable-v1";
 const MERGE_ORDER_SECTION: &str = "slug-cc-info-observable-merge-order-v2";
 const EMPTY_FIELD_SECTION: &str = "slug-cc-info-observable-empty-fields-v3";
 const EMPTY_FIELD_FORMATTER_SHA256: &str = "99364c4343afcb3789bab9d1b32fb4f6b7c162118fb7bab0b1a44486f778b503";
+const PRIVATE_LIBRARY_SECTION: &str = "slug-cc-info-observable-private-libraries-v4";
+const PRIVATE_LIBRARY_FORMATTER_SHA256: &str = "e6fc9e80ccfeeb2b73110f09a384b98d0abf9484da27aa61316b94d9ad7b5afb";
+const LTO_SOURCE: &str = "@@rules_cc+//cc/private/compile:lto_compilation_context.bzl";
+const PRIVATE_LIBRARY_NAMES: [&str; 3] = [
+    "linking_context.linker_inputs.private_library_payload",
+    "_legacy_transitive_native_libraries.private_library_payload",
+    "dep_info.transitive_noncrates.private_library_payload",
+];
 const EXTRA_LIBRARY_SOURCE: &str = "@@rules_cc+//cc/private/link:create_extra_link_time_library.bzl";
 const MERGE_ORDER_OWNER: &str = "@@//app/slug_reapi_cache_v2:slug_reapi_cache_v2";
 const MERGE_ORDER_FORMATTER_SHA256: &str = "198ac1a31616da830ad226d7e5240669a619785f00f24a8ffecfddf5699e2a03";
@@ -42,6 +50,8 @@ enum Mode {
     EmptySet,
     NoneOnly,
     EmptyExtras,
+    PrivateLibraries,
+    PrivateLinkers,
 }
 
 const FIELDS: &[(&str, Mode)] = &[
@@ -247,6 +257,23 @@ const KNOWN_FLAGS: &[&str] = &[
     "-Wl,--no-whole-archive",
 ];
 
+#[derive(Clone, Copy)]
+struct PrivateLibrary {
+    role: usize,
+    derivation: usize,
+    states: [bool; 4],
+}
+impl PrivateLibrary {
+    fn nominal_open(self) -> bool { self.states[0] || self.states[1] }
+}
+
+fn private_library(value: &Value) -> Result<PrivateLibrary, &'static str> {
+    let [role, derivation, a, b, c, d] = items(value)? else { return Err("CcInfo private-library width"); };
+    let read = |v: &Value, bound| v.as_u64().filter(|&n| n < bound).map(|n| n as usize).ok_or("CcInfo private-library state");
+    Ok(PrivateLibrary { role: read(role, 4)?, derivation: read(derivation, 3)?,
+        states: [read(a, 2)? != 0, read(b, 2)? != 0, read(c, 2)? != 0, read(d, 2)? != 0] })
+}
+
 struct Library<'a> {
     singles: Vec<Option<File<'a>>>,
     lists: Vec<Vec<File<'a>>>,
@@ -271,6 +298,8 @@ enum Evidence<'a> {
     EmptySet(DepsetOrder),
     NoneValue,
     EmptyExtras,
+    PrivateLibraries(Vec<PrivateLibrary>),
+    PrivateLinkers(Vec<Vec<PrivateLibrary>>),
 }
 
 fn members(value: &Value) -> Result<&[Value], &'static str> {
@@ -392,7 +421,11 @@ fn evidence(mode: Mode, row: &Value) -> Result<Evidence<'_>, &'static str> {
                 .filter(|&n| n <= MAX_MEMBERS as u64)
                 .ok_or("CcInfo linkstamp count")? as usize,
         ),
-        (Mode::EmptySet, [tag, order]) if tag == "empty_set" =>
+        (Mode::PrivateLibraries, [tag, values]) if tag == "private_libraries" =>
+            PrivateLibraries(members(values)?.iter().map(private_library).collect::<Result<_, _>>()?),
+        (Mode::PrivateLinkers, [tag, values]) if tag == "private_linkers" =>
+            PrivateLinkers(members(values)?.iter().map(|group| members(group)?.iter().map(private_library).collect()).collect::<Result<_, _>>()?),
+        (Mode::EmptySet | Mode::PrivateLibraries | Mode::PrivateLinkers, [tag, order]) if tag == "empty_set" =>
             EmptySet(dep_info::order(order)?),
         (Mode::NoneOnly | Mode::EmptyExtras, [tag]) if tag == "none" => NoneValue,
         (Mode::EmptyExtras, [tag]) if tag == "empty_extras" => EmptyExtras,
@@ -448,11 +481,36 @@ fn decode_nodes(value: &Value, depth: usize, remaining: &mut usize) -> bool {
         _ => true,
     }
 }
+fn private_roles_aligned(private: &[PrivateLibrary], core: &[Library<'_>]) -> bool {
+    private.len() == core.len() && private.iter().zip(core).all(|(row, library)|
+        library.singles[..4].iter().position(Option::is_some) == Some(row.role))
+}
+fn private_aligned(evidence: &Evidence<'_>, core: &Evidence<'_>) -> bool {
+    match (evidence, core) {
+        (Evidence::PrivateLibraries(rows), Evidence::Libraries(core)) => private_roles_aligned(rows, core),
+        (Evidence::PrivateLinkers(rows), Evidence::Linkers(core)) => rows.len() == core.len()
+            && rows.iter().zip(core).all(|(rows, linker)| private_roles_aligned(rows, &linker.libraries)),
+        (Evidence::PrivateLibraries(_) | Evidence::PrivateLinkers(_), _) => false,
+        _ => true,
+    }
+}
+fn private_nominal_open(evidence: &Evidence<'_>) -> bool {
+    match evidence {
+        Evidence::PrivateLibraries(rows) => rows.iter().any(|row| row.nominal_open()),
+        Evidence::PrivateLinkers(rows) => rows.iter().flatten().any(|row| row.nominal_open()),
+        _ => false,
+    }
+}
+fn core_index(private_name: &str) -> Option<usize> {
+    let (prefix, _) = private_name.rsplit_once('.')?;
+    FIELDS.iter().position(|(name, _)| name.strip_suffix(".core") == Some(prefix))
+}
 fn read_rows<'a>(
     records: &'a [Value],
     labels: &BTreeSet<&str>,
     merge_order: bool,
     empty_fields: bool,
+    private_libraries: bool,
 ) -> Result<SelectedRows<'a>, &'static str> {
     let mut nodes = MAX_DECODE_NODES;
     if records.iter().any(|row| !decode_nodes(row, 20, &mut nodes)) {
@@ -470,7 +528,7 @@ fn read_rows<'a>(
         let owner = text(owner)?;
         let schema = dep_info::flag(schema)?;
         let fields = items(fields)?;
-        let expected_section = if empty_fields { EMPTY_FIELD_SECTION } else if merge_order { MERGE_ORDER_SECTION } else { SECTION };
+        let expected_section = if private_libraries { PRIVATE_LIBRARY_SECTION } else if empty_fields { EMPTY_FIELD_SECTION } else if merge_order { MERGE_ORDER_SECTION } else { SECTION };
         if empty_fields && !merge_order { return Err("CcInfo empty-field producer scope"); }
         if section != expected_section || !labels.contains(owner)
             || merge_order && (labels.len() != 1 || owner != MERGE_ORDER_OWNER)
@@ -491,7 +549,10 @@ fn read_rows<'a>(
                 if actual != *name {
                     return Err("CcInfo field order");
                 }
-                let value = evidence(field_mode(name, *mode, empty_fields), field)?;
+                let mode = if private_libraries && PRIVATE_LIBRARY_NAMES.contains(name) {
+                    if *name == PRIVATE_LIBRARY_NAMES[1] { Mode::PrivateLibraries } else { Mode::PrivateLinkers }
+                } else { field_mode(name, *mode, empty_fields) };
+                let value = evidence(mode, field)?;
                 if merge_order && *name == "linking_context.linker_inputs.order"
                     && !matches!(&value, Evidence::Open | Evidence::Order(DepsetOrder::Topological))
                 {
@@ -507,6 +568,14 @@ fn read_rows<'a>(
                     return Err("CcInfo unguarded field");
                 }
                 values.push(value);
+            }
+            if private_libraries {
+                for (index, (name, _)) in FIELDS.iter().enumerate() {
+                    if PRIVATE_LIBRARY_NAMES.contains(name) && !private_aligned(&values[index],
+                        &values[core_index(name).ok_or("CcInfo private-library core field")?]) {
+                        return Err("CcInfo private-library alignment");
+                    }
+                }
             }
             schema.then_some(values)
         };
@@ -730,6 +799,89 @@ fn compare_linkers(
     }
     verdict
 }
+// Compare the same actual immutable File role selected by the earlier core
+// section. The segmented path comparison performs no allocation and accepts
+// only the exact rules_cc spelling of that role.
+fn private_identifier(artifact: &AnalysisArtifact, derivation: usize, mut identifier: &str, work: &mut usize) -> Verdict {
+    let parts = if derivation == 0 { artifact.short_path_parts() } else { artifact.path_parts() };
+    let parts = parts.as_slice();
+    let Some((last, prefix)) = parts.split_last() else { return Verdict::Open; };
+    let Some(len) = parts.iter().try_fold(0usize, |n, part| n.checked_add(part.len())) else { return Verdict::Open; };
+    if len > 4096 || identifier.len() > 4096 || !take(work, 16 + len.div_ceil(64) + identifier.len().div_ceil(64)) {
+        return Verdict::Open;
+    }
+    let mut stem = *last;
+    if derivation != 1 {
+        if derivation == 0 {
+            for suffix in [".pic.a", ".nopic.a", ".pic.lo"] { if let Some(value) = stem.strip_suffix(suffix) { stem = value; } }
+        }
+        let basename = stem.rsplit('/').next().unwrap_or("");
+        if basename.is_empty() || basename.starts_with('.') { return Verdict::Open; }
+        if let Some(dot) = basename.rfind('.') { stem = &stem[..stem.len() - basename.len() + dot]; }
+    }
+    for part in prefix {
+        let Some(left) = identifier.strip_prefix(*part) else { return Verdict::Different; };
+        identifier = left;
+    }
+    if identifier == stem { Verdict::Matched } else { Verdict::Different }
+}
+const PRIVATE_LIBRARY_VISITS: usize = 20;
+fn compare_private_library(expected: PrivateLibrary, actual: &AnalysisValue, work: &mut usize) -> Verdict {
+    if !take(work, PRIVATE_LIBRARY_VISITS) { return Verdict::Open; }
+    let Some(actual) = library_provider(actual) else { return Verdict::Open; };
+    let mut selected = None;
+    for (role, field) in LIB_FILE_FIELDS[..4].iter().enumerate() {
+        match actual.field(field).map(AnalysisValue::kind) {
+            Some(AnalysisValueKind::None) => {},
+            Some(AnalysisValueKind::Artifact(file)) => { selected = Some((role, file)); break; },
+            _ => return Verdict::Different,
+        }
+    }
+    let Some((role, artifact)) = selected else { return Verdict::Different; };
+    if role != expected.role { return Verdict::Different; }
+    let Some(AnalysisValueKind::String(identifier)) = actual.field(LIB_PRIVATE_FIELDS[0]).map(AnalysisValue::kind) else { return Verdict::Different; };
+    let mut verdict = private_identifier(artifact, expected.derivation, identifier, work);
+    for (index, (field, present)) in LIB_PRIVATE_FIELDS[1..].iter().zip(expected.states).enumerate() {
+        let value = actual.field(field);
+        let outcome = if !present {
+            if matches!(value.map(AnalysisValue::kind), Some(AnalysisValueKind::None)) { Verdict::Matched } else { Verdict::Different }
+        } else if index < 2 && matches!(value.map(AnalysisValue::kind), Some(AnalysisValueKind::None)) {
+            Verdict::Different
+        } else if index < 2 {
+            match exact_provider(value, LTO_SOURCE, "LtoCompilationContextInfo", &["lto_bitcode_inputs"]) {
+                Some(context) => if matches!(context.field("lto_bitcode_inputs").map(AnalysisValue::kind),
+                    Some(AnalysisValueKind::Dictionary(rows)) if rows.is_empty()) { Verdict::Matched } else { Verdict::Different },
+                None => Verdict::Open,
+            }
+        } else if matches!(value.map(AnalysisValue::kind), Some(AnalysisValueKind::Dictionary(rows)) if rows.is_empty()) {
+            Verdict::Matched
+        } else { Verdict::Different };
+        verdict = merge(verdict, outcome);
+    }
+    verdict
+}
+fn compare_private_libraries(expected: &[PrivateLibrary], actual: &[AnalysisValue], work: &mut usize) -> Verdict {
+    if expected.len() != actual.len() { return Verdict::Different; }
+    let mut verdict = Verdict::Matched;
+    for (row, value) in expected.iter().zip(actual) {
+        if *work < PRIVATE_LIBRARY_VISITS {
+            return merge(verdict, Verdict::Open);
+        }
+        verdict = merge(verdict, compare_private_library(*row, value, work));
+    }
+    verdict
+}
+fn compare_private_linkers(expected: &[Vec<PrivateLibrary>], actual: &[AnalysisValue], work: &mut usize) -> Verdict {
+    if expected.len() != actual.len() { return Verdict::Different; }
+    let mut verdict = Verdict::Matched;
+    for (rows, value) in expected.iter().zip(actual) {
+        if !take(work, 6) { return merge(verdict, Verdict::Open); }
+        let Some(linker) = exact_provider(Some(value), LINKER_SOURCE, "_LinkerInputInfo", LINKER_FIELDS) else { return Verdict::Open; };
+        let Some(AnalysisValueKind::List(libraries)) = linker.field("libraries").map(AnalysisValue::kind) else { return Verdict::Different; };
+        verdict = merge(verdict, compare_private_libraries(rows, libraries, work));
+    }
+    verdict
+}
 fn compare_value(
     expected: &Evidence<'_>,
     actual: &AnalysisValue,
@@ -819,6 +971,8 @@ fn compare_value(
         }
         Linkers(rows) => compare_linkers(rows, &values, proofs, work),
         Libraries(rows) => compare_libraries(rows, &values, proofs, work),
+        PrivateLibraries(rows) => compare_private_libraries(rows, &values, work),
+        PrivateLinkers(rows) => compare_private_linkers(rows, &values, work),
         EmptyLinkstamps(count) => {
             if values.len() != *count {
                 return Verdict::Different;
@@ -945,6 +1099,7 @@ pub(super) struct CcInfoInputs<'a> {
     records: Vec<Value>,
     merge_order: bool,
     empty_fields: bool,
+    private_libraries: bool,
 }
 pub(super) struct PairedCcInfo<'a> {
     origin: &'a CcInfoInputs<'a>,
@@ -955,10 +1110,11 @@ impl<'a> CcInfoInputs<'a> {
     pub(super) fn read(manifest: &'a Value) -> Self {
         assert!(fixture::is_installed_bootstrap(manifest));
         let sidecar = &manifest["cc_info_observable"];
-        let empty_fields = sidecar["scope"] == EMPTY_FIELD_SECTION;
+        let private_libraries = sidecar["scope"] == PRIVATE_LIBRARY_SECTION;
+        let empty_fields = private_libraries || sidecar["scope"] == EMPTY_FIELD_SECTION;
         let merge_order = empty_fields || sidecar["scope"] == MERGE_ORDER_SECTION;
-        assert_eq!(sidecar["scope"], if empty_fields { EMPTY_FIELD_SECTION } else if merge_order { MERGE_ORDER_SECTION } else { SECTION });
-        assert_eq!(sidecar["formatter_sha256"], if empty_fields { EMPTY_FIELD_FORMATTER_SHA256 } else if merge_order { MERGE_ORDER_FORMATTER_SHA256 } else { FORMATTER_SHA256 });
+        assert_eq!(sidecar["scope"], if private_libraries { PRIVATE_LIBRARY_SECTION } else if empty_fields { EMPTY_FIELD_SECTION } else if merge_order { MERGE_ORDER_SECTION } else { SECTION });
+        assert_eq!(sidecar["formatter_sha256"], if private_libraries { PRIVATE_LIBRARY_FORMATTER_SHA256 } else if empty_fields { EMPTY_FIELD_FORMATTER_SHA256 } else if merge_order { MERGE_ORDER_FORMATTER_SHA256 } else { FORMATTER_SHA256 });
         assert_eq!(
             sidecar["configuration_flags"],
             manifest["configuration_flags"]
@@ -996,10 +1152,11 @@ impl<'a> CcInfoInputs<'a> {
             records,
             merge_order,
             empty_fields,
+            private_libraries,
         }
     }
     pub(super) fn rows(&self) -> SelectedRows<'_> {
-        read_rows(&self.records, &self.labels, self.merge_order, self.empty_fields).unwrap()
+        read_rows(&self.records, &self.labels, self.merge_order, self.empty_fields, self.private_libraries).unwrap()
     }
     pub(super) fn pair<'r>(
         &'r self,
@@ -1047,6 +1204,7 @@ impl PairedCcInfo<'_> {
         let mut seen = BTreeSet::new();
         let mut counts = vec![[0usize; 3]; FIELDS.len()];
         let mut scratch = MAX_WIRE;
+        let mut private_bodies = [[0usize; 3]; 3];
         for analysis in evaluation.analyses() {
             let Some(key) = analysis.configured_target_key() else {
                 continue;
@@ -1066,14 +1224,41 @@ impl PairedCcInfo<'_> {
                     && exact_fields(p, CC_FIELDS)
             });
             let dep = analysis.providers().user(&dep_id);
+            let mut field_verdicts = [Verdict::Open; FIELDS.len()];
             for (i, (name, _)) in FIELDS.iter().enumerate() {
+                if origin.private_libraries && rows.0[selected].as_ref().is_some_and(|fields| matches!(&fields[i], Evidence::PrivateLibraries(_) | Evidence::PrivateLinkers(_))) { continue; }
                 let verdict = match (cc, rows.0[selected].as_ref()) {
                     (Some(cc), Some(fields)) => {
                         compare_field(name, &fields[i], cc, dep, &proofs, &mut work, &mut scratch)
                     }
                     _ => Verdict::Open,
                 };
+                field_verdicts[i] = verdict;
                 counts[i][verdict as usize] += 1;
+            }
+            if origin.private_libraries {
+                for (index, name) in PRIVATE_LIBRARY_NAMES.iter().enumerate() {
+                    let i = FIELDS.iter().position(|(field, _)| field == name).expect("private library field");
+                    let needs_private = rows.0[selected].as_ref().is_some_and(|fields| matches!(&fields[i], Evidence::PrivateLibraries(_) | Evidence::PrivateLinkers(_)));
+                    if !needs_private {
+                        private_bodies[index][field_verdicts[i] as usize] += 1;
+                        continue;
+                    }
+                    let body = match (cc, rows.0[selected].as_ref()) {
+                        (Some(cc), Some(fields)) => {
+                            if matches!(&fields[i], Evidence::PrivateLibraries(_) | Evidence::PrivateLinkers(_))
+                                && field_verdicts[core_index(name).expect("private library core field")] != Verdict::Matched {
+                                Verdict::Open
+                            } else { compare_field(name, &fields[i], cc, dep, &proofs, &mut work, &mut scratch) }
+                        }
+                        _ => Verdict::Open,
+                    };
+                    private_bodies[index][body as usize] += 1;
+                    let complete = if body == Verdict::Matched && rows.0[selected].as_ref().is_some_and(|fields| private_nominal_open(&fields[i])) {
+                        Verdict::Open
+                    } else { body };
+                    counts[i][complete as usize] += 1;
+                }
             }
         }
         if seen.len() != rows.0.len() {
@@ -1087,16 +1272,15 @@ impl PairedCcInfo<'_> {
                 "configuration_pairs":[[origin.configuration,slug_configuration]],
             })
         );
-        println!(
-            "SLUG_CQUERY_CC_INFO_OBSERVABLE {}",
-            json!({
+        let mut report = json!({
                 "matched":counts.iter().all(|field|field[0]==seen.len()),
                 "bazel_capture_sha256":origin.sidecar_sha,"bazel_graph_sha256":origin.graph_sha,
                 "configured_rows":seen.len(),"configuration_pair":[origin.configuration,slug_configuration],
                 "fields":FIELDS.iter().zip(counts).map(|((name,_),[matched,different,open])|
                     json!([name,matched,different,open])).collect::<Vec<_>>(),
-            })
-        );
+            });
+        if origin.private_libraries { report["private_library_bodies"] = json!(private_bodies); }
+        println!("SLUG_CQUERY_CC_INFO_OBSERVABLE {}", report);
         Ok(())
     }
 }
@@ -1273,6 +1457,7 @@ fn cc_info_header_and_linker_core_preserve_roles_order_and_unknowns() {
 
 #[test]
 fn cc_info_empty_fields_preserve_order_none_and_extra_provider_identity() {
+    cc_info_private_library_roles_require_aligned_core_and_exact_empty_states();
     use slug_build_api_v2::{AnalysisDepset, ProviderIdentity};
     let proofs = BTreeMap::new();
     let compare = |expected: &Evidence<'_>, actual: &AnalysisValue|
@@ -1304,4 +1489,46 @@ fn cc_info_empty_fields_preserve_order_none_and_extra_provider_identity() {
     assert_eq!(compare(&expected, &extra("@@//:foreign.bzl", Vec::new())), Verdict::Open);
     assert_eq!(compare(&expected, &extra(EXTRA_LIBRARY_SOURCE, vec![AnalysisValue::none()])), Verdict::Different);
     assert_eq!(compare(&expected, &AnalysisValue::none()), Verdict::Different);
+}
+
+fn cc_info_private_library_roles_require_aligned_core_and_exact_empty_states() {
+    use slug_build_api_v2::ProviderIdentity;
+    let row = json!(["private_libraries", [[0,0,0,0,0,1]]]);
+    let expected = evidence(Mode::PrivateLibraries, &row).unwrap();
+    let Evidence::PrivateLibraries(rows) = &expected else { panic!("private row"); };
+    assert!(evidence(Mode::Open, &row).is_err());
+    assert!(evidence(Mode::PrivateLibraries, &json!(["private_libraries", [[0,0,true,0,0,1]]])).is_err());
+    let core = json!(["libraries", [[[["@@//:lib.pic.a", "", "lib.pic.a",true,false,false],null,null,null,null,null],[[],[],[],[]],[false,false,false,false]]]]);
+    let core = evidence(Mode::Libraries, &core).unwrap();
+    assert!(private_aligned(&expected, &core));
+    let bad = json!(["private_libraries", [[1,0,0,0,0,1]]]);
+    assert!(!private_aligned(&evidence(Mode::PrivateLibraries, &bad).unwrap(), &core));
+    let library = |identifier: &str, lto: AnalysisValue, backends: AnalysisValue| {
+        let mut fields = Vec::new();
+        for (i, name) in LIB_FILE_FIELDS.iter().enumerate() {
+            fields.push((*name, if i == 0 { AnalysisValue::artifact(AnalysisArtifact::Source(CanonicalLabel::parse("@@//:lib.pic.a").unwrap())) } else { AnalysisValue::none() }));
+        }
+        for name in LIB_LIST_FIELDS { fields.push((*name, AnalysisValue::list(Vec::new()))); }
+        for name in LIB_BOOL_FIELDS { fields.push((*name, AnalysisValue::boolean(false))); }
+        fields.extend([
+            (LIB_PRIVATE_FIELDS[0], AnalysisValue::string(identifier)), (LIB_PRIVATE_FIELDS[1], lto),
+            (LIB_PRIVATE_FIELDS[2], AnalysisValue::none()), (LIB_PRIVATE_FIELDS[3], AnalysisValue::none()),
+            (LIB_PRIVATE_FIELDS[4], backends),
+        ]);
+        AnalysisValue::provider(ProviderOccurrence::new(ProviderIdentity::user(ProviderId::new(LIB_SOURCE, "LibraryToLinkInfo").unwrap()), fields).with_schema_classification(true))
+    };
+    let empty = || AnalysisValue::dictionary(Vec::new()).unwrap();
+    let lto = |source: &str| AnalysisValue::provider(ProviderOccurrence::new(ProviderIdentity::user(ProviderId::new(source, "LtoCompilationContextInfo").unwrap()), [("lto_bitcode_inputs", empty())]).with_schema_classification(true));
+    let valid = library("lib", AnalysisValue::none(), empty());
+    let mut work = 1024;
+    assert_eq!(compare_private_library(rows[0], &valid, &mut work), Verdict::Matched);
+    let used = 1024 - work;
+    assert_eq!(compare_private_library(rows[0], &valid, &mut (used - 1)), Verdict::Open);
+    assert_eq!(compare_private_library(rows[0], &library("lib.pic", AnalysisValue::none(), empty()), &mut 1024), Verdict::Different);
+    assert_eq!(compare_private_library(rows[0], &library("lib", AnalysisValue::none(), AnalysisValue::none()), &mut 1024), Verdict::Different);
+    let mut with_lto = rows[0]; with_lto.states[0] = true;
+    assert_eq!(compare_private_library(with_lto, &library("lib", lto(LTO_SOURCE), empty()), &mut 1024), Verdict::Matched);
+    assert!(with_lto.nominal_open());
+    assert_eq!(compare_private_library(with_lto, &library("lib", lto("@@//:foreign.bzl"), empty()), &mut 1024), Verdict::Open);
+    assert_eq!(compare_private_library(with_lto, &valid, &mut 1024), Verdict::Different);
 }

@@ -22,6 +22,12 @@ EMPTY_FIELD_FORMATTER_SHA256 = "99364c4343afcb3789bab9d1b32fb4f6b7c162118fb7bab0
 EMPTY_FIELD_FRAGMENT = Path(__file__).with_name("bootstrap_cc_info_empty_fields.bzl")
 EMPTY_FIELD_FRAGMENT_BYTES = 2010
 EMPTY_FIELD_FRAGMENT_SHA256 = "7afd39d6e80e71221b276aefe228c4caafa2287f5199984a2120e442c8999327"
+PRIVATE_LIBRARY_SECTION = "slug-cc-info-observable-private-libraries-v4"
+PRIVATE_LIBRARY_FORMATTER_BYTES = 21095
+PRIVATE_LIBRARY_FORMATTER_SHA256 = "e6fc9e80ccfeeb2b73110f09a384b98d0abf9484da27aa61316b94d9ad7b5afb"
+PRIVATE_LIBRARY_FRAGMENT = Path(__file__).with_name("bootstrap_cc_info_private_libraries.bzl")
+PRIVATE_LIBRARY_FRAGMENT_BYTES = 4346
+PRIVATE_LIBRARY_FRAGMENT_SHA256 = "8a3110e22ae0a528587857dd5acfadba0ab7079b80b6528a26ba2a09c38c1ac8"
 MERGE_ORDER_BUILD_BYTES = 1111
 MERGE_ORDER_BUILD_SHA256 = "6a0a6c24491096477855208582fa97371c62d1d18cd8136fbdcc67dfefeb5cd2"
 PROVIDER = "@@rules_cc+//cc/private:cc_info.bzl%CcInfo"
@@ -92,6 +98,11 @@ EMPTY_SETS = frozenset((
     "dep_info.transitive_noncrates.private_library_payload",
 ))
 KNOWN_FLAGS = frozenset(("-pthread", "-static", "-static-libgcc", "-static-libstdc++", "-shared", "-s", "-pie", "-no-pie", "-rdynamic", "-Wl,--gc-sections", "-Wl,--as-needed", "-Wl,--no-as-needed", "-Wl,--no-undefined", "-Wl,--start-group", "-Wl,--end-group", "-Wl,--whole-archive", "-Wl,--no-whole-archive",))
+PRIVATE_LIBRARY_NAMES = (
+    "linking_context.linker_inputs.private_library_payload",
+    "_legacy_transitive_native_libraries.private_library_payload",
+    "dep_info.transitive_noncrates.private_library_payload",
+)
 MAX_NODES = 65_536
 MAX_WIRE = common.MAX_WIRE
 MAX_FIXTURE = common.MAX_FIXTURE
@@ -104,7 +115,9 @@ _configured_pair = common._configured_pair
 LITERAL = re.compile(r"""[A-Za-z0-9_ +.,='"/():*\-]*""")
 LIB_NAME = re.compile(r"[A-Za-z0-9_+.-]*[A-Za-z0-9][A-Za-z0-9_+.-]*")
 
-def formatter_bytes(*, merge_order=False, empty_fields=False):
+def formatter_bytes(*, merge_order=False, empty_fields=False, private_libraries=False):
+    if private_libraries and not empty_fields:
+        raise ValueError("CcInfo private libraries require empty-field producer scope")
     if empty_fields and not merge_order:
         raise ValueError("CcInfo empty-field capture requires reviewed merge producer")
     raw = common.pinned(FORMATTER, FORMATTER_BYTES, FORMATTER_SHA256)
@@ -167,6 +180,19 @@ def formatter_bytes(*, merge_order=False, empty_fields=False):
         raw = raw.replace(before, after)
     if len(raw) != EMPTY_FIELD_FORMATTER_BYTES or hashlib.sha256(raw).hexdigest() != EMPTY_FIELD_FORMATTER_SHA256:
         raise ValueError("CcInfo empty-field formatter differs")
+    if not private_libraries:
+        return raw
+    fragment = common.pinned(PRIVATE_LIBRARY_FRAGMENT, PRIVATE_LIBRARY_FRAGMENT_BYTES, PRIVATE_LIBRARY_FRAGMENT_SHA256)
+    for before, after in (
+        (b'_SECTION = "slug-cc-info-observable-empty-fields-v3"', b'_SECTION = "slug-cc-info-observable-private-libraries-v4"'),
+        (b'def format(target):', fragment + b'def format(target):'),
+        (b'    wire = json.encode((_SECTION, owner, _PROVIDER, schema, rows))', b'    if schema:\n        for index in range(len(rows)):\n            name, body = rows[index]\n            if name in _PRIVATE_LIBRARY_NAMES and body == ("open",):\n                core_name = name.replace("private_library_payload", "core")\n                for other in range(len(rows)):\n                    if rows[other][0] == core_name:\n                        rows[index] = (name, _capture_private(root, dep, name, rows[other][1], budget))\n                        break\n    wire = json.encode((_SECTION, owner, _PROVIDER, schema, rows))'),
+    ):
+        if raw.count(before) != 1:
+            raise ValueError("CcInfo private-library formatter preimage")
+        raw = raw.replace(before, after)
+    if len(raw) != PRIVATE_LIBRARY_FORMATTER_BYTES or hashlib.sha256(raw).hexdigest() != PRIVATE_LIBRARY_FORMATTER_SHA256:
+        raise ValueError("CcInfo private-library formatter differs")
     return raw
 
 def configured_query(labels, checksum):
@@ -219,7 +245,9 @@ def _linker(row):
         _flag(flag)
     return sum(_library(v) for v in _members(libraries)) + _files(additional)
 
-def _mode(name, mode, empty_fields):
+def _mode(name, mode, empty_fields, private_libraries=False):
+    if private_libraries and name in PRIVATE_LIBRARY_NAMES:
+        return "PrivateLibraries" if name == PRIVATE_LIBRARY_NAMES[1] else "PrivateLinkers"
     if not empty_fields:
         return mode
     if name in EMPTY_SETS:
@@ -229,6 +257,36 @@ def _mode(name, mode, empty_fields):
     if name == "linking_context._extra_link_time_libraries":
         return "EmptyExtras"
     return mode
+
+
+def _private_row(row):
+    role, derivation, first, second, third, fourth = _members(row, 6)
+    if (type(role) is not int or not 0 <= role < 4 or type(derivation) is not int or not 0 <= derivation < 3
+            or any(type(n) is not int or n not in (0, 1) for n in (first, second, third, fourth))):
+        raise ValueError("invalid CcInfo private-library slot")
+
+
+def _private_aligned(body, core):
+    if body[0] not in ("private_libraries", "private_linkers"):
+        return
+    if core[0] != ("libraries" if body[0] == "private_libraries" else "linkers") or len(body[1]) != len(core[1]):
+        raise ValueError("CcInfo private-library core alignment")
+    groups = [(body[1], core[1])] if body[0] == "private_libraries" else [(rows, linker[1]) for rows, linker in zip(body[1], core[1])]
+    for rows, libraries in groups:
+        if len(rows) != len(libraries):
+            raise ValueError("CcInfo private-library count")
+        for row, library in zip(rows, libraries):
+            first = next((i for i, value in enumerate(library[0][:4]) if value is not None), None)
+            if row[0] != first:
+                raise ValueError("CcInfo private-library role differs")
+
+
+def _private_nominal_open(body):
+    if body[0] == "private_libraries":
+        return any(row[2] or row[3] for row in body[1])
+    if body[0] == "private_linkers":
+        return any(row[2] or row[3] for group in body[1] for row in group)
+    return False
 
 
 def _field(mode, row):
@@ -260,7 +318,16 @@ def _field(mode, row):
         return 0
     if mode=="EmptyLinkstamps" and tag=="empty_linkstamps" and len(row)==2 and type(row[1]) is int and 0<=row[1]<=common.MAX_FILE_MEMBERS:
         return 0
-    if mode == "EmptySet" and tag == "empty_set" and len(row) == 2:
+    if mode == "PrivateLibraries" and tag == "private_libraries" and len(row) == 2:
+        for library in _members(row[1]):
+            _private_row(library)
+        return 0
+    if mode == "PrivateLinkers" and tag == "private_linkers" and len(row) == 2:
+        for group in _members(row[1]):
+            for library in _members(group):
+                _private_row(library)
+        return 0
+    if mode in ("EmptySet", "PrivateLibraries", "PrivateLinkers") and tag == "empty_set" and len(row) == 2:
         _order(row[1])
         return 0
     if mode in ("NoneOnly", "EmptyExtras") and row == ["none"]:
@@ -277,10 +344,12 @@ def _nodes(value, depth, budget):
         for row in value:
             _nodes(row,depth-1,budget)
 
-def decode_capture(raw, labels, configuration, *, merge_order=False, empty_fields=False):
+def decode_capture(raw, labels, configuration, *, merge_order=False, empty_fields=False, private_libraries=False):
+    if private_libraries and not empty_fields:
+        raise ValueError("CcInfo private-library producer scope")
     if empty_fields and not merge_order:
         raise ValueError("CcInfo empty-field producer scope")
-    expected_section = EMPTY_FIELD_SECTION if empty_fields else MERGE_ORDER_SECTION if merge_order else SECTION
+    expected_section = PRIVATE_LIBRARY_SECTION if private_libraries else EMPTY_FIELD_SECTION if empty_fields else MERGE_ORDER_SECTION if merge_order else SECTION
     labels=set(common._selected(labels))
     if merge_order and labels != {MERGE_ORDER_OWNER}:
         raise ValueError("CcInfo merge-order producer scope")
@@ -310,12 +379,15 @@ def decode_capture(raw, labels, configuration, *, merge_order=False, empty_field
             actual, body=_members(field,2)
             if actual!=name or not schema and body!=["open"]:
                 raise ValueError("CcInfo field schema")
-            file_count += _field(_mode(name, mode, empty_fields),body)
+            file_count += _field(_mode(name, mode, empty_fields, private_libraries),body)
             if file_count>common.MAX_FILE_MEMBERS:
                 raise ValueError("CcInfo File coordinate limit")
             parsed[name]=body
         if merge_order and parsed[MERGE_ORDER_FIELD] not in (["open"], ["order", "topological"]):
             raise ValueError("CcInfo merge-order shape")
+        if private_libraries:
+            for name in PRIVATE_LIBRARY_NAMES:
+                _private_aligned(parsed[name], parsed[name.replace("private_library_payload", "core")])
         rows[owner]=(schema,parsed)
     return configuration,rows
 
@@ -345,9 +417,9 @@ def file_coordinates(rows):
                 yield from field_file_coordinates(evidence)
 
 
-def fixture_sidecar(raw, labels, configuration, fixture, *, merge_order=False, empty_fields=False):
+def fixture_sidecar(raw, labels, configuration, fixture, *, merge_order=False, empty_fields=False, private_libraries=False):
     labels=common._selected(labels)
-    _,rows=decode_capture(raw,labels,configuration,merge_order=merge_order,empty_fields=empty_fields)
+    _,rows=decode_capture(raw,labels,configuration,merge_order=merge_order,empty_fields=empty_fields,private_libraries=private_libraries)
     graph=fixture.get("bazel_graph")
     graph_sha=fixture.get("bazel_graph_sha256")
     flags=fixture.get("configuration_flags")
@@ -357,8 +429,8 @@ def fixture_sidecar(raw, labels, configuration, fixture, *, merge_order=False, e
             or not isinstance(flags,list) or not 1<=len(flags)<=32
             or any(not isinstance(flag,str) or not 0<len(flag)<=4096 for flag in flags)):
         raise ValueError("CcInfo capture lacks protected graph scope")
-    entry={"scope":EMPTY_FIELD_SECTION if empty_fields else MERGE_ORDER_SECTION if merge_order else SECTION,
-           "formatter_sha256":EMPTY_FIELD_FORMATTER_SHA256 if empty_fields else MERGE_ORDER_FORMATTER_SHA256 if merge_order else FORMATTER_SHA256,"configuration_flags":flags.copy(),
+    entry={"scope":PRIVATE_LIBRARY_SECTION if private_libraries else EMPTY_FIELD_SECTION if empty_fields else MERGE_ORDER_SECTION if merge_order else SECTION,
+           "formatter_sha256":PRIVATE_LIBRARY_FORMATTER_SHA256 if private_libraries else EMPTY_FIELD_FORMATTER_SHA256 if empty_fields else MERGE_ORDER_FORMATTER_SHA256 if merge_order else FORMATTER_SHA256,"configuration_flags":flags.copy(),
            "bazel_graph_sha256":graph_sha,"configuration":configuration,"labels":list(labels),
            "path":str(Path(graph).with_name(SIDECAR)),"sha256":hashlib.sha256(raw).hexdigest()}
     if len(json.dumps({**fixture,"cc_info_observable":entry}).encode("ascii"))>common.MAX_FIXTURE:
@@ -371,11 +443,12 @@ def verify_protected_report(stdout, returncode, *, bazel_raw, fixture, action_pa
     sidecar=fixture.get("cc_info_observable")
     if not isinstance(sidecar,dict):
         raise ValueError("CcInfo fixture binding")
-    empty_fields = sidecar.get("scope") == EMPTY_FIELD_SECTION
+    private_libraries = sidecar.get("scope") == PRIVATE_LIBRARY_SECTION
+    empty_fields = private_libraries or sidecar.get("scope") == EMPTY_FIELD_SECTION
     merge_order = empty_fields or sidecar.get("scope") == MERGE_ORDER_SECTION
     entry,rows=fixture_sidecar(bazel_raw,sidecar.get("labels",()),sidecar.get("configuration"),
                                {key:value for key,value in fixture.items() if key!="cc_info_observable"},
-                               merge_order=merge_order, empty_fields=empty_fields)
+                               merge_order=merge_order, empty_fields=empty_fields, private_libraries=private_libraries)
     if entry!=sidecar:
         raise ValueError("CcInfo sidecar changed")
     if not isinstance(action_pairing,dict) or action_pairing.get("bazel_graph_sha256") != entry["bazel_graph_sha256"]:
@@ -391,7 +464,10 @@ def verify_protected_report(stdout, returncode, *, bazel_raw, fixture, action_pa
     if len(matches)!=1 or not 0<len(matches[0])<=common.MAX_REPORT:
         raise ValueError("CcInfo report missing or oversized")
     report=json.loads(matches[0],object_pairs_hook=common._json_object)
-    if (type(report) is not dict or set(report)!={"matched","bazel_capture_sha256","bazel_graph_sha256","configured_rows","configuration_pair","fields"}
+    keys={"matched","bazel_capture_sha256","bazel_graph_sha256","configured_rows","configuration_pair","fields"}
+    if private_libraries:
+        keys.add("private_library_bodies")
+    if (type(report) is not dict or set(report)!=keys
             or type(report["matched"]) is not bool or type(report["configured_rows"]) is not int
             or report["configured_rows"]!=len(rows) or report["configuration_pair"]!=pair
             or report["bazel_capture_sha256"]!=entry["sha256"] or report["bazel_graph_sha256"]!=entry["bazel_graph_sha256"]):
@@ -404,6 +480,21 @@ def verify_protected_report(stdout, returncode, *, bazel_raw, fixture, action_pa
                 or matched+different+opened!=len(rows) or opened<open_rows):
             raise ValueError("CcInfo verdict overclaims observable fields")
         complete &= matched==len(rows)
+    if private_libraries:
+        private_rows = _members(report["private_library_bodies"], len(PRIVATE_LIBRARY_NAMES))
+        fields_by_name = {row[0]: row for row in report["fields"]}
+        for name, row in zip(PRIVATE_LIBRARY_NAMES, private_rows):
+            matched, different, opened = _members(row, 3)
+            if any(type(n) is not int or not 0<=n<=len(rows) for n in row) or sum(row)!=len(rows):
+                raise ValueError("CcInfo private-library body census")
+            possible = sum(bool(schema and values[name] != ["open"]) for schema, values in rows.values())
+            nominal = sum(bool(schema and _private_nominal_open(values[name])) for schema, values in rows.values())
+            _, complete_match, complete_different, complete_open = fields_by_name[name]
+            aligned = sum(bool(schema and values[name][0] in ("private_libraries", "private_linkers")) for schema, values in rows.values())
+            if (opened < len(rows) - possible or different != complete_different
+                    or aligned and matched > fields_by_name[name.replace("private_library_payload", "core")][1]
+                    or complete_match != (0 if nominal else matched) or complete_open != opened + matched - complete_match):
+                raise ValueError("CcInfo private-library body overclaim")
     if report["matched"]!=complete:
         raise ValueError("CcInfo whole verdict differs from fields")
     return report
@@ -438,6 +529,22 @@ def empty_field_schema():
         configured_query=configured_query, _selected=_selected,
         decode_capture=partial(decode_capture, merge_order=True, empty_fields=True),
         fixture_sidecar=partial(fixture_sidecar, merge_order=True, empty_fields=True),
+        file_coordinates=file_coordinates, _json_object=_json_object,
+        _configured_pair=_configured_pair, verify_protected_report=verify_protected_report,
+    )
+
+
+def private_library_schema():
+    """Preserve core fields and admit the exact supported private payload."""
+    from functools import partial
+    from types import SimpleNamespace
+    args = dict(merge_order=True, empty_fields=True, private_libraries=True)
+    return SimpleNamespace(
+        SECTION=PRIVATE_LIBRARY_SECTION, FORMATTER=FORMATTER, SIDECAR=SIDECAR, MAX_WIRE=MAX_WIRE,
+        MAX_FIXTURE=MAX_FIXTURE, MAX_CHILD_OUTPUT=MAX_CHILD_OUTPUT,
+        FORMATTER_BYTES=PRIVATE_LIBRARY_FORMATTER_BYTES, FORMATTER_SHA256=PRIVATE_LIBRARY_FORMATTER_SHA256,
+        formatter_bytes=partial(formatter_bytes, **args), configured_query=configured_query, _selected=_selected,
+        decode_capture=partial(decode_capture, **args), fixture_sidecar=partial(fixture_sidecar, **args),
         file_coordinates=file_coordinates, _json_object=_json_object,
         _configured_pair=_configured_pair, verify_protected_report=verify_protected_report,
     )
