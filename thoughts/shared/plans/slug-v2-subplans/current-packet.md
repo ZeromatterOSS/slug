@@ -38,20 +38,23 @@ generated edges, Source memberships, owner platforms, RepoMappingManifest,
 contributors. The earlier same-daemon public sequence at `d945fa550` also
 exited zero through Query, Cquery and Aquery.
 
-The focused candidate `cbc33f10…` matched 14 ordered cache Rustc wrapper
-File operands. Bazel and Slug agreed on the logical Source word at 75 and
-sysroot word at 208. The sysroot FileWrites paired at producer slots
-`[63,0]` and `[70,0]`, respectively. The compact execution witness remains
-open at decoder readback. Each scope retired and restored the checkout.
+The clean O3 candidate `6868c7ef…` passed eight Rust and four Python controls,
+4,027 action and 80,160 generated membership pairs, and the 14 cache Rustc
+wrapper operands. The maintained compact log authenticated Bazel action 254
+paired with Slug action 274, parameter word 75, 134 lines and 11,298 bytes
+(`53cdd782…`), and the declared output commitment `f5dc3257…`. Source and
+sysroot roles matched at words 75 and 208. Slug's executed CAS parameter
+comparison remains open. The original checkout and scratch custody were restored.
 
-Typed Cquery omits 2,706 providers: 965 CrateInfo, 815 CcInfo, 811 DepInfo
-and 115 BuildInfo. In `513caa40…`, all 139 legacy-full DepInfo refusals
-were discoverable from the root. Subsequent shape discovery consumed
-547,974 visits. The ordinary late CcInfo retry offered six visits and
-committed no rows. Aquery omits 1,073 spawn recipes and eight other action
-fields. Of 126 Cargo operand attempts, one committed and 125 refused at
-the provider-slot join. Exact root cutoff and canonical depset slot proofs
-are the next correctness checks.
+The retained baseline omits 2,706 Cquery providers (965 CrateInfo, 815 CcInfo,
+811 DepInfo and 115 BuildInfo), 1,073 Aquery recipes and eight other action
+fields. In `d3149a88…`, the DepInfo cutoff withheld 280,805 visits and added
+96 rows, but the earlier provider prefix changed. Exact accepted-row and
+required Source/compile-pair preservation remains open. The clean Cargo
+candidate admitted one additional normalized operand of 125 deferred rows,
+preserving the callback, dirname and prerequisite proofs. Whole recipes and
+whole CrateInfo remain open. Next, compare bounded fourfold late traversal
+work on the same evaluations with unchanged allocation and row limits.
 
 The independent combined comparison at `c63a0ff42` with overlay `7c605711…`
 paired 4,027 actions and verified seven DepInfo fields for

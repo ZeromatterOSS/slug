@@ -469,6 +469,17 @@ fn installed_production_generated_edges() {
     const ROOT_OWNER: &str = "@@//app/slug_cli_v2:slug";
     let fixture = fixture::manifest();
     let bootstrap = fixture::is_installed_bootstrap(&fixture);
+    let check_retained_cargo_normalized = fixture
+        .get("check_retained_cargo_normalized")
+        .is_some_and(|value| {
+            value.as_bool().expect("check_retained_cargo_normalized must be a boolean")
+        });
+    assert!(!check_retained_cargo_normalized || bootstrap,
+        "retained qualification requires the bootstrap profile");
+    assert!(!check_retained_cargo_normalized
+        || (fixture["require_aquery_terminal_proof"] == true
+            && fixture["require_rustc_dirname_binding"] == true),
+        "retained Cargo qualification requires the ordinary terminal and dirname proofs");
     let dep_info = fixture.get("dep_info_observable").map(|_| dep_info::DepInfoInputs::read(&fixture));
     let dep_rows = dep_info.as_ref().map(dep_info::DepInfoInputs::rows);
     let mut dep_files = dep_rows.as_ref().map(dep_info::SelectedRows::bazel_files);
@@ -552,10 +563,12 @@ fn installed_production_generated_edges() {
         bazel_graph.has_owner(ROOT_OWNER),
         "Bazel graph omits the production root"
     );
-    let dep_fixture = dep_info.as_ref().map(|_| fixture::bootstrap_inputs(&fixture));
-    let receipt_requested = bazel_dirnames.as_ref().is_some_and(Result::is_ok)
+    let shared_fixture = (dep_info.is_some() || check_retained_cargo_normalized)
+        .then(|| fixture::bootstrap_inputs(&fixture));
+    let receipt_requested = check_retained_cargo_normalized
+        || bazel_dirnames.as_ref().is_some_and(Result::is_ok)
         || (bazel_dirnames.is_none() && bazel_wrapper.as_ref().is_some_and(Result::is_ok));
-    let accepted = if let Some(inputs) = &dep_fixture {
+    let accepted = if let Some(inputs) = &shared_fixture {
         inputs.prepare_bootstrap_aquery(receipt_requested)
     } else if bootstrap {
         fixture::prepared_bootstrap_aquery_with_terminal_receipt(&fixture, receipt_requested)
@@ -743,33 +756,54 @@ fn installed_production_generated_edges() {
         );
     }
 
-    if let Some(dep_info) = &dep_info {
-        let rows = dep_rows.as_ref().unwrap();
-        let paired = dep_info.pair(
-            rows,
-            dep_info::PairedAquery {
-                evaluation,
-                bazel: &bazel_graph,
-                slug: &slug_graph,
-                bazel_tokens: &bazel_tokens,
-                counterparts: &counterparts,
-                proof: &report,
-                bazel_files: dep_files.as_ref().unwrap(),
-            },
-        );
-        // Retire the accepted Aquery and the retained graph projections
-        // before starting the ordinary Cquery on the same protected inputs.
+    if check_retained_cargo_normalized || dep_info.is_some() {
+        let paired = dep_info.as_ref().map(|dep_info| {
+            dep_info.pair(
+                dep_rows.as_ref().unwrap(),
+                dep_info::PairedAquery {
+                    evaluation,
+                    bazel: &bazel_graph,
+                    slug: &slug_graph,
+                    bazel_tokens: &bazel_tokens,
+                    counterparts: &counterparts,
+                    proof: &report,
+                    bazel_files: dep_files.as_ref().unwrap(),
+                },
+            )
+        });
+        // The cross-system pairing precedes retirement of its projections.
+        // DepInfo keeps only its existing admitted handles and bounded rows.
         drop(rustc_inputs);
-        drop((
-            accepted, bazel_graph, slug_graph, bazel_tokens,
+        let projections = (
+            bazel_graph, slug_graph, bazel_tokens,
             slug_tokens, counterparts, report, dep_files, dirname_stream,
             file_write_bytes, crate_root,
-        ));
-        if let Err(reason) = paired.and_then(|paired| {
-            paired.finish(dep_fixture.as_ref().unwrap())
-        }) {
+        );
+        if check_retained_cargo_normalized {
+            // Move the very same accepted evaluation into the ordinary Cargo
+            // terminal render. The preparation callback cannot start a command.
+            drop(projections);
+            cargo_build_script_qualification::check_bootstrap_aquery(&fixture, |_| accepted);
+        } else {
+            // Preserve the prior standalone DepInfo retirement order.
+            drop((accepted, projections));
+        }
+        // Both preceding Aquery uses have retired before any later Cquery.
+        if let Some((dep_info, paired)) = dep_info.as_ref().zip(paired)
+            && let Err(reason) = paired.and_then(|paired| {
+                paired.finish(shared_fixture.as_ref().unwrap())
+            })
+        {
             dep_info.report_open(reason);
         }
+    }
+    if check_retained_cargo_normalized {
+        // The individual positive reports remain mandatory at qualification.
+        println!("SLUG_INSTALLED_RETAINED_STAGE0_COMPLETED {}", serde_json::json!({
+            "cargo": check_retained_cargo_normalized,
+            "cquery_cutoff": false,
+            "dep_info": dep_info.is_some(),
+        }));
     }
 }
 

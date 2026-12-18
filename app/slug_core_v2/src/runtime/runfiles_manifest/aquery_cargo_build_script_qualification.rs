@@ -115,11 +115,20 @@ fn installed_production_cache_build_script_fields() {
 #[test]
 #[ignore = "requires the reviewed installed Bootstrap workspace and retained inputs"]
 fn installed_bootstrap_cache_build_script_mapped_operand() {
+    let manifest = fixture::manifest();
+    assert!(fixture::is_installed_bootstrap(&manifest));
+    check_bootstrap_aquery(&manifest, |inspect_terminal| {
+        fixture::prepared_bootstrap_aquery_with_terminal_receipt(&manifest, inspect_terminal)
+    });
+}
+
+pub(super) fn check_bootstrap_aquery(
+    manifest: &Value,
+    prepare: impl FnOnce(bool) -> crate::runtime::AcceptedCommand<crate::runtime::PreparedAqueryText<'static>>,
+) {
     use crate::runtime::aquery_receipt::CargoCallbackProbe;
     use crate::runtime::aquery_receipt::check_cargo_callback_for_test;
 
-    let manifest = fixture::manifest();
-    assert!(fixture::is_installed_bootstrap(&manifest));
     let require_terminal = manifest
         .get("require_aquery_terminal_proof")
         .is_some_and(|value| {
@@ -190,8 +199,7 @@ fn installed_bootstrap_cache_build_script_mapped_operand() {
         || require_terminal
         || inspect_rustc
         || require_dirname_binding;
-    let accepted =
-        fixture::prepared_bootstrap_aquery_with_terminal_receipt(&manifest, inspect_terminal);
+    let accepted = prepare(inspect_terminal);
     let evaluation = accepted.terminal().evaluation.as_ref().as_ref().unwrap();
     let selected = super::pinned_cargo_action(evaluation);
     let cargo_ordinal = selected.as_ref().ok().map(|(ordinal, _)| *ordinal);
