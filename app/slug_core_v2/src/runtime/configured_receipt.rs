@@ -3328,6 +3328,75 @@ impl NativeTargetRetries {
     }
 }
 
+// The earlier required CrateInfo turn already visited each pending node and
+// exact provider slot. A compact ordered queue reuses the old bitmap's
+// allocation and avoids a second provider-prefix walk per Source retry.
+const SOURCE_RETRY_BYTES: usize = std::mem::size_of::<PendingProofs>();
+const SOURCE_RETRY_COORDINATES: usize = SOURCE_RETRY_BYTES / std::mem::size_of::<[u16; 2]>();
+const _: () = assert!(TOPOLOGY_NODES <= u16::MAX as usize + 1);
+
+enum SourceRetries {
+    Coordinates(Vec<[u16; 2]>),
+    Bitmap(Vec<u64>),
+}
+
+impl SourceRetries {
+    fn new(pending: usize, coordinates: bool) -> Option<Self> {
+        if coordinates && pending <= SOURCE_RETRY_COORDINATES {
+            let mut entries = Vec::new();
+            if entries.try_reserve_exact(pending).is_err() || entries.capacity() != pending {
+                return None;
+            }
+            return Some(Self::Coordinates(entries));
+        }
+        let count = TOPOLOGY_NODES.div_ceil(u64::BITS as usize);
+        let mut bits = Vec::new();
+        if bits.try_reserve_exact(count).is_err() || bits.capacity() != count {
+            return None;
+        }
+        bits.resize(count, 0);
+        Some(Self::Bitmap(bits))
+    }
+
+    fn push(&mut self, node: usize, slot: usize) -> Result<(), GraphReceiptError> {
+        const INVALID: GraphReceiptError =
+            GraphReceiptError::Unsupported("Source retry coordinate");
+        if node >= TOPOLOGY_NODES {
+            return Err(INVALID);
+        }
+        match self {
+            Self::Coordinates(entries) => {
+                let node = u16::try_from(node).map_err(|_| INVALID)?;
+                let slot = u16::try_from(slot).map_err(|_| INVALID)?;
+                if entries.len() == entries.capacity()
+                    || entries.last().is_some_and(|row| row[0] >= node) {
+                    return Err(INVALID);
+                }
+                entries.push([node, slot]);
+            }
+            Self::Bitmap(bits) => bits[node / 64] |= 1 << (node % 64),
+        }
+        Ok(())
+    }
+
+}
+
+// The accepted evaluation and its provider collection remain immutably
+// borrowed from the initial Source turn. A direct ordinal reads the exact
+// original row, verifies its required identity, and never matches by body.
+fn terminal_source_provider_at<'a>(
+    providers: &'a ProviderCollection,
+    identity: &ProviderIdentity,
+    slot: usize,
+    charge: impl FnOnce() -> bool,
+) -> Result<Option<(usize, &'a ProviderValue)>, ()> {
+    if !charge() {
+        return Err(());
+    }
+    Ok(providers.get_index(slot).and_then(|(candidate, provider)|
+        (candidate == identity).then_some((slot, provider))))
+}
+
 // The provider collection is ordered and immutable. The receipt needs the
 // original slot as well as exact identity. Pay for each row before reading it;
 // the suffix after the first exact match is outside this proof.
@@ -3391,11 +3460,85 @@ fn terminal_source_provider_pays_only_through_the_exact_ordered_match() {
     let unlisted = identity("@@unlisted//rust:providers.bzl");
     assert!(matches!(probe(&unlisted, 4), (Err(()), 0)));
     assert!(matches!(probe(&unlisted, 5), (Ok(None), 0)));
+    let (_, legacy) = terminal_source_provider(&providers, &required, || true).unwrap().unwrap();
+    let mut charged = 0;
+    let (slot, direct) = terminal_source_provider_at(&providers, &required, 2, || {
+        charged += 1;
+        true
+    }).unwrap().unwrap();
+    assert_eq!((slot, charged), (2, 1));
+    assert!(std::ptr::eq(legacy, direct));
+    assert!(matches!(terminal_source_provider_at(&providers, &required, 2, || false), Err(())));
+    assert!(matches!(terminal_source_provider_at(&providers, &required, 1, || true), Ok(None)));
+    assert!(matches!(terminal_source_provider_at(&providers, &absent, 2, || true), Ok(None)));
+    let mut compact = SourceRetries::new(SOURCE_RETRY_COORDINATES, true).unwrap();
+    let mut bitmap = SourceRetries::new(SOURCE_RETRY_COORDINATES, false).unwrap();
+    let roster = [(2, 7), (63, 3), (64, 2), (TOPOLOGY_NODES - 1, 1)];
+    let owners = roster.map(|(_, slot)| {
+        let mut identities = (0..slot)
+            .map(|index| ProviderIdentity::builtin(format!("padding_{index}")))
+            .collect::<Vec<_>>();
+        identities.push(required.clone());
+        ProviderCollection::from_values(identities.into_iter().map(|identity|
+            ProviderValue::Occurrence(ProviderOccurrence::new(identity,
+                std::iter::empty::<(&str, AnalysisValue)>()))).collect(), false).unwrap()
+    });
+    for ((node, expected_slot), owner) in roster.iter().copied().zip(&owners) {
+        let (slot, _) = terminal_source_provider(owner, &required, || true).unwrap().unwrap();
+        assert_eq!(slot, expected_slot);
+        compact.push(node, slot).unwrap();
+        bitmap.push(node, slot).unwrap();
+    }
+    let SourceRetries::Coordinates(entries) = &compact else { panic!("compact queue not selected") };
+    let SourceRetries::Bitmap(bits) = &bitmap else { panic!("bitmap not selected") };
+    assert_eq!(entries.iter().map(|row| usize::from(row[0])).collect::<Vec<_>>(),
+        (0..TOPOLOGY_NODES).filter(|&node| bits[node/64] & (1 << (node%64)) != 0).collect::<Vec<_>>());
+    let mut legacy_writer = GraphReceiptWriter::new(GraphReceiptVerb::Cquery,
+        "source_retry_coordinates", GraphReceiptLimits::new(roster.len(), 128, 4096, 16)).unwrap();
+    let mut compact_writer = GraphReceiptWriter::new(GraphReceiptVerb::Cquery,
+        "source_retry_coordinates", GraphReceiptLimits::new(roster.len(), 128, 4096, 16)).unwrap();
+    let mut legacy_visits = 0;
+    let mut compact_visits = 0;
+    let mut rows = (0..TOPOLOGY_NODES)
+        .filter(|&node| bits[node/64] & (1 << (node%64)) != 0);
+    for ([node, slot], owner) in entries.iter().copied().zip(&owners) {
+        let node = usize::from(node);
+        assert_eq!(rows.next(), Some(node));
+        let (prior_slot, prior) = terminal_source_provider(owner, &required, || {
+            legacy_visits += 1;
+            true
+        }).unwrap().unwrap();
+        let (direct_slot, direct) = terminal_source_provider_at(owner, &required, usize::from(slot), || {
+            compact_visits += 1;
+            true
+        }).unwrap().unwrap();
+        assert_eq!(prior_slot, direct_slot);
+        assert!(std::ptr::eq(prior, direct));
+        for (writer, slot, provider) in [(&mut legacy_writer, prior_slot, prior),
+                (&mut compact_writer, direct_slot, direct)] {
+            let ProviderValue::Occurrence(provider) = provider else { panic!("exact occurrence") };
+            writer.record(16, |row| {
+                row.field(1, |value| value.u32(node as u32))?;
+                row.field(2, |value| value.u32(slot as u32))?;
+                row.field(3, |value| write_provider_identity(value, provider.identity()))
+            }).unwrap();
+        }
+        assert_eq!(legacy_writer.current_digest().unwrap(), compact_writer.current_digest().unwrap());
+    }
+    assert_eq!(rows.next(), None);
+    assert_eq!(compact_visits, roster.len());
+    assert_eq!(legacy_visits, roster.iter().map(|(_, slot)| slot + 1).sum::<usize>());
+    assert!(compact_visits < legacy_visits);
+    assert_eq!(legacy_writer.finish().unwrap(), compact_writer.finish().unwrap());
+    assert_eq!(entries.capacity() * std::mem::size_of::<[u16; 2]>(), SOURCE_RETRY_BYTES);
+    assert!(matches!(SourceRetries::new(SOURCE_RETRY_COORDINATES+1, true), Some(SourceRetries::Bitmap(_))));
+    assert!(compact.push(TOPOLOGY_NODES-1, 1).is_err());
+    assert!(compact.push(TOPOLOGY_NODES, 1).is_err());
 }
 
 #[allow(clippy::too_many_arguments)]
 fn finish_terminal_source_targets(
-    pending: &[u64],
+    pending: Option<&SourceRetries>,
     native_pending: &[u16],
     artifact_work: artifact_depsets::SealedArtifactWork,
     context: &sealed_crate_fields::NativeTargetContext<'_>,
@@ -3419,62 +3562,73 @@ fn finish_terminal_source_targets(
         pending
     } else {
         retry.stop = SourceRetryStop::Setup;
-        &[]
+        None
     };
-    'scan: for (block, mut bits) in pending.iter().copied().enumerate() {
+    let mut visit = |fields: &mut sealed_crate_fields::SealedCrateFields, node: usize, slot: Option<usize>|
+        -> ReceiptResult<Option<SourceRetryStop>> {
         if !fields.charge_terminal_source_work(1) {
-            retry.stop = SourceRetryStop::ScanWork;
-            break 'scan;
+            return Ok(Some(SourceRetryStop::ScanWork));
         }
-        while bits != 0 {
-            let node = block * 64 + bits.trailing_zeros() as usize;
-            bits &= bits - 1;
-            if !fields.charge_terminal_source_work(1) {
-                retry.stop = SourceRetryStop::ScanWork;
-                break 'scan;
+        let analysis = evaluation.analysis_at(node).ok_or_else(|| {
+            failure(GraphReceiptError::Unsupported("invalid terminal source target coordinate"))
+        })?;
+        let mut charge = || fields.charge_terminal_source_work(1);
+        let selected = if let Some(slot) = slot {
+            terminal_source_provider_at(analysis.providers(), identity, slot, &mut charge)
+        } else {
+            terminal_source_provider(analysis.providers(), identity, &mut charge)
+        };
+        let Ok(selected) = selected else { return Ok(Some(SourceRetryStop::ScanWork)); };
+        let Some((slot, ProviderValue::Occurrence(provider))) = selected else {
+            return Err(failure(GraphReceiptError::Unsupported("missing terminal source target provider")));
+        };
+        let outcome = writer.write(|writer| {
+            fields.write_selected_source_field(writer, budget, (node as u32, slot as u32),
+                provider, context.sources, context.artifacts_digest, Some(&mut retry.originals))
+        })?;
+        retry.observe(&outcome);
+        Ok(match outcome {
+            sealed_crate_fields::SourceFieldAdmission::Written => {
+                coverage.proved += 1;
+                coverage.origins[SourceOriginalGate::FrozenEntries as usize] -= 1;
+                None
             }
-            let analysis = evaluation.analysis_at(node).ok_or_else(|| {
-                failure(GraphReceiptError::Unsupported("invalid terminal source target coordinate"))
-            })?;
-            let Ok(selected) = terminal_source_provider(analysis.providers(), identity, || {
-                fields.charge_terminal_source_work(1)
-            }) else {
-                retry.stop = SourceRetryStop::ScanWork;
-                break 'scan;
-            };
-            let Some((slot, ProviderValue::Occurrence(provider))) = selected else {
-                return Err(failure(GraphReceiptError::Unsupported("missing terminal source target provider")));
-            };
-            let outcome = writer.write(|writer| {
-                fields.write_selected_source_field(
-                    writer,
-                    budget,
-                    (node as u32, slot as u32),
-                    provider,
-                    context.sources,
-                    context.artifacts_digest,
-                    Some(&mut retry.originals),
-                )
-            })?;
-            retry.observe(&outcome);
-            match outcome {
-                sealed_crate_fields::SourceFieldAdmission::Written => {
-                    coverage.proved += 1;
-                    coverage.origins[SourceOriginalGate::FrozenEntries as usize] -= 1;
+            sealed_crate_fields::SourceFieldAdmission::Limit => Some(SourceRetryStop::Writer),
+            sealed_crate_fields::SourceFieldAdmission::OriginalUnproved(SourceOriginalGate::FrozenWork)
+                => Some(SourceRetryStop::FrozenWork),
+            _ => None,
+        })
+    };
+    let stop = (|| -> ReceiptResult<Option<SourceRetryStop>> {
+        match pending {
+            Some(SourceRetries::Coordinates(entries)) => {
+                for &[node, slot] in entries {
+                    if let Some(stop) = visit(fields, usize::from(node), Some(usize::from(slot)))? {
+                        return Ok(Some(stop));
+                    }
                 }
-                sealed_crate_fields::SourceFieldAdmission::Limit => {
-                    retry.stop = SourceRetryStop::Writer;
-                    break 'scan;
-                }
-                sealed_crate_fields::SourceFieldAdmission::OriginalUnproved(
-                    SourceOriginalGate::FrozenWork,
-                ) => {
-                    retry.stop = SourceRetryStop::FrozenWork;
-                    break 'scan;
-                }
-                _ => {}
             }
+            Some(SourceRetries::Bitmap(bits)) => {
+                for (block, mut bits) in bits.iter().copied().enumerate() {
+                    if !fields.charge_terminal_source_work(1) {
+                        return Ok(Some(SourceRetryStop::ScanWork));
+                    }
+                    while bits != 0 {
+                        let node = block * 64 + bits.trailing_zeros() as usize;
+                        bits &= bits - 1;
+                        if let Some(stop) = visit(fields, node, None)? {
+                            return Ok(Some(stop));
+                        }
+                    }
+                }
+            }
+            None => {}
         }
+        Ok(None)
+    })()?;
+    drop(visit);
+    if let Some(stop) = stop {
+        retry.stop = stop;
     }
     retry.spent = [
         frontier[2] - fields.terminal_source_frontier()[2],
@@ -3581,6 +3735,7 @@ fn cquery_receipt(
     let mut sealed_crate_fields = sealed_crate_fields::SealedCrateFields::default();
     // Each selected node has at most one exact CrateInfo provider slot.
     let mut crate_pending = [0u64; TOPOLOGY_NODES.div_ceil(64)];
+    let mut source_retry_slots_fit = true;
     let mut build_info_pending = PendingBuildInfos::new();
     let terminal_identities = [
         ProviderIdentity::user(
@@ -3820,6 +3975,7 @@ fn cquery_receipt(
                 let node = index as usize;
                 crate_pending[node / 64] |= 1 << (node % 64);
                 source_target_fields.pending += 1;
+                source_retry_slots_fit &= u16::try_from(ordinal).is_ok();
             }
             crate_info_shapes.record(provider);
         }
@@ -4003,18 +4159,14 @@ fn cquery_receipt(
                 SourceFieldAdmission::OriginalUnproved(gate) => {
                     source_target_fields.origins[gate as usize] += 1;
                     if gate == SourceOriginalGate::FrozenEntries && !source_retry_allocation_refused {
-                        let pending = source_retries.get_or_insert_with(Vec::new);
-                        let slots = TOPOLOGY_NODES.div_ceil(64);
-                        if pending.is_empty() {
-                            source_retry_allocation_refused =
-                                pending.try_reserve_exact(slots).is_err() || pending.capacity() != slots;
-                            if source_retry_allocation_refused {
-                                source_retries = None;
-                                continue;
-                            }
-                            pending.resize(slots, 0u64);
+                        if source_retries.is_none() {
+                            source_retries = SourceRetries::new(source_target_fields.pending, source_retry_slots_fit);
+                            source_retry_allocation_refused = source_retries.is_none();
                         }
-                        pending[node / 64] |= 1 << (node % 64);
+                        if let Some(pending) = &mut source_retries {
+                            pending.push(node, slot).map_err(|cause|
+                                CqueryReceiptFailure::section(PROVIDER_IDENTITY_SECTION, cause))?;
+                        }
                     }
                 }
                 SourceFieldAdmission::ShapeUnproved => source_target_fields.shape += 1,
@@ -4437,7 +4589,7 @@ fn cquery_receipt(
         && link_payload_budget.1 != 0
     {
         finish_terminal_source_targets(
-            source_retries.as_deref().unwrap_or_default(),
+            source_retries.as_ref(),
             &native_target_retries.rows,
             artifact_work,
             &sealed_crate_fields::NativeTargetContext {

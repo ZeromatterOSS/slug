@@ -1154,6 +1154,13 @@ impl ProviderCollection {
         self.0.providers.get(identity)
     }
 
+    /// Borrow the exact insertion-order provider coordinate of this immutable
+    /// collection. A saved receipt slot is valid only in the original owner.
+    #[doc(hidden)]
+    pub fn get_index(&self, slot: usize) -> Option<(&ProviderIdentity, &ProviderValue)> {
+        self.0.providers.get_index(slot)
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = (&ProviderIdentity, &ProviderValue)> {
         self.0.providers.iter()
     }
