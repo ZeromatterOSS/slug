@@ -834,6 +834,12 @@ fn installed_production_generated_edges() {
                 "matched": false, "reason": proof["reason"].as_str().unwrap_or("rustc_wrapper_path_roles_unavailable"),
             });
         }
+        if let Some(compiler) = proof.as_object_mut().and_then(|row| row.remove("compiler_word_role")) {
+            report["cache_rustc_compiler_word_role"] = compiler;
+        }
+        if let Some(grammar) = proof.as_object_mut().and_then(|row| row.remove("logical_open_grammar")) {
+            report["cache_rustc_open_word_grammar"] = grammar;
+        }
         if let Some(words) = proof.as_object_mut().and_then(|row| row.remove("logical_words")) {
             report["cache_rustc_logical_words"] = words;
         } else if logical_words_requested {

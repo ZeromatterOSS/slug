@@ -35,6 +35,7 @@ pub(in crate::runtime) struct LogicalWords {
     pub(in crate::runtime) raw_sha256: [u8; 32],
     pub(in crate::runtime) hashes: Vec<[u8; 32]>,
     pub(in crate::runtime) primary_roles: Vec<(u16, &'static str)>,
+    pub(in crate::runtime) grammar: Option<Vec<u8>>,
 }
 
 impl LogicalWords {
@@ -46,8 +47,15 @@ impl LogicalWords {
             return Err(LOGICAL);
         }
         hashes.try_reserve_exact(argv.len()).map_err(|_| LOGICAL)?;
-        let raw_sha256 = Self::digest(argv, |word| hashes.push(Sha256::digest(word.as_bytes()).into()))?;
-        Ok(Self { raw_sha256, hashes, primary_roles })
+        // Keep only one closed grammar byte per actual word. The optional
+        // diagnosis has no effect on either raw or normalized authority.
+        let mut grammar = Vec::new();
+        let mut grammar = grammar.try_reserve_exact(argv.len()).ok().map(|_| grammar);
+        let raw_sha256 = Self::digest(argv, |word| {
+            hashes.push(Sha256::digest(word.as_bytes()).into());
+            if let Some(grammar) = grammar.as_mut() { grammar.push(word_grammar(word)); }
+        })?;
+        Ok(Self { raw_sha256, hashes, primary_roles, grammar })
     }
 
     pub(super) fn digest(argv: &[String], mut visit: impl FnMut(&str)) -> Result<[u8; 32], &'static str> {
@@ -69,6 +77,23 @@ impl LogicalWords {
         }
         Ok(raw.finalize().into())
     }
+}
+
+// Grammar categories are diagnostic only. No value, suffix or path text
+// leaves the accepted render, and no category grants an artifact identity.
+fn word_grammar(word: &str) -> u8 {
+    for (index, prefix) in ["--emit=", "--codegen=metadata=", "--codegen=extra-filename=", "--codegen=linker=",
+        "--codegen=link-arg=", "--codegen=", "--remap-path-prefix=", "--extern=", "-Ldependency=",
+        "-Lnative=", "--out-dir=", "--sysroot=", "--cfg="] .into_iter().enumerate() {
+        if word.starts_with(prefix) { return (index + 1) as u8; }
+    }
+    if word.starts_with('-') { 14 } else if word.contains('/') { 15 } else { 0 }
+}
+
+pub(in crate::runtime) fn word_grammar_name(code: u8) -> &'static str {
+    ["literal", "emit", "codegen_metadata", "codegen_extra_filename", "codegen_linker", "codegen_link_arg",
+     "codegen", "remap_path", "extern", "dependency_search", "native_search", "out_dir", "sysroot", "cfg",
+     "other_option", "path_word"].get(usize::from(code)).copied().unwrap_or("unavailable")
 }
 
 pub(in crate::runtime) fn primary_role_name(name: &str) -> Option<&'static str> {
@@ -376,6 +401,7 @@ pub(in crate::runtime) struct PathRoles<'a> {
     pub(in crate::runtime) donor: ArtifactSlot<'a>,
     pub(in crate::runtime) donor_position: u16,
     pub(in crate::runtime) donor_digest: [u8; 32],
+    pub(in crate::runtime) compiler: Option<(u16, ArtifactSlot<'a>)>,
     pub(in crate::runtime) parameter_link: Option<ParameterExecutionLink>,
 }
 
@@ -490,6 +516,11 @@ impl<'a> Probe<'a> {
                 let rendered = RustcRenderedCalls { observed, parameter: &parameter, declarations: &self.declarations, ordinal };
                 let source_range = self.calls.range(&ranges, source.call).ok_or(RANGE)?;
                 rustc_source_root_word(observed.argv(), observed.segment_ends(), &parameter, source, source_range.clone(), true)?;
+                let compiler = if self.request.logical_words {
+                    donor.compiler_word(action, observed, producers, source_range.start).ok().map(|(coordinate, position, output)| {
+                        (position, ArtifactSlot { producer: usize::from(coordinate[0]), output })
+                    })
+                } else { None };
                 let donor_range = self.calls.range(&ranges, donor.call);
                 let donor = donor.prove_typed(&rendered, donor_range, producers)?;
                 let AnalysisArtifact::Derived { output, .. } = donor.anchor else { return Err(ROLE) };
@@ -512,6 +543,7 @@ impl<'a> Probe<'a> {
                     donor: ArtifactSlot { producer: usize::from(donor.producer[0]), output },
                     donor_position: donor_position as u16,
                     donor_digest: donor.digest,
+                    compiler,
                     parameter_link,
                 })
             });

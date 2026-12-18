@@ -1265,7 +1265,7 @@ fn collect_bazel_projection(
                         }
                         Ok((producer, output, raw))
                     };
-                    let (_, _, compiler) = primary(paths.compiler, "ExecutableSymlink")?;
+                    let (compiler_producer, compiler_output, compiler) = primary(paths.compiler, "ExecutableSymlink")?;
                     let (producer, output, donor) = primary(paths.donor, "FileWrite")?;
                     if flag(donor, "isExecutable").map_err(|_| ROLE)?
                         || id(&donor["targetId"]).map_err(|_| ROLE)? != id(&compiler["targetId"]).map_err(|_| ROLE)?
@@ -1273,10 +1273,24 @@ fn collect_bazel_projection(
                     {
                         return Err(ROLE);
                     }
+                    let compiler_word = if request.wants_logical_words() {
+                        (|| {
+                            use sha2::Digest;
+                            let artifact = index.artifacts.get(&paths.compiler).ok_or(ROLE)?;
+                            let parts = metered_artifact_components(&index.fragments,
+                                self::id(&artifact["pathFragmentId"]).map_err(|_| ROLE)?, inventory::MAX_PATH_BYTES,
+                                || debit(&mut work_left, 1, "Bazel Rustc compiler work limit"),
+                            ).map_err(|_| ROLE)?;
+                            let hash = sha2::Sha256::digest(parts.join("/").as_bytes()).into();
+                            let input = InputRef::Produced { action: compiler_producer, output: compiler_output }.pack()?;
+                            Ok::<_, &'static str>((input, hash))
+                        })().ok()
+                    } else { None };
                     Ok(BazelBoundPathRoles {
                         positions: paths.positions,
                         source,
                         donor: InputRef::Produced { action: producer, output }.pack()?,
+                        compiler: compiler_word,
                     })
                 });
                 let mut bound = request.resolve(ordinal, primary_slot, paths, |id, executable| {

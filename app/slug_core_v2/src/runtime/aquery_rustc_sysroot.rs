@@ -2,16 +2,20 @@
 
 use slug_analysis_v2::ConfiguredAction;
 use slug_analysis_v2::ConfiguredActionView;
+use slug_analysis_v2::ConfiguredSymlinkActionView;
 use slug_analysis_v2::ConfiguredTargetKey;
 use slug_analysis_v2::ConfiguredToolchainSelection;
 use slug_build_api_v2::ActionKind;
 use slug_build_api_v2::ActionOutputKind;
+use slug_build_api_v2::ActionOutput;
 use slug_build_api_v2::AnalysisArtifact;
 use slug_build_api_v2::AnalysisConfiguredTargetKey;
 use slug_build_api_v2::AnalysisValueKind;
 use slug_build_api_v2::RetainedArgCall;
 use slug_build_api_v2::RetainedArgsInputs;
 use slug_build_api_v2::RetainedCommandLineSegment;
+use slug_build_api_v2::RetainedScalarValue;
+use slug_build_api_v2::actions::ObservedSpawnArguments;
 use slug_build_api_v2::RetainedVectorOptions;
 use slug_build_api_v2::RetainedVectorSource;
 use slug_build_api_v2::analysis_value::owner_witness::WitnessBudget;
@@ -125,6 +129,23 @@ impl<'a> SysrootDonor<'a> {
             registration,
             work,
         })
+    }
+
+    /// The pinned toolchain publishes rustc from the same generated sysroot
+    /// as the anchor. Independently bind its exact File to the launch segment
+    /// and its declared executable symlink, without spending donor proof work.
+    pub(super) fn compiler_word(
+        &self, action: &ConfiguredAction, observed: &ObservedSpawnArguments<'_>,
+        producers: &Producers<'_>, source_position: usize,
+    ) -> Result<([u16; 2], u16, &'a ActionOutput), &'static str> {
+        let mut work = VISITS;
+        let (owner, output) = selected_compiler(self.selected, self.anchor, &mut work)?;
+        let spawn = action.spawn_spec().ok_or(SHAPE)?;
+        let Some(RetainedCommandLineSegment::ArgsSnapshot(launch)) = spawn.command_line().segments().get(1) else { return Err(SHAPE) };
+        if launch.param_file().is_some() || !observed.execution_directories_for(spawn) { return Err(SHAPE); }
+        let position = compiler_launch_word(launch.recipe().calls(), observed.argv(), observed.segment_ends(), source_position, owner, output)?;
+        let coordinate = compiler_coordinate(owner, output, producers, &mut work)?;
+        Ok((coordinate, position, output))
     }
 
     pub(super) fn prove(
@@ -281,6 +302,48 @@ fn selected_anchor<'a>(
     Ok(anchor)
 }
 
+fn selected_compiler<'a>(
+    selected: &'a ConfiguredToolchainSelection, anchor: &AnalysisArtifact, work: &mut usize,
+) -> Result<(&'a AnalysisConfiguredTargetKey, &'a ActionOutput), &'static str> {
+    let info = selected.info();
+    charge(work, info.fields().len())?;
+    let Some(AnalysisValueKind::Artifact(AnalysisArtifact::Derived { owner, output })) =
+        info.field("rustc").map(|value| value.kind()) else { return Err(FIELD) };
+    if output.kind() != ActionOutputKind::File || output.path().len() > MAX_PATH_BYTES
+        || !owner_matches(owner, selected.actual_implementation(), work)?
+    { return Err(FIELD); }
+    let AnalysisArtifact::Derived { output: anchor, .. } = anchor else { return Err(FIELD) };
+    let root = anchor.path().rsplit_once('/').ok_or(RANGE)?.0;
+    if output.path().strip_prefix(root) != Some("/bin/rustc") { return Err(RANGE); }
+    Ok((owner, output))
+}
+
+fn compiler_launch_word(
+    calls: &[RetainedArgCall], argv: &[String], ends: &[usize], source_position: usize,
+    owner: &AnalysisConfiguredTargetKey, output: &ActionOutput,
+) -> Result<u16, &'static str> {
+    let [RetainedArgCall::Scalar(delimiter), RetainedArgCall::Scalar(compiler)] = calls else { return Err(SHAPE) };
+    let (None, RetainedScalarValue::String(separator), None) = delimiter.authored_parts() else { return Err(SHAPE) };
+    let (None, RetainedScalarValue::Artifact(AnalysisArtifact::Derived { owner: retained_owner, output: retained_output }), None) = compiler.authored_parts() else { return Err(SHAPE) };
+    if separator.as_str() != "--" || retained_owner != owner || !retained_output.shares_backing_with(output) { return Err(FIELD); }
+    let [1, end, launch_end, ..] = ends else { return Err(RANGE) };
+    if end.checked_add(2) != Some(*launch_end) || *launch_end != source_position
+        || argv.get(*end).map(String::as_str) != Some("--") || argv.get(*end + 1).map(String::as_str) != Some(output.path())
+    { return Err(RANGE); }
+    u16::try_from(*end + 1).map_err(|_| LIMIT)
+}
+
+fn compiler_coordinate(owner: &AnalysisConfiguredTargetKey, output: &ActionOutput, producers: &Producers<'_>, work: &mut usize) -> Result<[u16; 2], &'static str> {
+    charge(work, 2 + output.path().len().div_ceil(64))?;
+    let producer = producers.get(&(owner.clone(), output)).ok_or(PRODUCER)?;
+    let view = ConfiguredSymlinkActionView::from_configured_action(producer.declaration).map_err(|_| PRODUCER)?;
+    if producer.slot != 0 || producer.declaration.outputs().len() != 1
+        || view.mnemonic() != "ExecutableSymlink" || !view.spec().output().shares_backing_with(output)
+        || !owner_matches(owner, view.owner(), work)?
+    { return Err(PRODUCER); }
+    output_coordinate(producer, output).map_err(|_| PRODUCER)
+}
+
 fn anchor_coordinate(
     anchor: &AnalysisArtifact,
     producers: &Producers<'_>,
@@ -383,7 +446,10 @@ fn sysroot_donor_requires_the_selected_generated_file_write_even_without_spawn_i
         )
     };
     let implementation = key("@@//sdk:impl");
-    let output = ActionOutput::new(root, "sdk/root.marker", ActionOutputKind::File);
+    let output = ActionOutput::new(root.clone(), "sdk/root.marker", ActionOutputKind::File);
+    let compiler_output = ActionOutput::new(root, "sdk/bin/rustc", ActionOutputKind::File);
+    let compiler = AnalysisArtifact::Derived { owner: implementation.artifact_owner(), output: compiler_output.clone() };
+    let foreign_compiler = AnalysisArtifact::Derived { owner: key("@@//sdk:foreign").artifact_owner(), output: compiler_output.clone() };
     let artifact = |owner: &ConfiguredTargetKey| AnalysisArtifact::Derived {
         owner: owner.artifact_owner(),
         output: output.clone(),
@@ -391,7 +457,7 @@ fn sysroot_donor_requires_the_selected_generated_file_write_even_without_spawn_i
     let anchor = artifact(&implementation);
     let foreign = artifact(&key("@@//sdk:foreign"));
     assert_eq!(foreign.path(), anchor.path());
-    let selection = |enabled, file| {
+    let selection = |enabled, file, rustc| {
         ConfiguredToolchainSelection::new(
             key("@@//sdk:declaration").label().clone(),
             key("@@//sdk:alias"),
@@ -404,20 +470,37 @@ fn sysroot_donor_requires_the_selected_generated_file_write_even_without_spawn_i
                         AnalysisValue::boolean(enabled),
                     ),
                     ("sysroot_anchor", AnalysisValue::artifact(file)),
+                    ("rustc", AnalysisValue::artifact(rustc)),
                 ],
             ),
         )
     };
-    let good = selection(true, anchor.clone());
+    let good = selection(true, anchor.clone(), compiler.clone());
     assert_eq!(selected_anchor(&good, &mut work), Ok(&anchor));
     assert_eq!(
-        selected_anchor(&selection(false, anchor.clone()), &mut work),
+        selected_anchor(&selection(false, anchor.clone(), compiler.clone()), &mut work),
         Err(FIELD)
     );
     assert_eq!(
-        selected_anchor(&selection(true, foreign.clone()), &mut work),
+        selected_anchor(&selection(true, foreign.clone(), compiler.clone()), &mut work),
         Err(FIELD)
     );
+
+    let (compiler_owner, selected_output) = selected_compiler(&good, &anchor, &mut work).unwrap();
+    assert!(selected_output.shares_backing_with(&compiler_output));
+    assert_eq!(selected_compiler(&selection(true, anchor.clone(), foreign_compiler.clone()), &anchor, &mut work), Err(FIELD));
+    use slug_build_api_v2::{RetainedScalarArg, SymlinkSpec, SymlinkTarget};
+    let launch = |file| [
+        RetainedArgCall::Scalar(RetainedScalarArg::new(None::<&str>, RetainedScalarValue::String("--".into()), None::<&str>)),
+        RetainedArgCall::Scalar(RetainedScalarArg::new(None::<&str>, RetainedScalarValue::Artifact(file), None::<&str>)),
+    ];
+    let argv = vec!["wrapper".into(), "--arg-file".into(), "flags".into(), "--".into(), compiler_output.path().to_owned(), "root.rs".into()];
+    assert_eq!(compiler_launch_word(&launch(compiler.clone()), &argv, &[1,3,5,6], 5, compiler_owner, selected_output), Ok(4));
+    assert_eq!(compiler_launch_word(&launch(foreign_compiler), &argv, &[1,3,5,6], 5, compiler_owner, selected_output), Err(FIELD));
+    assert_eq!(compiler_launch_word(&launch(compiler.clone()), &argv, &[1,3,5,6], 6, compiler_owner, selected_output), Err(RANGE));
+    let mut wrong_argv = argv.clone();
+    wrong_argv[4].push_str("-foreign");
+    assert_eq!(compiler_launch_word(&launch(compiler.clone()), &wrong_argv, &[1,3,5,6], 5, compiler_owner, selected_output), Err(RANGE));
 
     let context = ConfiguredActionOwnerContext::new(
         implementation.clone(),
@@ -451,7 +534,10 @@ fn sysroot_donor_requires_the_selected_generated_file_write_even_without_spawn_i
             },
             "FileWrite",
             vec![output],
-        )],
+        ), ActionSpec::symlink(SymlinkSpec::new(compiler_output.clone(), SymlinkTarget::Artifact {
+            input: AnalysisArtifact::Source(CanonicalLabel::parse("@@//sdk:real-rustc").unwrap()),
+            require_executable: true, use_exec_root_for_source: false,
+        }, None::<&str>))],
         vec![Arc::new(context)],
     )
     .unwrap();
@@ -478,6 +564,14 @@ fn sysroot_donor_requires_the_selected_generated_file_write_even_without_spawn_i
         anchor_coordinate(&foreign, &catalog, &mut work),
         Err(PRODUCER)
     );
+
+    assert_eq!(compiler_coordinate(compiler_owner, selected_output, &catalog, &mut work), Err(PRODUCER));
+    let compiler_action = &node.actions()[1];
+    let compiler_key = (implementation.artifact_owner(), &compiler_action.outputs()[0]);
+    catalog.insert(compiler_key.clone(), super::Producer { declaration: compiler_action, ordinal: 38, slot: 1 });
+    assert_eq!(compiler_coordinate(compiler_owner, selected_output, &catalog, &mut work), Err(PRODUCER));
+    catalog.insert(compiler_key, super::Producer { declaration: compiler_action, ordinal: 38, slot: 0 });
+    assert_eq!(compiler_coordinate(compiler_owner, selected_output, &catalog, &mut work), Ok([38, 0]));
 
     let exact = format!("--sysroot={}", anchor.dirname());
     let words = [exact.clone()];

@@ -827,11 +827,12 @@ impl CommandFamily {
 const FAMILY_REFUSAL: &str = "family_command_capture_unavailable";
 const CARGO_RUNNER: &str = "@@rules_rust+//cargo/private/cargo_build_script_runner:runner";
 
-#[derive(Clone, Copy)]
 struct CommandFingerprint {
     words: usize,
     raw: [u8;32],
     normalized: Option<ProjectionFingerprint>,
+    cpp_issue: Option<CppIssue>,
+    cpp_words: Option<Box<[CppWordFingerprint]>>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -855,7 +856,7 @@ fn raw_fingerprint(words: impl ExactSizeIterator<Item = impl AsRef<str>>) -> Res
         hash.update((word.len() as u32).to_be_bytes());
         hash.update(word.as_bytes());
     }
-    Ok(CommandFingerprint { words: count, raw: hash.finalize().into(), normalized: None })
+    Ok(CommandFingerprint { words: count, raw: hash.finalize().into(), normalized: None, cpp_issue: None, cpp_words: None })
 }
 
 fn write_role(hash: &mut sha2::Sha256, affix: &str, id: FieldArtifactId<'_>, kind: Option<FieldArtifactKind>, suffix: &str) {
@@ -905,56 +906,174 @@ fn cargo_normalized(fields: &DeclaredSpawnFields<'_>, runner: &impl Fn(usize) ->
     Some(ProjectionFingerprint { digest: hash.finalize().into(), complete: true })
 }
 
-// Match only the uniquely placed pinned GCC/Clang feature operands. The
-// remaining words are preserved in the projection, but a match is only
-// complete if all operands have a proven role or are known control flags.
-// Even identical unmodeled include/sysroot values cannot close typed authority.
-fn cpp_normalized(fields: &DeclaredSpawnFields<'_>, typed: Option<[&str;3]>) -> Option<ProjectionFingerprint> {
+// The C++ comparator authenticates the actual emitted words. Slug's optional
+// observation comes from the same feature expansion; Bazel's pinned native
+// CppCompile command grammar still requires exact declared artifact membership.
+use crate::runtime::aquery_receipt::CppWordOrigin;
+
+#[derive(Clone, Copy)]
+struct CppIssue {
+    code: &'static str,
+    word: Option<usize>,
+    role: &'static str,
+}
+impl CppIssue {
+    fn new(code: &'static str, word: Option<usize>, role: &'static str) -> Self { Self { code, word, role } }
+    fn json(self) -> serde_json::Value { serde_json::json!([self.code,self.word,self.role]) }
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+struct CppWordFingerprint {
+    role: &'static str,
+    proved: bool,
+    sha256: [u8;32],
+}
+impl CppWordFingerprint {
+    fn json(self) -> serde_json::Value { serde_json::json!([self.role,self.proved,hex::encode(self.sha256)]) }
+}
+
+struct CppProjection {
+    fingerprint: ProjectionFingerprint,
+    issue: Option<CppIssue>,
+    words: Option<Box<[CppWordFingerprint]>>,
+}
+
+fn cpp_trace_bytes(words: usize) -> Option<usize> {
+    // The existing family field cap bounds both retained Bazel word evidence
+    // and its single matching Slug trial, including that trial's origin bytes.
+    // Eight origin bytes per attributed word conservatively covers Vec's
+    // initial and geometric capacity for the single current action.
+    words.checked_mul(2 * std::mem::size_of::<CppWordFingerprint>() + 8 * std::mem::size_of::<CppWordOrigin>())
+}
+
+fn cpp_project(fields: &DeclaredSpawnFields<'_>, typed: Option<[&str;3]>, origins: Option<&[CppWordOrigin]>, trace: bool) -> Result<CppProjection,CppIssue> {
     use sha2::{Digest, Sha256};
-    if fields.outputs.len()!=2 || fields.outputs.iter().any(|row| row.kind!=FieldArtifactKind::File) { return None; }
-    let mut positions = [None; 3];
-    for (role, flag) in ["-c","-o","-MF"].into_iter().enumerate() {
-        let mut found = fields.argv.iter().enumerate().filter(|(_, word)| word.as_str()==flag);
-        let (index,_) = found.next()?;
-        if found.next().is_some() { return None; }
-        let path = fields.argv.get(index+1)?;
-        if typed.is_some_and(|paths| paths[role]!=path.as_str()) { return None; }
-        let artifact = artifact(if role==0 { fields.inputs } else { fields.outputs },path,Some(FieldArtifactKind::File))?;
-        if role==1 && artifact.id!=fields.primary || role==2 && artifact.id==fields.primary { return None; }
-        positions[role]=Some((index+1,artifact.id));
+    let issue=|code,word,role| CppIssue::new(code,word,role);
+    if fields.outputs.len()!=2 || fields.outputs.iter().any(|row| row.kind!=FieldArtifactKind::File) {
+        return Err(issue("output_roster",None,"command"));
     }
-    let [Some((source_at,source)),Some((object_at,object)),Some((dotd_at,dotd))]=positions else { return None };
-    if source_at==object_at || source_at==dotd_at || object_at==dotd_at || object==dotd { return None; }
+    if origins.is_some_and(|origins| origins.len().checked_add(1)!=Some(fields.argv.len())) {
+        return Err(issue("origin_roster",None,"command"));
+    }
+    let origin_matches=|position:usize, expected:CppWordOrigin| origins.is_none_or(|origins|
+        position.checked_sub(1).and_then(|index| origins.get(index))==Some(&expected));
+    let mut positions = [None; 3];
+    for (role, (flag, name, origin)) in [
+        ("-c","source",CppWordOrigin::Source), ("-o","object",CppWordOrigin::Object),
+        ("-MF","dotd",CppWordOrigin::Dotd),
+    ].into_iter().enumerate() {
+        let mut found = fields.argv.iter().enumerate().filter(|(_, word)| word.as_str()==flag);
+        let (index,_) = found.next().ok_or(issue("role_flag_absent",None,name))?;
+        if let Some((duplicate,_))=found.next() {return Err(issue("role_flag_repeated",Some(duplicate),name));}
+        let position=index+1;
+        let path = fields.argv.get(position).ok_or(issue("role_operand_absent",Some(index),name))?;
+        if typed.is_some_and(|paths| paths[role]!=path.as_str()) { return Err(issue("typed_artifact_differs",Some(position),name)); }
+        if !origin_matches(position,origin) || !origin_matches(index,CppWordOrigin::Literal) {
+            return Err(issue("expansion_origin_unproved",Some(position),name));
+        }
+        let artifact = artifact(if role==0 { fields.inputs } else { fields.outputs },path,Some(FieldArtifactKind::File))
+            .ok_or(issue("declared_artifact_unavailable",Some(position),name))?;
+        if role==1 && artifact.id!=fields.primary || role==2 && artifact.id==fields.primary { return Err(issue("output_role_differs",Some(position),name)); }
+        positions[role]=Some((position,artifact.id));
+    }
+    let [Some((source_at,source)),Some((object_at,object)),Some((dotd_at,dotd))]=positions else { return Err(issue("role_roster",None,"command")); };
+    if source_at==object_at || source_at==dotd_at || object_at==dotd_at || object==dotd { return Err(issue("role_roster",None,"command")); }
     let mut seeds = fields.argv.iter().enumerate().filter(|(_,word)|word.starts_with("-frandom-seed="));
     let seed = if let Some((position,word))=seeds.next() {
-        if word.strip_prefix("-frandom-seed=")!=Some(fields.argv[object_at].as_str()) || seeds.next().is_some() { return None; }
+        if word.strip_prefix("-frandom-seed=")!=Some(fields.argv[object_at].as_str()) || seeds.next().is_some() { return Err(issue("output_role_differs",Some(position),"seed")); }
+        if !origin_matches(position,CppWordOrigin::Seed) { return Err(issue("expansion_origin_unproved",Some(position),"seed")); }
         Some(position)
     } else { None };
     let mut hash=Sha256::new();
     hash.update(b"slug.stage103.cpp-effective-command-roles\0v1");
     hash.update((fields.argv.len() as u32).to_be_bytes());
-    let mut complete=true;
+    let mut words=if trace {
+        let mut words=Vec::new();
+        if words.try_reserve_exact(fields.argv.len()).is_ok() && words.capacity()==fields.argv.len() { Some(words) } else { None }
+    } else { None };
+    let mut first_unproved=None;
     for (position,word) in fields.argv.iter().enumerate() {
-        let role = if position==source_at { Some(("-c",source)) }
-            else if position==object_at { Some(("-o",object)) }
-            else if position==dotd_at { Some(("-MF",dotd)) }
-            else if Some(position)==seed { Some(("-frandom-seed=",object)) }
-            else if position==0 { artifact(fields.inputs,word,Some(FieldArtifactKind::File)).map(|tool| ("compiler",tool.id)) }
+        let exact = if position==source_at { Some(("source","-c",source,FieldArtifactKind::File)) }
+            else if position==object_at { Some(("object","-o",object,FieldArtifactKind::File)) }
+            else if position==dotd_at { Some(("dotd","-MF",dotd,FieldArtifactKind::File)) }
+            else if Some(position)==seed { Some(("seed","-frandom-seed=",object,FieldArtifactKind::File)) }
             else { None };
-        if let Some((affix,id))=role { write_role(&mut hash,affix,id,Some(FieldArtifactKind::File),""); }
-        else {
-            complete &= matches!(word.as_str(), "-c" | "-o" | "-MF" | "-MD");
-            write_raw_word(&mut hash,word);
-        }
+        let mut word_hash=words.as_ref().map(|_| {
+            let mut hash=Sha256::new();
+            hash.update(b"slug.stage103.cpp-effective-word\0v1");
+            hash
+        });
+        let (role,proved) = if let Some((role,affix,id,kind))=exact {
+            write_role(&mut hash,affix,id,Some(kind),"");
+            if let Some(word_hash)=word_hash.as_mut(){write_role(word_hash,affix,id,Some(kind),"");}
+            (role,true)
+        } else {
+            let previous=position.checked_sub(1).and_then(|index|fields.argv.get(index)).map(String::as_str);
+            // These flag shapes are the pinned legacy feature grammar. A
+            // differing directory is normalized only when it is itself an
+            // exact declared TreeArtifact, never from a File path prefix.
+            let directory = if let Some(path)=word.strip_prefix("--sysroot=").filter(|p|!p.is_empty()) {Some(("sysroot","--sysroot=",path,CppWordOrigin::Sysroot,FieldArtifactKind::Directory,false))}
+                else if let Some(path)=word.strip_prefix("-I").filter(|p|!p.is_empty()) {Some(("include","-I",path,CppWordOrigin::Include,FieldArtifactKind::Directory,false))}
+                else if let Some(path)=word.strip_prefix("-F").filter(|p|!p.is_empty()) {Some(("framework_include","-F",path,CppWordOrigin::FrameworkInclude,FieldArtifactKind::Directory,false))}
+                else if let Some(path)=word.strip_prefix("-B").filter(|p|!p.is_empty()) {Some(("toolchain_directory","-B",path,CppWordOrigin::ToolchainDirectory,FieldArtifactKind::Directory,false))}
+                else { match previous {
+                    Some("-iquote")=>Some(("quote_include","-iquote",word.as_str(),CppWordOrigin::QuoteInclude,FieldArtifactKind::Directory,true)),
+                    Some("-isystem")=>Some(("system_include","-isystem",word.as_str(),CppWordOrigin::SystemInclude,FieldArtifactKind::Directory,true)),
+                    Some("-include")=>Some(("forced_include","-include",word.as_str(),CppWordOrigin::ForcedInclude,FieldArtifactKind::File,true)),
+                    _=>None,
+                }};
+            let (role, normalized, refusal)=if position==0 {
+                ("compiler",artifact(fields.inputs,word,Some(FieldArtifactKind::File)).map(|file|("compiler",file.id,file.kind)),"declared_artifact_unavailable")
+            } else if let Some((role,affix,path,expected,kind,split))=directory {
+                let origin=origin_matches(position,expected) && (!split || origin_matches(position-1,CppWordOrigin::Literal));
+                (role,origin.then(||artifact(fields.inputs,path,Some(kind))).flatten().map(|file|(affix,file.id,file.kind)),
+                    if origin {"declared_artifact_unavailable"} else {"expansion_origin_unproved"})
+            } else {("literal",None,"unmodeled_word")};
+            if let Some((affix,id,kind))=normalized {
+                write_role(&mut hash,affix,id,Some(kind),"");
+                if let Some(word_hash)=word_hash.as_mut(){write_role(word_hash,affix,id,Some(kind),"");}
+                (role,true)
+            } else {
+                let control=role=="literal" && matches!(word.as_str(),"-c"|"-o"|"-MF"|"-MD"|"-fPIC"|"-iquote"|"-isystem"|"-include")
+                    && origin_matches(position,CppWordOrigin::Literal);
+                if !control { first_unproved.get_or_insert(issue(refusal,Some(position),role)); }
+                write_raw_word(&mut hash,word);
+                if let Some(word_hash)=word_hash.as_mut(){write_raw_word(word_hash,word);}
+                (role,control)
+            }
+        };
+        if let (Some(words),Some(word_hash))=(words.as_mut(),word_hash) { words.push(CppWordFingerprint {role,proved,sha256:word_hash.finalize().into()}); }
     }
-    Some(ProjectionFingerprint { digest: hash.finalize().into(), complete })
+    Ok(CppProjection {
+        fingerprint:ProjectionFingerprint {digest:hash.finalize().into(),complete:first_unproved.is_none()},
+        issue:first_unproved,words:words.map(Vec::into_boxed_slice),
+    })
 }
 
-fn normalized_fingerprint(family: CommandFamily, fields: &CapturedSpawnFields, inverse: Option<&[usize]>, runner: &impl Fn(usize)->bool, typed_cpp: Option<[&str;3]>) -> Option<ProjectionFingerprint> {
-    fields.with_fields(inverse, |fields| {
-        validate_fields(fields)?;
-        match family { CommandFamily::Cargo => cargo_normalized(fields,runner), CommandFamily::Cpp => cpp_normalized(fields,typed_cpp) }
-    }).ok().flatten()
+fn cpp_fingerprint(fields:&CapturedSpawnFields, inverse:Option<&[usize]>, typed:Option<[&str;3]>, origins:Option<&[CppWordOrigin]>, trace:bool) -> Result<CppProjection,CppIssue> {
+    fields.with_fields(inverse,|fields| {
+        validate_fields(fields).ok_or(CppIssue::new("field_schema",None,"command"))?;
+        cpp_project(fields,typed,origins,trace)
+    }).map_err(|_|CppIssue::new("producer_coordinates",None,"command"))?
+}
+
+fn cargo_fingerprint(fields: &CapturedSpawnFields, inverse: Option<&[usize]>, runner: &impl Fn(usize)->bool) -> Option<ProjectionFingerprint> {
+    fields.with_fields(inverse, |fields| { validate_fields(fields)?; cargo_normalized(fields,runner) }).ok().flatten()
+}
+
+#[cfg(test)]
+fn cpp_normalized(fields:&DeclaredSpawnFields<'_>,typed:Option<[&str;3]>) -> Option<ProjectionFingerprint> {
+    cpp_project(fields,typed,None,false).ok().map(|projection|projection.fingerprint)
+}
+
+impl CommandFingerprint {
+    fn cpp(mut self, result:Result<CppProjection,CppIssue>) -> Self {
+        match result {
+            Ok(projection)=>{self.normalized=Some(projection.fingerprint);self.cpp_issue=projection.issue;self.cpp_words=projection.words;}
+            Err(issue)=>self.cpp_issue=Some(issue),
+        }
+        self
+    }
 }
 
 pub(super) struct RawFamilyCommand {
@@ -969,6 +1088,7 @@ pub(super) struct RawFamilyCommand {
 pub(super) struct BazelFamilyCommands {
     rows: std::collections::BTreeMap<u32,RawFamilyCommand>,
     fingerprints: std::collections::BTreeMap<usize, (CommandFamily, Result<CommandFingerprint,&'static str>)>,
+    cpp_trace_left: usize,
     roster: [usize;2],
     graph_sha256: [u8;32],
     evidence: [u8;32],
@@ -1015,7 +1135,7 @@ impl BazelFamilyCommands {
             rows.insert(primary,RawFamilyCommand{family,rule,configuration,key,discovers,argv});
         }
         if counts!=roster { return Err(FAMILY_REFUSAL); }
-        Ok(Self { rows,fingerprints:Default::default(),roster,graph_sha256,evidence:Sha256::digest(bytes).into(),invalid:false })
+        Ok(Self { rows,fingerprints:Default::default(),cpp_trace_left:MAX_FIELD_BYTES - bytes.len(),roster,graph_sha256,evidence:Sha256::digest(bytes).into(),invalid:false })
     }
     pub(super) fn refuse(&mut self) { self.invalid=true; }
     pub(super) fn take(&mut self, primary:u32, family:CommandFamily, key:&str, configuration:&str, rule:&str, discovers:bool) -> Option<RawFamilyCommand> {
@@ -1026,9 +1146,26 @@ impl BazelFamilyCommands {
     pub(super) fn record(&mut self, ordinal:usize, row:RawFamilyCommand, fields:Result<CapturedSpawnFields,String>, runner:&impl Fn(usize)->bool) {
         let fingerprint=(|| {
             let mut raw=raw_fingerprint(row.argv.iter().map(|word|word.as_str().expect("validated words")))?;
-            let admitted=match row.family { CommandFamily::Cargo => row.rule=="cargo_build_script", CommandFamily::Cpp => row.discovers&&matches!(row.rule.as_str(),"cc_library"|"cc_binary"|"cc_test") };
-            if admitted && let Ok(fields)=fields { raw.normalized=normalized_fingerprint(row.family,&fields,None,runner,None); }
-            Ok(raw)
+            if row.family==CommandFamily::Cargo {
+                if row.rule=="cargo_build_script" && let Ok(fields)=fields { raw.normalized=cargo_fingerprint(&fields,None,runner); }
+                return Ok(raw);
+            }
+            let issue=|code|CppIssue::new(code,None,"command");
+            if !matches!(row.rule.as_str(),"cc_library"|"cc_binary"|"cc_test") {return Ok(raw.cpp(Err(issue("bazel_rule_class"))));}
+            if !row.discovers {return Ok(raw.cpp(Err(issue("bazel_discovery"))));}
+            let quote=cpp_trace_bytes(raw.words).filter(|&bytes|bytes<=self.cpp_trace_left);
+            let proof=fields.map_err(|error|issue(match error.as_str() {
+                "Bazel cache-leaf field count exceeds its bound"=>"bazel_field_count",
+                "Bazel cache-leaf field byte bound"=>"bazel_field_bytes",
+                "Bazel cache-leaf path work bound"=>"bazel_field_work",
+                "Bazel cache-leaf field references an unsupported artifact kind"=>"bazel_artifact_kind",
+                "Bazel cache-leaf action lacks its primary artifact"|"Bazel cache-leaf primary artifact is owned by another action"=>"bazel_primary_artifact",
+                _=>"bazel_fields",
+            })).and_then(|fields|cpp_fingerprint(&fields,None,None,None,quote.is_some()));
+            if proof.as_ref().is_ok_and(|projection|projection.words.is_some()) {
+                self.cpp_trace_left-=quote.expect("paid C++ word trace");
+            }
+            Ok(raw.cpp(proof))
         })();
         if self.fingerprints.insert(ordinal,(row.family,fingerprint)).is_some() { self.invalid=true; }
     }
@@ -1048,10 +1185,11 @@ struct FamilyTotals {
     normalized: usize,
     open: usize,
     first_open: Option<([usize;2], &'static str)>,
+    cpp_first_open_detail: Option<serde_json::Value>,
 }
 
 // Raw equality is independent evidence. It never closes an unproved role.
-fn compare_family_words(totals:&mut FamilyTotals, expected:Result<CommandFingerprint,&'static str>, actual:Result<CommandFingerprint,&'static str>) -> Option<&'static str> {
+fn compare_family_words(totals:&mut FamilyTotals, expected:&Result<CommandFingerprint,&'static str>, actual:&Result<CommandFingerprint,&'static str>) -> Option<&'static str> {
     match (expected,actual) {
         (Ok(a),Ok(b)) => {
             if a.words==b.words && a.raw==b.raw { totals.raw+=1; }
@@ -1063,8 +1201,25 @@ fn compare_family_words(totals:&mut FamilyTotals, expected:Result<CommandFingerp
             }
             Some("command_words_differ_or_unmodeled")
         }
-        (Err(reason),_)|(_,Err(reason)) => Some(reason),
+        (Err(reason),_)|(_,Err(reason)) => Some(*reason),
     }
+}
+
+fn cpp_open_detail(pair:[usize;2], left:&Result<CommandFingerprint,&'static str>, right:&Result<CommandFingerprint,&'static str>) -> serde_json::Value {
+    fn side<'a>(value:&'a Result<CommandFingerprint,&'static str>) -> Option<&'a CommandFingerprint> { value.as_ref().ok() }
+    let counts=[side(left).map(|word|word.words),side(right).map(|word|word.words)];
+    let hashes=[side(left).map(|word|hex::encode(word.raw)),side(right).map(|word|hex::encode(word.raw))];
+    let authority=[left,right].map(|side| match side {
+        Ok(value)=>value.cpp_issue.map(CppIssue::json),
+        Err(_)=>Some(CppIssue::new("raw_capture",None,"command").json()),
+    });
+    let traces=side(left).and_then(|word|word.cpp_words.as_deref()).zip(side(right).and_then(|word|word.cpp_words.as_deref()));
+    let difference=traces.and_then(|(a,b)| (0..a.len().max(b.len())).find(|&i|a.get(i)!=b.get(i)).map(|index| {
+        serde_json::json!([index,a.get(index).copied().map(CppWordFingerprint::json),b.get(index).copied().map(CppWordFingerprint::json)])
+    }));
+    let proved=traces.map(|(a,b)|a.iter().zip(b).filter(|(a,b)|a.proved&&b.proved&&a==b).count());
+    serde_json::json!({"pair":pair,"word_counts":counts,"raw_sha256":hashes,"authority":authority,
+        "word_difference":difference,"same_proved_words":proved,"trace_complete":traces.is_some()})
 }
 
 pub(super) struct FamilyComparison<'a> {
@@ -1079,7 +1234,7 @@ pub(super) struct FamilyComparison<'a> {
     work: usize,
 }
 impl<'a> FamilyComparison<'a> {
-    pub(super) fn new(capture:BazelFamilyCommands,bazel:&'a EdgeGraph,slug:&'a EdgeGraph,counterparts:&[usize]) -> Result<Self,&'static str> {
+    pub(super) fn new(mut capture:BazelFamilyCommands,bazel:&'a EdgeGraph,slug:&'a EdgeGraph,counterparts:&[usize]) -> Result<Self,&'static str> {
         if capture.invalid || !capture.rows.is_empty() || capture.fingerprints.len()!=capture.roster.iter().sum::<usize>()
             || bazel.actions.len()!=slug.actions.len() || counterparts.len()!=bazel.actions.len() || counterparts.len()>8192 { return Err(FAMILY_REFUSAL); }
         let mut inverse=vec![usize::MAX;slug.actions.len()];
@@ -1093,10 +1248,10 @@ impl<'a> FamilyComparison<'a> {
         for (left,&right) in counterparts.iter().enumerate().filter(|(left,_)| CommandFamily::read(&bazel.actions[*left].family).is_some()) {
             let family=CommandFamily::read(&bazel.actions[left].family).ok_or(FAMILY_REFUSAL)?;
             totals[family.index()].roster+=1;
-            let &(_,fingerprint)=capture.fingerprints.get(&left).filter(|(f,_)|*f==family).ok_or(FAMILY_REFUSAL)?;
+            let (_,fingerprint)=capture.fingerprints.remove(&left).filter(|(f,_)|*f==family).ok_or(FAMILY_REFUSAL)?;
             pending.insert(right,(left,family,fingerprint));
         }
-        if [totals[0].roster,totals[1].roster]!=capture.roster || pending.len()!=capture.fingerprints.len() { return Err(FAMILY_REFUSAL); }
+        if [totals[0].roster,totals[1].roster]!=capture.roster || !capture.fingerprints.is_empty() { return Err(FAMILY_REFUSAL); }
         Ok(Self {pending,totals,bazel,slug,inverse,graph_sha256:capture.graph_sha256,evidence:capture.evidence,invalid:false,work:super::edges::MAX_INPUT_WORK})
     }
     fn runner(&self, ordinal:usize)->bool {
@@ -1106,21 +1261,32 @@ impl<'a> FamilyComparison<'a> {
         let Some((left,expected_family,expected))=self.pending.remove(&ordinal) else { self.invalid=true; return; };
         if family!=expected_family { self.invalid=true; return; }
         let totals=&mut self.totals[family.index()];
-        let reason=compare_family_words(totals,expected,actual);
-        if let Some(reason)=reason {totals.open+=1;totals.first_open.get_or_insert(([left,ordinal],reason));}
+        let reason=compare_family_words(totals,&expected,&actual);
+        if let Some(reason)=reason {
+            totals.open+=1;
+            if totals.first_open.is_none() && family==CommandFamily::Cpp {
+                totals.cpp_first_open_detail=Some(cpp_open_detail([left,ordinal],&expected,&actual));
+            }
+            totals.first_open.get_or_insert(([left,ordinal],reason));
+        }
     }
     pub(super) fn finish(mut self) -> serde_json::Value {
         if self.invalid {return serde_json::json!({"matched":false,"reason":"family_command_roster"});}
-        for (right,(left,family,_)) in self.pending {
+        for (right,(left,family,expected)) in self.pending {
             let totals=&mut self.totals[family.index()];
-            totals.open+=1;totals.first_open.get_or_insert(([left,right],"family_command_not_rendered"));
+            totals.open+=1;
+            if totals.first_open.is_none() && family==CommandFamily::Cpp {
+                totals.cpp_first_open_detail=Some(cpp_open_detail([left,right],&expected,&Err("family_command_not_rendered")));
+            }
+            totals.first_open.get_or_insert(([left,right],"family_command_not_rendered"));
         }
         let row=|totals:&FamilyTotals| serde_json::json!({"roster":totals.roster,"raw_exact":totals.raw,
             "projection_equal":totals.projection_equal,"normalized":totals.normalized,"open":totals.open,"first_open":totals.first_open,
             "matched":totals.roster>0&&totals.normalized==totals.roster&&totals.open==0});
         serde_json::json!({"scope":"paired_family_logical_argv","matched":self.totals.iter().all(|t|t.roster>0&&t.open==0),
             "release_graph_sha256":hex::encode(self.graph_sha256),"sidecar_sha256":hex::encode(self.evidence),
-            "families":{"CargoBuildScriptRun":row(&self.totals[0]),"CppCompile":row(&self.totals[1])}})
+            "families":{"CargoBuildScriptRun":row(&self.totals[0]),"CppCompile":row(&self.totals[1])},
+            "cpp_first_open_detail":self.totals[1].cpp_first_open_detail})
     }
 }
 
@@ -1136,106 +1302,67 @@ fn capture_slug_rendered_fields(
     ordinal:usize,action:&ConfiguredAction,argv:&[String],slug:&EdgeGraph,
     coordinate:&dyn Fn(&AnalysisArtifact)->Option<(u32,u32)>,work:&mut usize,
 ) -> Result<CapturedSpawnFields,&'static str> {
-    if *work==0 {return Err(FAMILY_REFUSAL);}
+    if *work==0 {return Err("slug_field_work");}
     // The existing bounded declared-input walker may finish its current
     // action after our callback refuses. No subsequent action is admitted
     // when the comparison's own aggregate operation allowance is exhausted.
     let mut bytes=ProjectionBudget::default();
-    for word in argv {bytes.charge(word.len()).ok_or(FAMILY_REFUSAL)?;}
+    for word in argv {bytes.charge(word.len()).ok_or("slug_field_bytes")?;}
     let paired_slot=|producer:usize,output:&ActionOutput| -> Result<usize,&'static str> {
-        slug.actions.get(producer).ok_or(FAMILY_REFUSAL)?.outputs.binary_search_by(|path| match path {
+        slug.actions.get(producer).ok_or("slug_producer_coordinate")?.outputs.binary_search_by(|path| match path {
             OutputPath::Bin(path)=>path.as_str().cmp(output.root_relative_path()),OutputPath::Other(_)=>std::cmp::Ordering::Greater,
-        }).map_err(|_|FAMILY_REFUSAL)
+        }).map_err(|_|"slug_output_coordinate")
     };
-    let row=slug.actions.get(ordinal).ok_or(FAMILY_REFUSAL)?;
-    if row.source_inputs.len()>MAX_FIELDS {return Err(FAMILY_REFUSAL);}
+    let row=slug.actions.get(ordinal).ok_or("slug_action_coordinate")?;
+    if row.source_inputs.len()>MAX_FIELDS {return Err("slug_field_count");}
     let mut sources=BTreeSet::new();
     for &slot in &row.source_inputs {
-        *work=work.checked_sub(1).ok_or(FAMILY_REFUSAL)?;
-        sources.insert(slug.source_paths.get(slot as usize).ok_or(FAMILY_REFUSAL)?.as_str());
+        *work=work.checked_sub(1).ok_or("slug_field_work")?;
+        sources.insert(slug.source_paths.get(slot as usize).ok_or("slug_source_coordinate")?.as_str());
     }
     let mut inputs=std::collections::BTreeMap::new();
     let refusal=std::cell::Cell::new(None);
     let mut visit=|artifact:&AnalysisArtifact| {
-        if *work==0 {refusal.set(Some(FAMILY_REFUSAL));return;}
+        if *work==0 {refusal.set(Some("slug_field_work"));return;}
         *work-=1;
         if refusal.get().is_some(){return;}
         let result=(|| {
             let (producer,kind)=match artifact {
                 AnalysisArtifact::Derived {output,..}=>{
-                    let (producer,_)=coordinate(artifact).ok_or(FAMILY_REFUSAL)?;
+                    let (producer,_)=coordinate(artifact).ok_or("slug_producer_coordinate")?;
                     let producer=producer as usize;
                     let slot=paired_slot(producer,output)?;
-                    let packed=InputRef::Produced{action:producer,output:slot}.pack()?;
-                    if !row.inputs.as_ref().is_some_and(|values|values.binary_search(&packed).is_ok()){return Err(FAMILY_REFUSAL);}
+                    let packed=InputRef::Produced{action:producer,output:slot}.pack().map_err(|_|"slug_input_coordinate")?;
+                    if !row.inputs.as_ref().is_some_and(|values|values.binary_search(&packed).is_ok()){return Err("slug_input_membership");}
                     (Some((producer,slot)),file_kind(output))
                 }
                 AnalysisArtifact::Source(_)=>(None,FieldArtifactKind::File),
                 AnalysisArtifact::WorkspaceStatus(_)=>return Ok(()),
             };
             let path=artifact.path();
-            bytes.charge(path.len()).ok_or(FAMILY_REFUSAL)?;
+            bytes.charge(path.len()).ok_or("slug_field_bytes")?;
             if producer.is_none() {
-                *work=work.checked_sub(sources.len().max(1).ilog2() as usize+2).ok_or(FAMILY_REFUSAL)?;
-                if !sources.contains(path.as_ref()) {return Err(FAMILY_REFUSAL);}
+                *work=work.checked_sub(sources.len().max(1).ilog2() as usize+2).ok_or("slug_field_work")?;
+                if !sources.contains(path.as_ref()) {return Err("slug_source_membership");}
             }
-            *work=work.checked_sub(inputs.len().max(1).ilog2() as usize+2).ok_or(FAMILY_REFUSAL)?;
-            if inputs.len()>=MAX_FIELDS && !inputs.contains_key(path.as_ref()) {return Err(FAMILY_REFUSAL);}
-            if inputs.insert(path.into_owned(),(producer,kind)).is_some_and(|old|old!=(producer,kind)) {return Err(FAMILY_REFUSAL);}
+            *work=work.checked_sub(inputs.len().max(1).ilog2() as usize+2).ok_or("slug_field_work")?;
+            if inputs.len()>=MAX_FIELDS && !inputs.contains_key(path.as_ref()) {return Err("slug_field_count");}
+            if inputs.insert(path.into_owned(),(producer,kind)).is_some_and(|old|old!=(producer,kind)) {return Err("slug_input_path_conflict");}
             Ok(())
         })();
         if let Err(reason)=result {refusal.set(Some(reason));}
     };
-    if let Some(spawn)=action.spawn_spec() {crate::runtime::spawn_query_inputs::visit_declared_artifacts(spawn,&mut visit).map_err(|_|FAMILY_REFUSAL)?;}
-    else if let Some(cpp)=action.cpp_compile_spec(){for role in [cpp.mandatory_spawn_inputs(),cpp.cache_key_inputs(),cpp.declared_headers()] {role.visit(&mut visit).map_err(|_|FAMILY_REFUSAL)?;if refusal.get().is_some(){break;}}}
-    else{return Err(FAMILY_REFUSAL);}
+    if let Some(spawn)=action.spawn_spec() {crate::runtime::spawn_query_inputs::visit_declared_artifacts(spawn,&mut visit).map_err(|_|"slug_input_traversal")?;}
+    else if let Some(cpp)=action.cpp_compile_spec(){for role in [cpp.mandatory_spawn_inputs(),cpp.cache_key_inputs(),cpp.declared_headers()] {role.visit(&mut visit).map_err(|_|"slug_input_traversal")?;if refusal.get().is_some(){break;}}}
+    else{return Err("slug_fields");}
     if let Some(reason)=refusal.get(){return Err(reason);}
     let inputs=inputs.into_iter().map(|(path,(producer,kind))|CapturedArtifact{path,producer,kind}).collect();
-    let primary=paired_slot(ordinal,action.outputs().first().ok_or(FAMILY_REFUSAL)?)?;
+    let primary=paired_slot(ordinal,action.outputs().first().ok_or("slug_primary_artifact")?)?;
     let outputs=action.outputs().iter().map(|output|{
-        bytes.charge(output.path().len()).ok_or(FAMILY_REFUSAL)?;
+        bytes.charge(output.path().len()).ok_or("slug_field_bytes")?;
         Ok(CapturedArtifact{path:output.path().to_owned(),kind:file_kind(output),producer:Some((ordinal,paired_slot(ordinal,output)?))})
     }).collect::<Result<_,&'static str>>()?;
     Ok(CapturedSpawnFields{action:ordinal,primary,argv:argv.to_vec(),fixed:Vec::new(),inputs,outputs})
-}
-
-// The effective feature model must actually carry the pinned elementary
-// flag groups. A matching feature name alone does not authenticate a role.
-fn cpp_role_features(view:ConfiguredCppCompileActionView<'_>, argv:&[String]) -> bool {
-    use slug_build_api_v2::cc_features::{CcExpandable,CcStringChunk};
-    let config=&view.data().feature_configuration;
-    let features=&config.model().model.features;
-    if features.len()>4096 {return false;}
-    let action=view.data().action_name.as_str();
-    let exact=|feature:&str, variable:&str, flags:&[&[(&str,bool)]]| {
-        let Some(feature_row)=features.iter().find(|row|row.name==feature) else {return false};
-        if !config.is_enabled(feature) || feature_row.flag_sets.len()>64 {return false;}
-        let mut matches=0;
-        for set in &feature_row.flag_sets {
-            if !set.actions.iter().any(|name|name.as_str()==action) || !set.with_features.is_empty() {continue;}
-            if set.flag_groups.len()>64 {return false;}
-            for group in &set.flag_groups {
-                if group.expand_if_available.as_deref()!=Some(variable) || group.iterate_over.is_some()
-                    || group.expand_if_not_available.is_some() || group.expand_if_true.is_some()
-                    || group.expand_if_false.is_some() || group.expand_if_equal.is_some()
-                    || group.expandables.len()!=flags.len() {continue;}
-                if group.expandables.iter().zip(flags).all(|(flag,expected)| {
-                    let CcExpandable::Flag(chunks)=flag else {return false};
-                    chunks.len()==expected.len() && chunks.iter().zip(expected.iter()).all(|(chunk,(word,variable))| match chunk {
-                        CcStringChunk::Literal(text)=>!*variable&&text.as_str()==*word,
-                        CcStringChunk::Variable(text)=>*variable&&text.as_str()==*word,
-                        CcStringChunk::RelativePath(_)=>false,
-                    })
-                }){matches+=1;}
-            }
-        }
-        matches==1
-    };
-    exact("compiler_input_flags","source_file",&[&[("-c",false)],&[("source_file",true)]])
-        && exact("compiler_output_flags","output_file",&[&[("-o",false)],&[("output_file",true)]])
-        && exact("dependency_file","dependency_file",&[&[("-MD",false)],&[("-MF",false)],&[("dependency_file",true)]])
-        && (!argv.iter().any(|word|word.starts_with("-frandom-seed="))
-            || exact("random_seed","output_file",&[&[("-frandom-seed=",false),("output_file",true)]]))
 }
 
 impl FamilyCommandObserver for FamilyComparison<'_> {
@@ -1245,24 +1372,30 @@ impl FamilyCommandObserver for FamilyComparison<'_> {
         let result=(|| {
             let mut raw=raw_fingerprint(argv.iter())?;
             if cargo_authority && let Ok(fields)=capture_slug_rendered_fields(ordinal,action,argv,self.slug,coordinate,&mut self.work) {
-                raw.normalized=normalized_fingerprint(CommandFamily::Cargo,&fields,Some(&self.inverse),&|index|self.runner(index),None);
+                raw.normalized=cargo_fingerprint(&fields,Some(&self.inverse),&|index|self.runner(index));
             }
             Ok(raw)
         })();
         self.record(ordinal,CommandFamily::Cargo,result);
     }
-    fn cpp(&mut self,ordinal:u32,view:ConfiguredCppCompileActionView<'_>,options:&[compact_str::CompactString],coordinate:&dyn Fn(&AnalysisArtifact)->Option<(u32,u32)>) {
+    fn cpp(&mut self,ordinal:u32,view:ConfiguredCppCompileActionView<'_>,options:&[compact_str::CompactString],origins:Option<&[CppWordOrigin]>,coordinate:&dyn Fn(&AnalysisArtifact)->Option<(u32,u32)>) {
         let ordinal=ordinal as usize;
         let result=(|| {
             if options.len()>=MAX_FIELDS||options.iter().try_fold(view.data().selected_tool.len(),|n,word|n.checked_add(word.len())).is_none_or(|n|n>MAX_FIELD_BYTES){return Err(FAMILY_REFUSAL);}
             let argv:Vec<String>=std::iter::once(view.data().selected_tool.as_str()).chain(options.iter().map(|x|x.as_str())).map(str::to_owned).collect();
-            let mut raw=raw_fingerprint(argv.iter())?;
-            if cpp_role_features(view,&argv)
-                && let Ok(fields)=capture_slug_rendered_fields(ordinal,view.action(),&argv,self.slug,coordinate,&mut self.work) {
-                let source=view.source().path();
-                raw.normalized=normalized_fingerprint(CommandFamily::Cpp,&fields,Some(&self.inverse),&|index|self.runner(index),Some([source.as_ref(),view.object_output().path(),view.dotd_output().path()]));
-            }
-            Ok(raw)
+            let raw=raw_fingerprint(argv.iter())?;
+            let issue=|code|CppIssue::new(code,None,"command");
+            let Some(origins)=origins else {return Ok(raw.cpp(Err(issue("origin_roster"))));};
+            if origins.len()!=options.len(){return Ok(raw.cpp(Err(issue("origin_roster"))));}
+            // The Bazel admission reserved both copies. A different word
+            // count is independently visible without a second trace allocation.
+            let trace=self.pending.get(&ordinal).and_then(|(_,_,expected)|expected.as_ref().ok())
+                .and_then(|expected|expected.cpp_words.as_ref()).is_some_and(|words|words.len()==raw.words);
+            let source=view.source().path();
+            let proof=capture_slug_rendered_fields(ordinal,view.action(),&argv,self.slug,coordinate,&mut self.work)
+                .map_err(issue).and_then(|fields|cpp_fingerprint(&fields,Some(&self.inverse),
+                    Some([source.as_ref(),view.object_output().path(),view.dotd_output().path()]),Some(origins),trace));
+            Ok(raw.cpp(proof))
         })();
         self.record(ordinal,CommandFamily::Cpp,result);
     }
@@ -1292,11 +1425,48 @@ fn family_cpp_roles_only_normalize_exact_source_object_and_dotd() {
     assert_eq!(Some(partial),check("bazel-out/slug/bin",false,false,true));
     assert!(check("bazel-out/slug/bin",true,false,false).is_none());
     assert!(check("bazel-out/slug/bin",false,true,false).is_none());
-    let fingerprint=|normalized| CommandFingerprint { words:9,raw:[0;32],normalized };
+    let fingerprint=|normalized| CommandFingerprint { words:9,raw:[0;32],normalized,cpp_issue:None,cpp_words:None };
     let mut totals=FamilyTotals::default();
-    assert_eq!(compare_family_words(&mut totals,Ok(fingerprint(Some(partial))),Ok(fingerprint(Some(partial)))),Some("command_roles_incomplete"));
-    assert_eq!(compare_family_words(&mut totals,Ok(fingerprint(Some(left))),Ok(fingerprint(None))),Some("command_words_differ_or_unmodeled"));
+    assert_eq!(compare_family_words(&mut totals,&Ok(fingerprint(Some(partial))),&Ok(fingerprint(Some(partial)))),Some("command_roles_incomplete"));
+    assert_eq!(compare_family_words(&mut totals,&Ok(fingerprint(Some(left))),&Ok(fingerprint(None))),Some("command_words_differ_or_unmodeled"));
     assert_eq!((totals.raw,totals.projection_equal,totals.normalized),(2,1,0));
-    assert_eq!(compare_family_words(&mut totals,Ok(fingerprint(Some(left))),Ok(fingerprint(Some(left)))),None);
+    assert_eq!(compare_family_words(&mut totals,&Ok(fingerprint(Some(left))),&Ok(fingerprint(Some(left)))),None);
     assert_eq!((totals.raw,totals.projection_equal,totals.normalized),(3,2,1));
+}
+
+#[test]
+fn family_cpp_directory_roles_require_exact_origin_and_declared_tree() {
+    use CppWordOrigin::*;
+    fn proof(root:&str, origin:CppWordOrigin, declared:bool) -> CommandFingerprint {
+        let object=format!("{root}/object.o");
+        let dotd=format!("{root}/object.d");
+        let include=format!("{root}/headers");
+        let argv=vec!["gcc".into(),"-c".into(),"pkg/source.cc".into(),"-o".into(),object.clone(),"-MF".into(),dotd.clone(),format!("-I{include}")];
+        let mut inputs=vec![FieldArtifact{path:"gcc",id:FieldArtifactId::Source("gcc"),kind:FieldArtifactKind::File},
+            FieldArtifact{path:"pkg/source.cc",id:FieldArtifactId::Source("pkg/source.cc"),kind:FieldArtifactKind::File}];
+        if declared {inputs.push(FieldArtifact{path:&include,id:FieldArtifactId::Produced{action:4,output:0},kind:FieldArtifactKind::Directory});}
+        inputs.sort_unstable_by_key(|row|row.path);
+        let primary=FieldArtifactId::Produced{action:2,output:1};
+        let outputs=[FieldArtifact{path:&dotd,id:FieldArtifactId::Produced{action:2,output:0},kind:FieldArtifactKind::File},
+            FieldArtifact{path:&object,id:primary,kind:FieldArtifactKind::File}];
+        let origins=[Literal,Source,Literal,Object,Literal,Dotd,origin];
+        let projection=cpp_project(&DeclaredSpawnFields{argv:&argv,fixed:&[],inputs:&inputs,outputs:&outputs,primary},
+            Some(["pkg/source.cc",&object,&dotd]),Some(&origins),true);
+        raw_fingerprint(argv.iter()).unwrap().cpp(projection)
+    }
+    let left=proof("bazel-out/opt/bin",Include,true);
+    let right=proof("bazel-out/slug/bin",Include,true);
+    assert_ne!(left.raw,right.raw);
+    assert!(left.normalized.is_some_and(|row|row.complete));
+    assert_eq!(left.normalized,right.normalized);
+    let foreign=proof("bazel-out/slug/bin",Include,false);
+    let unproved=proof("bazel-out/slug/bin",Unknown,true);
+    for (value,reason) in [(foreign,"declared_artifact_unavailable"),(unproved,"expansion_origin_unproved")] {
+        assert!(value.normalized.is_some_and(|row|!row.complete));
+        assert_eq!(value.cpp_issue.unwrap().json(),serde_json::json!([reason,7,"include"]));
+        let detail=cpp_open_detail([1,2],&Ok(proof("bazel-out/opt/bin",Include,true)),&Ok(value));
+        assert_eq!(detail["same_proved_words"],7);
+        assert_eq!(detail["word_difference"][0],7);
+        assert_eq!(detail["authority"][1][0],reason);
+    }
 }

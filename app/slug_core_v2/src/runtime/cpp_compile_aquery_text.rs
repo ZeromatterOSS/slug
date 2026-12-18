@@ -101,10 +101,37 @@ pub(super) fn append_cpp_compile(
     drop(outputs);
     append_environment(output, &view.data().environment);
     {
-        let options = view
-            .spec()
-            .expand_command_line_options()
-            .map_err(|_| "CppCompile aquery command expansion failed")?;
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+        let mut origins = fields.as_ref().filter(|fields| fields.family_command.is_some()).map(|_| Vec::new());
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+        let options = if origins.is_some() {
+            use super::aquery_receipt::CppWordOrigin;
+            view.spec().expand_command_line_options_observed(|chunks| {
+                // This per-action one-byte origin lane is independent of the
+                // serialized family sidecar. Retire it on the first refusal;
+                // the ordinary command continues with the identical renderer.
+                let Some(rows) = origins.as_mut() else { return };
+                if rows.len() == CppWordOrigin::MAX_WORDS {
+                    origins = None;
+                    return;
+                }
+                if rows.len() == rows.capacity() {
+                    let next = (rows.capacity() * 2).max(8).min(CppWordOrigin::MAX_WORDS);
+                    if rows.try_reserve_exact(next - rows.len()).is_err()
+                        || rows.capacity() > CppWordOrigin::MAX_WORDS
+                    {
+                        origins = None;
+                        return;
+                    }
+                }
+                rows.push(CppWordOrigin::from_chunks(chunks));
+            })
+        } else {
+            view.spec().expand_command_line_options()
+        };
+        #[cfg(not(all(test, feature = "installed-cquery-diagnostic")))]
+        let options = view.spec().expand_command_line_options();
+        let options = options.map_err(|_| "CppCompile aquery command expansion failed")?;
         append_command_line(
             output,
             &configuration_token,
@@ -113,7 +140,9 @@ pub(super) fn append_cpp_compile(
                 .chain(options.iter().map(|option| option.as_str())),
         );
         if let Some(fields) = fields {
-            fields.cpp_compile(view, &options);
+            fields.cpp_compile(view, &options,
+                #[cfg(all(test, feature = "installed-cquery-diagnostic"))] origins.as_deref(),
+            );
         }
     }
     let requirements = &view.data().execution_requirements;

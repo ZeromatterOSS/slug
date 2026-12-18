@@ -43,6 +43,7 @@ pub(super) struct BazelBoundPathRoles {
     pub(super) positions: [u16; 2],
     pub(super) source: u32,
     pub(super) donor: PackedInputRef,
+    pub(super) compiler: Option<(PackedInputRef, [u8; 32])>,
 }
 
 const CONTRIBUTOR: &str = "rustc_cache_contributor_pair";
@@ -94,6 +95,8 @@ pub(super) struct BazelBound {
 }
 
 impl BazelWanted {
+    pub(super) fn wants_logical_words(&self) -> bool { self.logical_words.is_some() }
+
     pub(super) fn resolve(
         &self, action: usize, primary_slot: usize,
         paths: Option<Result<BazelBoundPathRoles, &'static str>>,
@@ -335,7 +338,7 @@ impl BazelCapture {
                 }
                 Ok(roles)
             }).transpose()?;
-            admitted.push((LogicalWords { raw_sha256, hashes, primary_roles }, env_files, tree_roles));
+            admitted.push((LogicalWords { raw_sha256, hashes, primary_roles, grammar: None }, env_files, tree_roles));
         }
         for ((wanted, _), (words, env_files, tree_roles)) in self.rows.iter_mut().zip(admitted) {
             wanted.env_files = env_files;
@@ -536,6 +539,39 @@ impl BazelCapture {
                         rhs.push(WordRole { position: usize::from(right.source_position), identity: source, affix: "crate_root" });
                         lhs.push(WordRole { position: usize::from(left.positions[1]), identity: donor, affix: "--sysroot=dirname" });
                         rhs.push(WordRole { position: usize::from(right.donor_position), identity: donor, affix: "--sysroot=dirname" });
+                        let left_position = usize::from(left.positions[0]).checked_sub(1).ok_or(PAIR)?;
+                        let right_position = usize::from(right.source_position).checked_sub(1).ok_or(PAIR)?;
+                        let comparison = (|| {
+                            let (left_compiler, left_hash) = left.compiler.ok_or("rustc_compiler_bazel_file")?;
+                            let (position, right_compiler) = right.compiler.as_ref().ok_or("rustc_compiler_slug_file")?;
+                            let left_words = wanted.logical_words.as_ref().ok_or(PAIR)?;
+                            let right_words = observed.logical_words.as_ref().and_then(|result| result.as_ref().ok()).ok_or(PAIR)?;
+                            let right_hash: [u8; 32] = Sha256::digest(right_compiler.output.path().as_bytes()).into();
+                            if left_position != right_position || usize::from(*position) != right_position
+                                || left_words.hashes.get(left_position) != Some(&left_hash)
+                                || right_words.hashes.get(right_position) != Some(&right_hash)
+                            { return Err("rustc_compiler_word_position"); }
+                            let paired = pair_output(bazel, slug, counterparts, left_compiler, right_compiler)?;
+                            if !has_input(bazel, row.action, left_compiler) || !has_input(slug, selected, paired) { return Err(PAIR); }
+                            let InputRef::Produced { action: left_action, output: left_output } = left_compiler.unpack() else { return Err(PAIR) };
+                            let InputRef::Produced { action: right_action, output: right_output } = paired.unpack() else { return Err(PAIR) };
+                            if bazel.actions[left_action].family != "ExecutableSymlink" || slug.actions[right_action].family != "ExecutableSymlink" { return Err(PAIR); }
+                            let identity = logical_artifact(paired)?;
+                            let evidence = self.logical_evidence.ok_or(PAIR)?;
+                            Ok((identity, [left_action, left_output], [right_action, right_output], evidence, [left_words.raw_sha256, right_words.raw_sha256]))
+                        })();
+                        if let Ok((identity, _, _, _, _)) = &comparison {
+                            lhs.push(WordRole { position: left_position, identity: *identity, affix: "rustc_compiler" });
+                            rhs.push(WordRole { position: right_position, identity: *identity, affix: "rustc_compiler" });
+                        }
+                        result["compiler_word_role"] = match comparison {
+                            Ok((_, left, right, logical_evidence, raw)) => json!({"matched": true, "scope": "cache_rustc_compiler_file",
+                                "bazel_action": row.action, "slug_action": selected, "positions": [left_position, right_position],
+                                "bazel_producer": left, "slug_producer": right, "sidecar_sha256": hex::encode(self.evidence),
+                                "logical_sidecar_sha256": hex::encode(logical_evidence), "raw_sha256": raw.map(hex::encode),
+                                "declarations_sha256": hex::encode(observed.declarations)}),
+                            Err(reason) => json!({"matched": false, "reason": reason}),
+                        };
                     }
                     let mut digest = Sha256::new();
                     digest.update(b"slug.stage103.cache-rustc-logical-path-roles\0v1");
@@ -662,6 +698,10 @@ impl BazelCapture {
                     roles.sort_unstable_by_key(|role| role.position);
                 }
                 let mut report = compare_logical_words(&left_words, &right_words, &left, &right, row.action, selected)?;
+                let sample = report.as_object_mut().and_then(|row| row.remove("open_grammar")).ok_or(PAIR)?;
+                result["logical_open_grammar"] = json!({"scope": "cache_rustc_open_word_grammar", "bazel_action": row.action,
+                    "slug_action": selected, "sidecar_sha256": hex::encode(self.logical_evidence.ok_or(PAIR)?),
+                    "raw_sha256": report["raw_sha256"], "word_counts": report["word_counts"], "open_count": report["counts"][2], "sample": sample});
                 report["bazel_primary"] = json!(wanted.primary);
                 report["sidecar_sha256"] = json!(hex::encode(self.logical_evidence.ok_or("rustc_logical_word_custody")?));
                 Ok(report)
@@ -805,6 +845,7 @@ fn compare_logical_words(
     let mut cursors = [0, 0];
     let mut counts = [0usize; 3]; // raw exact, normalized role, open
     let mut first = None;
+    let mut sample = Vec::new();
     let mut normalized = Sha256::new();
     normalized.update(b"slug.stage103.normalized-logical-argv\0v1");
     for position in 0..left.hashes.len().max(right.hashes.len()) {
@@ -854,6 +895,11 @@ fn compare_logical_words(
         if let Some(reason) = reason {
             counts[2] += 1;
             first.get_or_insert((position, reason));
+            if sample.len() < 8 {
+                let grammar = right.grammar.as_ref().and_then(|words| words.get(position))
+                    .map_or("unavailable", |&code| crate::runtime::aquery_receipt::rustc_wrapper::word_grammar_name(code));
+                sample.push((position, reason, grammar));
+            }
         }
     }
     Ok(json!({
@@ -861,6 +907,7 @@ fn compare_logical_words(
         "bazel_action": bazel_action, "slug_action": slug_action,
         "word_counts": [left.hashes.len(), right.hashes.len()], "counts": counts,
         "first_open": first,
+        "open_grammar": sample,
         "raw_sha256": [hex::encode(left.raw_sha256), hex::encode(right.raw_sha256)],
         "normalized_sha256": (counts[2] == 0).then(|| hex::encode(normalized.finalize())),
     }))
@@ -883,6 +930,11 @@ fn logical_word_pair_only_normalizes_authenticated_ordered_artifacts() {
     let refused = compare_logical_words(&left, &right, &roles, &foreign, 0, 2).unwrap();
     assert_eq!(refused["first_open"], json!([4, "role_position_or_identity"]));
     assert_eq!(refused["normalized_sha256"], Value::Null);
+    assert_eq!(refused["open_grammar"], json!([[4, "role_position_or_identity", "path_word"]]));
+    let other = make(&["--emit=metadata=path", "--codegen=metadata=x", "--codegen=linker=y"]);
+    let different = make(&["--emit=metadata=foreign", "--codegen=metadata=z", "--codegen=linker=w"]);
+    let open = compare_logical_words(&other, &different, &[], &[], 0, 2).unwrap();
+    assert_eq!(open["open_grammar"], json!([[0,"unmodeled_word_difference","emit"],[1,"unmodeled_word_difference","codegen_metadata"],[2,"unmodeled_word_difference","codegen_linker"]]));
     assert_eq!(compare_logical_words(&left, &right, &[], &[], 0, 2).unwrap()["first_open"], json!([1, "unmodeled_word_difference"]));
     let short = make(&["--arg-file", "right/file", "--target=x"]);
     assert_eq!(compare_logical_words(&left, &short, &roles, &roles[..1], 0, 2).unwrap()["first_open"], json!([3, "word_count"]));
@@ -1027,7 +1079,7 @@ fn wrapper_pair_preserves_repeated_word_slots_and_refuses_equal_path_foreign_pro
         capture.observe(5, |request| request.resolve(0, 0, request.paths.as_ref().map(|paths| {
             assert_eq!([paths.source, paths.donor, paths.compiler], [11, 12, 13]);
             bazel_bound.then_some(BazelBoundPathRoles {
-                positions: paths.positions, source: 0, donor: input(4),
+                positions: paths.positions, source: 0, donor: input(4), compiler: None,
             }).ok_or("rustc_wrapper_bazel_role")
         }), |id, executable| {
             assert_eq!(id == 6, executable);
@@ -1052,6 +1104,7 @@ fn wrapper_pair_preserves_repeated_word_slots_and_refuses_equal_path_foreign_pro
                 donor: ArtifactSlot { producer, output: &anchor },
                 donor_position: 29,
                 donor_digest: [12; 32],
+                compiler: None,
                 parameter_link: Some(crate::runtime::aquery_receipt::rustc_wrapper::ParameterExecutionLink {
                     configuration: format!("slugcfg-v2:{}", "a".repeat(64)),
                     parameter: slug_build_api_v2::actions::ForcedMultilineParamCommitment {

@@ -20,13 +20,22 @@ impl CppCompileSpec {
     /// Expand owned options while allowing query to borrow the retained tool.
     /// Uses the same no-paramfile fresh overlay as the complete command.
     pub fn expand_command_line_options(&self) -> Result<Vec<CompactString>, CcFeatureError> {
+        self.expand_command_line_options_observed(|_| {})
+    }
+
+    /// The ordinary expansion with a borrowed callback for every emitted flag.
+    /// Neither the retained variables nor the selection changes between routes.
+    #[doc(hidden)]
+    pub fn expand_command_line_options_observed(
+        &self, observe: impl FnMut(&[crate::cc_features::CcStringChunk]),
+    ) -> Result<Vec<CompactString>, CcFeatureError> {
         let data = self.data();
         // CppCompileAction.getOverwrittenVariables returns an empty Variables
         // even without modules. CompileCommandLine consequently creates a fresh
         // child scope: direct bindings are inherited, dotted cache seeds are not.
         let mut variables = OwnedCcVariableAccess::fresh_overlay(&data.variables);
         data.feature_configuration
-            .get_command_line(&data.action_name, &mut variables)
+            .get_command_line_observed(&data.action_name, &mut variables, observe)
     }
 
     /// Resolve effective environment key/value pairs using only explicit client

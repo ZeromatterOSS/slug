@@ -290,3 +290,21 @@ fn compile_feature_environment_duplicates_are_errors_not_last_writer_wins() {
     );
     assert_eq!(recipe, before);
 }
+
+#[test]
+fn observed_cpp_expansion_visits_exact_emitted_chunk_order() {
+    let mut data=spec(vec![group(&["-I%{include_paths}","-c","%{source_file}"])],&[]).data().clone();
+    data.variables=CcToolchainVariables::new(CcVariablesModel {
+        kind:CcVariablesKind::Map,occurrence:CcVariablesOccurrence::new(),parent:None,
+        locals:vec![("include_paths".into(),AnalysisValue::string("headers")),
+            ("source_file".into(),AnalysisValue::string("source.cc"))].into(),cache:Box::new([]),
+    });
+    let recipe=CppCompileSpec::new(data).unwrap();
+    let mut origins=Vec::new();
+    let observed=recipe.expand_command_line_options_observed(|chunks|origins.push(chunks.to_vec())).unwrap();
+    assert_eq!(observed,recipe.expand_command_line_options().unwrap());
+    assert_eq!(origins.len(),observed.len());
+    assert_eq!(&observed[observed.len()-3..],["-Iheaders","-c","source.cc"]);
+    assert_eq!(origins[origins.len()-3],parse_cc_string("-I%{include_paths}").unwrap());
+    assert_eq!(origins[origins.len()-1],parse_cc_string("%{source_file}").unwrap());
+}

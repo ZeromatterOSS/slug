@@ -1645,11 +1645,49 @@ pub(super) struct ActionFields<'a> {
 }
 
 #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub(in crate::runtime) enum CppWordOrigin {
+    Literal, Source, Object, Dotd, Seed, Include, QuoteInclude, SystemInclude,
+    FrameworkInclude, Sysroot, ForcedInclude, ToolchainDirectory, Unknown,
+}
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+impl CppWordOrigin {
+    pub(super) const MAX_WORDS: usize = 65_536;
+
+    pub(super) fn from_chunks(chunks: &[slug_build_api_v2::cc_features::CcStringChunk]) -> Self {
+        use slug_build_api_v2::cc_features::CcStringChunk::{Literal, RelativePath, Variable};
+        match chunks {
+            [Variable(name)] => match name.as_str() {
+                "source_file" => Self::Source,
+                "output_file" => Self::Object,
+                "dependency_file" => Self::Dotd,
+                "quote_include_paths" => Self::QuoteInclude,
+                "system_include_paths" => Self::SystemInclude,
+                "includes" => Self::ForcedInclude,
+                _ => Self::Unknown,
+            },
+            [Literal(prefix), Variable(name)] => match (prefix.as_str(), name.as_str()) {
+                ("-frandom-seed=", "output_file") => Self::Seed,
+                ("-I", "include_paths") => Self::Include,
+                ("-F", "framework_include_paths") => Self::FrameworkInclude,
+                ("--sysroot=", "sysroot") => Self::Sysroot,
+                _ => Self::Unknown,
+            },
+            [Literal(prefix), RelativePath(_)] if prefix.as_str() == "-B" => Self::ToolchainDirectory,
+            values if !values.is_empty() && values.iter().all(|value| matches!(value, Literal(_))) => Self::Literal,
+            _ => Self::Unknown,
+        }
+    }
+}
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
 pub(in crate::runtime) trait FamilyCommandObserver {
     fn spawn(&mut self, ordinal:u32, action:&ConfiguredAction, argv:&[String],
         coordinate:&dyn Fn(&AnalysisArtifact)->Option<(u32,u32)>, cargo_authority:bool);
     fn cpp(&mut self, ordinal:u32, view:ConfiguredCppCompileActionView<'_>, options:&[CompactString],
-        coordinate:&dyn Fn(&AnalysisArtifact)->Option<(u32,u32)>);
+        origins: Option<&[CppWordOrigin]>, coordinate:&dyn Fn(&AnalysisArtifact)->Option<(u32,u32)>);
 }
 
 #[derive(Default)]
@@ -3583,11 +3621,12 @@ impl ActionFields<'_> {
         &mut self,
         view: ConfiguredCppCompileActionView<'_>,
         options: &[CompactString],
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))] origins: Option<&[CppWordOrigin]>,
     ) {
         #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
         if let Some(observer) = self.family_command.as_ref() {
             let coordinate=|artifact:&AnalysisArtifact| declared_artifact_coordinate(&self.producers,artifact);
-            observer.borrow_mut().cpp(self.ordinal,view,options,&coordinate);
+            observer.borrow_mut().cpp(self.ordinal,view,options,origins,&coordinate);
         }
         let producers = self.producers.clone();
         let mut cpp_values = self.cpp_values.take();
