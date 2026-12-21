@@ -1,5 +1,8 @@
 //! Paired observable DepInfo fields from the ordinary installed commands.
 
+#[path = "aquery_dep_info_sources.rs"]
+mod crate_sources;
+
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -909,6 +912,7 @@ fn compare_crate_members(
     proofs: &FileProofs<'_>,
     work: &mut usize,
     scratch: &mut usize,
+    sources: Option<&mut crate_sources::Paired<'_>>,
 ) -> [usize; 3] {
     let open = [0, 0, expected.len()];
     let Some(actual) = actual else {
@@ -973,6 +977,11 @@ fn compare_crate_members(
             compare_artifact(file, output, proofs)
         })();
         body[verdict as usize] += 1;
+    }
+    if body[Verdict::Matched as usize] == members.len()
+        && let Some(sources) = sources
+    {
+        sources.compare(&members, work);
     }
     body
 }
@@ -1065,6 +1074,7 @@ pub(super) struct DepInfoInputs<'a> {
     sidecar_sha: &'a Value,
     labels: BTreeSet<&'a str>,
     records: Vec<Value>,
+    crate_sources: Option<crate_sources::Capture<'a>>,
     build_infos: bool,
     direct_variants: bool,
 }
@@ -1081,6 +1091,7 @@ impl<'a> SelectedRows<'a> {
     }
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct PairedAquery<'a> {
     pub(super) evaluation: &'a BuildCommandEvaluation,
     pub(super) bazel: &'a edges::EdgeGraph,
@@ -1100,6 +1111,8 @@ pub(super) struct PairedDepInfo<'a> {
     proofs: FileProofs<'a>,
     work: usize,
     direct_alias_consumer: Option<[u8; 32]>,
+    crate_sources: Option<crate_sources::Paired<'a>>,
+    scratch: usize,
 }
 
 /// Same selected configuration and exact Aquery File joins for a bounded
@@ -1244,13 +1257,19 @@ impl<'a> DepInfoInputs<'a> {
         assert!(labels.iter().all(|selected| label(selected)));
         let bytes = fixture::read_pinned(sidecar, "path", "sha256", MAX_WIRE as u64);
         let records = records(&bytes).unwrap();
+        let dep_bytes = bytes.len();
         drop(bytes);
+        let crate_sources = sidecar.get("crate_sources").map(|entry| {
+            assert!(direct_variants, "crate sources require configured DepInfo");
+            crate_sources::Capture::read(entry, graph_path, dep_bytes)
+        });
         Self {
             configuration,
             graph_sha: &manifest["bazel_graph_sha256"],
             sidecar_sha: &sidecar["sha256"],
             labels,
             records,
+            crate_sources,
             build_infos,
             direct_variants,
         }
@@ -1276,9 +1295,16 @@ impl<'a> DepInfoInputs<'a> {
             ),
             _ => None,
         });
-        let PairedProviderFiles { slug_configuration, owners, proofs, work } =
+        let PairedProviderFiles { slug_configuration, owners, proofs, mut work } =
             pair_provider_files(self.configuration, &self.labels, expected_files, aquery)?;
-        Ok(PairedDepInfo { origin: self, rows, slug_configuration, owners, proofs, work, direct_alias_consumer })
+        let mut scratch = MAX_WIRE;
+        let crate_sources = self.crate_sources.as_ref().map(|capture| {
+            capture.pair(rows, &aquery, &mut work, &mut scratch)
+        }).transpose()?;
+        Ok(PairedDepInfo {
+            origin: self, rows, slug_configuration, owners, proofs, work, direct_alias_consumer,
+            crate_sources, scratch,
+        })
     }
 
     pub(super) fn report_open(&self, reason: &'static str) {
@@ -1327,6 +1353,8 @@ impl PairedDepInfo<'_> {
             proofs,
             mut work,
             direct_alias_consumer,
+            mut crate_sources,
+            mut scratch,
         } = self;
         if evaluation.analyses().len() > 32_768 {
             return Err("cquery_analysis_limit");
@@ -1338,7 +1366,6 @@ impl PairedDepInfo<'_> {
         let mut alias_stats = DirectAliasStats::default();
         let mut crate_members = [0usize; 3];
         let crate_id = ProviderId::new(PROVIDER_SOURCE, "CrateInfo").unwrap();
-        let mut scratch = MAX_WIRE;
         for analysis in evaluation.analyses() {
             let Some(key) = analysis.configured_target_key() else {
                 continue;
@@ -1395,6 +1422,7 @@ impl PairedDepInfo<'_> {
                 let before = (work, scratch);
                 crate_members = compare_crate_members(
                     members, files(&fields[4]), actual, &proofs, &mut work, &mut scratch,
+                    crate_sources.as_mut(),
                 );
                 eprintln!(
                     "DepInfo crate projection used {} visits and {} bytes, leaving {work} visits and {scratch} bytes",
@@ -1436,6 +1464,9 @@ impl PairedDepInfo<'_> {
             });
         }
         if origin.direct_variants {
+            if let Some(sources) = crate_sources {
+                report["crate_sources"] = sources.report();
+            }
             report["transitive_crate_members"] = json!({
                 "members": crate_members.iter().sum::<usize>(),
                 "body": crate_members,
@@ -1952,7 +1983,7 @@ fn transitive_crate_members_bind_nominal_owner_kind_and_output_in_order() {
     };
     let actual = deps(DepsetOrder::Default, &a, &b);
     let check = |value: &AnalysisValue, mut visits, mut scratch| {
-        compare_crate_members(rows, &files, Some(value), &proofs, &mut visits, &mut scratch)
+        compare_crate_members(rows, &files, Some(value), &proofs, &mut visits, &mut scratch, None)
     };
     assert_eq!(check(&actual, 4096, MAX_WIRE), [2, 0, 0]);
     assert_eq!(
@@ -1977,7 +2008,7 @@ fn transitive_crate_members_bind_nominal_owner_kind_and_output_in_order() {
     }
     proofs.insert(&files[0], None);
     assert_eq!(
-        compare_crate_members(rows, &files, Some(&actual), &proofs, &mut 4096, &mut 4096),
+        compare_crate_members(rows, &files, Some(&actual), &proofs, &mut 4096, &mut 4096, None),
         [1, 0, 1]
     );
 }

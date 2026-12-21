@@ -6,13 +6,14 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 
 ## Next check
 
-Inventory the remaining nested `CrateInfo` fields for the same 106
-configured outputs against the 25 names in `bootstrap_crate_info.bzl`.
-Check which fields are present and which File coordinates already have
-proofs. Start with `edition`, `root` and ordered `srcs`. Measure the extra
-bytes, distinct Files and traversal cost before another installed run.
-Keep missing fields distinct from explicit None and retain the two open
-DepInfo verdicts until the complete nested bodies agree.
+Refresh the [Stage 10.3](10-bazel-build-and-bootstrap.md#103-slug-as-bazel-analysis-gate)
+`rustc_crate_root` verdict on the same graph as the two file checks below.
+Bind the CLI Rustc parameter's first word to its `bootstrap_main.rs`
+Symlink and source edge. Use one authenticated local Bazel spawn for
+`//app/slug_cli_v2:slug` and the declaration, parameter and root records
+from the existing installed Slug Aquery render. Check both records against
+the declaration identity and paired action coordinates. Earlier matches
+on `13560139a` and `bb7ee5406` do not establish this revision.
 
 Preserve the installed Cquery comparison on changes to this path. Use the
 Linux x86-64 O3 `slug_core_v2` library harness, pinned nightly, feature
@@ -31,27 +32,33 @@ identity before comparing the old rows. Coverage can vary between runs.
 
 ## Current result and next checks
 
-Clean `32eb43f1a` plus tree `4849201e0` (Linux O3 image `ae4d45d3…`,
-2,549 s) passed `installed_production_generated_edges`. The v5 DepInfo
-capture `782bcbba…` and Rustc contributors `096f925b…` shared Bazel 9.2
-graph `508f0278…`. All 4,027 actions paired across four configurations,
-with 80,160 generated and 305,846 Source memberships. Cache Rustc
-254 ↔ 274 matched all 209 logical arguments, seven ordered metadata
-aliases (`ecc7e04f…`, `[95, 102)`) and 106 search inputs (`[102, 208)`).
+Clean `a35be2d12` plus tree `1d838a952` (Linux O3 image `cb4770ee…`,
+2,556 s) passed `installed_production_generated_edges`. Bazel 9.2 graph
+`63b4390b…` paired 4,027 actions in four configurations, 80,160 generated
+and 305,848 Source memberships. The new Rust module adds two memberships
+in distinct Core configurations. The 12-byte root repository mapping and
+130 scalar FileWrites matched, including 126 empty writes. Capture broad
+JSON with `--include_file_write_contents`, pin the text witness with
+`bootstrap_action_files.fixture_sidecar`, enable both comparisons and
+require `verify_report`. ActionKeys remain deferred.
 
-All 106 nominal crate projections matched by name, kind, owner and exact
-generated File in order, including nine proc macros. Omitting proc macros
-found 97. Traversing through them found 114 witnesses for 106 members.
-The capture used 691,017 bytes and 3,618 File coordinates. Tree `3b3556a3b`
-left all 106 open. Reserving the five top-level File results by expected
-count avoids 78,672 bytes of growth requests on x86-64. The projection
-used 4,769 visits and 34,520 bytes, leaving 72,504 of 1 MiB.
+Cache Rustc 254 ↔ 274 matched 209 logical arguments, seven metadata
+aliases and 106 search inputs including nine proc macros. The v5 DepInfo
+capture `782bcbba…` and source capture `d926e674…` used 803,139 bytes.
+All 106 nominal crates matched on field presence, selected literals,
+edition, root and ordered sources. All 3,726 source paths occurred on
+their respective Rustc actions on both sides. This checks declared inputs.
+Mixed direct and transitive source lists remain open. Reserving top-level
+File results by expected count still avoids 78,672 bytes of growth requests
+on x86-64. The comparison left 58,376 of 1 MiB of scratch.
 
-Use `direct_variant_schema()` and pass the full generated-edge report with
-`crate_inputs=(configured_raw, contributors_raw)` to `verify_protected_report`.
-This requires both Rustc joins on the same graph. All 16 BuildInfo identities
-and bodies matched. Coverage stays at 8/10 fields because `direct_crates`
-and `transitive_crates` still lack complete nested bodies.
+Use `direct_variant_schema()` with `crate_sources_raw` at capture and
+verification. Give `verify_protected_report` the full edge report and
+`crate_inputs=(configured_raw, contributors_raw)` from that graph. All
+16 BuildInfo bodies matched. DepInfo remains at 8/10 until `direct_crates`
+and `transitive_crates` have complete nested bodies. Remaining CrateInfo
+fields include `compile_data`, `compile_data_targets`, `deps`,
+`proc_macro_deps`, `aliases`, `rustc_env` and `rustc_env_files`.
 
 Clean `e719f42af` plus tree `729301c05`, traced in `b1c30b4c5` (O3
 image `e25b6645…`, 984 s). Terminal DepInfo retries now reuse repeated

@@ -23,7 +23,7 @@ const FORMATTER_SHA256: &str = "999cca30b4cd38f4aaf3742675c5c4e29acc1c79eb18b5b4
 const MAX_WIRE: usize = 1 << 20;
 const MAX_MEMBERS: usize = 4096;
 const MAX_LABELS: usize = 128;
-const FIELDS: [&str; 25] = [
+pub(super) const FIELDS: [&str; 25] = [
     "aliases",
     "cfgs",
     "compile_data",

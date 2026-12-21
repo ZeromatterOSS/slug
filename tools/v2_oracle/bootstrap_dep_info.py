@@ -28,6 +28,11 @@ DIRECT_VARIANT_FRAGMENT_BYTES = 8703
 DIRECT_VARIANT_FRAGMENT_SHA256 = "16b40086515ea5c5f91af601cd0beb06e936acebe82b19ef4135de995d9c0eaa"
 DIRECT_VARIANT_BUILD_BYTES = 1111
 DIRECT_VARIANT_BUILD_SHA256 = "6a0a6c24491096477855208582fa97371c62d1d18cd8136fbdcc67dfefeb5cd2"
+CRATE_SOURCE_SECTION = "slug-dep-info-crate-sources-v1"
+CRATE_SOURCE_SIDECAR = "bazel-crate-sources.json"
+CRATE_SOURCE_FORMATTER_BYTES = 54828
+CRATE_SOURCE_FORMATTER_SHA256 = "70a748b0cecaa843bd0e87dc5019ab5f2083450135cd4b053aa907a49c19c61d"
+MAX_CRATE_SOURCE_WIRE = 256 << 10
 BUILD_INFO_FIELDS = ("compile_data", "dep_env", "flags", "link_search_paths", "linker_flags", "out_dir", "rustc_env")
 MAX_BUILD_INFO_ROWS = 128
 PROVIDER = "@@rules_rust+//rust/private:providers.bzl%DepInfo"
@@ -141,6 +146,20 @@ def formatter_bytes(*, build_infos=False, direct_variants=False):
     if len(raw) != DIRECT_VARIANT_FORMATTER_BYTES or hashlib.sha256(raw).hexdigest() != DIRECT_VARIANT_FORMATTER_SHA256:
         raise ValueError("DepInfo direct-variant formatter differs")
     return raw
+
+
+def crate_source_formatter_bytes():
+    """Use the same pinned provider walk and the observed CrateInfo schema."""
+    from tools.v2_oracle import bootstrap_crate_info as crate
+
+    fragment = pinned(Path(__file__).with_name("bootstrap_dep_info_crate_sources.bzl"), 2914,
+                      "4add432eda780dc127a1672c37afdd0cbf0f0103464c9d13d14c683dbedce10f")
+    helpers = formatter_bytes(build_infos=True, direct_variants=True).split(b"def format(target):")[0]
+    present = json.dumps([key for key in crate.FIELDS if key != "std_dylib"]).encode("ascii")
+    source = helpers + b"_PRESENT = " + present + b"\n" + fragment
+    if len(source) != CRATE_SOURCE_FORMATTER_BYTES or hashlib.sha256(source).hexdigest() != CRATE_SOURCE_FORMATTER_SHA256:
+        raise ValueError("DepInfo crate source formatter differs")
+    return source
 
 
 def _path(value, *, empty=False):
@@ -348,12 +367,55 @@ def decode_capture(raw, labels, configuration, *, build_infos=False, direct_vari
     return configuration, rows
 
 
-def fixture_sidecar(raw, labels, configuration, fixture, *, build_infos=False, direct_variants=False):
+def _crate_source_count(raw, rows, capture_bytes):
+    """Check source positions against the already joined v5 generated Files."""
+    if (type(raw) is not bytes or not 0 < len(raw) <= MAX_CRATE_SOURCE_WIRE
+            or len(raw) + capture_bytes > MAX_WIRE or not raw.endswith(b"\n")
+            or raw.count(b"\n") != 1 or b"\r" in raw):
+        raise ValueError("DepInfo crate source capture exceeds its wire bound")
+    try:
+        sources = json.loads(raw.decode("ascii"))
+    except (ValueError, RecursionError) as error:
+        raise ValueError("invalid DepInfo crate source JSON") from error
+    complete, fields = rows[DIRECT_VARIANT_OWNER]
+    if (not complete or fields["transitive_crates"][0] != "crate_members"
+            or type(sources) is not list or len(sources) != len(fields["transitive_crates"][2])):
+        raise ValueError("DepInfo crate sources require the full ordered v5 cohort")
+    count = 0
+    for row, output in zip(sources, fields["transitive_crate_outputs"][2], strict=True):
+        if type(row) is not list or len(row) != 4:
+            raise ValueError("invalid DepInfo crate source row")
+        path, edition, root, names = row
+        repo, separator, _ = output[0][2:].partition("//:")
+        if (path != output[2] or not separator or not _path(repo)
+                or edition not in ("2015", "2018", "2021", "2024")
+                or type(names) is not list or type(root) is not int or not 0 <= root < len(names)):
+            raise ValueError("invalid DepInfo crate source binding")
+        count += len(names)
+        if count > MAX_FILE_MEMBERS:
+            raise ValueError("DepInfo crate source member limit")
+        seen = set()
+        for name in names:
+            if (not _path(name) or name in seen or len(f"@@{repo}//:{name}") > MAX_COORDINATE
+                    or len(f"external/{repo}/{name}") > MAX_COORDINATE):
+                raise ValueError("invalid DepInfo crate source coordinate")
+            seen.add(name)
+    return count
+
+
+def fixture_sidecar(raw, labels, configuration, fixture, *, build_infos=False, direct_variants=False,
+                    crate_sources_raw=None):
     """Prepare the bounded manifest entry for a supervised Bazel capture.
 
-    The caller publishes raw bytes to the returned reserved sibling path
+    The caller publishes raw bytes to the returned reserved sibling paths
     under the existing private output custody. This helper performs no I/O.
     """
+    entry, rows, _ = _prepare_sidecar(raw, labels, configuration, fixture, build_infos=build_infos,
+                                      direct_variants=direct_variants, crate_sources_raw=crate_sources_raw)
+    return entry, rows
+
+
+def _prepare_sidecar(raw, labels, configuration, fixture, *, build_infos, direct_variants, crate_sources_raw):
     labels = _selected(labels)
     _, rows = decode_capture(raw, labels, configuration, build_infos=build_infos, direct_variants=direct_variants)
     if not isinstance(fixture, dict):
@@ -378,9 +440,20 @@ def fixture_sidecar(raw, labels, configuration, fixture, *, build_infos=False, d
         "path": str(Path(graph).with_name(SIDECAR)),
         "sha256": hashlib.sha256(raw).hexdigest(),
     }
+    source_count = None
+    if crate_sources_raw is not None:
+        if not direct_variants:
+            raise ValueError("DepInfo crate sources require the v5 cache capture")
+        source_count = _crate_source_count(crate_sources_raw, rows, len(raw))
+        entry["crate_sources"] = {
+            "scope": CRATE_SOURCE_SECTION,
+            "formatter_sha256": CRATE_SOURCE_FORMATTER_SHA256,
+            "sha256": hashlib.sha256(crate_sources_raw).hexdigest(),
+            "path": str(Path(graph).with_name(CRATE_SOURCE_SIDECAR)),
+        }
     if len(json.dumps({**fixture, "dep_info_observable": entry}).encode("ascii")) > MAX_FIXTURE:
         raise ValueError("DepInfo fixture manifest byte limit")
-    return entry, rows
+    return entry, rows, source_count
 
 
 def _json_object(pairs):
@@ -446,7 +519,7 @@ def _verify_alias_consumer(stats, fixture, pairing):
 
 
 def verify_protected_report(stdout, returncode, *, bazel_raw, fixture, action_pairing,
-                            require_direct_alias_consumer=False, crate_inputs=None):
+                            require_direct_alias_consumer=False, crate_inputs=None, crate_sources_raw=None):
     """Verify one ordinary installed Slug comparison against its staged Bazel input.
 
     The caller supplies the existing independently accepted Aquery pairing and
@@ -454,7 +527,8 @@ def verify_protected_report(stdout, returncode, *, bazel_raw, fixture, action_pa
     A joint cache qualification can additionally require Rustc consumption.
     Pass the configured contributor capture and the exact staged Rustc
     contributor bytes together as crate_inputs to require the ordered
-    search inputs too. Neither projection closes a nested crate field.
+    search inputs too. A crate source capture also requires both ordered
+    Rustc joins and complete source coverage. Nested crate fields stay open.
     """
     if (type(require_direct_alias_consumer) is not bool
             or type(returncode) is not int or returncode != 0
@@ -465,6 +539,8 @@ def verify_protected_report(stdout, returncode, *, bazel_raw, fixture, action_pa
         raise ValueError("DepInfo fixture lacks capture binding")
     base = {key: value for key, value in fixture.items() if key != "dep_info_observable"}
     direct_variants = sidecar.get("scope") == DIRECT_VARIANT_SECTION
+    if crate_sources_raw is not None and crate_inputs is None:
+        raise ValueError("DepInfo crate sources require paired Rustc crate inputs")
     if crate_inputs is not None:
         if type(crate_inputs) is not tuple or len(crate_inputs) != 2:
             raise ValueError("DepInfo requires both Rustc crate input captures")
@@ -472,9 +548,9 @@ def verify_protected_report(stdout, returncode, *, bazel_raw, fixture, action_pa
     if require_direct_alias_consumer and not direct_variants:
         raise ValueError("DepInfo alias consumption requires the configured cache capture")
     build_infos = direct_variants or sidecar.get("scope") == BUILD_INFO_SECTION
-    expected, rows = fixture_sidecar(bazel_raw, sidecar.get("labels", ()),
-                                     sidecar.get("configuration"), base, build_infos=build_infos,
-                                     direct_variants=direct_variants)
+    expected, rows, source_count = _prepare_sidecar(
+        bazel_raw, sidecar.get("labels", ()), sidecar.get("configuration"), base,
+        build_infos=build_infos, direct_variants=direct_variants, crate_sources_raw=crate_sources_raw)
     if sidecar != expected:
         raise ValueError("DepInfo fixture changed after the Bazel capture")
     expected_pair = _configured_pair(action_pairing, expected["configuration"])
@@ -493,6 +569,8 @@ def verify_protected_report(stdout, returncode, *, bazel_raw, fixture, action_pa
         keys.add("build_info_members")
     if direct_variants:
         keys.update(("direct_alias_members", "transitive_crate_members"))
+    if source_count is not None:
+        keys.add("crate_sources")
     if (not isinstance(report, dict)
             or set(report) != keys
             or report["bazel_capture_sha256"] != expected["sha256"]
@@ -581,6 +659,15 @@ def verify_protected_report(stdout, returncode, *, bazel_raw, fixture, action_pa
                 raise ValueError("DepInfo lacks matched transitive crate inputs")
             outputs = rows[DIRECT_VARIANT_OWNER][1]["transitive_crate_outputs"][2]
             verify_crate_inputs(*crate_inputs, outputs=outputs, fixture=fixture, pairing=action_pairing)
+        if source_count is not None:
+            stats = report["crate_sources"]
+            if (type(stats) is not dict or set(stats) != {"sha256", "crates", "files", "inputs", "body"}
+                    or stats["sha256"] != expected["crate_sources"]["sha256"]
+                    or stats["crates"] != members or stats["files"] != source_count
+                    or stats["inputs"] != [source_count, source_count] or stats["body"] != [members, 0, 0]
+                    or any(type(n) is not int for n in (stats["crates"], stats["files"],
+                                                        *stats["inputs"], *stats["body"]))):
+                raise ValueError("DepInfo crate sources lack complete paired coverage")
     complete = all(counts["matched"] == len(rows) for counts in verdicts.values())
     if report["matched"] != complete:
         raise ValueError("DepInfo overall verdict differs from its fields")
@@ -614,6 +701,7 @@ def direct_variant_schema():
         MAX_FIXTURE=MAX_FIXTURE, MAX_CHILD_OUTPUT=MAX_CHILD_OUTPUT,
         FORMATTER_BYTES=DIRECT_VARIANT_FORMATTER_BYTES, FORMATTER_SHA256=DIRECT_VARIANT_FORMATTER_SHA256,
         formatter_bytes=partial(formatter_bytes, build_infos=True, direct_variants=True),
+        crate_source_formatter_bytes=crate_source_formatter_bytes,
         configured_query=configured_query, _selected=_selected,
         decode_capture=partial(decode_capture, build_infos=True, direct_variants=True),
         fixture_sidecar=partial(fixture_sidecar, build_infos=True, direct_variants=True),

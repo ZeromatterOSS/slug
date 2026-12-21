@@ -33,6 +33,23 @@ def cache_row(**edits):
                         PROVIDER, True, fields]) + "\n").encode("ascii")
 
 
+def source_wire(rows):
+    return (json.dumps(rows, separators=(",", ":")) + "\n").encode("ascii")
+
+
+def source_output(repo):
+    return [f"@@{repo}//:lib", "bazel-out/k/bin", f"bazel-out/k/bin/external/{repo}/lib.rlib",
+            False, False, False]
+
+
+def source_capture(outputs):
+    return cache_row(
+        transitive_crate_outputs=["depset", "default", outputs],
+        transitive_crates=["crate_members", "default", [["lib", "rlib"] for _ in outputs]],
+        direct_crates=["direct_aliases", "default", [["lib", outputs[0][0], outputs[0], None, False]]],
+    )
+
+
 class DepInfoTransportTests(unittest.TestCase):
     def setUp(self):
         self.raw = rows()
@@ -59,12 +76,12 @@ class DepInfoTransportTests(unittest.TestCase):
             "fields": {name: {"matched": 1, "different": 0, "open": 0} for name in FIELDS},
         }
 
-    def verify(self, *, stdout=None, returncode=0, require_consumer=False, crate_inputs=None):
+    def verify(self, *, stdout=None, returncode=0, require_consumer=False, crate_inputs=None, crate_sources_raw=None):
         if stdout is None:
             stdout = b"running one test\n" + MARKER + json.dumps(self.report).encode() + b"\n"
         return verify_protected_report(stdout, returncode, bazel_raw=self.raw, fixture=self.fixture,
                                        action_pairing=self.pairing, require_direct_alias_consumer=require_consumer,
-                                       crate_inputs=crate_inputs)
+                                       crate_inputs=crate_inputs, crate_sources_raw=crate_sources_raw)
 
     def test_exact_selector_formatter_and_sidecar(self):
         self.assertEqual(configured_query(LABELS, BAZEL), f'config(set("{TARGET}"), "{BAZEL}")')
@@ -346,6 +363,154 @@ class DepInfoTransportTests(unittest.TestCase):
             self.report["transitive_crate_members"] = dict(members=count, body=body)
             with self.subTest(count=count, body=body), self.assertRaisesRegex(ValueError, "member conservation"):
                 self.verify()
+
+    def test_crate_sources_bind_external_owners_order_and_root_index(self):
+        from tools.v2_oracle import bootstrap_dep_info as dep
+
+        schema = dep.direct_variant_schema()
+        formatter = schema.crate_source_formatter_bytes()
+        self.assertEqual(len(formatter), dep.CRATE_SOURCE_FORMATTER_BYTES)
+        self.assertEqual(hashlib.sha256(formatter).hexdigest(), dep.CRATE_SOURCE_FORMATTER_SHA256)
+        fixture = {k: v for k, v in self.fixture.items() if k != "dep_info_observable"}
+        outputs = [source_output("a+1"), source_output("b")]
+        capture = source_capture(outputs)
+        first = [outputs[0][2], "2024", 1, ["src/mod.rs", "src/lib.rs"]]
+        second = [outputs[1][2], "2015", 0, ["src/lib.rs"]]
+        raw = source_wire([first, second])
+
+        def prepare(data, observed=capture):
+            return schema.fixture_sidecar(observed, [dep.DIRECT_VARIANT_OWNER], BAZEL, fixture,
+                                          crate_sources_raw=data)[0]
+
+        self.assertEqual(prepare(raw)["crate_sources"], {
+            "scope": "slug-dep-info-crate-sources-v1", "path": "/slot/bazel-crate-sources.json",
+            "formatter_sha256": dep.CRATE_SOURCE_FORMATTER_SHA256, "sha256": hashlib.sha256(raw).hexdigest(),
+        })
+        with self.assertRaisesRegex(ValueError, "v5 cache"):
+            fixture_sidecar(self.raw, LABELS, BAZEL, fixture, crate_sources_raw=raw)
+        incomplete = json.loads(capture)
+        incomplete[3] = False
+        for observed in (cache_row(), source_wire(incomplete)):
+            with self.assertRaisesRegex(ValueError, "full ordered"):
+                prepare(raw, observed)
+        for bad in (raw[:-1], raw * 2, raw + b"\n", b"\xff\n", b"{\n", "[]\n", source_wire({}),
+                    source_wire([first]), source_wire([second, first]), source_wire([first, first])):
+            with self.subTest(data=repr(bad)[:80]), self.assertRaises(ValueError):
+                prepare(bad)
+        for owner in ("@@//:lib", "@@a+1//pkg:lib", "@@..//:lib"):
+            with self.subTest(owner=owner), self.assertRaises(ValueError):
+                prepare(raw, source_capture([[owner, *outputs[0][1:]], outputs[1]]))
+        for index, value in (
+            (0, outputs[0][2] + "x"), (1, 2021), (1, "2022"), (2, False), (2, -1), (2, 2),
+            (3, []), (3, "src"), (3, ["src", "src"]), (3, ["src", []]),
+            *((3, ["src", name]) for name in ("", "/a", ".", "..", "a/../b", "a//b", "a\\b",
+                                                "a:b", "a/.", "é", "x" * 4084)),
+        ):
+            bad = first.copy()
+            bad[index] = value
+            with self.subTest(index=index, value=repr(value)[:50]), self.assertRaises(ValueError):
+                prepare(source_wire([bad, second]))
+
+    def test_crate_sources_share_wire_and_bound_total_names_across_crates(self):
+        from tools.v2_oracle import bootstrap_dep_info as dep
+
+        fixture = {k: v for k, v in self.fixture.items() if k != "dep_info_observable"}
+        outputs = [source_output("a"), source_output("b")]
+        capture = source_capture(outputs)
+        names = [str(i) for i in range(MAX_FILE_MEMBERS - 1)]
+        sources = [[outputs[0][2], "2018", 0, names], [outputs[1][2], "2021", 0, ["root"]]]
+
+        def prepare(data, observed=capture):
+            dep.direct_variant_schema().fixture_sidecar(
+                observed, [dep.DIRECT_VARIANT_OWNER], BAZEL, fixture, crate_sources_raw=data)
+
+        raw = source_wire(sources)
+        prepare(raw)
+        names.append("excess")
+        with self.assertRaisesRegex(ValueError, "member limit"):
+            prepare(source_wire(sources))
+        # Pad an otherwise valid v5 capture to exercise the shared envelope.
+        pad = dep.MAX_WIRE - len(raw) - len(capture)
+        prepare(raw, b" " * pad + capture)
+        with self.assertRaisesRegex(ValueError, "wire bound"):
+            prepare(raw, b" " * (pad + 1) + capture)
+        with self.assertRaisesRegex(ValueError, "wire bound"):
+            prepare(b" " * (dep.MAX_CRATE_SOURCE_WIRE - len(raw) + 1) + raw)
+
+    def test_crate_sources_require_joint_rustc_inputs_and_complete_counts(self):
+        from tools.v2_oracle import bootstrap_dep_info as dep
+
+        output = source_output("a")
+        self.raw = source_capture([output])
+        source = source_wire([[output[2], "2021", 0, ["src/lib.rs"]]])
+        self.fixture.pop("dep_info_observable")
+        self.fixture["dep_info_observable"], _ = dep.direct_variant_schema().fixture_sidecar(
+            self.raw, [dep.DIRECT_VARIANT_OWNER], BAZEL, self.fixture, crate_sources_raw=source)
+        entry = self.fixture["dep_info_observable"]["crate_sources"]
+        # A real paired contributor capture, with one directory and one direct alias.
+        file = [*output[:3], output[2].rpartition("/")[0]]
+        alias = [[True, "lib", file, None, False]]
+        primary = [dep.DIRECT_VARIANT_OWNER, output[1], output[1] + "/cache", output[1]]
+        configured = source_wire(dict(version=1, target=dep.DIRECT_VARIANT_OWNER, primary=primary,
+                                      direct=alias, union=alias, dirnames=[file]))
+        selected = dict(primary_artifact=91, configuration_checksum=BAZEL, dirname_range=[4, 5],
+                        configured_sha256=hashlib.sha256(configured).hexdigest(), dirnames=[[10, 0]])
+        contributors = source_wire(dict(version=1, scope="bazel_only", wrapper_sha256="b" * 64,
+                                        logical_words_sha256="c" * 64, selected=selected))
+        digest = hashlib.sha256(contributors).hexdigest()
+        self.fixture["rustc_wrapper"] = dict(
+            sha256="b" * 64, logical_words=dict(sha256="c" * 64),
+            contributors=dict(path="/slot/rustc-cache-contributors.json", sha256=digest))
+        actions = dict(matched=True, bazel_action=4, slug_action=5)
+        roles = dict(members=1, branch="objects", sha256="a" * 64)
+        self.pairing.update(
+            bazel_graph_sha256=GRAPH, cache_rustc_wrapper_arg_files=actions,
+            cache_rustc_logical_words=dict(**actions, bazel_primary=91, sidecar_sha256="c" * 64),
+            cache_rustc_contributor_groups=dict(
+                **actions, scope="cache_rustc_contributor_groups", sha256=digest, direct_alias_roles=roles,
+                members=[1, 1], ranges=[[[3, 4], [4, 5]], [[3, 4], [4, 5]]]))
+        stats = dict(sha256=entry["sha256"], crates=1, files=1, inputs=[1, 1], body=[1, 0, 0])
+        self.report.update(
+            bazel_capture_sha256=hashlib.sha256(self.raw).hexdigest(), matched=False, crate_sources=stats,
+            build_info_members=dict(members=0, body=[0, 0, 0], nominal=[0, 0], complete=0),
+            direct_alias_members=dict(members=1, body=[1, 0, 0], nominal=[1, 1], consumer=True,
+                                      roles_sha256=roles["sha256"]),
+            transitive_crate_members=dict(members=1, body=[1, 0, 0]))
+        for name in ("direct_crates", "transitive_crates"):
+            self.report["fields"][name] = dict(matched=0, different=0, open=1)
+        inputs = (configured, contributors)
+        check = dict(crate_inputs=inputs, crate_sources_raw=source)
+        self.assertEqual(self.verify(**check), self.report)
+        with self.assertRaisesRegex(ValueError, "paired Rustc"):
+            self.verify(crate_sources_raw=source)
+        with self.assertRaises(ValueError):
+            self.verify(crate_inputs=inputs, crate_sources_raw=source.replace(b"2021", b"2018"))
+        with self.assertRaises(ValueError):
+            self.verify(crate_inputs=(configured + b" ", contributors), crate_sources_raw=source)
+        for row, key, wrong in (
+            (entry, "path", "/other/bazel-crate-sources.json"), (entry, "formatter_sha256", GRAPH),
+            (entry, "scope", dep.DIRECT_VARIANT_SECTION), (stats, "sha256", GRAPH),
+            (stats, "crates", True), (stats, "files", 0), (stats, "inputs", [1, 0]),
+            (stats, "inputs", [0, 1]), (stats, "inputs", [True, 1]), (stats, "body", [1, False, 0]),
+            (stats, "body", [0, 1, 0]), (stats, "body", [0, 0, 1]),
+            (self.report["transitive_crate_members"], "body", [0, 0, 1]),
+            (self.report["fields"], "transitive_crates", dict(matched=1, different=0, open=0)),
+        ):
+            with self.subTest(key=key, wrong=wrong):
+                original, row[key] = row[key], wrong
+                try:
+                    with self.assertRaises(ValueError):
+                        self.verify(**check)
+                finally:
+                    row[key] = original
+        self.fixture["dep_info_observable"].pop("crate_sources")
+        with self.assertRaises(ValueError):
+            self.verify(crate_inputs=inputs)
+        self.report.pop("crate_sources")
+        self.assertEqual(self.verify(crate_inputs=inputs), self.report)
+        self.fixture["dep_info_observable"]["crate_sources"] = entry
+        with self.assertRaises(ValueError):
+            self.verify(**check)
 
     def test_cache_alias_consumer_requires_the_same_ordered_rustc_roles(self):
         from tools.v2_oracle import bootstrap_dep_info as dep
