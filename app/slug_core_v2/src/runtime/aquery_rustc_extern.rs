@@ -324,7 +324,7 @@ fn registration<'a>(
 
 // The ordered family comparison only observes this render. Require the
 // original direct_crates operand and leave the two-set force-all route open.
-pub(super) fn bind_single(
+pub(super) fn bind_direct(
     spawn: &SpawnSpec,
     providers: &ProviderCollection,
     dirname: &CrateDirnameBinding<'_>,
@@ -494,17 +494,14 @@ fn exact_word(word: &str, name: &str, path: &str) -> bool {
         && !word.bytes().any(|byte| matches!(byte, 0 | b'\r' | b'\n'))
 }
 
-// Inspect the batch before Args uniquification. The caller binds the returned
-// File to the directory mapper, producing action and declared Spawn input.
-pub(super) fn single_file<'a>(
+// The caller checks the complete pre-uniquification batch and binds every
+// returned File to the directory mapper, producer and declared Spawn input.
+pub(super) fn direct_file<'a>(
     branch: Branch,
-    inputs: &'a [AnalysisValue],
-    words: &[CompactString],
+    input: &'a AnalysisValue,
+    word: &str,
     work: &mut usize,
 ) -> Result<(&'a AnalysisArtifact, &'a str)> {
-    let ([input], [word]) = (inputs, words) else {
-        return Err("rustc_extern_batch_shape");
-    };
     if word.len() > PREFIX.len() + MAX_PATH_BYTES + 1 + MAX_PATH_BYTES {
         return Err("rustc_extern_word_bound");
     }

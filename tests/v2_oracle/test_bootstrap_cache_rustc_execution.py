@@ -1032,6 +1032,148 @@ class BootstrapFamilyCommandCaptureTest(unittest.TestCase):
             self.assertEqual(report["cohorts"], [[3, 0, "cohort_refused"]])
             self.assertEqual(report["ordered"], [])
 
+    def _multi_fixture(self, trees=0, extra=0):
+        broad, single, peer = self._extern_tree_fixture(trees)
+        sets = broad["depSetOfFiles"]
+        sets.append({"id": 3, "directArtifactIds": list(sets[0]["directArtifactIds"])})
+        fragments = broad["pathFragments"]
+        parent = fragments[broad["artifacts"][6]["pathFragmentId"] - 1]["parentId"]
+        if extra:
+            broad["targets"].append({"id": 4, "label": "@@zz+//pkg:later", "ruleClassId": 1})
+        for primary in (9, 10, *range(201, 201 + extra)):
+            fragments.append({"id": len(fragments) + 1, "parentId": parent, "label": f"d{primary}"})
+            fragments.append({"id": len(fragments) + 1, "parentId": len(fragments), "label": "libdep.rlib"})
+            broad["artifacts"].append({"id": primary, "pathFragmentId": len(fragments)})
+            broad["actions"].append({**broad["actions"][4], "targetId": 4 if primary > 10 else 2,
+                                     "primaryOutputId": primary, "outputIds": [primary],
+                                     "inputDepSetIds": [3 if primary == 9 else 2]})
+            sets[0]["directArtifactIds"].append(primary)
+        # Direct IDs 10, 7. Search order 7, 9, 10 includes a transitive-only crate.
+        extern, search = single[-2:]
+        words = single[:-2] + ["--extern=alias=bazel-out/target/bin/d10/libdep.rlib", extern,
+                               search, search + "/d9", search + "/d10"]
+        return broad, words, {7: peer, 9: single, 10: ["rustc"]}
+
+    def test_family_multi_keeps_alias_and_search_order_independent_of_input_ids(self):
+        broad, words, peers = self._multi_fixture(2)
+
+        def capture(**options):
+            return self._family_capture(broad, words, extra_words=peers, prior_prefix_count=5,
+                                        narrow_ids={7: 70, 9: 90, 10: 80, 101: 501, 102: 502}, **options)
+
+        prior, previous = capture()
+        report, stats = capture(ordered_words=True)
+        trees = [[10, 102], [12, 101]]
+        binding = {"env": [2, 2], "trees": trees, "externs": [[19, 10, "alias"], [20, 7, "derive"]],
+                   "search": [[21, 7], [22, 9], [23, 10]]}
+        old = [[7, self._word_hashes(peers[7]), [6, 4], [2, 2]],
+               [9, self._word_hashes(peers[9]), [16, 4], {"env": [2, 2], "extern": [19, 7, "derive"], "trees": trees}]]
+        self.assertEqual(prior["prior_prefix"], [1, 6, 7, 9, 10])
+        self.assertEqual(stats["work"], previous["work"])
+        self.assertEqual(report, {**prior, "version": 3, "ordered": [
+            [6, self._word_hashes(words), [16, 4], binding], *old]})
+        offered, left, _, _ = previous["work"]
+        size = len(_encode(report))
+        with patch.object(graph, "RUST_WORK_LIMIT", offered - left):
+            self.assertEqual(capture(ordered_words=True, max_wire=size)[0], report)
+            self.assertEqual(capture(ordered_words=True, max_wire=size - 1)[0], {**report, "ordered": old})
+
+    def test_family_multi_is_atomic_across_cohorts_and_discards_refused_offers(self):
+        from tools.v2_oracle import bootstrap_action_family_commands as family
+
+        broad, words, peers = self._multi_fixture()
+        broad["targets"].append({"id": 4, "label": "@@zz+//pkg:later", "ruleClassId": 1})
+        broad["depSetOfFiles"].append({"id": 4, "directArtifactIds": [1, 3, 5, 7, 10]})
+        fragments = broad["pathFragments"]
+        for primary in (201, 202):
+            fragments.append({**fragments[-1], "id": len(fragments) + 1, "label": f"lib{primary}.rlib"})
+            broad["artifacts"].append({"id": primary, "pathFragmentId": len(fragments)})
+            broad["actions"].append({**broad["actions"][5], "targetId": 4, "inputDepSetIds": [4],
+                                     "primaryOutputId": primary, "outputIds": [primary]})
+        # No env or trees, and one direct alias for two search directories.
+        peers[201] = words[:1] + words[3:-5] + [words[-5], words[-1], words[-3]]
+        # Reuse the same roots, but reverse the search words.
+        peers[202] = peers[201][:-2] + peers[201][-2:][::-1]
+
+        def capture(**options):
+            return self._family_capture(broad, words, extra_words=peers, split_after=5, prior_prefix_count=5,
+                                        ordered_words=True, **options)[0]
+
+        with patch.object(family, "MAX_RUSTC_COHORT_ROWS", 5):
+            full = capture()
+            self.assertEqual([r[0] for r in full["ordered"]], [6, 7, 9, 201, 202])
+            self.assertEqual(full["ordered"][-2][3], {"env": None, "trees": [], "externs": [[13, 10, "alias"]],
+                                                      "search": [[14, 10], [15, 7]]})
+            self.assertEqual(full["ordered"][-1][3]["search"], [[14, 7], [15, 10]])
+            size = len(_encode(full))
+            self.assertEqual(capture(max_wire=size), full)
+            self.assertEqual(capture(max_wire=size - 1), {**full, "ordered": full["ordered"][1:3]})
+            peers[201] += ["--cfg=large"] * 200
+            peers[202] = [None]
+            refused = capture()
+            self.assertEqual(refused["cohorts"][-1], [2, 0, "cohort_refused"])
+            self.assertEqual(refused["ordered"], full["ordered"][:3])
+            self.assertEqual(capture(max_wire=len(_encode(refused))), refused)
+
+    def test_family_multi_requires_exact_blocks_and_a_unique_primary_per_parent(self):
+        broad, words, _ = self._multi_fixture()
+        prefix = words[:-5]
+        a, b, x, y, z = words[-5:]
+
+        def capture(candidate, argv):
+            report, _ = self._family_capture(candidate, argv, extra_words=["rustc"],
+                                             ordered_words=True, prior_prefix_count=5)
+            self.assertIn(6, [row[0] for row in report["actions"]])
+            return [row[3] for row in report["ordered"]]
+
+        for tail in ([a, b, x, z], [a, b, x, x, z], [a, b, x, y, z + "/other"],
+                     [a.replace("/d10/", "/other/"), b, x, y, z],
+                     [a, b, x, "--test", y, z], [a, "--test", b, x, y, z], [a, x, b, y, z],
+                     [a, b.replace("derive", "alias"), x, y, z], [a, a.replace("alias", "other"), x, y, z],
+                     [a, b.replace("derive", "2bad"), x, y, z], ["--extern", a[9:], b, x, y, z],
+                     [a, b, x, "-L", y[2:], z], [a, b, x, y, z, "-L=" + z[2:]]):
+            with self.subTest(tail=tail):
+                self.assertEqual(capture(broad, prefix + tail), [])
+        for argv in (words[:3] + ["--arg-file", words[2]] + words[3:], words[:4] + ["pwd=other"] + words[5:]):
+            self.assertEqual(capture(broad, argv), [])
+        for change in ("metadata", "cooutput", "tree", "same_parent", "missing"):
+            with self.subTest(change=change):
+                candidate = copy.deepcopy(broad)
+                inputs = candidate["depSetOfFiles"][0]["directArtifactIds"]
+                if change == "metadata":
+                    candidate["actions"][-2]["mnemonic"] = "RustcMetadata"
+                elif change == "cooutput":
+                    inputs.append(8)
+                elif change == "tree":
+                    candidate["artifacts"][-2]["isTreeArtifact"] = True
+                elif change == "same_parent":
+                    candidate["pathFragments"][-3]["parentId"] = candidate["pathFragments"][-4]["parentId"]
+                else:
+                    inputs.remove(9)
+                self.assertEqual(capture(candidate, prefix + [a, b, x, z] if change == "same_parent" else words), [])
+        # Keeping just the two actual direct inputs allows equal-sized blocks.
+        broad["depSetOfFiles"][0]["directArtifactIds"].remove(9)
+        self.assertEqual(capture(broad, prefix + [a, b, x, z]), [{
+            "env": [2, 2], "trees": [], "externs": [[15, 10, "alias"], [16, 7, "derive"]],
+            "search": [[17, 7], [18, 10]]}])
+
+    def test_family_multi_search_bound_never_truncates_the_declared_roster(self):
+        for count in (64, 65):
+            broad, words, _ = self._multi_fixture(extra=count - 3)
+            words += [words[-3] + f"/d{i}" for i in range(201, 201 + count - 3)]
+
+            def capture(argv):
+                report, _ = self._family_capture(broad, argv, extra_words=["rustc"], split_after=5,
+                                                 prior_prefix_count=5, ordered_words=True)
+                self.assertEqual(len(report["actions"]), count + 2)
+                return report["ordered"]
+
+            if count == 64:
+                self.assertEqual(len(capture(words)[0][3]["search"]), 64)
+            else:
+                self.assertEqual(capture(words), [])
+                self.assertEqual(capture(words[:-1]), [])  # 65 declared, 64 rendered
+
     def _cargo_wrapper_fixture(self):
         broad, argv = self._compiler_fixture()
         fragments = broad["pathFragments"]

@@ -1782,15 +1782,17 @@ fn bind_ordered_files(
         operands.push((at, input, digest));
     }
     let marker_id = request.marker;
-    // A Rustc action may have other outputs. Only its regular primary
-    // may supply both the extern path and the dependency directory.
-    let link = if let Some((_, artifact, _)) = &request.link {
-        let (input, path, _) = file(*artifact, "Rustc", true, None)?;
-        Some((input, path))
-    } else {
-        None
-    };
-    request.bind(anchor, root, operands, link, work, |remaining, record| {
+    // Resolve each search contributor once in search order. Direct
+    // aliases select their own subset of these regular Rustc primaries.
+    let mut files = Vec::new();
+    if let Some(link) = &request.link {
+        files.try_reserve_exact(link.search.len()).map_err(|_| OPEN)?;
+        for &(_, artifact) in &link.search {
+            let (input, path, _) = file(artifact, "Rustc", true, None)?;
+            files.push((input, path));
+        }
+    }
+    request.bind(anchor, root, operands, &files, work, |remaining, record| {
         visit_stdlib_inputs(
             marker_id, index, inputs, originals, producers, remaining, record,
         )

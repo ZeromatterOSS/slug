@@ -783,6 +783,7 @@ pub(in crate::runtime) enum FamilyRequest {
     Cargo,
     SingleExtern,
     ExternTrees { env: bool, count: u8 },
+    MultiExtern { env: bool, count: u8, direct: u8, search: u8 },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -805,6 +806,8 @@ impl WrapperOperand {
 const FAMILY_ENV_VISITS: usize = 2048;
 const CARGO_INPUT_VISITS: usize = 8 * FAMILY_ENV_VISITS;
 const EXTERN_VISITS: usize = 8192;
+const MULTI_EXTERN_VISITS: usize = 3 * EXTERN_VISITS;
+pub(in crate::runtime) const MAX_LINK_ROLES: usize = 64;
 
 impl FamilyRequest {
     fn input_visits(self) -> usize {
@@ -812,8 +815,9 @@ impl FamilyRequest {
             Self::Raw => 0,
             Self::Env | Self::SingleExtern => FAMILY_ENV_VISITS,
             Self::Cargo => CARGO_INPUT_VISITS,
-            Self::ExternTrees { env, count } => {
-                ((usize::from(env) + usize::from(count)) * FAMILY_ENV_VISITS)
+            Self::ExternTrees { env, count } | Self::MultiExtern { env, count, .. } => {
+                // Even an all-literal prefix must pay its registration scan.
+                ((usize::from(env) + usize::from(count)).max(1) * FAMILY_ENV_VISITS)
                     .min(CARGO_INPUT_VISITS)
             }
         }
@@ -822,7 +826,28 @@ impl FamilyRequest {
     fn link_visits(self) -> usize {
         match self {
             Self::SingleExtern | Self::ExternTrees { .. } => EXTERN_VISITS,
+            Self::MultiExtern { .. } => MULTI_EXTERN_VISITS,
             _ => 0,
+        }
+    }
+
+    fn link_counts(self) -> Result<Option<[usize; 2]>, &'static str> {
+        match self {
+            Self::SingleExtern => Ok(Some([1, 1])),
+            Self::ExternTrees { count, .. } if (1..=MAX_TREE_ROLES).contains(&usize::from(count)) => {
+                Ok(Some([1, 1]))
+            }
+            Self::ExternTrees { .. } => Err("rustc_family_tree_count"),
+            Self::MultiExtern { count, direct, search, .. } => {
+                if usize::from(count) > MAX_TREE_ROLES
+                    || !(2..=MAX_LINK_ROLES).contains(&usize::from(search))
+                    || !(1..=search).contains(&direct)
+                {
+                    return Err("rustc_family_link_count");
+                }
+                Ok(Some([usize::from(direct), usize::from(search)]))
+            }
+            _ => Ok(None),
         }
     }
 
@@ -845,39 +870,47 @@ impl FamilyRequest {
     }
 }
 
-// One direct crate and one transitive contributor, observed before either
-// AddAll call uniquifies its output. Keep only their two short-lived handles.
-struct SingleExtern {
+pub(in crate::runtime) struct FamilyLinks<'a> {
+    pub(in crate::runtime) direct: Vec<(usize, String, ArtifactSlot<'a>)>,
+    pub(in crate::runtime) search: Vec<(usize, ArtifactSlot<'a>)>,
+}
+
+// The two AddAll calls traverse independent depsets. Retain only their
+// ordered File handles and direct aliases until the current render ends.
+struct ExternProbe {
     direct: [usize; 2],
     search: [usize; 2],
     branch: super::rustc_extern::Branch,
-    file: Option<(AnalysisArtifact, String)>,
-    contributor: Option<AnalysisArtifact>,
+    expected: [usize; 2],
+    files: Vec<(AnalysisArtifact, String)>,
+    contributors: Vec<AnalysisArtifact>,
     work: usize,
 }
 
 const LINK: &str = "rustc_family_single_extern";
 
-impl SingleExtern {
+impl ExternProbe {
     fn prepare(
         action: &ConfiguredAction,
         providers: &ProviderCollection,
         calls: &mut RustcObservedCalls,
+        expected: [usize; 2],
+        mut work: usize,
     ) -> Result<Self, &'static str> {
         let spawn = action.spawn_spec().ok_or(SCOPE)?;
-        let mut work = EXTERN_VISITS;
         let binding = super::rustc_mapper::bind_crate_dirname(spawn, providers, &mut work)
             .map_err(|_| "rustc_family_dirname_registration")?;
         let (direct, branch) =
-            super::rustc_extern::bind_single(spawn, providers, &binding, &mut work)?;
+            super::rustc_extern::bind_direct(spawn, providers, &binding, &mut work)?;
         calls.insert(direct)?;
         calls.insert(binding.call)?;
         Ok(Self {
             direct,
             search: binding.call,
             branch,
-            file: None,
-            contributor: None,
+            expected,
+            files: Vec::new(),
+            contributors: Vec::new(),
             work,
         })
     }
@@ -889,34 +922,37 @@ impl SingleExtern {
         words: &[compact_str::CompactString],
     ) -> Result<(), &'static str> {
         if call == self.direct {
-            if self.file.is_some() {
-                return Err(LINK);
+            check_link_batch(self.expected[0], self.files.len(), inputs.len(), words.len())?;
+            self.files.try_reserve_exact(inputs.len()).map_err(|_| LINK)?;
+            for (input, word) in inputs.iter().zip(words) {
+                let (file, alias) = super::rustc_extern::direct_file(
+                    self.branch, input, word, &mut self.work,
+                )?;
+                if alias.len() > 256 {
+                    return Err(LINK);
+                }
+                self.files.push((file.clone(), alias.to_owned()));
             }
-            let (file, alias) =
-                super::rustc_extern::single_file(self.branch, inputs, words, &mut self.work)?;
-            if alias.len() > 256 {
-                return Err(LINK);
-            }
-            self.file = Some((file.clone(), alias.to_owned()));
         } else if call == self.search {
-            let ([input], [word], None) = (inputs, words, &self.contributor) else {
-                return Err("rustc_family_dirname_batch");
-            };
-            let info = super::rustc_contributors::crate_info(input).ok_or(LINK)?;
-            let Some(AnalysisValueKind::Artifact(file @ AnalysisArtifact::Derived { output, .. })) =
-                info.field("output").map(|value| value.kind())
-            else {
-                return Err(LINK);
-            };
-            if output.kind() != ActionOutputKind::File || output.path().len() > MAX_PATH_BYTES {
-                return Err(LINK);
+            check_link_batch(self.expected[1], self.contributors.len(), inputs.len(), words.len())?;
+            self.contributors.try_reserve_exact(inputs.len()).map_err(|_| LINK)?;
+            for (input, word) in inputs.iter().zip(words) {
+                let info = super::rustc_contributors::crate_info(input).ok_or(LINK)?;
+                let Some(AnalysisValueKind::Artifact(file @ AnalysisArtifact::Derived { output, .. })) =
+                    info.field("output").map(|value| value.kind())
+                else {
+                    return Err(LINK);
+                };
+                if output.kind() != ActionOutputKind::File || output.path().len() > MAX_PATH_BYTES {
+                    return Err(LINK);
+                }
+                super::rustc_contributors::debit(&mut self.work, 1 + output.path().len())?;
+                let (parent, _) = output.path().rsplit_once('/').ok_or(LINK)?;
+                if parent.is_empty() || word.as_str() != parent {
+                    return Err(LINK);
+                }
+                self.contributors.push(file.clone());
             }
-            super::rustc_contributors::debit(&mut self.work, 1 + output.path().len())?;
-            let (parent, _) = output.path().rsplit_once('/').ok_or(LINK)?;
-            if parent.is_empty() || word.as_str() != parent {
-                return Err(LINK);
-            }
-            self.contributor = Some(file.clone());
         }
         Ok(())
     }
@@ -928,43 +964,14 @@ impl SingleExtern {
         calls: RustcObservedCalls,
         ranges: &RustcObservedCallRanges,
         producers: &Producers<'p>,
-    ) -> Result<((usize, String, ArtifactSlot<'p>), usize), &'static str> {
-        let (file, alias) = self.file.ok_or(LINK)?;
-        let contributor = self.contributor.ok_or(LINK)?;
-        let AnalysisArtifact::Derived { owner, output } = &file else {
-            return Err(LINK);
-        };
-        let AnalysisArtifact::Derived { owner: other, .. } = &contributor else {
-            return Err(LINK);
-        };
-        let path = output.path();
-        let config_bytes = if std::sync::Arc::ptr_eq(
-            owner.configuration_backing(),
-            other.configuration_backing(),
-        ) {
-            0
-        } else {
-            owner.configuration().len().min(other.configuration().len())
-        };
-        super::rustc_contributors::debit(
-            &mut self.work,
-            6 + 2 * path.len() + alias.len() + config_bytes.div_ceil(256),
-        )?;
-        let (slot, [_, raw_slot]) = ArtifactSlot::resolve(producers, &file)?;
-        let producer = producers.get(&(owner.clone(), output)).ok_or(LINK)?;
-        if raw_slot != 0
-            || contributor != file
-            || !slot.output.shares_backing_with(output)
-            || !producer
-                .declaration
-                .spawn_spec()
-                .is_some_and(|s| s.mnemonic() == "Rustc")
-        {
-            return Err(LINK);
-        }
+    ) -> Result<(FamilyLinks<'p>, usize), &'static str> {
         let direct = calls.range(ranges, self.direct).ok_or(RANGE)?;
         let search = calls.range(ranges, self.search).ok_or(RANGE)?;
         let argv = rendered.observed.argv();
+        if [self.files.len(), self.contributors.len()] != self.expected {
+            return Err("rustc_family_link_batch");
+        }
+        check_link_ranges(argv, &direct, &search, self.expected)?;
         super::rustc_parameter_words(
             argv,
             rendered.observed.segment_ends(),
@@ -972,50 +979,152 @@ impl SingleExtern {
             self.direct[0],
             direct.start..search.end,
         )?;
-        let at = single_extern_position(argv, direct, search, &alias, path)?;
-        family_input(spawn.inputs(), &file, &mut self.work, 3)?;
-        Ok(((at, alias, slot), self.work))
+        let multi = search.len() > 1;
+        let mut links = FamilyLinks { direct: Vec::new(), search: Vec::new() };
+        links.search.try_reserve_exact(search.len()).map_err(|_| LINK)?;
+        links.direct.try_reserve_exact(direct.len()).map_err(|_| LINK)?;
+
+        // Prove every search member, including those with no direct alias.
+        // The singleton resolves the direct File as before. Its contributor
+        // is checked for exact equality below, independently of allocation.
+        for (i, contributor) in self.contributors.iter().enumerate() {
+            let file = if multi { contributor } else { &self.files[0].0 };
+            let AnalysisArtifact::Derived { owner, output } = file else {
+                return Err(LINK);
+            };
+            let path = output.path();
+            let at = search.start + i;
+            // Pay for the producer lookups and each previous directory
+            // compared. Position equality alone cannot exclude uniquification.
+            super::rustc_contributors::debit(
+                &mut self.work,
+                3 + path.len() + i * (1 + path.len().div_ceil(64)),
+            )?;
+            let (slot, [_, raw_slot]) = ArtifactSlot::resolve(producers, file)?;
+            let producer = producers.get(&(owner.clone(), output)).ok_or(LINK)?;
+            if raw_slot != 0
+                || !slot.output.shares_backing_with(output)
+                || !producer.declaration.spawn_spec().is_some_and(|s| s.mnemonic() == "Rustc")
+                || links.search.iter().any(|(_, prior)| prior.producer == slot.producer)
+                || !matches_search(argv, search.start, at, path)
+            {
+                return Err("rustc_family_search_member");
+            }
+            family_input(spawn.inputs(), file, &mut self.work, if multi { 5 } else { 3 })?;
+            links.search.push((at, slot));
+        }
+
+        // Join by the exact declared output, never by index or basename.
+        // The direct and search orders can differ, as can their cardinalities.
+        for (i, (file, alias)) in self.files.into_iter().enumerate() {
+            let AnalysisArtifact::Derived { owner, output } = &file else {
+                return Err(LINK);
+            };
+            let at = direct.start + i;
+            let path = output.path();
+            super::rustc_contributors::debit(
+                &mut self.work,
+                2 + search.len() + path.len() + alias.len() + i * (1 + alias.len().div_ceil(64)),
+            )?;
+            let index = links.search.iter()
+                .position(|(_, slot)| slot.output.shares_backing_with(output))
+                .ok_or("rustc_family_direct_search")?;
+            let slot = &links.search[index].1;
+            let contributor = &self.contributors[index];
+            let AnalysisArtifact::Derived { owner: other, .. } = contributor else {
+                return Err(LINK);
+            };
+            if !std::sync::Arc::ptr_eq(owner.configuration_backing(), other.configuration_backing()) {
+                let bytes = owner.configuration().len().min(other.configuration().len());
+                super::rustc_contributors::debit(&mut self.work, bytes.div_ceil(256))?;
+            }
+            if contributor != &file
+                || links.direct.iter().any(|(_, name, prior)| {
+                    *name == alias || prior.producer == slot.producer
+                })
+                || !matches_direct(&argv[at], &alias, path)
+            {
+                return Err("rustc_family_direct_member");
+            }
+            links.direct.push((at, alias, ArtifactSlot {
+                producer: slot.producer,
+                output: slot.output,
+            }));
+        }
+        Ok((links, self.work))
     }
 }
 
-fn single_extern_position(
-    argv: &[String],
-    direct: Range<usize>,
-    search: Range<usize>,
-    alias: &str,
-    path: &str,
-) -> Result<usize, &'static str> {
-    let (parent, _) = path.rsplit_once('/').ok_or(LINK)?;
-    if direct.len() != 1
-        || search.len() != 1
-        || direct.end != search.start
-        || argv
-            .get(direct.start)
-            .and_then(|w| w.strip_prefix("--extern="))
-            .and_then(|pair| pair.split_once('='))
-            != Some((alias, path))
-        || argv
-            .get(search.start)
-            .and_then(|w| w.strip_prefix("-Ldependency="))
-            != Some(parent)
-    {
-        return Err(LINK);
+fn check_link_batch(
+    expected: usize,
+    previous: usize,
+    inputs: usize,
+    words: usize,
+) -> Result<(), &'static str> {
+    if previous != 0 || inputs != expected || words != expected {
+        return Err("rustc_family_link_batch");
     }
-    Ok(direct.start)
+    Ok(())
+}
+
+fn check_link_ranges(
+    argv: &[String],
+    direct: &Range<usize>,
+    search: &Range<usize>,
+    expected: [usize; 2],
+) -> Result<(), &'static str> {
+    if [direct.len(), search.len()] != expected || direct.end != search.start || search.end > argv.len() {
+        return Err(RANGE);
+    }
+    Ok(())
+}
+
+fn matches_direct(word: &str, alias: &str, path: &str) -> bool {
+    word.strip_prefix("--extern=").and_then(|pair| pair.split_once('=')) == Some((alias, path))
+}
+
+fn matches_search(argv: &[String], start: usize, at: usize, path: &str) -> bool {
+    let Some((parent, _)) = path.rsplit_once('/') else {
+        return false;
+    };
+    argv[at].strip_prefix("-Ldependency=") == Some(parent)
+        && !argv[start..at].contains(&argv[at])
 }
 
 #[test]
 fn single_extern_ranges_bind_alias_and_directory_to_one_file() {
     let argv = ["--extern=alias=bin/libother.rlib", "-Ldependency=bin"].map(str::to_owned);
-    let check = |a, b, name, file| single_extern_position(&argv, a, b, name, file);
     let path = "bin/libother.rlib";
-    assert_eq!(check(0..1, 1..2, "alias", path), Ok(0));
-    assert!(check(0..1, 1..2, "other", path).is_err());
-    assert!(check(0..1, 1..2, "alias", "bin/libalias.rlib").is_err());
-    assert!(check(0..2, 1..2, "alias", path).is_err());
-    assert!(check(0..1, 2..3, "alias", path).is_err());
+    assert_eq!(check_link_ranges(&argv, &(0..1), &(1..2), [1, 1]), Ok(()));
+    assert!(matches_direct(&argv[0], "alias", path));
+    assert!(!matches_direct(&argv[0], "other", path));
+    assert!(!matches_direct(&argv[0], "alias", "bin/libalias.rlib"));
+    assert!(check_link_ranges(&argv, &(0..2), &(1..2), [1, 1]).is_err());
+    assert!(check_link_ranges(&argv, &(0..1), &(2..3), [1, 1]).is_err());
+    assert!(matches_search(&argv, 1, 1, path));
     let wrong = [argv[0].clone(), "-Ldependency=other".to_owned()];
-    assert!(single_extern_position(&wrong, 0..1, 1..2, "alias", path).is_err());
+    assert!(!matches_search(&wrong, 1, 1, path));
+}
+
+#[test]
+fn multi_extern_batches_and_ranges_keep_independent_orders_and_counts() {
+    let mut argv = [
+        "--extern=alias=a/libx.rlib", "-Ldependency=b", "-Ldependency=a",
+    ].map(str::to_owned);
+    assert!(check_link_batch(1, 0, 1, 1).is_ok());
+    assert!(check_link_batch(2, 0, 2, 2).is_ok());
+    assert!(check_link_batch(2, 0, 3, 2).is_err());
+    assert!(check_link_batch(2, 0, 2, 1).is_err());
+    assert!(check_link_batch(2, 2, 2, 2).is_err());
+    assert!(check_link_ranges(&argv, &(0..1), &(1..3), [1, 2]).is_ok());
+    assert!(check_link_ranges(&argv, &(0..1), &(1..3), [2, 1]).is_err());
+    assert!(check_link_ranges(&argv, &(0..1), &(1..4), [1, 3]).is_err());
+    assert!(matches_direct(&argv[0], "alias", "a/libx.rlib"));
+    assert!(matches_search(&argv, 1, 1, "b/liby.rlib"));
+    assert!(matches_search(&argv, 1, 2, "a/libx.rlib"));
+    assert!(!matches_search(&argv, 1, 2, "b/liby.rlib"));
+    argv[2] = argv[1].clone();
+    assert!(!matches_search(&argv, 1, 2, "b/other.rlib"));
 }
 
 pub(in crate::runtime) struct FamilyProbe<'a> {
@@ -1026,14 +1135,14 @@ pub(in crate::runtime) struct FamilyProbe<'a> {
     files: super::PreparedRustcFileRoles<'a>,
     arg_call: Option<[usize; 2]>,
     arguments: Option<Vec<AnalysisArtifact>>,
-    link: Option<Result<SingleExtern, &'static str>>,
+    link: Option<Result<ExternProbe, &'static str>>,
 }
 
 pub(in crate::runtime) struct FamilyPaths<'a> {
     // Diagnostic only. No File identity is inferred from the spelling.
     pub(in crate::runtime) primary_has_plus: bool,
     pub(in crate::runtime) unused_visits: [usize; 4],
-    pub(in crate::runtime) link: Option<(usize, String, ArtifactSlot<'a>)>,
+    pub(in crate::runtime) link: Option<FamilyLinks<'a>>,
     pub(in crate::runtime) donor: ArtifactSlot<'a>,
     pub(in crate::runtime) position: usize,
     pub(in crate::runtime) stdlib: StdlibSearchObservation<'a>,
@@ -1068,17 +1177,15 @@ impl<'a> FamilyProbe<'a> {
         providers: &ProviderCollection,
         request: FamilyRequest,
     ) -> Result<Self, &'static str> {
-        if let FamilyRequest::ExternTrees { count, .. } = request
-            && !(1..=MAX_TREE_ROLES).contains(&usize::from(count))
-        {
-            return Err("rustc_family_tree_count");
-        }
+        let link_counts = request.link_counts()?;
         let donor = SysrootDonor::admit(action)?;
         let mut calls = RustcObservedCalls::new(donor.call);
         let files = super::PreparedRustcFileRoles::for_action(action, &mut calls)
             .map_err(|_| "rustc_family_file_registration")?;
-        let link = if request.link_visits() != 0 {
-            Some(Ok(SingleExtern::prepare(action, providers, &mut calls)?))
+        let link = if let Some(expected) = link_counts {
+            Some(Ok(ExternProbe::prepare(
+                action, providers, &mut calls, expected, request.link_visits(),
+            )?))
         } else {
             None
         };
@@ -1181,7 +1288,9 @@ impl<'a> FamilyProbe<'a> {
             prove_stdlib_search(self.files, &rendered, self.calls, ranges, producers, &donor)?;
         let mut operands = Vec::new();
         let mut remaining = self.request.input_visits();
-        if let FamilyRequest::ExternTrees { env, count } = self.request {
+        if let FamilyRequest::ExternTrees { env, count }
+            | FamilyRequest::MultiExtern { env, count, .. } = self.request
+        {
             operands = extern_tree_operands(action, observed, producers, env, count, &mut remaining)?;
         } else if self.request != FamilyRequest::Raw {
             let cargo = self.request == FamilyRequest::Cargo;
@@ -1276,7 +1385,7 @@ fn extern_tree_prefix(
     ];
     let start = 1 + 2 * usize::from(env);
     let first = start + LITERALS.len() + 1;
-    if !(1..=MAX_TREE_ROLES).contains(&count)
+    if count > MAX_TREE_ROLES
         || end != first - 1 + 2 * count
         || argv.get(end).is_none_or(|word| word != "--")
         || (env && argv[1] != "--env-file")
@@ -1401,11 +1510,38 @@ fn extern_tree_wrapper_requires_the_full_ordered_substitution_prefix() {
         }
         let end = words.len();
         words.push("--".to_owned());
-        assert_eq!(extern_tree_prefix(&words, end, false, count).is_ok(), matches!(count, 1 | 64));
+        let old = FamilyRequest::ExternTrees { env: false, count: count as u8 };
+        let accepted = old.link_counts().is_ok() && extern_tree_prefix(&words, end, false, count).is_ok();
+        assert_eq!(accepted, matches!(count, 1 | 64));
     }
     assert!(TreeRole::SubstDir.matches("a", "a=a"));
     assert!(!TreeRole::SubstDir.matches("a", "b=a"));
     assert!(!TreeRole::SubstDir.matches("a", "a=b"));
+}
+
+#[test]
+fn multi_extern_counts_charge_literal_prefix_and_bound_both_batches() {
+    let request = |direct, search, count| FamilyRequest::MultiExtern {
+        env: false, count, direct, search,
+    };
+    assert_eq!(request(1, 2, 0).link_counts(), Ok(Some([1, 2])));
+    assert_eq!(request(64, 64, 64).link_counts(), Ok(Some([64, 64])));
+    for bad in [request(0, 2, 0), request(1, 1, 0), request(3, 2, 0),
+                request(1, 65, 0), request(1, 2, 65)] {
+        assert!(bad.link_counts().is_err());
+    }
+    let bare = request(1, 2, 0);
+    let argv = [
+        "wrapper", "--subst", "pwd=${pwd}", "--subst", "exec_root=${exec_root}",
+        "--subst", "output_base=${output_base}", "--", "rustc",
+    ].map(str::to_owned);
+    assert!(extern_tree_prefix(&argv, 7, false, 0).is_ok());
+    assert!(extern_tree_prefix(&argv, 7, true, 0).is_err());
+    assert_eq!(bare.input_visits(), FAMILY_ENV_VISITS);
+    assert_eq!(bare.unused([0, FAMILY_ENV_VISITS, 0, MULTI_EXTERN_VISITS]),
+               Some(FAMILY_ENV_VISITS + MULTI_EXTERN_VISITS));
+    assert_eq!(bare.unused([0, 0, 0, MULTI_EXTERN_VISITS + 1]), None);
+    assert_eq!(FamilyRequest::SingleExtern.unused([0, 0, 0, EXTERN_VISITS + 1]), None);
 }
 
 #[test]

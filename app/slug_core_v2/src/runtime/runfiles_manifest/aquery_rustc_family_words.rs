@@ -3,6 +3,7 @@
 //! replace a word, and the original literal and role checks remain mandatory.
 
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 
 use serde_json::Value;
 use serde_json::json;
@@ -22,9 +23,11 @@ use super::debit_role_quote;
 use super::rustc_sha;
 use crate::runtime::aquery_receipt::RUSTC_FILE_ROLE_VISITS;
 use crate::runtime::aquery_receipt::rustc_wrapper::ArtifactSlot;
+use crate::runtime::aquery_receipt::rustc_wrapper::FamilyLinks;
 use crate::runtime::aquery_receipt::rustc_wrapper::FamilyPaths;
 use crate::runtime::aquery_receipt::rustc_wrapper::FamilyRequest;
 use crate::runtime::aquery_receipt::rustc_wrapper::LogicalWords;
+use crate::runtime::aquery_receipt::rustc_wrapper::MAX_LINK_ROLES;
 use crate::runtime::aquery_receipt::rustc_wrapper::MAX_TREE_ROLES;
 use crate::runtime::aquery_receipt::rustc_wrapper::TreeRole;
 use crate::runtime::aquery_receipt::rustc_wrapper::WrapperOperand;
@@ -112,6 +115,7 @@ fn literal_substitutions(hashes: &[Hash], start: usize) -> bool {
 fn extern_operands(
     env: Value,
     trees: Option<Value>,
+    multi: bool,
     launch: usize,
     hashes: &[Hash],
 ) -> Result<Vec<(usize, WrapperOperand, u32)>, &'static str> {
@@ -126,7 +130,8 @@ fn extern_operands(
     };
     let count = trees.as_array().ok_or(INVALID)?.len();
     let first = if has_env { 10 } else { 8 };
-    if !(1..=MAX_TREE_ROLES).contains(&count)
+    if count > MAX_TREE_ROLES
+        || count == 0 && !multi
         || has_env && operands[0].0 != 2
         || launch != first + 2 * count
         || !literal_substitutions(hashes, first - 7)
@@ -149,12 +154,128 @@ fn extern_operands(
     Ok(operands)
 }
 
+// The two AddAll calls have independent order. The old singleton is
+// exactly the case where both lists contain the same one File.
+pub(in super::super) struct Links<T> {
+    direct: Vec<(usize, T, String)>,
+    pub(in super::super) search: Vec<(usize, T)>,
+}
+
+impl Links<u32> {
+    fn read(
+        fields: &mut serde_json::Map<String, Value>,
+        row: &RustcRawRow,
+        source: usize,
+        sysroot: usize,
+        hashes: &[Hash],
+    ) -> Result<Self, &'static str> {
+        let [direct, search, _] = row.6.4;
+        if !(1..=MAX_LINK_ROLES).contains(&search)
+            || !(1..=search).contains(&direct)
+            || hashes.contains(&hash("--arg-file"))
+        {
+            return Err(INVALID);
+        }
+        let block = if search == 1 {
+            let (at, id, name): (usize, u32, String) =
+                serde_json::from_value(fields.remove("extern").ok_or(INVALID)?)
+                    .map_err(|_| INVALID)?;
+            Self {
+                direct: vec![(at, id, name)],
+                search: vec![(at.checked_add(1).ok_or(INVALID)?, id)],
+            }
+        } else {
+            let mut take = |key: &str, count| {
+                fields
+                    .remove(key)
+                    .filter(|v| v.as_array().is_some_and(|array| array.len() == count))
+                    .ok_or(INVALID)
+            };
+            Self {
+                direct: serde_json::from_value(take("externs", direct)?).map_err(|_| INVALID)?,
+                search: serde_json::from_value(take("search", search)?).map_err(|_| INVALID)?,
+            }
+        };
+        let start = block.direct[0].0;
+        let end = start.checked_add(direct + search).ok_or(INVALID)?;
+        let range = start..end;
+        if start <= source
+            || end > hashes.len()
+            || range.contains(&sysroot)
+            || row.7.iter().any(|(at, _, _, _)| range.contains(at))
+        {
+            return Err(INVALID);
+        }
+        let mut files = BTreeSet::new();
+        for (i, &(at, id)) in block.search.iter().enumerate() {
+            if at != start + direct + i
+                || id == 0
+                || id == row.0
+                || !files.insert(id)
+                || row.7.iter().any(|(_, _, raw, _)| *raw == id)
+            {
+                return Err(INVALID);
+            }
+        }
+        let mut aliases = BTreeSet::new();
+        for (i, (at, id, name)) in block.direct.iter().enumerate() {
+            if *at != start + i
+                || !files.remove(id)
+                || name.is_empty()
+                || name.len() > 256
+                || !name.bytes().enumerate().all(|(i, b)| {
+                    b == b'_' || b.is_ascii_alphabetic() || i > 0 && b.is_ascii_digit()
+                })
+                || !aliases.insert(name)
+            {
+                return Err(INVALID);
+            }
+        }
+        Ok(block)
+    }
+
+    fn bind(
+        self,
+        files: &[(PackedInputRef, String)],
+        hashes: &[Hash],
+    ) -> Result<Links<PackedInputRef>, &'static str> {
+        if files.len() != self.search.len() {
+            return Err(INVALID);
+        }
+        let mut directories = BTreeSet::new();
+        let mut by_id = BTreeMap::new();
+        let mut search = Vec::with_capacity(files.len());
+        for ((at, id), (input, path)) in self.search.into_iter().zip(files) {
+            let (dir, _) = path.rsplit_once('/').ok_or(INVALID)?;
+            if dir.is_empty()
+                || !directories.insert(dir)
+                || path.contains(['=', '\\', '\r', '\n'])
+                || !(path.ends_with(".rlib") || path.ends_with(".so"))
+                || hashes[at] != hash(&format!("-Ldependency={dir}"))
+            {
+                return Err(INVALID);
+            }
+            by_id.insert(id, (*input, path));
+            search.push((at, *input));
+        }
+        let mut direct = Vec::with_capacity(self.direct.len());
+        for (at, id, name) in self.direct {
+            let &(input, path) = by_id.get(&id).ok_or(INVALID)?;
+            if hashes[at] != hash(&format!("--extern={name}={path}")) {
+                return Err(INVALID);
+            }
+            direct.push((at, input, name));
+        }
+        Ok(Links { direct, search })
+    }
+}
+
 pub(in super::super) struct Request {
     primary: u32,
     pub(in super::super) compiler: u32,
     pub(in super::super) marker: u32,
     pub(in super::super) operands: Vec<(usize, WrapperOperand, u32)>,
-    pub(in super::super) link: Option<(usize, u32, String)>,
+    pub(in super::super) link: Option<Links<u32>>,
     source: usize,
     position: usize,
     words: LogicalWords,
@@ -166,7 +287,7 @@ pub(in super::super) struct Bound {
     position: usize,
     donor: PackedInputRef,
     operands: Vec<(usize, WrapperOperand, PackedInputRef)>,
-    link: Option<(usize, PackedInputRef, String)>,
+    link: Option<Links<PackedInputRef>>,
     stdlib: pair::BoundStdlibSearch,
     reserved: Option<FamilyRequest>,
 }
@@ -213,42 +334,23 @@ pub(super) fn read(
         {
             return Err(INVALID);
         }
-        // The second position of a linked pair is implicit and cannot
-        // be selected independently.
         let (operands, link) = match wrapper {
-            Some(Value::Object(mut fields)) if opened[..2] == [1, 1] => {
-                let (at, id, name): (usize, u32, String) =
-                    serde_json::from_value(fields.remove("extern").ok_or(INVALID)?)
-                        .map_err(|_| INVALID)?;
-                let arg_file = hash("--arg-file");
-                if id == 0
-                    || id == primary
-                    || at <= source
-                    || at >= *count - 1
-                    || (at..=at + 1).contains(&position)
-                    || name.is_empty()
-                    || name.len() > 256
-                    || !name.bytes().enumerate().all(|(i, b)| {
-                        b == b'_' || b.is_ascii_alphabetic() || i > 0 && b.is_ascii_digit()
-                    })
-                    || row
-                        .7
-                        .iter()
-                        .any(|(pos, _, raw, _)| *raw == id || (at..=at + 1).contains(pos))
-                    || hashes.contains(&arg_file)
+            Some(Value::Object(mut fields)) => {
+                let link = Links::read(&mut fields, row, source, position, &hashes)?;
+                let env = fields.remove("env").ok_or(INVALID)?;
+                let trees = fields.remove("trees");
+                let multi = link.search.len() > 1;
+                if !fields.is_empty() || multi && trees.is_none() {
+                    return Err(INVALID);
+                }
+                let operands = extern_operands(env, trees, multi, *launch, &hashes)?;
+                if operands
+                    .iter()
+                    .any(|e| link.search.iter().any(|s| e.2 == s.1))
                 {
                     return Err(INVALID);
                 }
-                let env = fields.remove("env").ok_or(INVALID)?;
-                let trees = fields.remove("trees");
-                if !fields.is_empty() {
-                    return Err(INVALID);
-                }
-                let operands = extern_operands(env, trees, *launch, &hashes)?;
-                if operands.iter().any(|e| e.2 == id) {
-                    return Err(INVALID);
-                }
-                (operands, Some((at, id, name)))
+                (operands, Some(link))
             }
             other if opened[..2] == [0, 0] => (wrapper_operands(other, *launch, &hashes)?, None),
             _ => return Err(INVALID),
@@ -304,7 +406,7 @@ impl Request {
         donor: PackedInputRef,
         root: &str,
         inputs: Vec<(usize, PackedInputRef, Hash)>,
-        extern_file: Option<(PackedInputRef, String)>,
+        extern_files: &[(PackedInputRef, String)],
         work: &mut usize,
         visit: impl FnOnce(
             &mut usize,
@@ -326,21 +428,10 @@ impl Request {
             }
             operands.push((at, role, input));
         }
-        let link = match (self.link, extern_file) {
-            (Some((at, _, name)), Some((input, path))) => {
-                let (dir, _) = path.rsplit_once('/').ok_or(INVALID)?;
-                if dir.is_empty()
-                    || path.contains(['=', '\\', '\r', '\n'])
-                    || !(path.ends_with(".rlib") || path.ends_with(".so"))
-                    || self.words.hashes[at] != hash(&format!("--extern={name}={path}"))
-                    || self.words.hashes[at + 1] != hash(&format!("-Ldependency={dir}"))
-                {
-                    return Err(INVALID);
-                }
-                Some((at, input, name))
-            }
-            (None, None) => None,
-            _ => return Err(INVALID),
+        let link = match self.link {
+            Some(link) => Some(link.bind(extern_files, &self.words.hashes)?),
+            None if extern_files.is_empty() => None,
+            None => return Err(INVALID),
         };
         let stdlib = window(work, |budget| {
             pair::bind_stdlib_search_words_metered(budget, &self.words, self.source, visit)
@@ -360,10 +451,20 @@ impl Request {
 
 impl Bound {
     pub(super) fn reserve(&mut self, work: &mut usize) -> Option<FamilyRequest> {
-        let request = if self.link.is_some() {
-            let env = self.operands.first()?.1 == WrapperOperand::Env;
+        let request = if let Some(link) = &self.link {
+            let env = self
+                .operands
+                .first()
+                .is_some_and(|o| o.1 == WrapperOperand::Env);
             let count = self.operands.len() - usize::from(env);
-            if count == 0 {
+            if link.search.len() > 1 {
+                FamilyRequest::MultiExtern {
+                    env,
+                    count: u8::try_from(count).ok()?,
+                    direct: u8::try_from(link.direct.len()).ok()?,
+                    search: u8::try_from(link.search.len()).ok()?,
+                }
+            } else if count == 0 {
                 FamilyRequest::SingleExtern
             } else {
                 FamilyRequest::ExternTrees {
@@ -451,6 +552,118 @@ fn pair_wrapper(
     Ok(differences)
 }
 
+// Probe membership independently on the two graphs. The executable is a
+// Rustc primary too, but contributes no dependency directory. Every other
+// Rustc input must be one of the attested search Files.
+fn dependency_roster(
+    graph: &EdgeGraph,
+    action: usize,
+    mut expected: BTreeSet<PackedInputRef>,
+    work: &mut usize,
+) -> Result<(), &'static str> {
+    let inputs = graph
+        .actions
+        .get(action)
+        .and_then(|row| row.inputs.as_deref())
+        .ok_or(ROLE)?;
+    if !debit_role_quote(work, inputs.len()) {
+        return Err(LIMIT);
+    }
+    for &input in inputs {
+        if let InputRef::Produced { action, .. } = input.unpack() {
+            match graph.actions.get(action).ok_or(ROLE)?.family.as_str() {
+                "Rustc" if !expected.remove(&input) => return Err(ROLE),
+                "RustcMetadata" => return Err(ROLE),
+                _ => {}
+            }
+        }
+    }
+    expected.is_empty().then_some(()).ok_or(ROLE)
+}
+
+impl Links<PackedInputRef> {
+    fn pair<'a>(
+        &self,
+        (bazel, slug, counterparts): (&EdgeGraph, &EdgeGraph, &[usize]),
+        [left, right]: [usize; 2],
+        wrapper: &RustcRole,
+        observed: FamilyLinks<'_>,
+        affixes: &'a [String],
+        paired: &mut Vec<WordRole<'a>>,
+        work: &mut usize,
+    ) -> Result<(), &'static str> {
+        if self.direct.len() != observed.direct.len()
+            || self.direct.len() != affixes.len()
+            || self.search.len() != observed.search.len()
+            || wrapper.role != 0
+            || wrapper.position != 0
+        {
+            return Err(ROLE);
+        }
+        let multi = self.search.len() > 1;
+        if multi && !debit_role_quote(work, 8 * (self.direct.len() + self.search.len())) {
+            return Err(LIMIT);
+        }
+        let resolve = |input, file: &ArtifactSlot<'_>| {
+            let translated = pair::pair_output(bazel, slug, counterparts, input, file)?;
+            if file.producer == right
+                || !pair::has_input(bazel, left, input)
+                || !pair::has_input(slug, right, translated)
+            {
+                return Err(ROLE);
+            }
+            Ok(translated)
+        };
+        let mut expected = BTreeSet::new();
+        let mut actual = BTreeSet::new();
+        for (&(at, input), (position, file)) in self.search.iter().zip(observed.search) {
+            let translated = resolve(input, &file)?;
+            if at != position || multi && (!expected.insert(input) || !actual.insert(translated)) {
+                return Err(ROLE);
+            }
+            paired.push(WordRole {
+                position: at,
+                identity: pair::logical_artifact(input)?,
+                affix: "-Ldependency=dirname",
+            });
+        }
+        if multi {
+            let other = *counterparts.get(wrapper.producer).ok_or(ROLE)?;
+            if !expected.insert(
+                InputRef::Produced {
+                    action: wrapper.producer,
+                    output: wrapper.slot,
+                }
+                .pack()?,
+            ) || !actual.insert(
+                InputRef::Produced {
+                    action: other,
+                    output: wrapper.slot,
+                }
+                .pack()?,
+            ) {
+                return Err(ROLE);
+            }
+            dependency_roster(bazel, left, expected, work)?;
+            dependency_roster(slug, right, actual, work)?;
+        }
+        for (((at, input, alias), (position, name, file)), affix) in
+            self.direct.iter().zip(observed.direct).zip(affixes)
+        {
+            if *at != position || *alias != name {
+                return Err(ROLE);
+            }
+            resolve(*input, &file)?;
+            paired.push(WordRole {
+                position: *at,
+                identity: pair::logical_artifact(*input)?,
+                affix,
+            });
+        }
+        Ok(())
+    }
+}
+
 // A bounded diagnostic lets the host replay any earlier set of primary
 // IDs in this render's order. Each frame is a big-endian primary ID and
 // the exact 44 bytes fed to the ordered digest. No argv strings escape.
@@ -474,6 +687,9 @@ pub(super) struct Totals {
     complete: usize,
     env_files: usize,
     single_externs: usize,
+    multi_externs: usize,
+    direct_files: usize,
+    search_files: usize,
     transitive_trees: usize,
     cargo_wrappers: usize,
     wrapper_differences: usize,
@@ -503,6 +719,9 @@ impl Totals {
             complete: 0,
             env_files: 0,
             single_externs: 0,
+            multi_externs: 0,
+            direct_files: 0,
+            search_files: 0,
             transitive_trees: 0,
             cargo_wrappers: 0,
             wrapper_differences: 0,
@@ -556,15 +775,15 @@ impl Totals {
                 )
             })?;
             let actual = LogicalWords::capture(argv, Vec::new())?;
-            let extern_affix;
+            let (direct, search) = bound
+                .link
+                .as_ref()
+                .map_or((0, 0), |link| (link.direct.len(), link.search.len()));
+            let extern_affixes;
             let mut paired = Vec::new();
             paired
                 .try_reserve_exact(
-                    roles.len()
-                        + 1
-                        + groups
-                        + bound.operands.len()
-                        + 2 * usize::from(bound.link.is_some()),
+                    roles.len() + 1 + groups + bound.operands.len() + direct + search,
                 )
                 .map_err(|_| LIMIT)?;
             for role in roles {
@@ -594,32 +813,24 @@ impl Totals {
                 &actual.hashes,
                 &mut paired,
             )?;
-            let single = bound.link.is_some();
-            match (bound.link, paths.link) {
-                (Some((at, input, alias)), Some((position, name, file))) => {
-                    let translated = pair::pair_output(bazel, slug, counterparts, input, &file)?;
-                    if at != position
-                        || alias != name
-                        || file.producer == right
-                        || !pair::has_input(bazel, left, input)
-                        || !pair::has_input(slug, right, translated)
-                    {
-                        return Err(ROLE);
-                    }
-                    let identity = pair::logical_artifact(input)?;
+            match (&bound.link, paths.link) {
+                (Some(link), Some(observed)) => {
                     // The alias is literal even when it differs from the
-                    // crate's filename. Include it in the ordered commitment.
-                    extern_affix = format!("--extern={alias}=");
-                    paired.push(WordRole {
-                        position: at,
-                        identity,
-                        affix: &extern_affix,
-                    });
-                    paired.push(WordRole {
-                        position: at + 1,
-                        identity,
-                        affix: "-Ldependency=dirname",
-                    });
+                    // filename. Commit it with the paired File at this position.
+                    extern_affixes = link
+                        .direct
+                        .iter()
+                        .map(|(_, _, alias)| format!("--extern={alias}="))
+                        .collect::<Vec<_>>();
+                    link.pair(
+                        graphs,
+                        actions,
+                        roles.first().ok_or(ROLE)?,
+                        observed,
+                        &extern_affixes,
+                        &mut paired,
+                        &mut self.work,
+                    )?;
                 }
                 (None, None) => {}
                 _ => return Err(ROLE),
@@ -644,7 +855,7 @@ impl Totals {
             self.members += paths.stdlib.members.len();
             self.cargo_wrappers += usize::from(cargo);
             self.wrapper_differences += differences;
-            if single {
+            if search != 0 {
                 self.transitive_trees += bound
                     .operands
                     .iter()
@@ -689,8 +900,11 @@ impl Totals {
             commit(&mut self.digest);
             // These two controls project the previous rule sets across
             // the current roster. Exact historical ID sets use the frames.
-            self.single_externs += usize::from(single);
-            if !cargo && !single {
+            self.single_externs += usize::from(search == 1);
+            self.multi_externs += usize::from(search > 1);
+            self.direct_files += direct;
+            self.search_files += search;
+            if !cargo && search == 0 {
                 self.prior_wrapper_complete += 1;
                 commit(&mut self.prior_wrapper_digest);
                 if !paths.primary_has_plus {
@@ -715,7 +929,9 @@ impl Totals {
             "first_open_by_grammar":self.open_kinds,"refusals":self.refusals,
             "env_files":self.env_files,"stdlib_members":self.members,"work_left":self.work,
             "plus_primaries":self.plus_primaries,
-            "single_externs":self.single_externs,"transitive_trees":self.transitive_trees,
+            "single_externs":self.single_externs,"multi_externs":self.multi_externs,
+            "direct_files":self.direct_files, "search_files":self.search_files,
+            "transitive_trees":self.transitive_trees,
             "cargo_wrappers":self.cargo_wrappers, "wrapper_differences":self.wrapper_differences,
             "prior_wrapper_complete":self.prior_wrapper_complete,
             "prior_wrapper_sha256":(self.prior_wrapper_complete>0).then(||hex::encode(self.prior_wrapper_digest.finalize())),
@@ -798,7 +1014,7 @@ mod tests {
             input(1),
             root,
             vec![(2, input(3), hash(env))],
-            None,
+            &[],
             &mut work,
             |work, record| record(input(2), hash(WORDS[8]), work),
         )
@@ -817,7 +1033,7 @@ mod tests {
                 input(1),
                 "tc",
                 vec![(2, input(3), hash("env"))],
-                Some((input(6), path.to_owned())),
+                &[(input(6), path.to_owned())],
                 &mut 20_000,
                 |work, record| record(input(2), hash(WORDS[8]), work),
             )
@@ -862,7 +1078,7 @@ mod tests {
                     input(1),
                     "tc",
                     vec![(2, input(3), hash("env"))],
-                    Some((input(6), "dir/libother.rlib".into())),
+                    &[(input(6), "dir/libother.rlib".into())],
                     &mut 20_000,
                     |work, record| record(input(2), hash(WORDS[8]), work),
                 )
@@ -942,6 +1158,15 @@ mod tests {
         count: usize,
         edit: impl FnOnce(&mut Value, &mut Vec<String>),
     ) -> Result<Bound, &'static str> {
+        linked_request(env, count, false, edit)
+    }
+
+    fn linked_request(
+        env: bool,
+        count: usize,
+        multi: bool,
+        edit: impl FnOnce(&mut Value, &mut Vec<String>),
+    ) -> Result<Bound, &'static str> {
         let mut words = vec!["wrapper".to_owned()];
         let mut operands = Vec::new();
         if env {
@@ -970,20 +1195,31 @@ mod tests {
         }
         words.push("--".into());
         let launch = words.len();
-        words.extend(
-            [
-                "tc/bin/rustc",
-                "root.rs",
-                "--sysroot=tc",
-                "-L",
-                "tc/lib",
-                "--extern=dep=bin/libdep.so",
-                "-Ldependency=bin",
-            ]
-            .map(str::to_owned),
-        );
-        let mut bundle =
-            json!({"env":env.then_some([2,12]), "trees":trees, "extern":[launch+5,15,"dep"]});
+        words
+            .extend(["tc/bin/rustc", "root.rs", "--sysroot=tc", "-L", "tc/lib"].map(str::to_owned));
+        let at = words.len();
+        let mut files = vec![(input(6), "bin/libdep.so".into())];
+        let mut bundle = json!({"env":env.then_some([2,12]), "trees":trees});
+        words.push("--extern=dep=bin/libdep.so".into());
+        let opened = if multi {
+            words.extend(
+                [
+                    "--extern=renamed=lib/libother.rlib",
+                    "-Ldependency=lib",
+                    "-Ldependency=transitive",
+                ]
+                .map(str::to_owned),
+            );
+            files.insert(0, (input(80), "lib/libother.rlib".into()));
+            files.insert(1, (input(81), "transitive/libthird.rlib".into()));
+            bundle["externs"] = json!([[at, 15, "dep"], [at + 1, 16, "renamed"]]);
+            bundle["search"] = json!([[at + 2, 16], [at + 3, 17], [at + 4, 15]]);
+            [2, 3, words.len() - 7]
+        } else {
+            bundle["extern"] = json!([at, 15, "dep"]);
+            [1, 1, words.len() - 4]
+        };
+        words.push("-Ldependency=bin".into());
         edit(&mut bundle, &mut words);
         let packed = words
             .iter()
@@ -999,13 +1235,7 @@ mod tests {
                 digest.clone(),
                 digest.clone(),
                 false,
-                (
-                    words.len(),
-                    digest.clone(),
-                    1,
-                    digest,
-                    [1, 1, words.len() - 5],
-                ),
+                (words.len(), digest.clone(), 1, digest, opened),
                 vec![
                     (0, "wrapper".into(), 13, hex::encode(hash("wrapper"))),
                     (
@@ -1022,10 +1252,61 @@ mod tests {
             input(1),
             "tc",
             operands,
-            Some((input(6), "bin/libdep.so".into())),
+            &files,
             &mut 20_000,
             |work, record| record(input(2), hash("tc/lib"), work),
         )
+    }
+
+    #[test]
+    fn multi_extern_binds_independent_orders_and_exact_file_subset() {
+        for (env, count) in [(false, 0), (true, 0), (false, 2), (true, 2)] {
+            let mut bound = linked_request(env, count, true, |_, _| {}).unwrap();
+            let request = FamilyRequest::MultiExtern {
+                env,
+                count: count as u8,
+                direct: 2,
+                search: 3,
+            };
+            let mut work = request.quote();
+            assert_eq!(bound.reserve(&mut work), Some(request));
+            assert_eq!(work, 0);
+            let links = bound.link.unwrap();
+            assert_eq!(
+                links.direct.iter().map(|v| v.1).collect::<Vec<_>>(),
+                [input(6), input(80)]
+            );
+            assert_eq!(
+                links.search.iter().map(|v| v.1).collect::<Vec<_>>(),
+                [input(80), input(81), input(6)]
+            );
+        }
+        for (field, index, part, value) in [
+            ("externs", 0, 0, json!(usize::MAX)),
+            ("externs", 1, 0, json!(15)),
+            ("externs", 0, 1, json!(16)),
+            ("externs", 1, 1, json!(18)),
+            ("externs", 1, 2, json!("dep")),
+            ("externs", 1, 2, json!("other")),
+            ("search", 0, 0, json!(16)),
+            ("search", 1, 1, json!(15)),
+            ("search", 1, 1, json!(13)),
+            ("search", 2, 1, json!(0)),
+        ] {
+            assert!(linked_request(false, 0, true, |b, _| b[field][index][part] = value).is_err());
+        }
+        for field in ["env", "trees", "externs", "search"] {
+            assert!(
+                linked_request(false, 0, true, |b, _| {
+                    b.as_object_mut().unwrap().remove(field);
+                })
+                .is_err()
+            );
+        }
+        for pos in [2, 13, 14, 15, 16, 17] {
+            assert!(linked_request(false, 0, true, |_, w| w[pos] = "wrong".into()).is_err());
+        }
+        assert!(linked_request(false, 0, true, |_, w| w.swap(15, 16)).is_err());
     }
 
     #[test]
@@ -1319,6 +1600,15 @@ mod tests {
             source_paths: Vec::new(),
             source_visits: 0,
         };
+        // Count the wrapper once and reject missing, extra or unpaid inputs.
+        let roster = |expected, mut work| dependency_roster(&graph, 0, expected, &mut work);
+        assert_eq!(roster(BTreeSet::from([input(4), input(6)]), 5), Ok(()));
+        assert_eq!(roster(BTreeSet::from([input(4), input(6)]), 4), Err(LIMIT));
+        assert_eq!(roster(BTreeSet::from([input(4)]), 5), Err(ROLE));
+        assert_eq!(
+            roster(BTreeSet::from([input(4), input(6), input(7)]), 5),
+            Err(ROLE)
+        );
         let mut argv = WORDS.map(str::to_owned);
         for at in [0, 2, 4, 6, 8] {
             argv[at] = format!("slug/{}", argv[at]);
@@ -1334,7 +1624,10 @@ mod tests {
             totals.work = 100_000;
             let mut bound = bind("tc", "env").unwrap();
             if let Some((name, _, _, _)) = link {
-                bound.link = Some((9, input(6), name.to_owned()));
+                bound.link = Some(Links {
+                    direct: vec![(9, input(6), name.to_owned())],
+                    search: vec![(10, input(6))],
+                });
                 bound.words.hashes[9] = hash(&format!("--extern={name}=bin/libdep.rlib"));
                 bound.words.hashes[10] = hash("-Ldependency=bin");
             }
@@ -1346,7 +1639,10 @@ mod tests {
             let paths = FamilyPaths {
                 primary_has_plus,
                 unused_visits: [500, 1200, 0, 0],
-                link: link.map(|(_, pos, producer, alias)| (pos, alias.to_owned(), file(producer))),
+                link: link.map(|(_, pos, producer, alias)| FamilyLinks {
+                    direct: vec![(pos, alias.to_owned(), file(producer))],
+                    search: vec![(pos + 1, file(producer))],
+                }),
                 donor: file(anchor),
                 position: 6,
                 operands: vec![(2, WrapperOperand::Env, file(env))],
