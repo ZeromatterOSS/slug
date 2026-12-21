@@ -232,6 +232,7 @@ fn target_file_aliases(
     originals: &Originals,
     files: &[Option<AnalysisDepset>],
     wrapper: &AnalysisDepsetOccurrence,
+    include_wrapper: bool,
     work: &mut usize,
 ) -> Option<(FileAliasOrdinals, FileAliasOrdinals, u8)> {
     let (occurrences, wrapper_aliases) = {
@@ -245,6 +246,12 @@ fn target_file_aliases(
             } else {
                 *key = Some(occurrence);
             }
+        }
+        // A spare occurrence slot can certify the wrapper against the same
+        // live base and suffix. File aliases still use its final ordinal.
+        if include_wrapper {
+            spend(work, 1)?;
+            *keys.get_mut(files.len())? = Some(wrapper.clone());
         }
         let mut occurrences = file_alias_ordinals(&originals.depsets, &keys, work)?;
         if let DepsetOrdinalSuffix::Open(suffix) = &originals.depset_suffix {
@@ -343,19 +350,27 @@ fn target_sibling<'a>(
     if let Some(id) = lookup(base, key, work)? {
         return Some(existing(id));
     }
-    let late = match suffix {
-        DepsetOrdinalSuffix::Open(late) => {
-            if let Some(id) = lookup(late, key, work)? {
-                return Some(existing(MAX_DEPSET_OCCURRENCES as u32 + id));
-            }
-            Some(late)
-        }
-        _ => None,
-    };
+    if let DepsetOrdinalSuffix::Open(late) = suffix
+        && let Some(id) = lookup(late, key, work)?
+    {
+        return Some(existing(MAX_DEPSET_OCCURRENCES as u32 + id));
+    }
+    reserve_absent_sibling(base, suffix, work)
+}
+
+// Only after a paid miss against both live tables in this settlement.
+// A preparation-time absence does not authorize an append.
+fn reserve_absent_sibling<'a>(
+    base: &'a mut Depsets,
+    suffix: &'a mut DepsetOrdinalSuffix,
+    work: &mut usize,
+) -> Option<TargetSibling<'a>> {
     let (table, offset) = if base.len() < MAX_DEPSET_OCCURRENCES {
         (base, 0)
     } else {
-        let late = late?;
+        let DepsetOrdinalSuffix::Open(late) = suffix else {
+            return None;
+        };
         if late.len() == LATE_DEPSET_OCCURRENCES {
             return None;
         }
@@ -557,8 +572,8 @@ fn paired_fields<'a>(
     };
     #[cfg(not(all(test, feature = "installed-cquery-diagnostic")))]
     let prior_sibling = PriorSibling::Deferred;
-    // All old absence and unknown cases already perform their full lookup
-    // after Source in target_sibling. A staged row is never a witness.
+    // A staged absence is never a witness. Recheck the live tables
+    // after Source, either with the File aliases or in target_sibling.
     #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
     probe.point(7, *work);
     let raw_files = {
@@ -773,17 +788,36 @@ impl SealedCrateFields {
         let mut written = 0;
         for pair in cohort.rows {
             #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
-            let coordinate = pair.fields.coordinate;
+            let (coordinate, before, visits, bytes, mut phase) = {
+                let (used, limit) = writer.visit_usage();
+                let (encoded, capacity) = writer.encoded_byte_usage();
+                (
+                    pair.fields.coordinate,
+                    budget.0,
+                    limit - used,
+                    capacity - encoded,
+                    "frame",
+                )
+            };
             if !self.write_compile_data_pair(evaluation, writer, budget, digests, pair, prefix,
                 #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
                 audit.as_ref().is_some_and(|audit| audit.legacy),
+                #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+                audit.as_ref().is_some_and(|audit| audit.unbatched),
+                #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+                &mut phase,
             )? {
+                #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+                if let Some(audit) = audit.as_deref_mut() {
+                    audit.settlement_stop =
+                        Some((coordinate, phase, [before, budget.0, visits, bytes]));
+                }
                 break;
             }
             written += 1;
             #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
             if let Some(audit) = audit.as_deref_mut() {
-                audit.record(coordinate, writer.current_digest());
+                audit.record(coordinate, writer.current_digest(), before - budget.0);
             }
         }
         Ok(written)
@@ -799,6 +833,8 @@ impl SealedCrateFields {
         prefix: &PreparedFrozenPrefixIndex,
         #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
         legacy: bool,
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))] unbatched: bool,
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))] phase: &mut &'static str,
     ) -> Result<bool, GraphReceiptError> {
         let PreparedCompileDataPair { fields } = staged;
         let [node, slot, file_field, target_field] = fields.coordinate;
@@ -812,6 +848,10 @@ impl SealedCrateFields {
         let Some(originals) = self.0.as_mut() else {
             return Ok(false);
         };
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+        {
+            *phase = "aliases";
+        }
         let mut work = available;
         let mut target_rows = [[0u32; TARGET_WORDS]; SOURCE_FILE_BATCH];
         let ready = (|| {
@@ -839,12 +879,18 @@ impl SealedCrateFields {
                     &fields,
                     &mut target_rows[..target_count],
                     &mut work,
-                );
+                )
+                .map(|aliases| (aliases, None));
             }
+            let include_wrapper = target_count < SOURCE_FILE_BATCH
+                && matches!(fields.prior_sibling, PriorSibling::Deferred);
+            #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+            let include_wrapper = include_wrapper && !unbatched;
             let (occurrences, backing, target_aliases) = target_file_aliases(
                 originals,
                 &fields.target_files[..target_count],
                 &fields.target_occurrence,
+                include_wrapper,
                 &mut work,
             )?;
             for (index, row) in target_rows[..target_count].iter_mut().enumerate() {
@@ -858,23 +904,42 @@ impl SealedCrateFields {
                     files.depth() as u32,
                 ];
             }
-            Some(target_aliases)
+            let live_wrapper = include_wrapper.then(|| occurrences[target_count]);
+            Some((target_aliases, live_wrapper))
         })();
-        let Some(target_aliases) = ready else {
+        let Some((target_aliases, live_wrapper)) = ready else {
             budget.0 -= available - work;
             return Ok(false);
         };
 
-        let Some(sibling) = target_sibling(
-            &mut originals.depsets,
-            &mut originals.depset_suffix,
-            &fields.target_occurrence,
-            fields.prior_sibling.known_ordinal(),
-            &mut work,
-        ) else {
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+        {
+            *phase = "sibling";
+        }
+        // No ordinal mutation intervenes between the live scan and this
+        // reservation. Revalidate hits at their exact index as usual.
+        let sibling = match live_wrapper {
+            Some(None) => reserve_absent_sibling(
+                &mut originals.depsets,
+                &mut originals.depset_suffix,
+                &mut work,
+            ),
+            _ => target_sibling(
+                &mut originals.depsets,
+                &mut originals.depset_suffix,
+                &fields.target_occurrence,
+                live_wrapper.unwrap_or_else(|| fields.prior_sibling.known_ordinal()),
+                &mut work,
+            ),
+        };
+        let Some(sibling) = sibling else {
             budget.0 -= available - work;
             return Ok(false);
         };
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+        {
+            *phase = "prefix";
+        }
         let Ok(proof) = originals.resolver.prepare_indexed_frozen_companion(
             prefix,
             &fields.raw_keys[..fields.key_len],
@@ -884,6 +949,10 @@ impl SealedCrateFields {
             return Ok(false);
         };
         let mut wire = (visits, budget.1);
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+        {
+            *phase = "frozen";
+        }
         let result = write_paired_trial(
             &mut originals.resolver,
             sibling,
@@ -892,6 +961,10 @@ impl SealedCrateFields {
             &fields.raw_keys[..fields.key_len],
             &mut work,
             |sibling_ordinal, ordinals| {
+                #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+                {
+                    *phase = "wire";
+                }
                 let mut file_rows = [[0; 6]; super::MAX_MEMBERS];
                 for (i, row) in file_rows[..fields.raw_files.count].iter_mut().enumerate() {
                     row[..4].copy_from_slice(&ordinals[1 + i].ordinal().to_be_bytes());
@@ -1005,7 +1078,7 @@ fn tag26_file_alias_batches_preserve_source_order_and_exact_identity() {
     assert!(!prefers_file_alias_batch(&Originals::new().unwrap().file_nodes, files.len()));
     let (before, wrapper_key) = (originals.ordinal_checkpoint(), wrapper.occurrence());
     let mut available = 1 << 16;
-    let got = target_file_aliases(&originals, &files, &wrapper_key, &mut available).unwrap();
+    let got = target_file_aliases(&originals, &files, &wrapper_key, false, &mut available).unwrap();
     let spent = (1 << 16) - available;
     assert_eq!(got.2, 1 << 3);
     let suffix_id = Some(MAX_DEPSET_OCCURRENCES as u32 + 511);
@@ -1056,13 +1129,46 @@ fn tag26_file_alias_batches_preserve_source_order_and_exact_identity() {
 
     let mut exact = spent;
     assert_eq!(
-        target_file_aliases(&originals, &files, &wrapper_key, &mut exact),
+        target_file_aliases(&originals, &files, &wrapper_key, false, &mut exact),
         Some(got)
     );
     assert_eq!(exact, 0);
     let mut short = spent - 1;
-    assert!(target_file_aliases(&originals, &files, &wrapper_key, &mut short).is_none());
+    assert!(target_file_aliases(&originals, &files, &wrapper_key, false, &mut short).is_none());
     assert_eq!(originals.ordinal_checkpoint(), before);
+    assert!(target_file_aliases(&originals, &files, &wrapper_key, true, &mut available).is_none());
+    // Six and seven members both leave room for the wrapper. The new
+    // result must agree with an independent lookup in the same snapshot.
+    let absent = AnalysisDepsetOccurrence::new();
+    for count in [6, 7] {
+        let members = &files[..count];
+        for (key, expected) in [
+            (wrapper_key.clone(), Some(512)),
+            (files[0].as_ref().unwrap().occurrence(), suffix_id),
+            (absent.clone(), None),
+            (files[4].as_ref().unwrap().occurrence(), None),
+        ] {
+            let mut old = 1 << 16;
+            let reference =
+                target_file_aliases(&originals, members, &key, false, &mut old).unwrap();
+            assert_eq!(existing_sibling(&originals, &key, &mut old), Some(expected));
+            let mut left = 1 << 16;
+            let joined = target_file_aliases(&originals, members, &key, true, &mut left).unwrap();
+            assert_eq!(&joined.0[..count], &reference.0[..count]);
+            assert_eq!((joined.1, joined.2), (reference.1, reference.2));
+            assert_eq!(joined.0[count], expected);
+            assert!(left > old);
+            let mut exact = (1 << 16) - left;
+            let mut short = exact - 1;
+            assert_eq!(
+                target_file_aliases(&originals, members, &key, true, &mut exact),
+                Some(joined)
+            );
+            assert_eq!(exact, 0);
+            assert!(target_file_aliases(&originals, members, &key, true, &mut short).is_none());
+            assert_eq!(originals.ordinal_checkpoint(), before);
+        }
+    }
 }
 
 #[test]
@@ -1170,7 +1276,7 @@ fn paired_compile_data_wire_refusal_rolls_back_both_ordinal_banks() {
         )
         .unwrap()
     };
-    let attempt = |mut wire| {
+    let attempt = |mut wire, joined: bool| {
         let mut resolver = SealedOccurrenceResolver::new(1, 2048, 8192).unwrap();
         resolver.allow_late_ordinal_suffix(1).unwrap();
         assert_eq!(resolver.identify(&value(0)).unwrap().unwrap().ordinal(), 0);
@@ -1198,10 +1304,53 @@ fn paired_compile_data_wire_refusal_rolls_back_both_ordinal_banks() {
             .prepare_indexed_frozen_companion(&prefix, &keys[2..], &mut 128)
             .unwrap();
 
-        let mut siblings = Depsets::with_capacity(1);
-        let mut suffix = DepsetOrdinalSuffix::Closed;
-        let sibling =
-            target_sibling(&mut siblings, &mut suffix, &occurrence, None, &mut 128).unwrap();
+        let mut aliases = super::super::Originals::new().unwrap();
+        for _ in 0..MAX_DEPSET_OCCURRENCES {
+            aliases.depsets.insert(AnalysisDepsetOccurrence::new(), ());
+        }
+        let mut late = Depsets::with_capacity(128);
+        for _ in 0..119 {
+            late.insert(AnalysisDepsetOccurrence::new(), ());
+        }
+        aliases.depset_suffix = DepsetOrdinalSuffix::Open(late);
+        let old_len = aliases.ordinal_checkpoint().depsets;
+        let sibling = if joined {
+            use slug_build_api_v2::AnalysisArtifact;
+            use slug_build_api_v2::AnalysisValue;
+            use slug_build_api_v2::DepsetOrder;
+            use slug_identity_v2::CanonicalLabel;
+            let files = std::array::from_fn::<_, 6, _>(|i| {
+                let key = if i == 0 {
+                    occurrence.clone()
+                } else {
+                    AnalysisDepsetOccurrence::new()
+                };
+                let label = CanonicalLabel::parse("@@//pkg:one").unwrap();
+                Some(
+                    AnalysisDepset::new_with_occurrence(
+                        key,
+                        DepsetOrder::Default,
+                        vec![AnalysisValue::artifact(AnalysisArtifact::Source(label))],
+                        vec![],
+                    )
+                    .unwrap(),
+                )
+            });
+            let (ids, _, mask) =
+                target_file_aliases(&aliases, &files, &occurrence, true, &mut 8192).unwrap();
+            assert_eq!((ids[files.len()], mask), (None, 1));
+            reserve_absent_sibling(&mut aliases.depsets, &mut aliases.depset_suffix, &mut 8192)
+        } else {
+            target_sibling(
+                &mut aliases.depsets,
+                &mut aliases.depset_suffix,
+                &occurrence,
+                None,
+                &mut 8192,
+            )
+        }
+        .unwrap();
+        assert_eq!(sibling.ordinal as usize, old_len);
         let mut writer = new_writer();
         let result = write_paired_trial(
             &mut resolver,
@@ -1234,13 +1383,16 @@ fn paired_compile_data_wire_refusal_rolls_back_both_ordinal_banks() {
             result,
             wire,
             ordinal_delta,
-            siblings.len(),
+            aliases.ordinal_checkpoint().depsets - old_len,
             writer.finish().unwrap(),
         )
     };
     // Supplement framing, two body digest anchors, ordered header and two slots.
     let exact = (8, 37 + 2 * 32 + 11 * 4 + 6 + TARGET_WORDS * 4);
-    let (accepted, remaining, new_frozen, new_sibling, digest) = attempt(exact);
+    let expected = attempt(exact, false);
+    let actual = attempt(exact, true);
+    assert_eq!(expected, actual);
+    let (accepted, remaining, new_frozen, new_sibling, digest) = actual;
     assert_eq!(
         (accepted, remaining, new_frozen, new_sibling),
         (Ok(()), (0, 0), 2, 1)
@@ -1250,7 +1402,10 @@ fn paired_compile_data_wire_refusal_rolls_back_both_ordinal_banks() {
         ((exact.0 - 1, exact.1), GraphReceiptLimit::Visits),
         ((exact.0, exact.1 - 1), GraphReceiptLimit::Bytes),
     ] {
-        let (refused, _, new_frozen, new_sibling, digest) = attempt(allowance);
+        let expected = attempt(allowance, false);
+        let actual = attempt(allowance, true);
+        assert_eq!(expected, actual);
+        let (refused, _, new_frozen, new_sibling, digest) = actual;
         assert_eq!(refused, Err(GraphReceiptError::Limit(limit)));
         assert_eq!((new_frozen, new_sibling), (0, 0));
         assert_eq!(new_writer().finish().unwrap(), digest);

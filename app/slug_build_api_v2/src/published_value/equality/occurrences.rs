@@ -220,6 +220,22 @@ impl SourceFrozenOrdinalFrame<'_> {
         }
     }
 
+    /// Source retries frequently revisit the same terminal originals.
+    /// A hit in the reversible table needs no search of the sealed suffix.
+    #[doc(hidden)]
+    pub fn identify_prefer_terminal(
+        &mut self,
+        value: &PublishedValueRef,
+    ) -> (
+        Result<Option<SealedOccurrenceOrdinal>, PublishedValueError>,
+        [usize; 3],
+    ) {
+        if self.checkpoint & Self::TERMINAL == 0 {
+            return self.identify(value);
+        }
+        self.resolver.identify_metered::<true>(value)
+    }
+
     pub fn reserve_sibling<K: Eq + std::hash::Hash, V>(
         &mut self,
         count: usize,
@@ -1223,12 +1239,22 @@ impl SealedOccurrenceResolver {
         Result<Option<SealedOccurrenceOrdinal>, PublishedValueError>,
         [usize; 3],
     ) {
+        self.identify_metered::<false>(value)
+    }
+
+    fn identify_metered<const PREFER_TERMINAL: bool>(
+        &mut self,
+        value: &PublishedValueRef,
+    ) -> (
+        Result<Option<SealedOccurrenceOrdinal>, PublishedValueError>,
+        [usize; 3],
+    ) {
         let before = self.remaining_work;
         let key = self.frozen_key(value, None);
         let before_ordinal = self.remaining_work;
         let mut probes = 0;
         let result = key.and_then(|key| {
-            key.map(|key| self.frozen_ordinal_counted(key, Some(&mut probes)))
+            key.map(|key| self.frozen_ordinal_counted::<PREFER_TERMINAL>(key, Some(&mut probes)))
                 .transpose()
         });
         (
@@ -1393,10 +1419,10 @@ impl SealedOccurrenceResolver {
         &mut self,
         key: NonZeroUsize,
     ) -> Result<SealedOccurrenceOrdinal, PublishedValueError> {
-        self.frozen_ordinal_counted(key, None)
+        self.frozen_ordinal_counted::<false>(key, None)
     }
 
-    fn frozen_ordinal_counted(
+    fn frozen_ordinal_counted<const PREFER_TERMINAL: bool>(
         &mut self,
         key: NonZeroUsize,
         probes: Option<&mut usize>,
@@ -1417,10 +1443,29 @@ impl SealedOccurrenceResolver {
             self.ordinal_suffix = Some(self.reserve_sibling_index(self.suffix_limit)?);
         }
         let suffix = self.ordinal_suffix.as_mut().expect("admitted late ordinal suffix");
-        spend_receipt_work(&mut self.remaining_work, 1)?;
         let base = self.ordinal_limit;
-        if let Some(index) = suffix.get_index_of_hashed(key.as_ref()) {
-            return Ok(SealedOccurrenceOrdinal((base + index) as u32));
+        let find_suffix = |suffix: &SmallMap<NonZeroUsize, ()>, work: &mut usize| {
+            spend_receipt_work(work, 1)?;
+            Ok::<_, PublishedValueError>(
+                suffix
+                    .get_index_of_hashed(key.as_ref())
+                    .map(|index| SealedOccurrenceOrdinal((base + index) as u32)),
+            )
+        };
+        // A terminal key was admitted only after both earlier tiers missed.
+        // Rollback clears the entire tail before it can shorten either tier.
+        // Keep suffix-first when a worst-case probe could strand a suffix hit.
+        let terminal_first = PREFER_TERMINAL
+            && suffix.len() == self.suffix_limit
+            && self
+                .suffix_growth
+                .is_none_or(|cap| cap == Self::SPENT_SUFFIX_GROWTH)
+            && self.terminal_ordinals.as_ref().is_some_and(|tail| {
+                !tail.is_empty()
+                    && self.remaining_work > TerminalOrdinals::lookup_work_upper_bound(tail.len())
+            });
+        if !terminal_first && let Some(found) = find_suffix(suffix, &mut self.remaining_work)? {
+            return Ok(found);
         }
         if suffix.len() == self.suffix_limit {
             if let Some(maximum) = self.suffix_growth
@@ -1455,9 +1500,18 @@ impl SealedOccurrenceResolver {
                 };
                 let index = match entry? {
                     TerminalEntry::Found(index) => index,
-                    TerminalEntry::Vacant(entry) => entry
-                        .insert(|| spend_receipt_work(&mut self.remaining_work, 2))?
-                        .ok_or(PublishedValueError::Limit(limit))?,
+                    TerminalEntry::Vacant(entry) => {
+                        // Retain the paid vacancy across the suffix check.
+                        // Even a full tail must still return an earlier alias.
+                        if terminal_first
+                            && let Some(found) = find_suffix(suffix, &mut self.remaining_work)?
+                        {
+                            return Ok(found);
+                        }
+                        entry
+                            .insert(|| spend_receipt_work(&mut self.remaining_work, 2))?
+                            .ok_or(PublishedValueError::Limit(limit))?
+                    }
                 };
                 return Ok(SealedOccurrenceOrdinal((base + index) as u32));
             }
@@ -1719,7 +1773,7 @@ fn terminal_ordinals_preserve_work_and_prior_aliases_at_large_requested_capacity
         table.remaining_work = 3;
         let mut probes = 0;
         assert!(matches!(
-            table.frozen_ordinal_counted(fresh(3), Some(&mut probes)),
+            table.frozen_ordinal_counted::<false>(fresh(3), Some(&mut probes)),
             Err(PublishedValueError::Limit("receipt original occurrence work")),
         ));
         assert_eq!(probes, 1);
@@ -1727,7 +1781,7 @@ fn terminal_ordinals_preserve_work_and_prior_aliases_at_large_requested_capacity
         table.remaining_work = 4;
         assert_eq!(
             table
-                .frozen_ordinal_counted(fresh(3), Some(&mut probes))
+                .frozen_ordinal_counted::<false>(fresh(3), Some(&mut probes))
                 .unwrap()
                 .ordinal(),
             2
@@ -1769,7 +1823,7 @@ fn terminal_ordinals_skip_unassigned_rows_of_an_existing_suffix() {
     let mut probes = 0;
     resolver.remaining_work = 3;
     assert_eq!(
-        resolver.frozen_ordinal_counted(key(3), Some(&mut probes)),
+        resolver.frozen_ordinal_counted::<false>(key(3), Some(&mut probes)),
         Err(PublishedValueError::Limit(
             "receipt original occurrence work"
         )),
@@ -1778,7 +1832,7 @@ fn terminal_ordinals_skip_unassigned_rows_of_an_existing_suffix() {
     resolver.remaining_work = 4;
     assert_eq!(
         resolver
-            .frozen_ordinal_counted(key(3), Some(&mut probes))
+            .frozen_ordinal_counted::<false>(key(3), Some(&mut probes))
             .unwrap()
             .ordinal(),
         2,
@@ -1801,7 +1855,7 @@ fn terminal_ordinals_skip_unassigned_rows_of_an_existing_suffix() {
     assert_eq!(lazy.suffix_limit, 4);
     assert_eq!(lazy.frozen_ordinal(key(1)).unwrap().ordinal(), 0);
     assert_eq!(
-        lazy.frozen_ordinal_counted(key(2), Some(&mut probes))
+        lazy.frozen_ordinal_counted::<false>(key(2), Some(&mut probes))
             .unwrap()
             .ordinal(),
         1,
@@ -2062,6 +2116,55 @@ mod tests {
         assert_eq!(resolver.remaining_work(), 1);
         assert_eq!(resolver.ordinal_checkpoint(), 3);
 
+        // One lookup of the same committed terminal key saves one suffix
+        // probe. A real suffix hit still resolves to the earlier ordinal.
+        resolver.remaining_work = 12;
+        {
+            let mut f = resolver.open_source_ordinal_frame(15, true);
+            let (old, old_cost) = f.identify(&source);
+            let (hit, cost) = f.identify_prefer_terminal(&source);
+            assert_eq!(old, hit);
+            assert_eq!(old_cost, [1, 2, 1]);
+            assert_eq!(cost, [1, 1, 1]);
+            let (prior, cost) = f.identify_prefer_terminal(&suffix);
+            assert_eq!(prior.unwrap().unwrap().ordinal(), 1);
+            assert_eq!(cost[0..2], [1, 2]);
+            assert_eq!(f.commit(), 0);
+        }
+        resolver.remaining_work = 2;
+        {
+            let mut f = resolver.open_source_ordinal_frame(15, true);
+            let (prior, cost) = f.identify_prefer_terminal(&suffix);
+            assert_eq!(prior.unwrap().unwrap().ordinal(), 1);
+            assert_eq!(cost, [1, 1, 0]);
+            assert_eq!(f.remaining_work(), 0);
+        }
+        for budget in [4, 5, 8] {
+            resolver.remaining_work = budget;
+            let mut f = resolver.open_source_ordinal_frame(15, true);
+            let (result, cost) = f.identify_prefer_terminal(&foreign);
+            if budget == 4 {
+                assert_eq!(
+                    result,
+                    Err(PublishedValueError::Limit(
+                        "receipt original occurrence work"
+                    ))
+                );
+                assert_eq!(cost[0..2], [1, 2]);
+                assert_eq!(f.remaining_work(), 1);
+            } else {
+                assert_eq!(result.unwrap().unwrap().ordinal(), 3);
+                assert_eq!(cost[0..2], [1, 4]);
+                if budget == 8 {
+                    let (again, cost) = f.identify_prefer_terminal(&foreign);
+                    assert_eq!(again.unwrap().unwrap().ordinal(), 3);
+                    assert_eq!(cost[0..2], [1, 1]);
+                }
+            }
+            drop(f);
+            assert_eq!(resolver.ordinal_checkpoint(), 3);
+        }
+
         resolver.remaining_work = 8;
         {
             let mut frame = resolver.open_source_ordinal_frame(15, true);
@@ -2081,6 +2184,28 @@ mod tests {
         }
         assert_eq!(resolver.remaining_work(), 0);
         assert_eq!(resolver.ordinal_checkpoint(), 4);
+
+        // Exhaust the terminal allocation. A vacancy must still consult
+        // the earlier suffix before reporting the entry limit.
+        resolver.remaining_work = 128;
+        for n in 5..=10 {
+            resolver
+                .frozen_ordinal(NonZeroUsize::new(n).unwrap())
+                .unwrap();
+        }
+        assert_eq!(resolver.ordinal_checkpoint(), 10);
+        let mut frame = resolver.open_source_ordinal_frame(15, true);
+        let (prior, cost) = frame.identify_prefer_terminal(&suffix);
+        assert_eq!(prior.unwrap().unwrap().ordinal(), 1);
+        assert!(cost[2] > 0);
+        assert_eq!(
+            frame.identify_prefer_terminal(&value(11)).0,
+            Err(PublishedValueError::Limit(
+                "receipt original occurrence entries"
+            ))
+        );
+        drop(frame);
+        assert_eq!(resolver.ordinal_checkpoint(), 10);
     }
 
     fn mixed(imported_payload: i64) -> PublishedValueRef {

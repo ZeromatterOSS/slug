@@ -3577,7 +3577,11 @@ fn finish_terminal_source_targets(
     if let Some(audit) = audit.as_deref_mut() {
         audit.queue = pending.map(SourceRetries::census);
         audit.before = writer.writer.current_digest().ok();
-        audit.observe(coverage.proved, &writer.writer);
+        audit.observe(
+            coverage.proved,
+            &writer.writer,
+            fields.terminal_source_frontier()[2],
+        );
     }
     let pending = if ready {
         pending
@@ -3615,17 +3619,30 @@ fn finish_terminal_source_targets(
             return Err(failure(GraphReceiptError::Unsupported("missing terminal source target provider")));
         };
         let outcome = writer.write(|writer| {
-            fields.write_selected_source_field(writer, budget, (node as u32, slot as u32),
-                provider, context.sources, context.artifacts_digest, Some(&mut retry.originals))
+            fields.write_selected_source_field(
+                writer,
+                budget,
+                (node as u32, slot as u32),
+                provider,
+                context.sources,
+                context.artifacts_digest,
+                Some(&mut retry.originals),
+                #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+                audit.as_ref().is_some_and(|audit| audit.suffix_first),
+            )
         })?;
         retry.observe(&outcome);
-        Ok(match outcome {
+        let stop = match outcome {
             sealed_crate_fields::SourceFieldAdmission::Written => {
                 coverage.proved += 1;
                 coverage.origins[SourceOriginalGate::FrozenEntries as usize] -= 1;
                 #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
                 if let Some(audit) = audit.as_deref_mut() {
-                    audit.observe(coverage.proved, &writer.writer);
+                    audit.observe(
+                        coverage.proved,
+                        &writer.writer,
+                        fields.terminal_source_frontier()[2],
+                    );
                 }
                 None
             }
@@ -3633,7 +3650,14 @@ fn finish_terminal_source_targets(
             sealed_crate_fields::SourceFieldAdmission::OriginalUnproved(SourceOriginalGate::FrozenWork)
                 => Some(SourceRetryStop::FrozenWork),
             _ => None,
-        })
+        };
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+        if stop.is_some()
+            && let Some(audit) = audit.as_deref_mut()
+        {
+            audit.stopped = Some([node, slot]);
+        }
+        Ok(stop)
     };
     let stop = (|| -> ReceiptResult<Option<SourceRetryStop>> {
         match pending {
@@ -3712,7 +3736,11 @@ fn finish_terminal_source_targets(
                     coverage.shape -= 1;
                     #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
                     if let Some(audit) = audit.as_deref_mut() {
-                        audit.observe(coverage.proved, &writer.writer);
+                        audit.observe(
+                            coverage.proved,
+                            &writer.writer,
+                            fields.terminal_source_frontier()[2],
+                        );
                     }
                 }
                 Limit | OriginalUnproved(SourceOriginalGate::FrozenWork) => break,
@@ -3731,18 +3759,24 @@ fn finish_terminal_source_targets(
 #[derive(Default)]
 struct SourceRetryAudit {
     legacy: bool,
+    suffix_first: bool,
     requested: Option<usize>,
     before: Option<GraphReceiptDigest>,
     prefix: Option<GraphReceiptDigest>,
     after: Option<GraphReceiptDigest>,
     queue: Option<[usize; 3]>,
     visited: [usize; 2],
+    stopped: Option<[usize; 2]>,
+    last_work: usize,
+    prefix_work: Option<usize>,
 }
 
 #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
 impl SourceRetryAudit {
-    fn observe(&mut self, proved: usize, writer: &GraphReceiptWriter) {
+    fn observe(&mut self, proved: usize, writer: &GraphReceiptWriter, remaining: usize) {
+        self.last_work = remaining;
         if self.requested == Some(proved) && self.prefix.is_none() {
+            self.prefix_work = Some(remaining);
             self.prefix = writer.current_digest().ok();
         }
     }
@@ -3754,10 +3788,15 @@ type PairPreparationCensus = ([usize; 6], Option<([Option<usize>; 2], usize, [us
 #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
 struct PairPreparationAudit {
     legacy: bool,
+    unbatched: bool,
     source: SourceRetryAudit,
     preparation: Option<PairPreparationCensus>,
+    // First uncommitted coordinate, phase, pair visit budget before and
+    // after the attempt, then writer visit and byte headroom on entry.
+    settlement_stop: Option<([u32; 4], &'static str, [usize; 4])>,
     primary: Option<GraphReceiptDigest>,
     rows: [Option<([u32; 4], GraphReceiptDigest)>; 32],
+    visits: [usize; 32],
     len: usize,
     capture_refused: bool,
 }
@@ -3765,21 +3804,144 @@ struct PairPreparationAudit {
 #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
 impl PairPreparationAudit {
     fn new(legacy: bool) -> Self {
-        Self { legacy, source: SourceRetryAudit::default(), preparation: None, primary: None, rows: [None; 32], len: 0, capture_refused: false }
+        Self {
+            legacy,
+            unbatched: legacy,
+            source: SourceRetryAudit::default(),
+            preparation: None,
+            settlement_stop: None,
+            primary: None,
+            rows: [None; 32],
+            visits: [0; 32],
+            len: 0,
+            capture_refused: false,
+        }
     }
 
-    fn record(&mut self, coordinate: [u32; 4], digest: Result<GraphReceiptDigest, GraphReceiptError>) {
+    fn record(
+        &mut self,
+        coordinate: [u32; 4],
+        digest: Result<GraphReceiptDigest, GraphReceiptError>,
+        visits: usize,
+    ) {
         let (Some(slot), Ok(digest)) = (self.rows.get_mut(self.len), digest) else {
             self.capture_refused = true;
             return;
         };
         *slot = Some((coordinate, digest));
+        self.visits[self.len] = visits;
         self.len += 1;
+    }
+
+    fn prefix_visits(&self, count: usize) -> Option<usize> {
+        (count != 0 && count <= self.len).then(|| self.visits[..count].iter().sum())
     }
 
     fn last(&self, count: usize) -> Option<GraphReceiptDigest> {
         if count == 0 { self.primary }
         else { self.rows.get(count - 1).copied().flatten().map(|(_, digest)| digest) }
+    }
+}
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+const CLEAN_SOURCE_FLOOR: usize = 171;
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+impl PairPreparationAudit {
+    fn check_preparation(&self) -> Result<(), &'static str> {
+        let ([offered, spent, capacity, prepared, checked, deferred], stop) =
+            self.preparation.ok_or("missing_pair_preparation")?;
+        if spent > offered || prepared > capacity || self.len > prepared {
+            return Err("pair_preparation_bounds");
+        }
+        if self.len == 0 || self.settlement_stop.is_some() != (self.len < prepared) {
+            return Err("pair_settlement_evidence");
+        }
+        let (observed, unexpected) = if self.legacy {
+            (checked, deferred)
+        } else {
+            (deferred, checked)
+        };
+        // Once the sibling decision succeeds, phases 7 through 10 can
+        // still refuse the one in-flight pair before it is staged.
+        let in_flight = usize::from(matches!(stop, Some((_, 7..=10, _))));
+        if unexpected != 0 || observed.checked_sub(prepared) != Some(in_flight) {
+            return Err("pair_preparation_mode");
+        }
+        Ok(())
+    }
+
+    fn check_coverage(&self, source: usize) -> Result<(), &'static str> {
+        if source < CLEAN_SOURCE_FLOOR {
+            return Err("required_source_count");
+        }
+        if self.len < 12 {
+            return Err("required_tag26_count");
+        }
+        self.check_preparation()
+    }
+}
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+#[test]
+fn clean_pair_gate_counts_commits_and_checks_preparation_mode() {
+    let mut reference = PairPreparationAudit::new(true);
+    reference.len = 5;
+    reference.preparation = Some(([64, 64, 12, 6, 6, 0], None));
+    assert_eq!(
+        reference.check_preparation(),
+        Err("pair_settlement_evidence")
+    );
+    let stopped = Some(([1, 2, 2, 3], "sibling", [3, 1, 64, 64]));
+    reference.settlement_stop = stopped;
+    assert_eq!(reference.check_preparation(), Ok(()));
+    for committed in [0, 6] {
+        reference.len = committed;
+        assert_eq!(
+            reference.check_preparation(),
+            Err("pair_settlement_evidence")
+        );
+    }
+    let mut candidate = PairPreparationAudit::new(false);
+    candidate.len = 12;
+    assert_eq!(
+        candidate.check_coverage(171),
+        Err("missing_pair_preparation")
+    );
+    candidate.preparation = Some(([64, 63, 16, 13, 0, 13], None));
+    candidate.settlement_stop = stopped;
+    assert_eq!(candidate.check_coverage(171), Ok(()));
+    assert_eq!(candidate.check_coverage(170), Err("required_source_count"));
+    candidate.len = 11;
+    assert_eq!(candidate.check_coverage(171), Err("required_tag26_count"));
+    candidate.len = 12;
+    for rows in [
+        [64, 65, 16, 13, 0, 13],
+        [64, 63, 12, 13, 0, 13],
+        [64, 63, 16, 11, 0, 13],
+    ] {
+        candidate.preparation = Some((rows, None));
+        assert_eq!(
+            candidate.check_coverage(171),
+            Err("pair_preparation_bounds")
+        );
+    }
+    candidate.preparation = Some((
+        [64, 63, 16, 13, 0, 14],
+        Some(([Some(1), Some(2)], 7, [2, 1])),
+    ));
+    assert_eq!(candidate.check_coverage(171), Ok(()));
+    candidate.preparation = Some((
+        [64, 63, 16, 13, 0, 14],
+        Some(([Some(1), Some(2)], 5, [2, 1])),
+    ));
+    assert_eq!(candidate.check_coverage(171), Err("pair_preparation_mode"));
+    for rows in [
+        [64, 63, 16, 13, 1, 13],
+        [64, 63, 16, 13, 0, 12],
+        [64, 63, 16, 13, 0, 14],
+    ] {
+        candidate.preparation = Some((rows, None));
+        assert_eq!(candidate.check_coverage(171), Err("pair_preparation_mode"));
     }
 }
 
@@ -3802,26 +3964,60 @@ pub(super) fn check_clean_compile_data_pair_preparation(evaluation: &CqueryComma
             "source_before": audit.source.before.map(|row| row.sha256),
             "source_prefix": audit.source.prefix.map(|row| row.sha256),
             "source_after": audit.source.after.map(|row| row.sha256),
+            "source_stop": audit.source.stopped,
             "pair_preparation": audit.preparation,
+            "settlement_stop": audit.settlement_stop,
         })
     }
-    // All three receipts share one genuine accepted Cquery evaluation. The
-    // first retires its original proof state before the next receipt starts.
+    // Vary one decision at a time within the same accepted evaluation.
+    // Each receipt retires its original proof state before the next starts.
     let mut source_old = PairPreparationAudit::new(true);
     source_old.source.legacy = true;
+    source_old.source.suffix_first = true;
     let old = cquery_receipt(evaluation, &mut None, Some(&mut source_old));
+    let mut compact = PairPreparationAudit::new(true);
+    compact.source.suffix_first = true;
+    compact.source.requested = old.as_ref().ok().map(|r| r.source_target_fields.proved);
+    let previous = cquery_receipt(evaluation, &mut None, Some(&mut compact));
     let mut baseline = PairPreparationAudit::new(true);
-    baseline.source.requested = old.as_ref().ok().map(|r| r.source_target_fields.proved);
+    baseline.source.requested = previous
+        .as_ref()
+        .ok()
+        .map(|r| r.source_target_fields.proved);
     let ordinary = cquery_receipt(evaluation, &mut None, Some(&mut baseline));
     let source_check = (|| {
         let old = old.as_ref().map_err(|_| "legacy_source_receipt")?;
+        let prior = previous.as_ref().map_err(|_| "compact_source_receipt")?;
         let new = ordinary.as_ref().map_err(|_| "candidate_source_receipt")?;
-        if sections(old) != sections(new) || old.provider_payloads_unprojected != new.provider_payloads_unprojected {
-            return Err("source_required_sections");
+        for (reference, before, after) in [
+            (old, &source_old.source, &compact.source),
+            (prior, &compact.source, &baseline.source),
+        ] {
+            if sections(reference) != sections(new)
+                || reference.provider_payloads_unprojected != new.provider_payloads_unprojected
+            {
+                return Err("source_required_sections");
+            }
+            if before.before.is_none()
+                || before.before != after.before
+                || before.after.is_none()
+                || before.after != after.prefix
+            {
+                return Err("source_old_prefix");
+            }
         }
-        if source_old.source.before.is_none() || source_old.source.before != baseline.source.before
-            || source_old.source.after.is_none() || source_old.source.after != baseline.source.prefix {
-            return Err("source_old_prefix");
+        // Compare work at the exact old boundary, before either lane
+        // spends anything on the next (possibly refused) frame.
+        if prior.source_target_fields.terminal != new.source_target_fields.terminal
+            || baseline
+                .source
+                .prefix_work
+                .is_none_or(|left| left <= compact.source.last_work)
+        {
+            return Err("source_prefix_work");
+        }
+        if compact.source.queue != baseline.source.queue {
+            return Err("compact_source_queue");
         }
         let [_, old_rows, old_bytes] = source_old.source.queue.ok_or("source_queue")?;
         let [layout, new_rows, new_bytes] = baseline.source.queue.ok_or("source_queue")?;
@@ -3830,64 +4026,114 @@ pub(super) fn check_clean_compile_data_pair_preparation(evaluation: &CqueryComma
         {
             return Err("source_queue");
         }
-        if baseline.source.visited[0] < source_old.source.visited[0]
+        if compact.source.visited[0] < source_old.source.visited[0]
+            || compact.source.visited[1] > compact.source.visited[0]
             || source_old.source.visited[1] <= source_old.source.visited[0]
             || baseline.source.visited[1] > baseline.source.visited[0]
         {
             return Err("source_visit_savings");
         }
-        if new.source_target_fields.proved < 164
-            || new.source_target_fields.proved < old.source_target_fields.proved {
+        if new.source_target_fields.proved < CLEAN_SOURCE_FLOOR
+            || prior.source_target_fields.proved < old.source_target_fields.proved
+            || new.source_target_fields.proved < prior.source_target_fields.proved
+        {
             return Err("required_source_count");
         }
         Ok(())
     })();
-    println!("SLUG_INSTALLED_CLEAN_SOURCE_COORDINATES {}", serde_json::json!({
-        "passed": source_check.is_ok(), "reason": source_check.as_ref().err(),
-        "lanes": [old.as_ref().ok().map(|r| summary(r,&source_old)),
-            ordinary.as_ref().ok().map(|r| summary(r,&baseline))],
-    }));
+    println!(
+        "SLUG_INSTALLED_CLEAN_SOURCE_COORDINATES {}",
+        serde_json::json!({
+            "passed": source_check.is_ok(), "reason": source_check.as_ref().err(),
+            "compact_prefix_remaining": [Some(compact.source.last_work), baseline.source.prefix_work],
+            "compact_suffix_first": previous.as_ref().ok().map(|r| summary(r,&compact)),
+            "lanes": [old.as_ref().ok().map(|r| summary(r,&source_old)),
+                ordinary.as_ref().ok().map(|r| summary(r,&baseline))],
+        })
+    );
     drop(old);
+    drop(previous);
+    let mut unbatched = PairPreparationAudit::new(false);
+    unbatched.unbatched = true;
+    let scalar = cquery_receipt(evaluation, &mut None, Some(&mut unbatched));
     let mut candidate = PairPreparationAudit::new(false);
     candidate.source.requested = baseline.source.requested;
     let new = cquery_receipt(evaluation, &mut None, Some(&mut candidate));
     let mut source = None;
     let mut old_prefix = None;
+    let prefix_visits = [
+        unbatched.prefix_visits(unbatched.len),
+        candidate.prefix_visits(unbatched.len),
+    ];
     let compare = (|| {
         let old = ordinary.as_ref().map_err(|_| "legacy_receipt")?;
         let new = new.as_ref().map_err(|_| "candidate_receipt")?;
         source = Some([old.source_target_fields.proved, new.source_target_fields.proved]);
         old_prefix = candidate.last(baseline.len).map(|prefix| [old.provider_identities.sha256,prefix.sha256]);
-        if baseline.capture_refused || candidate.capture_refused { return Err("pair_capture_bound"); }
-        if sections(old) != sections(new) || old.provider_payloads_unprojected != new.provider_payloads_unprojected {
-            return Err("required_sections");
+        let scalar = scalar.as_ref().map_err(|_| "unbatched_receipt")?;
+        if candidate.capture_refused
+            || candidate.last(candidate.len) != Some(new.provider_identities)
+        {
+            return Err("candidate_tag26_capture");
         }
-        if baseline.source.after.is_none() || baseline.source.after != candidate.source.after
-            || baseline.primary.is_none() || baseline.primary != candidate.primary {
-            return Err("required_source_and_tag24_prefix");
+        for (reference, audit) in [(old, &baseline), (scalar, &unbatched)] {
+            audit.check_preparation()?;
+            if sections(reference) != sections(new)
+                || reference.provider_payloads_unprojected != new.provider_payloads_unprojected
+            {
+                return Err("required_sections");
+            }
+            if audit.source.after.is_none()
+                || audit.source.after != candidate.source.after
+                || audit.primary.is_none()
+                || audit.primary != candidate.primary
+                || reference.source_target_fields.proved != new.source_target_fields.proved
+            {
+                return Err("required_source_and_tag24_prefix");
+            }
+            if audit.capture_refused
+                || candidate.len < audit.len
+                || audit.rows[..audit.len] != candidate.rows[..audit.len]
+                || audit.last(audit.len) != Some(reference.provider_identities)
+            {
+                return Err("committed_tag26_prefix");
+            }
         }
-        if candidate.len < baseline.len || baseline.rows[..baseline.len] != candidate.rows[..baseline.len]
-            || baseline.last(baseline.len) != Some(old.provider_identities) || candidate.last(candidate.len) != Some(new.provider_identities) {
-            return Err("committed_tag26_prefix");
+        if unbatched.preparation != candidate.preparation {
+            return Err("changed_pair_preparation");
         }
-        if new.source_target_fields.proved < 164 || old.source_target_fields.proved != new.source_target_fields.proved {
-            return Err("required_source_count");
+        if !matches!(prefix_visits, [Some(old), Some(new)] if new < old) {
+            return Err("pair_prefix_work");
         }
-        if candidate.len < 11 { return Err("required_tag26_count"); }
-        Ok(())
+        candidate.check_coverage(new.source_target_fields.proved)
     })();
-    println!("SLUG_INSTALLED_CLEAN_COMPILE_DATA_PAIR {}", serde_json::json!({
-        "passed": compare.is_ok(), "reason": compare.as_ref().err(), "source": source,
-        "counts": [baseline.len, candidate.len],
-        "tag24_prefix": [baseline.primary.map(|row| row.sha256), candidate.primary.map(|row| row.sha256)],
-        "old_prefix": old_prefix,
-        "old_last": baseline.rows[..baseline.len].last().copied().flatten().map(|(coordinate, _)| coordinate),
-        "new_last": candidate.rows[..candidate.len].last().copied().flatten().map(|(coordinate, _)| coordinate),
-    }));
-    println!("SLUG_INSTALLED_CLEAN_PAIR_PREPARATION_CENSUS {}", serde_json::json!({
-        "lanes": [ordinary.as_ref().ok().map(|r| summary(r,&baseline)),
-            new.as_ref().ok().map(|r| summary(r,&candidate))],
-    }));
+    println!(
+        "SLUG_INSTALLED_CLEAN_COMPILE_DATA_PAIR {}",
+        serde_json::json!({
+            "passed": compare.is_ok(), "reason": compare.as_ref().err(), "source": source,
+            "counts": [baseline.len, candidate.len],
+            "tag24_prefix": [baseline.primary.map(|row| row.sha256), candidate.primary.map(|row| row.sha256)],
+            "old_prefix": old_prefix,
+            "unbatched_count": unbatched.len,
+            "prefix_visits": prefix_visits,
+            "unbatched_prefix": [unbatched.last(unbatched.len).map(|r| r.sha256),
+                candidate.last(unbatched.len).map(|r| r.sha256)],
+            "old_last": baseline.rows[..baseline.len].last().copied().flatten().map(|(coordinate, _)| coordinate),
+            "new_last": candidate.rows[..candidate.len].last().copied().flatten().map(|(coordinate, _)| coordinate),
+        })
+    );
+    println!(
+        "SLUG_INSTALLED_CLEAN_PAIR_PREPARATION_CENSUS {}",
+        serde_json::json!({
+            "unbatched": scalar.as_ref().ok().map(|r| summary(r,&unbatched)),
+            "lanes": [ordinary.as_ref().ok().map(|r| summary(r,&baseline)),
+                new.as_ref().ok().map(|r| summary(r,&candidate))],
+        })
+    );
+    // Emit all three observations even when either comparison refuses.
+    source_check
+        .and(compare)
+        .expect("clean Cquery provider comparison");
 }
 
 fn cquery_receipt(
@@ -4359,6 +4605,8 @@ fn cquery_receipt(
                     source_artifacts,
                     &artifact_depsets.sha256,
                     None,
+                    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+                    false,
                 )
             })? {
                 SourceFieldAdmission::Written => {

@@ -6,39 +6,46 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 
 ## Next check
 
-Identify the first refused Source and tag 26 coordinates on clean main.
-Keep compact coordinates and deferred sibling confirmation together, with
-the ordinary limits. Count committed rows separately from preparation.
-Fail the selector after printing the evidence if either comparison fails.
+On clean main, locate the first missing DepInfo field for the cache target
+in the installed Bazel 9.2 comparison. Separate a missing provider from an
+unproved field and from repeated traversal of the same definition. Trace
+the first refusal through the sealed owner and test a narrow fix there.
+Keep [provider totals](../../../../tools/v2_oracle/typed_graph_capture.py),
+CrateInfo counts and expanded work separate. The 139 full-table refusals
+below belong to the retained overlay until reproduced on clean main.
 
-1. Use a clean export of main, Linux x86-64 O3, the pinned nightly and the
-   reviewed absolute `SLUG_AQUERY_EDGE_FIXTURE` for `installed_bootstrap`.
-   Check the ignored selector in the `slug_core_v2` library harness with
-   `installed-cquery-diagnostic`. Run it once with `--ignored --exact`,
-   `--nocapture` and one test thread.
+Preserve the installed Cquery comparison on changes to this path. Use the
+Linux x86-64 O3 `slug_core_v2` library harness, pinned nightly, feature
+`installed-cquery-diagnostic`, reviewed absolute `SLUG_AQUERY_EDGE_FIXTURE`
+and `--ignored --exact --nocapture --test-threads=1` for
 
-   ```text
-   runtime::dice::runfiles_manifest::aquery::qualification_tests::fixture::installed_bootstrap_clean_compile_data_pair_preparation
-   ```
+```text
+runtime::dice::runfiles_manifest::aquery::qualification_tests::fixture::installed_bootstrap_clean_compile_data_pair_preparation
+```
 
-2. Read all three `SLUG_INSTALLED_CLEAN_*` records from the same evaluation.
-   Require both comparisons to pass. Preserve at least 171 SourceTargets,
-   12 tag 26 pairs, seven unchanged sections and the exact ordered provider
-   prefix. Record the image digest, Source stop, visits and preparation counts.
-3. Compare a change against the previous path on the same evaluation. Check
-   each committed coordinate and digest before accepting any additional rows.
-   Keep [provider totals](../../../../tools/v2_oracle/typed_graph_capture.py)
-   separate from CrateInfo-only counts and expanded-work diagnostics.
+Require all three records, both comparisons, ≥171 SourceTargets, ≥12
+committed tag 26 pairs, unchanged provider totals and seven sections.
+Compare ordered digests and work at the same committed boundaries within
+one evaluation. Different runs can start with different work allowances.
 
 ## Current result and next checks
 
-Clean `adc820b91` (O3 `97a95fad…`, 984 s) exited successfully despite a
-failed comparison. Bitmap and compact Source stopped at 165 and 168 after
-354 and 121 provider visits. Both exhausted 43,616 frozen work units.
-The compact lane preserved the reference Source prefix. Legacy preparation
-committed all seven pairs. Deferred preparation spent 36,872 of 36,874
-visits and committed only eight of 23 prepared pairs. Seven sections, tag
-24 and the seven-row prefix (`d8f5b8c2…`) matched. The 171/12 gate remains open.
+Clean `61a7670ae` plus tree `afd6a75c6` (O3 image `a7608ab9…`, 981 s)
+passed. Bitmap and compact Source with the previous lookup order reached
+170 and 171. Checking terminal aliases before the full suffix left 2,960
+instead of 223 work units at row 171. Source reached 186 after 139 provider
+visits and exhausted 44,007 units at node 4,058, slot 2. Deferred preparation
+spent 36,285 of 36,288 visits on 22 rows in both controls. Including the
+wrapper in a spare live File batch slot reduced visits through pair 11 from
+37,317 to 31,683 and committed 13 pairs. Both 11-row prefixes
+(`7718de43…`) and tag 24 (`13bc33d3…`) matched. Pair 14 stopped in the
+frozen trial at node 15,641, slot 2. Ordinary limits are unchanged.
+
+Clean `adc820b91` reported success at 168/8 despite a failed comparison.
+The instrumented control (`1329bdd7…`, 983 s) failed at the same counts.
+Source stopped at node 3,632, slot 2. Pair nine had 1,493 of 1,794 visits needed for a
+second base lookup at node 16,999, slot 2. The selector now fails after
+emitting all evidence, including preparation and settlement stops.
 
 A full 2,048-entry table with a missing DepInfo root cannot justify skipping
 discovery. Schema, definition capacity and either derived File configuration
@@ -60,7 +67,7 @@ ordinary work allowance. The receipt writer still had room.
 |---|---|---|
 | Protected graph, `bb7ee5406` | 20,808 Query nodes and 50,334 edges, 18,041 configured nodes and 68,964 edges, 4,027 paired actions in four configurations | Field completeness and ordinary command substitution |
 | Retained Cquery, `2b307907…` | 165 SourceTargets, 11 tag 26 pairs, exact prefix `cd342531…` and 2,692 provider omissions | Preserve the retained result while measuring new coverage. At the cache target 46/48 CcInfo, 24/25 CrateInfo and 7/10 DepInfo fields matched |
-| Clean Cquery, distinct O3 candidates | `8eb8451e…` reached 171 SourceTargets and 12 tag 26 pairs. `2c1d069a…` preserved seven sections and the exact prefix, with 2,695 provider omissions, but only 167 SourceTargets | Preserve 171 and 12 together with the prefix. Account for 139 DepInfo occurrence refusals |
+| Clean Cquery, `afd6a75c6` | 186 SourceTargets, 13 committed pairs, both ordered prefixes and seven sections preserved. The earlier `2c1d069a…` recorded 2,695 provider omissions on a different candidate | Reconcile current omissions with the cache target and identify its first missing DepInfo field |
 | Aquery, `eb3923f79` | All 126 Cargo commands, fixed maps and orders and eight C++ commands matched. All 947 Rustc actions rendered. Preserve 191 literal projections, 184/24/184 wrapper/link/output roles and the first 127 membership with 120/14/120 roles | Zero whole Rustc commands proved. Track 1,073 recipe omissions and eight other fields separately. C++ executable File identity and a Rustc fixed map remain open |
 | Clean Aquery, `e10a8285a` + four-file tree `3fc2c57f7`, O3 image `97a95fad…` | Pinned Bazel 9.2 graph `085f9080…` paired 4,027 actions, 80,160 generated and 305,846 Source memberships. Cache Rustc 254 ↔ 274 matched 209/209 logical words (57 raw, 152 typed, `5bcd94cb…`). Word 92 used all 36 standard-library Files in one directory within 8,192 visits | Selected diagnostic only. The provider body, executed cache-target parameter bytes and whole Rustc family remain open |
 | Installed O3, `7e4edac6e`, 39-file overlay `b4226769…` | NativeLink cold build 2,571 misses in 3,864.70 s, cleared-output replay 2,571 hits in 1,988.25 s, zero direct-local actions. Both produced `18d64474…/98650808`. The witness verified all Action blobs and the selected 46,015-byte parameter file | This single-stage result cannot qualify another revision, the separate 19,302-byte parameter projection, ordinary production execution or the stage1/stage2 fixed point |

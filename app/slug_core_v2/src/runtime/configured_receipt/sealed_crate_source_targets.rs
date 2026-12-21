@@ -307,6 +307,7 @@ impl SealedCrateFields {
         sources: &SealedSourceArtifacts,
         artifacts_digest: &[u8; 32],
         mut work: Option<&mut TerminalSourceWork>,
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))] suffix_first: bool,
     ) -> Result<SourceFieldAdmission, GraphReceiptError> {
         let terminal = work.is_some();
         let (slot, root) = match source_field_root(provider)? {
@@ -342,6 +343,8 @@ impl SealedCrateFields {
                     SourceOriginalGate::RootOriginal,
                     &mut original_gate,
                     work.as_deref_mut(),
+                    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+                    suffix_first,
                 )?;
                 if let Some(work) = work.as_deref_mut() {
                     work.depset += frozen.remaining_work();
@@ -397,6 +400,8 @@ impl SealedCrateFields {
                                         SourceOriginalGate::TargetOriginal,
                                         &mut original_gate,
                                         work.as_deref_mut(),
+                                        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+                                        suffix_first,
                                     )?;
                                     let (_, files) =
                                         source_target_parts(&target).ok_or(NATIVE_CANDIDATE)?;
@@ -656,9 +661,16 @@ fn source_frame_ordinal(
     unavailable: SourceOriginalGate,
     refusal: &mut SourceOriginalGate,
     terminal: Option<&mut TerminalSourceWork>,
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))] suffix_first: bool,
 ) -> Result<u32, GraphReceiptError> {
     let checkpoint = frozen.checkpoint();
-    let (result, charge) = frozen.identify(value);
+    #[cfg(not(all(test, feature = "installed-cquery-diagnostic")))]
+    let suffix_first = false;
+    let (result, charge) = if suffix_first {
+        frozen.identify(value)
+    } else {
+        frozen.identify_prefer_terminal(value)
+    };
     source_ordinal_result(result, unavailable, refusal, terminal.map(|work| (work, checkpoint, charge)))
 }
 
