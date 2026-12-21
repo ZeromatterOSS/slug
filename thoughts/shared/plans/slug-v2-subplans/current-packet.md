@@ -6,21 +6,21 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 
 ## Next check
 
-Compare the 31 captured Rustc commands with one `--arg-file`. Each
-has one environment file and a Cargo `.linksearchpaths` input. After
-the three literal substitutions, 24 have one tree, six have three and
-one has four. Four commands use a singleton extern. The rest have
-independent direct and transitive blocks of up to 12 and 23 Files.
+Compare the 25 captured Rustc commands with two `--arg-file` inputs.
+Fifteen have one environment file and ten have none. Each argument
+comes from a different Cargo producer. The corresponding primary
+directories can be nonadjacent among the two to five substitutions.
 
 Follow pinned `rustc.bzl:1051–1056,1126–1149,2419–2485,2565–2634`.
-Use the registered wrapper call and the File observed in this render.
-Bind the argument file to the exact Cargo output, declared input and
-corresponding primary directory on both graphs. Require the complete
-ordered prefix and both mapper batches. Leave ambiguous groups open.
+Observe both Files from one registered call in order. Verify the whole
+prefix, both mapper batches and all input identities on both graphs.
+Leave ambiguous groups open. To recover work, index standard-library
+members by position and paired producer in `compare_stdlib_search_metered`.
+Keep exact output checks, full coverage, digest order and existing caps.
 
 Use `capture_rustc(..., prior_prefix_count=127, ordered_words=True)`.
 Price additions after prior rows. Keep whole cohorts, 2,000,000 capture
-visits and shared 4 MiB. Replay all 184 completed primary IDs with
+visits and shared 4 MiB. Replay all 215 completed primary IDs with
 `ordered_subset_sha256` and preserve all 318 literal projections.
 
 Preserve the installed Cquery comparison on changes to this path. Use the
@@ -40,25 +40,25 @@ identity before comparing the old rows. Coverage can vary between runs.
 
 ## Current result and next checks
 
-Clean `e57d3434c` plus tree `953d6365d` passed
-`installed_production_generated_edges` in 1,408 s (Linux O3 image
-`450700a1…`). Bazel 9.2 graph `082dda8c…` paired 4,027 actions, 80,160
+Clean `cd2a3ed24` plus tree `382040382` passed
+`installed_production_generated_edges` in 1,410 s (Linux O3 image
+`4af93b4c…`). Bazel 9.2 graph `975c8f0a…` paired 4,027 actions, 80,160
 generated and 305,850 Source memberships. All 126 Cargo and eight C++
-commands matched. Of 947 Rustc actions, 184 matched every logical
-argument in order (`323809e8…`) and 763 remain open. Execution bytes
+commands matched. Of 947 Rustc actions, 215 matched every logical
+argument in order (`392e1b1e…`) and 732 remain open. Execution bytes
 and ActionKeys remain deferred.
 
-All 25 new commands matched 55 direct aliases and 97 search directories
-in their respective orders. Each graph independently accounted for every
-Rustc input. Across 7,334 words, 5,927 matched exactly and 1,407 by
-paired roles. The comparison also matched 34 singleton externs, eight
-Cargo wrappers, 20 transitive substitutions, 174 env files and 6,624
-standard-library members. Replay reproduced all 159 prior commands
-(`d9bab38f…`) and the 151, 125, 117 and ten command subsets. The
-ordered comparison had 605,053 visits left.
+All 31 new commands matched one Cargo `.linksearchpaths` File each,
+96 direct aliases, 165 search directories and 46 tree substitutions.
+Across 8,956 words, 7,023 matched exactly and 1,933 by paired roles.
+The comparison covered 38 singleton and 52 multi-extern commands,
+eight Cargo wrappers, 66 transitive substitutions, 205 env files and
+7,740 standard-library members. Replay reproduced all 184 prior
+commands (`323809e8…`) and the 159, 151, 125, 117 and ten command
+subsets. The ordered comparison had 213,825 visits left.
 
 The prior capture reproduced all 318 rows within the same five cohorts.
-The sixth stopped during input membership. Both sidecars used 2,432,575
+The sixth stopped during input membership. Both sidecars used 2,543,270
 bytes. All 3,867 literals, 311 compilers, 311 wrappers, 30 link paths
 and 311 output directories matched. The 127-ID prefix retained its
 paired digest `2b659187…`. Role checks left 996,413 visits.

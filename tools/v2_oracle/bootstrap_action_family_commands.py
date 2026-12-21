@@ -564,7 +564,7 @@ def _extern_operand(words, at, available, producer, primary, roles, *, singleton
     return [at, artifact, alias]
 
 
-def _extern_blocks(ordered, words, roles, available, producer, roster, trees, start, search, end):
+def _extern_blocks(ordered, words, roles, available, producer, roster, trees, start, search, end, *, arg_file=False):
     # The wrapper itself is a Rustc output. Every other Rustc-family input
     # must be the sole primary in exactly one requested directory.
     if (len(roster) != 1 + end - search or ordered[2][0] in range(start, end)
@@ -602,7 +602,22 @@ def _extern_blocks(ordered, words, roles, available, producer, roster, trees, st
         aliases.add(operand[2])
     if not ids.issubset(artifact for _, artifact in directories):
         return None
-    ordered[3] = {"env": ordered[3], "trees": trees, "externs": direct, "search": directories}
+    fields = {"env": ordered[3], "trees": trees}
+    if len(directories) == 1:
+        fields["extern"] = direct[0]
+    else:
+        fields.update(externs=direct, search=directories)
+    if arg_file:
+        # Authenticate the regular File and its unique producer through
+        # the same joined graph as every primary tree in this prefix.
+        path = words[4]
+        artifact = available.get((path, False))
+        script = producer.get(artifact)
+        if (script is None or not path.endswith(".linksearchpaths") or any(c in path for c in ("\\", "\r", "\n"))
+                or sum(producer[tree] is script for _, tree in trees) != 1):
+            return None
+        fields["arg"] = [4, artifact]
+    ordered[3] = fields
     return ordered
 
 
@@ -618,12 +633,16 @@ def _cargo_tree_producer(tree, producer):
     return script
 
 
-def _extern_trees(words, delimiter, env_position, available, producer, *, allow_empty=False):
+def _extern_trees(words, delimiter, env_position, available, producer, *, allow_empty=False, arg_file=False):
     # rustc.bzl emits these after the literal substitutions in the order
     # of transitive_build_infos. Require the entire prefix through "--".
     if env_position not in (None, 2):
         return None
     start = 1 if env_position is None else 3
+    if arg_file:
+        if env_position != 2 or words[3] != "--arg-file":
+            return None
+        start = 5
     end = start + len(_WRAPPER_SUBSTITUTIONS)
     positions = range(end + 1, delimiter, 2)
     if (len(positions) > graph.MAX_TREE_ROLES or not allow_empty and not positions
@@ -712,6 +731,85 @@ def _cargo_wrapper_ids(words, available, producer, tables):
 
 def _cargo_wrapper_pairs(ids):
     return list(zip(_CARGO_WRAPPER_POSITIONS, ids, strict=True))
+
+
+class _LinkedRows:
+    """Atomic ordered projections in admission order, after the plain and Cargo rows."""
+
+    SINGLE, TREES, MULTI, ARG = range(4)
+
+    def __init__(self, enabled):
+        self.rows = [[] for _ in range(4)] if enabled else []
+        self.wire = [0] * len(self.rows)
+        self.discard()
+
+    def begin(self):
+        self.pending = [[] for _ in self.rows]
+        self.pending_wire = [0] * len(self.rows)
+
+    def discard(self):
+        self.pending = []
+        self.pending_wire = []
+
+    def accepts(self, tier):
+        return tier < len(self.pending)
+
+    def stage(self, offers, ordered_bytes, room, limit):
+        # An unretainable base row never consumes earlier cohorts' scratch.
+        if room < 0:
+            self.discard()
+            return
+        for tier, size, _ in offers:
+            self.pending_wire[tier] += size
+        # All new rows include one comma. Only the first in an empty list
+        # can reclaim that byte, regardless of its cohort or projection.
+        room += int(not ordered_bytes)
+        scratch = limit - ordered_bytes
+        for tier, retained in enumerate(self.wire):
+            if self.accepts(tier):
+                if retained + self.pending_wire[tier] > room:
+                    del self.pending[tier:]
+                    del self.pending_wire[tier:]
+                else:
+                    retained += self.pending_wire[tier]
+            room -= retained
+            scratch -= retained
+            if scratch < 0:
+                # A later high-priority row can need the space even if its
+                # cohort ultimately fails. Release whole lower projections.
+                del self.pending[tier:]
+                del self.pending_wire[tier:]
+                del self.rows[tier:]
+                del self.wire[tier:]
+                break
+        for tier, _, item in offers:
+            if self.accepts(tier):
+                self.pending[tier].append(item)
+
+    def commit(self):
+        del self.rows[len(self.pending):]
+        del self.wire[len(self.pending):]
+        for tier, batch in enumerate(self.pending):
+            self.rows[tier].extend(batch)
+            self.wire[tier] += self.pending_wire[tier]
+
+    def append_to(self, ordered, room):
+        credit = int(not ordered)
+        size = 0
+        for tier, rows in enumerate(self.rows):
+            if size + self.wire[tier] > room + credit:
+                break
+            size += self.wire[tier]
+            if tier == self.TREES:
+                # Only apply upgrades after pricing every earlier offer,
+                # including the prefix, refusal markers and Cargo wrappers.
+                for row, trees in rows:
+                    row[3]["trees"] = trees
+                    if row[3]["env"] is None:
+                        ordered.append(row)
+            else:
+                ordered.extend(rows)
+        return max(0, size - credit)
 
 
 class RustcFamilyCaptureRefusal(ValueError):
@@ -851,12 +949,7 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
     ordered_active = ordered_words
     ordered_wire = 0
     wrapper_offers = []
-    extern_rows = [] if ordered_words else None
-    extern_wire = 0
-    tree_offers = [] if ordered_words else None
-    tree_wire = 0
-    multi_rows = [] if ordered_words else None
-    multi_wire = 0
+    linked = _LinkedRows(ordered_words)
     def encode(value):
         return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
     # Bound aggregate materialized compact wire before appending each cohort.
@@ -865,16 +958,12 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
     if wire + prefix_wire > max_wire:
         raise RustcFamilyCaptureRefusal("wire_bound")
 
-    def ordered_fits(extra):
+    def ordered_room():
         # The legacy quote includes a leading comma in each nonempty list.
         # Use the exact envelope for the optional payload without changing
         # the existing cohort or prior-prefix admission rules.
         base = wire - bool(report["actions"]) - bool(report["cohorts"])
-        return base + ordered_wire + extra <= max_wire
-
-    def extern_quote(pending=0, extra=0):
-        # Each extern row carries a separator unless it starts the list.
-        return max(0, extern_wire + extra - int(not (ordered_wire or pending)))
+        return max_wire - base - ordered_wire
 
     phase("cohorts")
     stop, queries, refusal_stage = "cohorts_complete", 0, None
@@ -918,19 +1007,14 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
             narrow = graph._json(selected, graph.CAPTURE_BYTES)
             nt = join.tables(narrow)
             join.enable_path_cache(nt)
-            memo = ExactInputMembershipMemo(join, tables, nt, producer if multi_rows is not None else None)
+            linked.begin()
+            memo = ExactInputMembershipMemo(join, tables, nt, producer if linked.accepts(linked.MULTI) else None)
             cohort_stage = "identity"
             expected = set(keys)
             rows = []
             ordered_rows = [] if ordered_active else None
             cohort_wrappers = []
             cohort_wire = 0
-            cohort_externs = [] if extern_rows is not None else None
-            cohort_extern_wire = 0
-            cohort_trees = [] if tree_offers is not None else None
-            cohort_tree_wire = 0
-            cohort_multi = [] if multi_rows is not None else None
-            cohort_multi_wire = 0
             narrow_actions = graph.rows(narrow, "actions")
             if len(narrow_actions) != len(expected):
                 raise ValueError("Rustc family cohort roster")
@@ -956,7 +1040,8 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
                 prefix = True
                 env_position = None
                 extern_at = search_at = after = None
-                allow_extern = cohort_externs is not None
+                allow_extern = linked.accepts(linked.SINGLE)
+                arg_file = False
                 for i, word in enumerate(words):
                     if type(word) is not str:
                         raise ValueError("Rustc family word type")
@@ -979,7 +1064,12 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
                         elif search_at is None:
                             search_at = i
                         after = i + 1
-                    elif (word == "--arg-file" or word.startswith(("--arg-file=", "--env-file="))
+                    elif word == "--arg-file":
+                        if prefix and i == 3 and env_position == 2 and linked.accepts(linked.ARG):
+                            arg_file = True
+                        else:
+                            allow_extern = False
+                    elif (word.startswith(("--arg-file=", "--env-file="))
                             or word == "--env-file" and not (prefix and i % 2 == 1)):
                         allow_extern = False
                     elif prefix and i % 2 == 1:
@@ -994,7 +1084,7 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
                     else:
                         direct_count, search_count = search_at - extern_at, after - search_at
                         if (not 1 <= direct_count <= search_count <= MAX_RUSTC_SEARCH
-                                or search_count > 1 and cohort_multi is None):
+                                or search_count > 1 and not linked.accepts(linked.MULTI)):
                             eligible = False
                 primary = graph.graph_id(previous["primaryOutputId"])
                 join.debit("sysroot_pair", 2)
@@ -1008,82 +1098,55 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
                 summary = rustc_word_summary(words, roles)
                 rows.append([primary, key[0], key[2], key[3], key[6], key[9], summary, roles])
                 if offer and summary[4][:2] == [direct_count, search_count]:
-                    multi = search_count > 1
+                    # The one-arg wrapper requires a complete dependency
+                    # roster even when only one directory is searched.
+                    arg_file = arg_file and extern_at is not None
+                    blocks = search_count > 1 or arg_file
                     trees = None
-                    if extern_at is not None and cohort_trees is not None:
-                        trees = _extern_trees(words, offer[0][0], env_position, available, producer, allow_empty=multi)
+                    if extern_at is not None and linked.accepts(linked.TREES):
+                        trees = _extern_trees(words, offer[0][0], env_position, available, producer,
+                                              allow_empty=not arg_file and blocks, arg_file=arg_file)
                     ordered = _ordered_word_row(offer[0], primary, words, roles, available, producer, tables,
-                                                env_position, None if multi else extern_at, trees)
-                    if multi and ordered is not None:
+                                                env_position, None if blocks else extern_at, trees)
+                    if blocks and ordered is not None:
                         if (trees is None or extern_at <= offer[0][0] + 2
                                 or env_position is not None and ordered[3] is None):
                             ordered = None
                         else:
                             ordered = _extern_blocks(ordered, words, roles, available, producer, memo.rustc_inputs,
-                                                     trees, extern_at, search_at, after)
-                        trees = None  # Already included in the complete multi row.
+                                                     trees, extern_at, search_at, after, arg_file=arg_file)
+                        trees = None  # Already included in the complete block.
                     if ordered is not None:
                         # The hexadecimal payload is already materialized for
                         # primary roles. Quote it without a second large encode.
                         quote = len(ordered[1]) + len(encode([primary, "", ordered[2], ordered[3]]))
-                        # Existing singleton rows need only the new field.
-                        # A no-env row belongs entirely to the last layer.
-                        tree_only = extern_at is not None and env_position is None
-                        if trees is not None:
-                            cohort_tree_wire += len(b',"trees":') + len(encode(trees))
-                        if multi:
-                            cohort_multi_wire += quote + 1
-                        elif tree_only:
-                            cohort_tree_wire += quote + 1
+                        additions = []
+                        if blocks:
+                            tier = linked.ARG if arg_file else linked.MULTI
+                            additions.append((tier, quote + 1, ordered))
                         elif extern_at is not None:
-                            cohort_extern_wire += quote + 1
+                            # A tree upgrade shares the original singleton row.
+                            # With no env, its full row belongs to the tree tier.
+                            if env_position is not None:
+                                additions.append((linked.SINGLE, quote + 1, ordered))
+                            if trees is not None:
+                                extra = len(b',"trees":') + len(encode(trees))
+                                if env_position is None:
+                                    extra += quote + 1
+                                additions.append((linked.TREES, extra, (ordered, trees)))
                         else:
                             cohort_wire += quote + bool(ordered_wire or cohort_wire)
-                        # Bound retained offers together, yielding to every
-                        # old row even when that row appears later in a cohort.
-                        if cohort_externs is not None and not ordered_fits(
-                                cohort_wire + extern_quote(cohort_wire, cohort_extern_wire)):
-                            cohort_externs = cohort_trees = None
-                        pending = cohort_extern_wire + tree_wire + cohort_tree_wire
-                        if cohort_trees is not None and not ordered_fits(cohort_wire + extern_quote(cohort_wire, pending)):
-                            cohort_trees = None
-                        if cohort_trees is None or not ordered_fits(
-                                cohort_wire + extern_quote(cohort_wire, pending + multi_wire + cohort_multi_wire)):
-                            cohort_multi = None
-                        # Even a later-refused cohort may need the packed
-                        # space of older optional offers. Drop a whole layer.
-                        scratch = ordered_wire + cohort_wire + extern_wire
-                        pending_links = cohort_extern_wire if cohort_externs is not None else 0
-                        # An oversize row that cannot be retained takes
-                        # no space away from a previously accepted cohort.
-                        if (tree_offers and ordered_fits(cohort_wire)
-                                and scratch + pending_links + tree_wire > max_wire):
-                            tree_offers = cohort_trees = multi_rows = cohort_multi = None
-                        pending_trees = cohort_tree_wire if cohort_trees is not None else 0
-                        if (multi_rows and ordered_fits(cohort_wire)
-                                and scratch + pending_links + tree_wire + pending_trees + multi_wire > max_wire):
-                            multi_rows = cohort_multi = None
-                        if trees is not None and cohort_trees is not None:
-                            cohort_trees.append((ordered, trees))
-                        if multi:
-                            if cohort_multi is not None:
-                                cohort_multi.append(ordered)
-                        elif extern_at is not None:
-                            if not tree_only and cohort_externs is not None:
-                                cohort_externs.append(ordered)
-                        elif ordered_fits(cohort_wire):
-                            # Previous extern offers can survive a refused
-                            # cohort only while the packed scratch still fits.
-                            if extern_rows and scratch > max_wire:
-                                extern_rows = tree_offers = cohort_trees = multi_rows = cohort_multi = None
-                            ordered_rows.append(ordered)
-                            if env_position == 0:
-                                ids = _cargo_wrapper_ids(words, available, producer, tables)
-                                if ids is not None:
-                                    cohort_wrappers.append((ordered, ids))
-                        else:
-                            ordered_rows = None
-                            cohort_wrappers.clear()
+                            if cohort_wire <= ordered_room():
+                                ordered_rows.append(ordered)
+                                if env_position == 0:
+                                    ids = _cargo_wrapper_ids(words, available, producer, tables)
+                                    if ids is not None:
+                                        cohort_wrappers.append((ordered, ids))
+                            else:
+                                ordered_rows = None
+                                cohort_wrappers.clear()
+                        linked.stage(additions, ordered_wire + cohort_wire, ordered_room() - cohort_wire, max_wire)
+                        additions = None
                     ordered = trees = None
                 offer = None
             if expected:
@@ -1109,26 +1172,11 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
                     report["ordered"].clear()
                     wrapper_offers.clear()
                     ordered_wire = 0
-                    extern_rows = tree_offers = None
                 else:
                     report["ordered"].extend(ordered_rows)
                     wrapper_offers.extend(cohort_wrappers)
                     ordered_wire += cohort_wire
-                    if cohort_externs is None:
-                        extern_rows = tree_offers = None
-                    else:
-                        extern_rows.extend(cohort_externs)
-                        extern_wire += cohort_extern_wire
-                        if cohort_trees is None:
-                            tree_offers = None
-                        else:
-                            tree_offers.extend(cohort_trees)
-                            tree_wire += cohort_tree_wire
-                if tree_offers is None or cohort_multi is None:
-                    multi_rows = None
-                else:
-                    multi_rows.extend(cohort_multi)
-                    multi_wire += cohort_multi_wire
+                linked.commit()
         except DiskGrowthExceeded:
             raise
         except (ValueError, KeyError, TypeError, RecursionError, RuntimeError, subprocess.TimeoutExpired, subprocess.CalledProcessError):
@@ -1148,8 +1196,8 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
         finally:
             # No raw narrow capture, word array or graph-local table survives to the next cohort.
             selected = narrow = nt = narrow_actions = rows = available = words = word = action = roles = memo = None
-            ordered_rows = cohort_wrappers = cohort_externs = cohort_trees = cohort_multi = None
-            offer = ordered = trees = None
+            linked.discard()
+            ordered_rows = cohort_wrappers = offer = ordered = trees = additions = None
     phase("serialize")
     report["actions"].sort(key=lambda row: row[0])
     if prefix_ids is not None and len(prefix_ids) == prior_prefix_count:
@@ -1160,37 +1208,19 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
         observe_prefix(None if report.get("prior_prefix") is None else tuple(report["prior_prefix"]))
     if ordered_words:
         # A later refusal marker also consumes the shared envelope.
-        if not ordered_fits(0):
+        if ordered_room() < 0:
             report["ordered"].clear()
             wrapper_offers.clear()
-            extern_rows = tree_offers = multi_rows = None
         else:
-            # Replace nulls together, only after pricing every old row, the
-            # prefix and any refusal markers. A short wire keeps v3 intact.
             extra = sum(len(encode(_cargo_wrapper_pairs(ids))) - len(b"null") for _, ids in wrapper_offers)
-            if ordered_fits(extra):
+            if extra <= ordered_room():
                 for row, ids in wrapper_offers:
                     row[3] = _cargo_wrapper_pairs(ids)
                 wire += extra
-            extra = extern_quote()
-            if extern_rows is not None and ordered_fits(extra):
-                report["ordered"].extend(extern_rows)
-                # Mutate old rows only when every upgrade and every new
-                # no-env row fits alongside the earlier Cargo offers.
-                if tree_offers is not None and ordered_fits(extern_quote(extra=tree_wire)):
-                    for row, trees in tree_offers:
-                        row[3]["trees"] = trees
-                        if row[3]["env"] is None:
-                            report["ordered"].append(row)
-                    extra = extern_quote(extra=tree_wire)
-                    # Whole multi blocks are the final atomic projection.
-                    if multi_rows and ordered_fits(extern_quote(extra=tree_wire + multi_wire)):
-                        report["ordered"].extend(multi_rows)
-                        extra = extern_quote(extra=tree_wire + multi_wire)
-                wire += extra
-            extern_rows = tree_offers = multi_rows = None
+            wire += linked.append_to(report["ordered"], ordered_room())
             report["ordered"].sort(key=lambda row: row[0])
             wire += ordered_wire
+        linked = None
     result = encode(report)
     if len(result) > max_wire or len(result) > wire:
         raise RustcFamilyCaptureRefusal("wire_bound")

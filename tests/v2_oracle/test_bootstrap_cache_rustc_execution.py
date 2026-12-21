@@ -1174,6 +1174,103 @@ class BootstrapFamilyCommandCaptureTest(unittest.TestCase):
                 self.assertEqual(capture(words), [])
                 self.assertEqual(capture(words[:-1]), [])  # 65 declared, 64 rendered
 
+    def _arg_file_fixture(self, trees=3, extra=0, suffix=".linksearchpaths"):
+        broad, multi, peers = self._multi_fixture(trees, extra)
+        # Cargo output 100 belongs to tree 101, last in substitution order.
+        leaf = next(a["pathFragmentId"] for a in broad["artifacts"] if a["id"] == 100)
+        name = "dep+101" + suffix
+        broad["pathFragments"][leaf - 1]["label"] = name
+        for root in (0, 2):
+            broad["depSetOfFiles"][root]["directArtifactIds"].append(100)
+        arg = ["--arg-file", "bazel-out/target/bin/" + name]
+        return broad, multi, peers, multi[:3] + arg + multi[3:], peers[9][:3] + arg + peers[9][3:]
+
+    def test_family_arg_file_binds_both_link_forms_after_prior_layers_atomically(self):
+        from tools.v2_oracle import bootstrap_action_family_commands as family
+
+        broad, multi, peers, arg_multi, arg_single = self._arg_file_fixture(extra=2)
+        # Separate the two new offers across cohorts, each mixed with old rows.
+        for action, root in zip(broad["actions"][-2:], (1, 3)):
+            broad["depSetOfFiles"][0]["directArtifactIds"].remove(action["primaryOutputId"])
+            action["inputDepSetIds"] = [root]
+        peers[201], peers[202], peers[9] = arg_multi, peers[9], arg_single
+
+        def capture(**options):
+            return self._family_capture(broad, multi, extra_words=peers, split_after=5, prior_prefix_count=5,
+                                        narrow_ids={2: 20, 7: 70, 9: 90, 10: 80, 100: 500, 101: 501}, **options)
+
+        with patch.object(family, "MAX_RUSTC_COHORT_ROWS", 5):
+            prior, previous = capture()
+            full, stats = capture(ordered_words=True)
+            self.assertEqual(stats["work"], previous["work"])
+            self.assertEqual([r[0] for r in full["ordered"]], [6, 7, 9, 201, 202])
+            wrapper = {"env": [2, 2], "arg": [4, 100], "trees": [[12, 103], [14, 102], [16, 101]]}
+            links = {"externs": [[23, 10, "alias"], [24, 7, "derive"]], "search": [[25, 7], [26, 9], [27, 10]]}
+            self.assertEqual(full["ordered"][2:4], [
+                [9, self._word_hashes(arg_single), [20, 4], {**wrapper, "extern": [23, 7, "derive"]}],
+                [201, self._word_hashes(arg_multi), [20, 4], {**wrapper, **links}],
+            ])
+            old = full["ordered"][:2] + full["ordered"][4:]
+            self.assertIn("externs", old[0][3])
+            self.assertIn("trees", old[2][3])
+            offered, left, _, _ = previous["work"]
+            size = len(_encode(full))
+            with patch.object(graph, "RUST_WORK_LIMIT", offered - left):
+                self.assertEqual(capture(ordered_words=True, max_wire=size)[0], full)
+                self.assertEqual(capture(ordered_words=True, max_wire=size - 1)[0],
+                                 {**prior, "version": 3, "ordered": old})
+            peers[201] += ["--cfg=large"] * 200
+            peers[202] = [None]
+            refused = capture(ordered_words=True)[0]
+            self.assertEqual(refused["cohorts"][-1], [2, 0, "cohort_refused"])
+            self.assertEqual(refused["ordered"], full["ordered"][:3])
+            self.assertEqual(capture(ordered_words=True, max_wire=len(_encode(refused)))[0], refused)
+
+    def test_family_arg_file_requires_the_exact_cargo_cooutput_and_complete_prefix(self):
+        def capture(broad, words, **options):
+            report, _ = self._family_capture(broad, ["rustc"], extra_words={7: ["rustc"], 9: words, 10: ["rustc"]},
+                                             prior_prefix_count=5, ordered_words=True, **options)
+            self.assertEqual(len(report["actions"]), 5)
+            return report
+
+        broad, _, _, _, words = self._arg_file_fixture()
+        for invalid in (words[:1] + words[3:], words[:3] + words[3:5] + words[3:],
+                        words[:1] + words[3:5] + words[1:3] + words[5:], words + words[3:5],
+                        words[:6] + ["pwd=other"] + words[7:], words[:11] + words[17:],
+                        words[:15] + words[17:], words[:13] + words[11:13] + words[15:]):
+            with self.subTest(argv=invalid):
+                self.assertEqual(capture(broad, invalid)["ordered"], [])
+        candidate, _, _, _, argv = self._arg_file_fixture(suffix=".flags")
+        self.assertEqual(capture(candidate, argv)["ordered"], [])
+        for change in ("missing", "tree", "extra_rustc", "foreign", "aspect", "symlink", "env"):
+            candidate = copy.deepcopy(broad)
+            inputs = candidate["depSetOfFiles"][2]["directArtifactIds"]
+            script = next(a for a in candidate["actions"] if a["primaryOutputId"] == 101)
+            if change == "missing":
+                inputs.remove(100)
+            elif change == "tree":
+                next(a for a in candidate["artifacts"] if a["id"] == 100)["isTreeArtifact"] = True
+            elif change == "extra_rustc":
+                inputs.append(10)
+            elif change == "foreign":
+                script["outputIds"].remove(100)
+                candidate["actions"].append({**script, "primaryOutputId": 100, "outputIds": [100]})
+            elif change == "aspect":
+                script["aspectDescriptorIds"] = [1]
+            elif change == "symlink":
+                script["unresolvedSymlinkTarget"] = ""
+            elif change == "env":
+                candidate["actions"][1]["mnemonic"] = "FileWrite"
+            with self.subTest(change=change):
+                self.assertEqual(capture(candidate, words)["ordered"], [])
+        for count in (1, 64, 65):
+            candidate, _, _, _, argv = self._arg_file_fixture(count)
+            report = capture(candidate, argv)
+            self.assertEqual([row[0] for row in report["ordered"]], [] if count == 65 else [9])
+            if count <= 64:
+                self.assertEqual(report["ordered"][0][3]["trees"][-1], [10 + 2 * count, 101])
+                self.assertEqual(capture(candidate, argv, max_wire=len(_encode(report))), report)
+
     def _cargo_wrapper_fixture(self):
         broad, argv = self._compiler_fixture()
         fragments = broad["pathFragments"]

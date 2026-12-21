@@ -512,15 +512,15 @@ fn append_spawn(
                 if let Some(Ok(probe)) = &mut family_probe {
                     let (selected, slot) = probe.selection();
                     let calls = selected.as_slice();
+                    let (mapped, visit) = probe.callbacks();
                     if let Some(slot) = slot {
                         return spawn.observe_unspilled_argv_calls_with_files(
-                            args_context, ends, calls, &mut call_ranges[..calls.len()], |_, _, _| {},
-                            (slot, |file: &slug_build_api_v2::AnalysisArtifact| probe.visit(file)),
+                            args_context, ends, calls, &mut call_ranges[..calls.len()], mapped,
+                            (slot, visit),
                         );
                     }
                     return spawn.observe_unspilled_argv_mapped_calls(
-                        args_context, ends, calls, &mut call_ranges[..calls.len()],
-                        |slot, inputs, outputs| probe.mapped(calls[slot], inputs, outputs),
+                        args_context, ends, calls, &mut call_ranges[..calls.len()], mapped,
                     );
                 }
                 spawn.observe_unspilled_argv(args_context, ends)

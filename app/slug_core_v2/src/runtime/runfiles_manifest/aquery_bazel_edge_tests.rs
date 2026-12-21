@@ -1685,6 +1685,20 @@ fn bind_ordered_files(
     use sha2::Sha256;
     const OPEN: &str = "rustc_family_declaration";
     use crate::runtime::aquery_receipt::rustc_wrapper::WrapperOperand;
+    // A transitive link-search File has no local OUT_DIR. Resolve
+    // its own primary here. Request::bind requires the corresponding
+    // producer among the independently checked substitutions.
+    let directory = if let Some((4, WrapperOperand::Arg, artifact)) = request.operands.get(1) {
+        debit(work, 2, OPEN).map_err(|_| OPEN)?;
+        let &(producer, _) = producers.get(artifact).ok_or(OPEN)?;
+        let primary = id(&originals[producer]["primaryOutputId"]).map_err(|_| OPEN)?;
+        if primary == *artifact {
+            return Err(OPEN);
+        }
+        Some(primary)
+    } else {
+        request.operands.get(5).map(|entry| entry.2)
+    };
     let mut file = |artifact: u32, family: &str, input: bool, script: Option<u32>| {
         let &(action, output) = producers.get(&artifact).ok_or(OPEN)?;
         let raw = originals[action];
@@ -1725,7 +1739,13 @@ fn bind_ordered_files(
         .map_err(|_| OPEN)?;
         // For trees also cover the two reserved-character checks and
         // the second path in a directory substitution.
-        let passes = if script == Some(artifact) || family == "Rustc" { 4 } else { 1 };
+        let passes = if script == Some(artifact) || family == "Rustc" {
+            4
+        } else if script.is_some() && request.link.is_some() {
+            2
+        } else {
+            1
+        };
         debit(
             work,
             4 + passes * component_bytes(&parts).div_ceil(64),
@@ -1753,7 +1773,6 @@ fn bind_ordered_files(
     {
         return Err(OPEN);
     }
-    let directory = request.operands.get(5).map(|entry| entry.2);
     let mut operands = Vec::new();
     operands
         .try_reserve_exact(request.operands.len())
@@ -1769,6 +1788,12 @@ fn bind_ordered_files(
             file(artifact, "CargoBuildScriptRun", true, directory)?
         };
         let digest = match kind {
+            WrapperOperand::Arg
+                if request.link.is_some()
+                    && (!path.ends_with(".linksearchpaths") || path.contains(['\\', '\r', '\n'])) =>
+            {
+                return Err(OPEN);
+            }
             WrapperOperand::Tree(role) => {
                 if path.contains(['%', '='])
                     || request.link.is_some() && path.contains(['\\', '\r', '\n'])
