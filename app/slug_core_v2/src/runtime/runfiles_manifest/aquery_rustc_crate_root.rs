@@ -317,18 +317,149 @@ pub(super) struct BazelCapture<'a> {
 
 pub(super) struct Fixture<'a> {
     pub(super) bazel: BazelWitness<'a>,
-    slug_primary: &'a str,
-    slug_root: Coordinates,
-    slug_word: Blob,
+    supplied: Option<SlugWitness>,
+}
+
+struct SlugWitness {
+    primary: String,
+    coordinates: Coordinates,
+    word: Blob,
     declarations_sha256: [u8; 32],
     action_count: usize,
 }
 
 impl<'a> Fixture<'a> {
     pub(super) fn read(value: &'a Value) -> Result<Self, &'static str> {
-        require_fields(value, &["bazel", "slug_crate_root", "slug_parameter"])?;
-        let bazel = BazelWitness::read(&value["bazel"])?;
-        let root = &value["slug_crate_root"];
+        let supplied = if value.as_object().is_some_and(|row| row.len() == 1) {
+            require_fields(value, &["bazel"])?;
+            None
+        } else {
+            require_fields(value, &["bazel", "slug_crate_root", "slug_parameter"])?;
+            Some(SlugWitness::read(
+                &value["slug_crate_root"],
+                &value["slug_parameter"],
+            )?)
+        };
+        Ok(Self {
+            bazel: BazelWitness::read(&value["bazel"])?,
+            supplied,
+        })
+    }
+}
+
+/// Consume the first shared terminal, including any refusal. A second render
+/// for a different observer cannot repair a failed or incomplete observation.
+pub(super) struct Terminal {
+    requested: bool,
+    result: Option<Result<SlugWitness, &'static str>>,
+}
+
+impl Terminal {
+    pub(super) fn new(fixture: Option<&Fixture<'_>>) -> Self {
+        Self {
+            requested: fixture.is_some_and(|fixture| fixture.supplied.is_none()),
+            result: None,
+        }
+    }
+
+    pub(super) fn pending(&self) -> bool {
+        self.requested && self.result.is_none()
+    }
+
+    pub(super) fn observe<E>(
+        &mut self,
+        rendered: Result<(String, String), E>,
+    ) -> Result<(String, String), E> {
+        if self.pending() {
+            self.result = Some(match &rendered {
+                Ok((_, stderr)) => SlugWitness::from_terminal(stderr),
+                Err(_) => Err("Rustc crate-root render unavailable"),
+            });
+        }
+        rendered
+    }
+}
+
+impl SlugWitness {
+    fn from_terminal(stderr: &str) -> Result<Self, &'static str> {
+        const INVALID: &str = "invalid Rustc crate-root terminal";
+        const DECLARATION: &str = "slug_graph_receipt";
+        const PARAMETER: &str = "slug_rustc_parameter_projection";
+        const ROOT: &str = "slug_rustc_crate_root_projection";
+        let mut declaration = None;
+        let mut parameter = None;
+        let mut root = None;
+        let mut graph_bytes = 4096usize;
+        let mut sections = 8usize;
+        for line in stderr.lines() {
+            let (name, bound) = if line.starts_with(r#"{"slug_graph_receipt":"#) {
+                graph_bytes = graph_bytes.checked_sub(line.len() + 1).ok_or(INVALID)?;
+                sections = sections.checked_sub(1).ok_or(INVALID)?;
+                (DECLARATION, 512)
+            } else if line.starts_with(r#"{"slug_rustc_parameter_projection":"#) {
+                (PARAMETER, 4096)
+            } else if line.starts_with(r#"{"slug_rustc_crate_root_projection":"#) {
+                (ROOT, 1024)
+            } else if line.starts_with(r#"{"slug_rustc_parameter_coverage":"#)
+                || line.starts_with(r#"{"slug_graph_receipt_refusal":"#)
+            {
+                return Err("Rustc crate-root terminal refused");
+            } else {
+                continue;
+            };
+            if line.len() >= bound {
+                return Err(INVALID);
+            }
+            let mut envelope: Value = serde_json::from_str(line).map_err(|_| INVALID)?;
+            require_fields(&envelope, &[name])?;
+            let row = envelope[name].take();
+            // These flat records contain no colons in keys or scalar values.
+            // Reject repeated keys which JSON object decoding would collapse.
+            if line.matches(':').count() != 1 + row.as_object().ok_or(INVALID)?.len() {
+                return Err(INVALID);
+            }
+            let slot = match name {
+                DECLARATION if row["section"] != "aquery_declarations" => continue,
+                DECLARATION => &mut declaration,
+                PARAMETER => &mut parameter,
+                _ => &mut root,
+            };
+            if slot.replace(row).is_some() {
+                return Err("duplicate Rustc crate-root terminal record");
+            }
+        }
+        let declaration = declaration.ok_or("missing Rustc declaration receipt")?;
+        require_fields(
+            &declaration,
+            &[
+                "version",
+                "verb",
+                "section",
+                "rows",
+                "visits",
+                "encoded_bytes",
+                "sha256",
+            ],
+        )?;
+        let witness = Self::read(
+            &root.ok_or("missing Rustc crate-root projection")?,
+            &parameter.ok_or("missing Rustc parameter projection")?,
+        )?;
+        // A declaration writes two rows per action plus any Runfiles DAG rows.
+        if declaration["version"].as_u64() != Some(1)
+            || declaration["verb"] != "aquery"
+            || number(&declaration["rows"], 2_000_000)? < 2 * witness.action_count
+            || number(&declaration["encoded_bytes"], 64 << 20)? == 0
+            || hash_digest(declaration["sha256"].as_str().ok_or(INVALID)?)?
+                != witness.declarations_sha256
+        {
+            return Err("Rustc crate-root terminal declaration differs");
+        }
+        number(&declaration["visits"], 2_000_000)?;
+        Ok(witness)
+    }
+
+    fn read(root: &Value, parameter: &Value) -> Result<Self, &'static str> {
         require_fields(
             root,
             &[
@@ -343,7 +474,6 @@ impl<'a> Fixture<'a> {
                 "declarations_sha256",
             ],
         )?;
-        let parameter = &value["slug_parameter"];
         require_fields(
             parameter,
             &[
@@ -386,17 +516,19 @@ impl<'a> Fixture<'a> {
             return Err("Slug crate-root projection differs from its typed parameter");
         }
         Ok(Self {
-            bazel,
-            slug_primary,
-            slug_root,
-            slug_word,
+            primary: slug_primary.to_owned(),
+            coordinates: slug_root,
+            word: slug_word,
             declarations_sha256,
             action_count,
         })
     }
+}
 
+impl Fixture<'_> {
     pub(super) fn compare(
         &self,
+        terminal: Terminal,
         evaluation: &BuildCommandEvaluation,
         bazel_graph: &EdgeGraph,
         slug_graph: &EdgeGraph,
@@ -404,11 +536,20 @@ impl<'a> Fixture<'a> {
         bazel: Option<Coordinates>,
     ) -> Result<Value, String> {
         let bazel = bazel.ok_or("Bazel lacks a selected crate-root producer")?;
+        let slug = match &self.supplied {
+            Some(slug) => slug,
+            None => terminal
+                .result
+                .as_ref()
+                .ok_or("Rustc crate-root was not rendered")?
+                .as_ref()
+                .map_err(|reason| *reason)?,
+        };
         let declarations =
             aquery_receipt::declarations(evaluation).map_err(|error| error.to_string())?;
         let (digest, count) = declarations.identity();
-        if *digest != self.declarations_sha256
-            || count != self.action_count
+        if *digest != slug.declarations_sha256
+            || count != slug.action_count
             || count != slug_graph.actions.len()
         {
             return Err("Slug crate-root declaration identity differs".into());
@@ -422,7 +563,7 @@ impl<'a> Fixture<'a> {
                 .ok_or("unpaired Bazel crate-root producer")?,
             output: bazel.output,
         };
-        if paired != self.slug_root
+        if paired != slug.coordinates
             || !has_crate_root_edges(bazel_graph, bazel)
             || !has_crate_root_edges(slug_graph, paired)
         {
@@ -435,11 +576,11 @@ impl<'a> Fixture<'a> {
         let producer = actions()
             .nth(paired.producer)
             .ok_or("Slug crate-root producer is absent")?;
-        if rustc.outputs().first().map(|output| output.path()) != Some(self.slug_primary)
+        if rustc.outputs().first().map(|output| output.path()) != Some(slug.primary.as_str())
             || !producer
                 .outputs()
                 .get(paired.output)
-                .is_some_and(|output| self.slug_word.matches(output.path()))
+                .is_some_and(|output| slug.word.matches(output.path()))
         {
             return Err("Slug crate-root witness paths differ from exact action outputs".into());
         }
@@ -482,4 +623,146 @@ fn has_crate_root_edges(graph: &EdgeGraph, coords: Coordinates) -> bool {
                 .pack()
                 .is_ok_and(|input| inputs.binary_search(&input).is_ok())
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rows() -> [Value; 3] {
+        let digest = format!("{}/128", "a".repeat(64));
+        let declarations = "c".repeat(64);
+        [
+            json!({"slug_graph_receipt": {
+                "version": 1, "verb": "aquery", "section": "aquery_declarations",
+                "rows": 5, "visits": 80, "encoded_bytes": 128, "sha256": declarations,
+            }}),
+            json!({"slug_rustc_parameter_projection": {
+                "version": 1, "primary": "bazel-out/slug/bin/app/slug_cli_v2/slug",
+                "path": "bazel-out/slug/bin/app/slug_cli_v2/slug-0.params", "argument": 2,
+                "digest": digest, "lines": 3, "argv_sha256": "b".repeat(64),
+            }}),
+            json!({"slug_rustc_crate_root_projection": {
+                "version": 1, "action_count": 2, "action": 1, "producer": 0, "output": 0,
+                "argument": 2, "param_digest": digest, "first_word_digest": format!("{}/51", "d".repeat(64)),
+                "declarations_sha256": declarations,
+            }}),
+        ]
+    }
+
+    fn bazel_only() -> Value {
+        json!({"bazel": {
+            "target": "//app/slug_cli_v2:slug", "runner": "local", "spawn_rows": 1,
+            "primary": "bazel-out/opt/bin/app/slug_cli_v2/slug",
+            "output_digest": format!("{}/512", "1".repeat(64)),
+            "param_path": "bazel-out/opt/bin/app/slug_cli_v2/slug-0.params",
+            "param_argv_index": 1, "param_digest": format!("{}/140", "2".repeat(64)),
+            "param_lines": 3, "param_first_word_digest": format!("{}/50", "3".repeat(64)),
+        }})
+    }
+
+    fn render(rows: &[Value; 3]) -> String {
+        format!("{}\n{}\n{}\n", rows[0], rows[1], rows[2])
+    }
+
+    #[test]
+    fn crate_root_uses_exact_terminal_or_complete_supplied_fixture() {
+        let mut input = bazel_only();
+        let fixture = Fixture::read(&input).unwrap();
+        let mut terminal = Terminal::new(Some(&fixture));
+        assert!(terminal.pending());
+        let rows = rows();
+        let other = r#"{"slug_cache_rustc_parameter_projection":{}}"#;
+        let stderr = format!("{other}\n{}", render(&rows));
+        let rendered = terminal.observe(Ok::<_, ()>(("stdout".to_owned(), stderr.clone())));
+        assert_eq!(rendered.unwrap(), ("stdout".to_owned(), stderr));
+        assert!(!terminal.pending());
+        let witness = terminal.result.unwrap().unwrap();
+        assert_eq!(
+            witness.coordinates,
+            Coordinates {
+                action: 1,
+                producer: 0,
+                output: 0
+            }
+        );
+        input["slug_parameter"] = rows[1]["slug_rustc_parameter_projection"].clone();
+        assert!(Fixture::read(&input).is_err());
+        input["slug_crate_root"] = rows[2]["slug_rustc_crate_root_projection"].clone();
+        let supplied = Fixture::read(&input).unwrap();
+        assert!(!Terminal::new(Some(&supplied)).pending());
+        assert_eq!(supplied.supplied.unwrap().coordinates, witness.coordinates);
+        input["slug_crate_root"]["argument"] = json!(3);
+        assert!(Fixture::read(&input).is_err());
+        let mut unknown = bazel_only();
+        unknown["optional"] = json!(false);
+        assert!(Fixture::read(&unknown).is_err());
+    }
+
+    #[test]
+    fn crate_root_rejects_ambiguous_missing_refused_or_mismatched_records() {
+        let rows = rows();
+        let valid = render(&rows);
+        for row in &rows {
+            let line = format!("{row}\n");
+            assert!(SlugWitness::from_terminal(&valid.replace(&line, "")).is_err());
+            assert!(SlugWitness::from_terminal(&format!("{valid}{line}")).is_err());
+        }
+        for refusal in [
+            "slug_rustc_parameter_coverage",
+            "slug_graph_receipt_refusal",
+        ] {
+            assert!(
+                SlugWitness::from_terminal(&format!("{valid}{{\"{refusal}\":{{}}}}\n")).is_err()
+            );
+        }
+        let repeated_key = valid.replace("\"action\":1", "\"action\":0,\"action\":1");
+        assert!(SlugWitness::from_terminal(&repeated_key).is_err());
+        for (i, key, value) in [
+            (0, "sha256", json!("e".repeat(64))),
+            (0, "rows", json!(3)),
+            (0, "verb", json!("cquery")),
+            (1, "argument", json!(3)),
+            (1, "digest", json!(format!("{}/128", "f".repeat(64)))),
+            (2, "producer", json!(1)),
+            (2, "output", json!(1)),
+            (2, "action_count", json!(8193)),
+        ] {
+            let mut changed = rows.clone();
+            let record = changed[i]
+                .as_object_mut()
+                .unwrap()
+                .values_mut()
+                .next()
+                .unwrap();
+            record[key] = value;
+            assert!(
+                SlugWitness::from_terminal(&render(&changed)).is_err(),
+                "{key}"
+            );
+        }
+        let extra = r#"{"slug_graph_receipt":{"section":"configurations"}}"#;
+        let sections = format!("{extra}\n").repeat(8);
+        assert!(SlugWitness::from_terminal(&format!("{sections}{valid}")).is_err());
+        assert!(
+            SlugWitness::from_terminal(&valid.replacen('\n', &format!("{}\n", " ".repeat(512)), 1))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn crate_root_never_retries_or_combines_failed_terminals() {
+        let input = bazel_only();
+        let fixture = Fixture::read(&input).unwrap();
+        let rows = rows();
+        for first in [Err(()), Ok((String::new(), rows[0].to_string()))] {
+            let mut terminal = Terminal::new(Some(&fixture));
+            let _ = terminal.observe(first);
+            assert!(!terminal.pending());
+            terminal
+                .observe(Ok::<_, ()>((String::new(), render(&rows))))
+                .unwrap();
+            assert!(terminal.result.unwrap().is_err());
+        }
+    }
 }

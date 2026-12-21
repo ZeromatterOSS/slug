@@ -10,6 +10,7 @@ from tools.v2_oracle.bazel_compact_log import (
 
 class BazelCompactLogTest(unittest.TestCase):
     def test_selected_spawn_and_materialized_bytes(self):
+        from dataclasses import replace
         from io import BytesIO
         from types import SimpleNamespace
         from unittest.mock import patch
@@ -72,6 +73,20 @@ class BazelCompactLogTest(unittest.TestCase):
             except CompactRefusal:
                 continue
             raise AssertionError("accepted an invalid compact receipt")
+
+        # Matching the output path cannot substitute for the selected target.
+        cli = replace(selection, owner=log.CLI_OWNER)
+        for label in (log.CLI_OWNER, log.CLI_OWNER.removeprefix("@@")):
+            self.assertIn(primary, read_compact(BytesIO(rows + sets + spawn(owner=label)), uid, (cli,)))
+        for chosen, label, reason in (
+            (selection, log.CLI_OWNER, Reason.SELECTED_SPAWN_OWNER_DIFFERS),
+            (cli, OWNER, Reason.SELECTED_SPAWN_OWNER_DIFFERS),
+            (replace(cli, owner="//app/slug_cli_v2:slug"), log.CLI_OWNER, Reason.INVALID_SELECTED_RUSTC_ACTION),
+            (replace(cli, owner="@@//other:slug"), "@@//other:slug", Reason.INVALID_SELECTED_RUSTC_ACTION),
+        ):
+            with self.assertRaises(CompactRefusal) as rejected:
+                read_compact(BytesIO(rows + sets + spawn(owner=label)), uid, (chosen,))
+            self.assertEqual(rejected.exception.reason, reason.value)
 
         cases = (
             (rows + sets + spawn(), uid.replace("0001", "0002"), Reason.INVOCATION_ID_DIFFERS),

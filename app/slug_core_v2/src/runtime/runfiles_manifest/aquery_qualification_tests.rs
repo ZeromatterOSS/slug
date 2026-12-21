@@ -635,7 +635,11 @@ fn installed_production_generated_edges() {
     let shared_fixture = (dep_info.is_some() || crate_info.is_some() || cc_info.is_some()
         || check_retained_cargo_normalized)
         .then(|| fixture::bootstrap_inputs(&fixture));
-    let receipt_requested = inspect_family_commands || check_retained_cargo_normalized
+    let mut root_terminal = rustc_crate_root::Terminal::new(crate_root.as_ref());
+    let root_requested = root_terminal.pending();
+    let receipt_requested = root_requested
+        || inspect_family_commands
+        || check_retained_cargo_normalized
         || bazel_dirnames.as_ref().is_some_and(Result::is_ok)
         || (bazel_dirnames.is_none() && bazel_wrapper.as_ref().is_some_and(Result::is_ok));
     let accepted = if let Some(inputs) = &shared_fixture {
@@ -739,24 +743,6 @@ fn installed_production_generated_edges() {
             }
         }
     }
-    if let Some((fixture, capture)) = crate_root.as_ref().zip(bazel_crate_root) {
-        report["rustc_crate_root"] = if report["configuration_pairs"].is_array()
-            && report["edges_equal"].as_bool() == Some(true)
-            && report["source_exec_paths"]["edges_equal"].as_bool() == Some(true)
-        {
-            fixture
-                .compare(
-                    evaluation,
-                    &bazel_graph,
-                    &slug_graph,
-                    &counterparts,
-                    capture.coordinates,
-                )
-                .unwrap_or_else(|error| serde_json::json!({"matched": false, "error": error}))
-        } else {
-            serde_json::json!({"matched": false, "error": "complete edge pairing unavailable"})
-        };
-    }
     let wrapper_request = bazel_wrapper.as_ref().and_then(|result| result.as_ref().ok())
         .map(|capture| rustc_crate_root::pinned_cache_wrapper_request(evaluation, capture.wants_path_roles())
             .map(|request| request.with_logical_words(capture.wants_logical_words())));
@@ -788,7 +774,12 @@ fn installed_production_generated_edges() {
             let family=family_comparison.as_ref().and_then(|value|value.as_ref().ok())
                 .map(|observer| -> std::rc::Rc<std::cell::RefCell<dyn crate::runtime::aquery_receipt::FamilyCommandObserver + '_>> { observer.clone() });
             family_rendered=family.is_some();
-            let rendered=accepted.terminal().render_terminal_with_family(None,Some((request,&mut slug)),wrapper,family);
+            let rendered = root_terminal.observe(accepted.terminal().render_terminal_with_family(
+                None,
+                Some((request, &mut slug)),
+                wrapper,
+                family,
+            ));
             if rendered.is_err() && family_rendered {family_comparison=Some(Err("family_command_render_unavailable"));}
             let (stdout, stderr) = rendered.map_err(|_| "rustc_dirname_render_unavailable")?;
             drop(stdout);
@@ -813,7 +804,12 @@ fn installed_production_generated_edges() {
         let family=family_comparison.as_ref().and_then(|value|value.as_ref().ok())
             .map(|observer| -> std::rc::Rc<std::cell::RefCell<dyn crate::runtime::aquery_receipt::FamilyCommandObserver + '_>> { observer.clone() });
         family_rendered=family.is_some();
-        match accepted.terminal().render_terminal_with_family(None,None,Some((*wrapper,&mut wrapper_observed)),family) {
+        match root_terminal.observe(accepted.terminal().render_terminal_with_family(
+            None,
+            None,
+            Some((*wrapper, &mut wrapper_observed)),
+            family,
+        )) {
             Ok((stdout, stderr)) => {
                 drop(stdout);
                 if inspect_parameter_execution_link {
@@ -829,7 +825,17 @@ fn installed_production_generated_edges() {
     if inspect_family_commands {
         if !family_rendered && let Some(Ok(observer))=family_comparison.as_ref() {
             let observer: std::rc::Rc<std::cell::RefCell<dyn crate::runtime::aquery_receipt::FamilyCommandObserver + '_>> = observer.clone();
-            if accepted.terminal().render_terminal_with_family(None,None,None,Some(observer)).is_err(){family_comparison=Some(Err("family_command_render_unavailable"));}
+            if root_terminal
+                .observe(accepted.terminal().render_terminal_with_family(
+                    None,
+                    None,
+                    None,
+                    Some(observer),
+                ))
+                .is_err()
+            {
+                family_comparison = Some(Err("family_command_render_unavailable"));
+            }
         }
         let mut family_result = match family_comparison.take() {
             Some(Ok(comparison))=>std::rc::Rc::try_unwrap(comparison).map(|comparison|comparison.into_inner().finish())
@@ -849,6 +855,29 @@ fn installed_production_generated_edges() {
         report["family_command_argv"] = family_result;
     }
     drop(family_comparison);
+    if let Some((fixture, capture)) = crate_root.as_ref().zip(bazel_crate_root) {
+        report["rustc_crate_root"] = if report["configuration_pairs"].is_array()
+            && report["edges_equal"].as_bool() == Some(true)
+            && report["source_exec_paths"]["edges_equal"].as_bool() == Some(true)
+        {
+            if root_terminal.pending() {
+                // No dirname, wrapper or family observer requested a render.
+                drop(root_terminal.observe(accepted.terminal().render_terminal()));
+            }
+            fixture
+                .compare(
+                    root_terminal,
+                    evaluation,
+                    &bazel_graph,
+                    &slug_graph,
+                    &counterparts,
+                    capture.coordinates,
+                )
+                .unwrap_or_else(|error| serde_json::json!({"matched": false, "error": error}))
+        } else {
+            serde_json::json!({"matched": false, "error": "complete edge pairing unavailable"})
+        };
+    }
     if let Some(capture) = bazel_wrapper {
         let proof = (|| {
             let mut capture = capture?;
@@ -936,7 +965,7 @@ fn installed_production_generated_edges() {
             }
         }
     }
-    if dep_info.is_some() || crate_info.is_some() || cc_info.is_some() {
+    if root_requested || dep_info.is_some() || crate_info.is_some() || cc_info.is_some() {
         report["bazel_graph_sha256"] = fixture["bazel_graph_sha256"].clone();
     }
     println!("\nSLUG_GENERATED_EDGE_REPORT {report}");

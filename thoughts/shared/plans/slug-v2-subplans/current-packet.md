@@ -6,14 +6,22 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 
 ## Next check
 
-Refresh the [Stage 10.3](10-bazel-build-and-bootstrap.md#103-slug-as-bazel-analysis-gate)
-`rustc_crate_root` verdict on the same graph as the two file checks below.
-Bind the CLI Rustc parameter's first word to its `bootstrap_main.rs`
-Symlink and source edge. Use one authenticated local Bazel spawn for
-`//app/slug_cli_v2:slug` and the declaration, parameter and root records
-from the existing installed Slug Aquery render. Check both records against
-the declaration identity and paired action coordinates. Earlier matches
-on `13560139a` and `bb7ee5406` do not establish this revision.
+Recover the compiler role for the Rustc family. A Bazel-only census
+on tree `d1a440e80` (graph `28f33e3d…`, 52 s) captured 191 of 947
+actions before the two-million-visit limit stopped the fourth cohort.
+All 184 wrapped commands had a declared compiler input. Their four
+`rust.sysroot` FileWrites were absent from those inputs. Index the
+unique declarations during the producer walk in
+`bootstrap_action_family_commands.py`. Follow the cache comparator's
+same-owner, same-configuration FileWrite and ExecutableSymlink checks.
+Keep Slug's typed `SysrootDonor` check and exact producer coordinates.
+
+Count offered and matched compiler roles separately. Keep 191 literal
+matches, 184 wrappers, 24 emit paths, 184 output directories and the
+original 127 IDs under the shared 4 MiB and existing work limits. For
+whole commands, start with the 77 wrapped rows without extern or
+dependency-search arguments. Require exact ordered remaining words
+and typed proof for every substituted path. Keep unresolved rows open.
 
 Preserve the installed Cquery comparison on changes to this path. Use the
 Linux x86-64 O3 `slug_core_v2` library harness, pinned nightly, feature
@@ -32,15 +40,24 @@ identity before comparing the old rows. Coverage can vary between runs.
 
 ## Current result and next checks
 
-Clean `a35be2d12` plus tree `1d838a952` (Linux O3 image `cb4770ee…`,
+Clean `40373365a` plus tree `d1a440e80` (Linux O3 image `534aa2a6…`,
 2,556 s) passed `installed_production_generated_edges`. Bazel 9.2 graph
-`63b4390b…` paired 4,027 actions in four configurations, 80,160 generated
-and 305,848 Source memberships. The new Rust module adds two memberships
-in distinct Core configurations. The 12-byte root repository mapping and
-130 scalar FileWrites matched, including 126 empty writes. Capture broad
-JSON with `--include_file_write_contents`, pin the text witness with
-`bootstrap_action_files.fixture_sidecar`, enable both comparisons and
-require `verify_report`. ActionKeys remain deferred.
+`dd321f05…` paired 4,027 actions in four configurations, 80,160 generated
+and 305,848 Source memberships. The 12-byte repository mapping, 130
+scalar FileWrites (126 empty) and CLI `rustc_crate_root` all matched.
+Both graphs bound Rustc 1 to Symlink 0, output 0 and the source
+`app/slug_cli_v2/bootstrap_main.rs`. This proves parameter word zero.
+Full command equivalence and [Stage 10.3](10-bazel-build-and-bootstrap.md#103-slug-as-bazel-analysis-gate)
+remain open.
+
+Use `bootstrap_cli_crate_root.select` with the broad graph and its
+CLI-only query. Pass `capture` the held Stage 0 compact log and execroot,
+then set `rustc_crate_root` to its Bazel-only fixture for the shared
+Slug Aquery render. The Bazel build took 287 s. Its local, uncached
+CLI Rustc spawn and 319-line parameter file (26,005 bytes, `a4be3824…`)
+reconstructed 510 arguments. For file checks use `--include_file_write_contents`,
+`bootstrap_action_files.fixture_sidecar` and `verify_report` with both
+comparisons enabled. ActionKeys remain deferred.
 
 Cache Rustc 254 ↔ 274 matched 209 logical arguments, seven metadata
 aliases and 106 search inputs including nine proc macros. The v5 DepInfo

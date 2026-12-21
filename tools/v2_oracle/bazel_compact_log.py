@@ -28,7 +28,7 @@ MAX_OUTPUT_BYTES = 512 << 20
 MAX_PATH = 4096
 SHA256 = re.compile(r"[0-9a-f]{64}")
 OWNER = "@@//app/slug_reapi_cache_v2:slug_reapi_cache_v2"
-OWNER_WIRE = (OWNER.encode("ascii"), OWNER.removeprefix("@@").encode("ascii"))
+CLI_OWNER = "@@//app/slug_cli_v2:slug"
 DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 
 
@@ -40,6 +40,7 @@ class SelectedRustc:
     primary: str
     outputs: tuple[str, ...]
     arguments: tuple[str, ...]
+    owner: str = OWNER
 
 
 @dataclass(frozen=True)
@@ -293,6 +294,7 @@ def validate_selection(selected):
     argument_bytes = 0
     for row in selected:
         if (type(row) is not SelectedRustc
+                or type(row.owner) is not str or row.owner not in (OWNER, CLI_OWNER)
                 or type(row.configuration) is not str or SHA256.fullmatch(row.configuration) is None
                 or type(row.action_key) is not str or SHA256.fullmatch(row.action_key) is None
                 or type(row.outputs) is not tuple or not 0 < len(row.outputs) <= 64
@@ -452,7 +454,8 @@ def read_compact(stream, invocation_id, selected):
                 if row.primary in matches:
                     reject(Reason.SELECTED_SPAWN_PRODUCER_REPEATED)
                 owner = scalar.get(7)
-                if not isinstance(owner, memoryview) or owner not in OWNER_WIRE:
+                owner_wire = (row.owner.encode("ascii"), row.owner.removeprefix("@@").encode("ascii"))
+                if not isinstance(owner, memoryview) or owner not in owner_wire:
                     reject(Reason.SELECTED_SPAWN_OWNER_DIFFERS)
                 if not isinstance(scalar.get(8), memoryview) or scalar[8] != b"Rustc":
                     reject(Reason.SELECTED_SPAWN_MNEMONIC_DIFFERS)
