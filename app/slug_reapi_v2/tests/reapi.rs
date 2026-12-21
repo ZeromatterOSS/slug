@@ -196,7 +196,8 @@ fn bare_remote_executor_supplies_cache_endpoint() {
         "--remote_executor=grpc://127.0.0.1:50051",
         "--remote_instance_name=main",
         "--remote_header=x-build=slug",
-        "--remote_default_exec_properties=container-image=toolchain:v1,cpu=x86_64",
+        "--remote_default_exec_properties=container-image=toolchain:v1",
+        "--remote_default_exec_properties=cpu=x86_64",
         "--remote_timeout=30",
         "--remote_retries=3",
     ])
@@ -207,6 +208,7 @@ fn bare_remote_executor_supplies_cache_endpoint() {
     assert_eq!(config.cache.as_deref(), Some("grpc://127.0.0.1:50051"));
     assert_eq!(config.instance_name.as_deref(), Some("main"));
     assert_eq!(config.headers["x-build"], "slug");
+    assert_eq!(config.default_exec_properties["cpu"], "x86_64");
     assert_eq!(
         config.default_exec_properties["container-image"],
         "toolchain:v1"

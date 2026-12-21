@@ -1,45 +1,70 @@
-# Zabel-Derived Slug V2 Adoption Roadmap
-
-Date: 2026-08-12
-
-Zabel donor commit reviewed:
-`c7298478e2e56262a2f438e9c065325744c9f0fc`.
+# Slug V2 adoption roadmap for Zabel and Blaze
 
 ## Decision and scheduling boundary
 
-Adopt the reviewed contracts, fixture themes, and operational ideas through
-Slug-owned Rust and the existing Bazel 9.2 oracle harness. Do not port Zabel's
-custom DICE scheduler, Starlark runtime, or monolithic module layout. Zabel's
-identity outputs are not an oracle, but isolated ActionKey byte-feeding leaves
-may be audited and reimplemented in Rust against Bazel 9.2.
+Use [Live Status](../2026-06-26-slug-v2-clean-restart.md#live-status) and the
+[current packet](current-packet.md#next-check) to choose work. The checklists
+below are a catalog of design and test ideas. Unchecked items can already have
+bounded coverage. Check the owning stage and existing tests before adding work.
+M1 through M6 have accepted scopes. Preserve them.
 
-This roadmap is a cross-stage adoption checklist, not Stage 11 and not a new
-scheduling authority. The canonical Live Status and compact current-packet
-manifest remain authoritative. The first private core repository
-source-observation consumer is accepted in `53152727`; this fixed
-**source-consumer cutover** includes no package, loading, command, or public
-migration. The accepted post-cutover DICE audit activates only the focused M1
-mutation/concurrent-client oracle design.
+1. For M7A, select only a demonstrated gap in the [bootstrap closure](bootstrap-readiness.md#readiness-matrix).
+2. After M7A, qualify M8 analysis and the self-hosted fixed point. Release
+   the standalone cache library next, followed by M7B and then M9.
+3. Keep progress, explain, watch and unrelated rule breadth out of the
+   bootstrap path. Admit exact ActionKey projections per family only with
+   pinned Bazel 9.2 evidence.
 
-## Ordered adoption gates
+## Current donor leads
 
-After the now-accepted source-consumer cutover:
+### Zabel
 
-1. run the focused M1 mutation/concurrent-request oracle and Buck2 DICE
-   transaction/publication audit;
-2. implement the smallest request-revision/source-certificate vertical;
-3. add Starlark, provider, action, aquery, and toolchain oracle subsets just in
-   time for the semantic owner each subset discriminates;
-4. install immutable action-owner context before broader action registration;
-5. complete only M7A bootstrap-critical repository, rules_rust, toolchain,
-   action/input-tree, aquery, and REAPI breadth;
-6. run M8 Stage 10.3/10.4 immediately after M7A; and
-7. resume M7B command/ruleset breadth before the later cache, progress,
-   explain, and watch workstreams whose prerequisites are then satisfied.
+The original review used `c7298478e2e56262a2f438e9c065325744c9f0fc`.
+The local sibling at `0795445f3ab60f4e49070bdd0b94425c5610f73a` (v0.0.7)
+contains 346 later commits. The upstream source ref could not be verified
+on 2026-12-20. Keep the reviewed pin distinct from the local checkout.
+`hermeticbuild/zabel_releases` publishes binaries. It cannot refresh the
+source tree. When source access returns, fast-forward a clean sibling main
+and compare the relevant paths against the recorded pin.
 
-M7A and M7B are scheduling gates within M7, not new milestones. M9 retains
-exact configuration/output identity after the functional bootstrap path;
-ActionKey projections move just in time with admitted action families.
+**Concept only.** In `git -C ../zabel show 67bb53de8 -- src/analysis/providers.zig`,
+provider freezing borrows the generic depset topology in place of finishing
+a scratch copy. If the Cquery measurements show repeated traversal/copying,
+measure the same opportunity inside Slug's provider owner. Keep published
+values independent of evaluator scratch, verify ordering and exact equality,
+and compare charged visits and retained bytes. No Zabel code is imported.
+
+### Blaze
+
+Reviewed [liamwarfield/blaze at b80e3980][blaze] on 2026-12-20. Its target
+is Bazel **9.3.2** on Linux x86-64. Use the following as leads only and check
+version differences against Slug's pinned **9.2.0** sources and tests.
+
+| Gap and owner | Reviewed source and disposition | Discriminator |
+|---|---|---|
+| Rustc parameter inputs, Stages 1/6/8 | [Compact spawn log][compact] and [parameter writer][params], concept/test only. Slug already owns virtual files in `spawn_command_line.rs` and quoting in `args_expansion.rs`. | Bazel 9.2 `CompactSpawnLogContext.logFile` gives virtual parameters per-spawn identity. Check same-spelled paths from different owners against selected input-set membership, actual bytes and producer. A path match alone cannot prove word 92. |
+| Provider visit limits, Stages 4/6 | [Nested-set visitor][visitor], concept/test only. Its visitor separates seen-node decisions from delivery, but clones node handles and recurses. | Compare shared diamonds and repeated leaves with `NestedSetVisitor.java` and the required provider ordering. Preserve occurrences, bounded stack, exact prefix and rollback credit. Skip this if the first refusal is a missing field. |
+| Default platform properties, Stage 7 | [Platform probe][probe] and [platform projection][projection], test ideas only. | Check Command and Action together. An absent default, an empty named value and a platform override must remain distinct where applicable. Reuse Slug's native Spawn tests and Bazel 9.2 `PlatformUtils` and `AssignmentConverterTest`. |
+| Runtime and dependencies | Avoid importing Skyframe, the vendored interpreter, install base or executor. | Preserve DICE, existing Starlark ownership, Rust-native semantics and the REAPI boundary. |
+
+**Reuse decision.** No Blaze source or test files were copied. The reviewed
+paths overlap existing Slug owners or depend on Blaze-specific types.
+A future isolated leaf must save work after adaptation and testing. Pin its
+commit and files, inspect their own licenses and transitive origins, and
+follow [Apache-2.0 section 4][license] for distribution. Include the license,
+retain applicable source notices, mark changed files prominently and carry
+forward applicable [NOTICE][notice] attributions, including relevant upstream
+Bazel or Starlark material. Keep Apache-only material distinct from Slug's
+MIT-or-Apache grant. Check vendored components separately.
+
+[blaze]: https://github.com/liamwarfield/blaze/tree/b80e39801f90543fd202a4da3fe2dd3b205e8035
+[compact]: https://github.com/liamwarfield/blaze/blob/b80e39801f90543fd202a4da3fe2dd3b205e8035/crates/blaze_exec/src/exec/compact_spawn_log_context.rs
+[params]: https://github.com/liamwarfield/blaze/blob/b80e39801f90543fd202a4da3fe2dd3b205e8035/crates/blaze_actions/src/actions/parameter_file.rs
+[visitor]: https://github.com/liamwarfield/blaze/blob/b80e39801f90543fd202a4da3fe2dd3b205e8035/crates/blaze_collect/src/nestedset/nested_set_visitor.rs
+[probe]: https://github.com/liamwarfield/blaze/blob/b80e39801f90543fd202a4da3fe2dd3b205e8035/scripts/remote/platform-probe
+[projection]: https://github.com/liamwarfield/blaze/blob/b80e39801f90543fd202a4da3fe2dd3b205e8035/crates/blaze_remote/src/platform_utils.rs
+[license]: https://github.com/liamwarfield/blaze/blob/b80e39801f90543fd202a4da3fe2dd3b205e8035/LICENSE
+[notice]: https://github.com/liamwarfield/blaze/blob/b80e39801f90543fd202a4da3fe2dd3b205e8035/NOTICE
 
 ## Adoption matrix
 
@@ -47,13 +72,13 @@ ActionKey projections move just in time with admitted action families.
 |------------|-------|---------------|--------------|--------|
 | Plan/prompt readiness guide | canonical/orchestration | Slug-native process | none | adopted in planning |
 | Just-in-time Starlark/provider/action/aquery/toolchain oracle subsets | Stage 1 with Stages 4/6/8 | exact observable behavior | Bazel 9.2 provenance and a selected semantic owner | planned as bounded prerequisites, never one M1-blocking wave |
-| Immutable request overlays, source certificates, and provisional publication | Stage 2/M1 | exact isolation/invalidation; Slug-native representation | accepted source-consumer cutover, focused mutation/concurrency oracle, and accepted Buck2 DICE audit | focused oracle design active before the Rust vertical |
+| Immutable request overlays, source certificates, and provisional publication | Stage 2/M1 | exact isolation/invalidation; Slug-native representation | accepted source-consumer cutover, focused mutation/concurrency oracle, and accepted Buck2 DICE audit | accepted M1 scope, preserve as regression coverage |
 | Six-class memory-lifetime review | all stages | Slug-native architecture | packet touches retained/cache/async state | adopted in planning |
 | Optional storage and packed Source rows | Stage 7 | nullable shareable maps and one safe `ThinArc` for each captured tree | allocation counts and native Build proof | adopted in WP-7-425 |
-| Natural evaluated `.bzl` producer and repository owner/materializer split | Stages 4/5 | exact semantics; Slug-native Rust boundaries | accepted graph owners and first private source-observation consumer | first private consumer/cutover accepted; public migration deferred |
-| Immutable action-owner context | Stage 6 | exact platform/exec-group semantics; Slug-native storage | M1 request-revision vertical and relevant oracle subset | planned before broader action registration |
-| Bazel ActionKey fingerprint leaves | Stages 6/8 | exact per admitted action family | immutable action row/owner context plus Bazel 9.2 source and oracle | just in time; FileWrite first |
-| REAPI concurrency/interoperability oracle wave | Stage 7 | exact REAPI behavior | M7A action kinds/input trees | planned before bootstrap execution |
+| Natural evaluated `.bzl` producer and repository owner/materializer split | Stages 4/5 | exact semantics; Slug-native Rust boundaries | accepted graph owners and first private source-observation consumer | preserve admitted scopes, general production Execute remains Disabled |
+| Immutable action-owner context | Stage 6 | exact platform/exec-group semantics; Slug-native storage | M1 request-revision vertical and relevant oracle subset | preserve admitted owners and check each new action family |
+| Bazel ActionKey fingerprint leaves | Stages 6/8 | exact per admitted action family | immutable action row/owner context plus Bazel 9.2 source and oracle | preserve accepted fields and classify each new family |
+| REAPI concurrency/interoperability oracle wave | Stage 7 | exact REAPI behavior | M7A action kinds/input trees | extend only for an observed gap in the active closure |
 | Sparse AC/CAS repository-output cache | Stages 5/7 | exact only after Bazel-compatible initial identity; otherwise Slug-native | generated-repository owner and recorded inputs | deferred |
 | Producer-owned truthful progress | Stages 7/8 | Slug-native presentation | stable execution observations | deferred |
 | Explain/provenance command | Stages 6/8 | Slug-native diagnostic format | immutable action owner and revision provenance | deferred |
@@ -86,10 +111,8 @@ ActionKey projections move just in time with admitted action families.
 Translate fixture themes into the Slug oracle harness. Zabel output is design
 evidence only; generate acceptance results from the pinned Bazel 9.2 oracle.
 
-Wave A is a catalog, not one schedulable packet or a prerequisite for M1. Split
-it by natural owner and add only the subset that discriminates the next
-semantic implementation. The M1 request-revision packet instead uses its own
-focused mutation/concurrent-request oracle and Buck2 DICE evidence.
+Split the catalog by natural owner. Add only the missing cases that
+discriminate the selected implementation.
 
 ### Wave A: just in time before the relevant analysis/action owner
 
@@ -210,8 +233,7 @@ workstream complete from the presence of a type named `Certificate`.
 
 ## Donor evidence index
 
-The reviewed Zabel files are non-hermetic design inputs at the pinned donor
-commit above:
+The original Zabel review used these non-hermetic design inputs at `c7298478`.
 
 - ActionKey leaf references: `src/core/bazel_fingerprint.zig`,
   `src/core/bazel_internal_string_java_utf8.zig`,

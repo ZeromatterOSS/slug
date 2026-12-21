@@ -29,7 +29,7 @@ the first architectural boundary. It uses:
 - **DICE** for semantic build state that must be cached, invalidated, replayed,
   or shared across requests.
 - **starlark-rust** for the Starlark substrate.
-- **REAPI-first execution** for future local and remote execution paths.
+- **REAPI execution** for supported build actions, including local workers.
 
 ## Status
 
@@ -45,6 +45,8 @@ The V1 implementation is preserved by the `slug-v1-archive` tag and
 `v1-archive` branch recorded in [V1_ARCHIVE.md](V1_ARCHIVE.md). New work should
 target the V2 plan and the subplans under
 [thoughts/shared/plans/slug-v2-subplans](thoughts/shared/plans/slug-v2-subplans/).
+To resume work, use the [goal prompt](thoughts/shared/prompts/2026-07-23-slug-v2-root-orchestrator.md)
+and the [current check](thoughts/shared/plans/slug-v2-subplans/current-packet.md#next-check).
 
 ### Active Surface
 
@@ -81,6 +83,10 @@ List oracle fixtures and run the CLI identity smoke:
 python3 -B -m tools.v2_oracle list
 cargo run -p slug_cli_v2 -- version
 ```
+
+On Linux, [check local remote execution](tools/v2_oracle/README.md#local-reapi-smoke)
+with a temporary NativeLink worker or an existing actiond VM. The check builds
+one shell action, clears the output and verifies restoration from the cache.
 
 ## Credits
 

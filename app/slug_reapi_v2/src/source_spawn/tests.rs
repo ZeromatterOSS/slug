@@ -374,6 +374,52 @@ fn native_spawn_plan_preserves_fields_and_content_identity() {
 }
 
 #[test]
+fn empty_exec_property_reaches_both_platforms_and_changes_identity() {
+    let config = crate::RemoteConfig::from_args(&[
+        "--remote_executor=grpc://127.0.0.1:8980",
+        "--remote_default_exec_properties=requires-bash=old",
+        "--remote_default_exec_properties=requires-bash=",
+    ])
+    .unwrap();
+    assert_eq!(config.executor, config.cache);
+    let workspace = Workspace::new();
+    let prepared = workspace.prepare();
+    let plan = |properties: &BTreeMap<String, String>| {
+        SourceSpawnReapiPlan::from_native(
+            prepared.clone(),
+            properties,
+            &slug_build_api_v2::UnsupportedTreeArgsDirectoryContext,
+        )
+        .unwrap()
+    };
+    let bare = plan(&BTreeMap::new());
+    let with_bash = plan(&config.default_exec_properties);
+    let command = proto::Command::decode(with_bash.command().serialized().as_slice()).unwrap();
+    let action = proto::Action::decode(with_bash.identity().action_bytes()).unwrap();
+    assert_eq!(command.platform, action.platform);
+    assert!(
+        command
+            .platform
+            .unwrap()
+            .properties
+            .iter()
+            .any(|property| property.name == "requires-bash" && property.value.is_empty())
+    );
+    assert_ne!(
+        bare.identity().command_digest,
+        with_bash.identity().command_digest
+    );
+    assert_ne!(
+        bare.identity().action_digest,
+        with_bash.identity().action_digest
+    );
+    assert_eq!(
+        bare.identity().input_root_digest,
+        with_bash.identity().input_root_digest
+    );
+}
+
+#[test]
 fn linux_shell_source_plan_uses_bazel_argv_without_a_shell_input() {
     let workspace = Workspace::new();
     let defs = r#"def _impl(ctx):

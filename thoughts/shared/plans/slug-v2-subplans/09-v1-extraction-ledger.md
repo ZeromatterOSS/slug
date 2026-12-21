@@ -1095,8 +1095,9 @@ this baseline implicitly.
 | Proposed | Stage 7 | `slug-v1-archive:app/slug_execute_impl/src/executors/re.rs`, `slug-v1-archive:app/slug_execute/src/re/client.rs`, `slug-v1-archive:app/slug_execute/src/re/remote_action_result.rs`, `slug-v1-archive:app/slug_execute_impl/src/re/download.rs` | Selective rewrite; reject Buck executor/config assumptions | upload/execute/download REAPI fixtures |
 | Proposed | Stage 7 | `slug-v1-archive:app/slug_execute_impl/src/sqlite/action_cache_db.rs`, `slug-v1-archive:app/slug_execute_impl/src/sqlite/tables/action_cache_table.rs`, `slug-v1-archive:app/slug_execute_impl/src/executors/action_cache.rs`, `slug-v1-archive:app/slug_execute_impl/src/executors/caching.rs`, `slug-v1-archive:app/slug_server/src/daemon/state.rs`, `slug-v1-archive:tests/plan31/test_persistent_re_action_cache.py`, `slug-v1-archive:thoughts/shared/plans/slug-bazel-subplans/31-bazel-perf-parity.md` | Port schema/value semantics, normal materializer-path reuse, and stale-entry behavior; Stage 3 owns output/cache layout | durable RE `ActionDigest -> ActionResult` hit/stale-entry fixtures |
 | Proposed | Stage 7 / Stage 8 | archived fixture trees `slug-v1-archive:tests/plan34/fixtures/cc_actions` and `slug-v1-archive:tests/plan34/fixtures/rules_cc`; evidence owner `slug-v1-archive:thoughts/shared/plans/slug-bazel-subplans/34-sandboxed-execution-strategy.md` | Stage 7 owns execution evidence; Stage 8 owns ruleset conformance breadth | `rules-cc-reapi-basic` plus Stage 8 rules_cc fixtures |
-| Reference only | Stage 7 | NativeLink source checkout | Backend contract reference, not Slug import | same REAPI evidence with `remote_service=nativelink` |
-| Reference only | Stage 7 | actiond source checkout at `ca39423bbd78916457f3225dcab826283c18f412` | Preferred local REAPI conformance backend; no source import or Slug-core shortcut | same mandatory backend-neutral REAPI evidence with `remote_service=local_actiond` plus focused actiond health/e2e validation |
+| Reference only | Stage 7 | NativeLink 1.7.1 | Managed local bootstrap and regression worker | [Local smoke](../../../../tools/v2_oracle/README.md#local-reapi-smoke) records `remote_service=local_nativelink`. Keep independent bootstrap worker observations |
+| Reference only | Stage 7 | actiond at `ca39423bbd78916457f3225dcab826283c18f412` and `8a42c3d481df3a1bf1b80e95a9bb991a207fc035` | Explicit local VM conformance behind REAPI | `remote_service=local_actiond` plus focused actiond health/e2e validation |
+| Concept/test only | Stages 1/4/6/7/8 | [Blaze at b80e3980 and Zabel provider freezing](zabel-adoption-roadmap.md#current-donor-leads) | Parameter ownership, depset visits and execution properties. No code imported | Pinned Bazel 9.2 evidence and Slug owner tests |
 | Partially landed | Stage 6 | `slug-v1-archive:app/slug_build_api_tests/src/interpreter/rule_defs/depset.rs`; `slug-v1-archive:app/slug_build_api_tests/src/interpreter/rule_defs/provider/collection.rs` | Rewrite behavior only; shared-DAG extraction remains proposed | V2 commits `9e519f97`, `ed636308`, `aa9b820f`; fixtures `depset-orders-and-rejections`, `custom-rule-analysis-basic`, `ctx-attrs-files-executable`, `default-info-runfiles-executable`, `provider-output-group-basic`; validation in Stage 6 plan |
 | Proposed | Stage 3 | `slug-v1-archive:app/slug_core/src/target/label/interner.rs`, `slug-v1-archive:app/slug_bzlmod/src/repo_mapping.rs`, and `slug-v1-archive:thoughts/shared/plans/slug-bazel-subplans/26-string-interning.md` | Rewrite label/repository semantics; selectively reuse typed interning utilities | Bazel label/output path oracle fixtures plus allocation/determinism tests |
 | Proposed | Stage 4 | `slug-v1-archive:app/slug_interpreter_for_build/src/interpreter/globals.rs`, `slug-v1-archive:app/slug_interpreter_for_build_tests/src/interpreter.rs`, `slug-v1-archive:app/slug_interpreter_for_build_tests/src/functions/load_symbols.rs` | Port focused tests and rewrite the loading boundary | Bazel `PackageFunction`/`BzlLoadFunction` fixtures |
@@ -1138,8 +1139,8 @@ Residual risk:
 
 ## Current Analysis/Query Integration Reuse Order
 
-Use this order for every packet in the current M1-M5 integration path before
-expanding standalone substrates:
+For a new analysis/query vertical, reuse the accepted M1–M5 coverage and
+apply the relevant steps below to the missing behavior.
 
 1. Stage 1 adds or strengthens the narrow fixture and its comparison fields.
 2. Run the fixture with Bazel 9, generate and check in the expected oracle,

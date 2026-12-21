@@ -4,121 +4,71 @@ Packet: WP-7-425-m7a-general-repository-process
 
 Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled.
 
+## Next check
+
+Measure **retained Cquery followed by Aquery on the same runtime** for
+`//app/slug_cli_v2:slug`. Find the first missing provider or Rustc operand
+under the ordinary limits before changing a producer or scheduling another
+full build. This is a protected Linux x86-64 O3 diagnostic. Production
+repository Execute stays Disabled.
+
+1. Identify the candidate against `eb3923f79` (comparison image
+   `225586d2…`). Inspect `git diff --cached`, `git diff` and untracked modules
+   separately. At handoff, the index has a `PendingStdlibMembers` experiment
+   and Loading compact-log changes absent from the files on disk. The working
+   tree has the combined probe and new owner diagnostics. Preserve both.
+   Record the actual source set, feature flags and executable digest.
+2. Use the [combined probe](../../../../app/slug_core_v2/src/runtime/runfiles_manifest/aquery_cargo_build_script_qualification.rs)
+   in the candidate. Select exactly one ignored test in the
+   `slug_core_v2` library harness with `installed-cquery-diagnostic`.
+   Use the reviewed absolute `SLUG_AQUERY_EDGE_FIXTURE` manifest with
+   `production_edge_profile="installed_bootstrap"`,
+   `require_aquery_terminal_proof=true` and `require_rustc_dirname_binding=true`.
+   Check the harness with `--list --ignored` before the supervised invocation
+   with `--ignored --exact` and `--nocapture`. The full selector is
+
+   ```text
+   runtime::dice::runfiles_manifest::aquery::qualification_tests::cargo_build_script_qualification::installed_bootstrap_retained_cquery_then_aquery
+   ```
+
+   On clean `eb3923f79` the combined probe is absent. Recover the candidate
+   before attempting this check. Separate Cquery and Aquery tests cannot
+   establish retention across commands.
+3. Compare the ordinary provider prefix, Source cutoff and rollback credit,
+   tag 26 pairs and DepInfo refusals. Inspect `SLUG_CARGO_MAPPED_OPERAND`
+   for the Cargo callback, prerequisite membership, Rustc dirname binding,
+   recipe work and refusals. The completion marker only counts commands.
+   `SLUG_CQUERY_INHERITED_CRATE` counts CrateInfo omissions. Use the
+   [typed graph records](../../../../tools/v2_oracle/typed_graph_capture.py)
+   for whole-family omissions and the pinned paired graph for whole-command
+   verdicts. Compare like profiles and retain the floors below.
+4. For a missing observation, fix the receipt at its owner. For a visit or
+   writer refusal, isolate the first exhausted budget and measure duplicate
+   work before optimizing. Keep limits fixed. For an unequal value, add the
+   smallest pinned Bazel 9.2 discriminator and correct its producer. If the
+   combined result holds, close the next whole provider or action family
+   through the ordinary receipt path. Record the delta and replace this check.
+
 ## Current result and next checks
 
-Typed parity against pinned Bazel 9.2 and the independently repeated REAPI
-fixed point remain open.
+| Evidence | Proved | Still open |
+|---|---|---|
+| Protected graph, `bb7ee5406` | 20,808 Query nodes and 50,334 edges, 18,041 configured nodes and 68,964 edges, 4,027 paired actions in four configurations | Field completeness and ordinary command substitution |
+| Retained Cquery, `2b307907…` | 165 SourceTargets, 11 tag 26 pairs, exact prefix `cd342531…` and 2,692 provider omissions | Preserve the retained result while measuring new coverage. At the cache target 46/48 CcInfo, 24/25 CrateInfo and 7/10 DepInfo fields matched |
+| Clean Cquery, distinct O3 candidates | `8eb8451e…` reached 171 SourceTargets and 12 tag 26 pairs. `2c1d069a…` preserved seven sections and the exact prefix, with 2,695 provider omissions, but only 167 SourceTargets | Preserve 171 and 12 together with the prefix. Account for 139 DepInfo occurrence refusals |
+| Aquery, `eb3923f79` | All 126 Cargo commands, fixed maps and orders and eight C++ commands matched. All 947 Rustc actions rendered. Preserve 191 literal projections, 184/24/184 wrapper/link/output roles and the first 127 membership with 120/14/120 roles | Zero whole Rustc commands proved. The selected command matched 208/209 words, with a member-visit refusal at word 92. Track 1,073 recipe omissions and eight other fields separately. C++ executable File identity and a Rustc fixed map remain open |
+| Installed O3, `7e4edac6e`, 39-file overlay `b4226769…` | NativeLink cold build 2,571 misses in 3,864.70 s, cleared-output replay 2,571 hits in 1,988.25 s, zero direct-local actions. Both produced `18d64474…/98650808`. The witness verified all Action blobs and the selected 46,015-byte parameter file | This single-stage result cannot qualify another revision, the separate 19,302-byte parameter projection, ordinary production execution or the stage1/stage2 fixed point |
 
-The protected O3 comparison matched 284 ordered Rustc dirname contributors
-across Bazel and Slug. Clean Aquery checks proved seven cache `--extern`
-inputs, 106 dirname contributors, the declared crate root, the wrapper
-`--arg-file`, 36 standard-library Files in one `-L` directory and the primary
-`--out-dir`.
+[Full receipts, profile distinctions and rejected trials](https://github.com/ZeromatterOSS/slug/blob/eb3923f79385bd684ac8436e1e48449eec9395a8/thoughts/shared/plans/slug-v2-subplans/current-packet.md#L7-L121)
+remain available locally via `git show eb3923f79:thoughts/shared/plans/slug-v2-subplans/current-packet.md`.
 
-The clean `f76931f5e` candidate `29ea8e23…` passed eleven O3 controls and
-installed Aquery. One render placed the declared Source crate root at
-parameter lines `[0,1)` and the selected ToolchainInfo sysroot donor at
-`[133,134)`, with FileWrite producer slot `[70,0]`. Cargo action 519
-(`e05c031c…`), tag 7 and all 2,571 Build/Aquery prerequisites matched.
-The original checkout and output root were restored.
-
-The retained `513caa40…` comparison preserved 165 SourceTargets in three
-Cquery lanes, extended the five-row tag 26 prefix with six rows and saved
-21,041 charged visits. The archive-loaded Toolchain callable control passed.
-
-The protected broad scout on `bb7ee5406` with candidate `d176577e…` matched
-20,808 Query nodes and 50,334 edges, 18,041 configured nodes and 68,964
-configured edges, and 4,027 actions in four configurations. It matched
-generated edges, Source memberships, owner platforms, RepoMappingManifest,
-130 scalar FileWrites, the bootstrap Rustc crate root and 284 dirname
-contributors. The earlier same-daemon public sequence at `d945fa550` also
-exited zero through Query, Cquery and Aquery.
-
-The clean O3 candidate `6868c7ef…` passed eight Rust and four Python controls,
-4,027 action and 80,160 generated membership pairs, and the 14 cache Rustc
-wrapper operands. The maintained compact log authenticated Bazel action 254
-paired with Slug action 274, parameter word 75, 134 lines and 11,298 bytes
-(`53cdd782…`), and the declared output commitment `f5dc3257…`. Source and
-sysroot roles matched at words 75 and 208. Slug's executed CAS parameter
-comparison remains open. The original checkout and scratch custody were restored.
-
-The retained baseline omits 2,706 Cquery providers (965 CrateInfo, 815 CcInfo,
-811 DepInfo and 115 BuildInfo), 1,073 Aquery recipes and eight other action
-fields. The clean Cargo candidate admitted one additional normalized operand
-of 125 deferred rows. Early Cquery cutoffs added 96 and 94 net rows but lost
-required BuildInfo, Source and tag 26 rows. Both refused. Clean `7a6ad3db…`
-qualified the 8M late Aquery allowance with unchanged writer and allocation
-limits. Earlier memberships, five roots and 2,571 prerequisites held, with
-eight added Cargo operands and callbacks. Whole recipe omissions remained
-1,073. Earlier retained suffixes added zero or four whole provider rows; the
-latter had seven tag 26 pairs, below eleven.
-
-Retained O3 `2b307907…` passed 23 controls, preserving Source165, 11 tag26
-pairs and exact provider prefix (`cd342531…`). Eight CcInfo and six CrateInfo
-reduced omissions to 2,692 (`a5155750…`), with 5,895,400 late visits, 10,363
-frozen-prefix lookups and 33,846 reserved bytes. Toolchain payload remains
-open at callable definition 29. Clean `8eb8451e…` passed eight O3 controls,
-Source168→171, exact old prefix, scans363→124, and 12 exact tag26 pairs from
-22 prepared. Clean `2c1d069a…` passed eight O3 controls, all seven required
-sections and exact ordinary provider prefix (`0f8d5e75…`), six CcInfo and
-five CrateInfo, omissions2,706→2,695, tag26 twelve. Source167 in both lanes
-refused the 171 floor. DepInfo remains open (139 occurrence refusals).
-Measure exact Source stop and native rollback credit before requalifying.
-
-Clean `225586d2…` passed 33 O3 Rust and 32 Python controls and all prior
-non-nested floors. All 126 CargoBuildScriptRun and eight CppCompile commands
-matched; C++ executable File identity remains open. The 4,027 paired actions
-include 1,659 raw exact fixed maps, 1,651 orders and 1,974 proved native
-inapplicable maps. Exact text joined 765 rows, classifying 255 Source and
-254 RepoMapping manifests. All 126 Cargo fixed maps and orders match after
-exact owner-package and tool/encoded-flag normalization (630 role matches).
-All 255 SymlinkTree maps, four SolibSymlink and eight TranslateBuildInfo
-key/field proofs match. Residual native class255; one Rustc fixed map has
-unresolved helper and worker fields, eight orders unavailable. Mandatory
-DepInfo v3 capture matched its previous digest; optional nested registry refused.
-At the cache target, 46/48 CcInfo, 24/25 CrateInfo and 7/10 DepInfo fields
-matched, including all three private library body projections, 16 nested
-BuildInfo bodies (Bazel/Slug nominal 1/16 and 16/16) and seven direct CrateInfo
-alias projections and nominal identities. Whole provider collections remain
-open. The selected Rustc matched 208/209 words (57 raw, 151 typed); word 92
-is a stdlib dirname call with a member-visit refusal. The actual Rustc
-roster is 947 Rustc and zero RustcMetadata. All 947 rendered; 191 literal
-projections and all offered roles matched (184 wrapper, 24 emit-link, 184
-primary-out-dir). Same-evaluation first127 membership and 120/14/120 roles
-matched exactly (`2b659187…`), restoring the earlier floor. Zero whole Rustc
-commands; remaining open-word classes770/7,359/10,291. Whole Aquery omissions
-1,073 plus other8. The selected Stage 1 projection matched declarations, producer and
-2,571 prerequisites, 134 lines and 19,302 bytes (`029d775c…`); actual CAS
-execution remains open. Stage 10.3 and 10.4 remain open; scratch and output
-custody were restored.
-
-Installed O3 qualification at `7e4edac6e` used Stage 0 image
-`a3a27e3b…/98651392` and the verified 39-file source overlay `b4226769…`.
-The fresh and retained probes reached the same Rust toolchain Action on one
-daemon with zero invalidations. The full cold build took 3,864.70 s with
-2,571 REAPI misses. After clearing outputs, the retained daemon replay took
-1,988.25 s with 2,571 hits. Both had zero direct-local actions. Action order,
-producer outputs, publication and Action Cache contents matched. The binary
-was `18d64474…/98650808` in both builds. The independent witness verified all
-2,571 Action blobs and the selected Rustc Command, input Directory and
-46,015-byte parameter file. Both observers closed, source pins reverified
-and the single scratch slot retired with the original output root restored.
-
-Ordinary demands shrank from 144 to 56 bytes and results from 88 to 56 bytes.
-Five Workspace layout, nine Core layout and eight O3 comparison checks passed,
-including exact mixed-root revalidation with 256 KiB free.
-
-Close whole Cquery provider and Aquery recipe families through their ordinary
-receipt paths. Qualify Stage 10.3 against pinned Bazel, then run independent
-cold Stage 1 and Stage 2 with Stage 2 warm replay.
-Use one supervised scratch slot with the 8 GiB growth cap. Finish correctness
-before O3 performance comparisons. The threshold is 10× Bazel in each
-matched cold and retained lane.
-
-[Configured query][configured-frontier] [Protected checks][installed-sweep]
-[Earlier measurements][recent-qualification-history]
-[Latest prior packet][post-observation-history]
-[Retained Build profiles][retained-build-history] [Query profiles][critical-profile]
+Use one supervised scratch slot with the 8 GiB growth cap. Close every
+[readiness row][readiness] except the fixed point through ordinary commands.
+Review coverage independently before [Stage 10.3](10-bazel-build-and-bootstrap.md#103-slug-as-bazel-analysis-gate).
+Only then run independent cold stages and separate warm replay under
+[Stage 10.4](10-bazel-build-and-bootstrap.md#104-self-hosted-fixed-point).
+After correctness, compare matched O3 lanes independently. Slug elapsed
+time must be at most 10× Bazel time in each cold and retained lane.
 
 ## Outcome and compatibility
 
@@ -221,25 +171,11 @@ and ordering. [Recent history][previous-packet] [Prior physical refusal][physica
 [bridge]: wp1225-general-repository-workspace-design.md#selected-source-snapshot-bridge-accepted-inactive-component
 [lease]: wp1225-general-repository-workspace-design.md#physical-root-spelling-and-repeated-attachment
 [design]: wp1225-general-repository-workspace-design.md
-[cold-stages]: wp1225-general-repository-workspace-design.md#cold-repository-realization-across-bounded-stages
-[configured-frontier]: wp1225-pinned-configured-frontier.json
-[file-cover-history]: https://github.com/ZeromatterOSS/slug/blob/e8c155698641b48c55d4fd8818a18d7c74c5e293/thoughts/shared/plans/slug-v2-subplans/current-packet.md#L17-L80
-[retained-build-history]: https://github.com/ZeromatterOSS/slug/blob/0e282de98d9dac5a3b2165f8f9a9d8619a92bf3d/thoughts/shared/plans/slug-v2-subplans/current-packet.md#L325-L375
-[critical-profile]: wp1225-current-critical-profile.json
-[public-self-query]: wp1225-generated-route-diagnostic-2026-11-30.json
 [api]: wp1225-repository-api-source-contract.md
 [stage5]: 05-bzlmod-and-repository-graph.md
 [stage9]: 09-v1-extraction-ledger.md
 [dice]: ../../../../docs/developers/dice.md
 [readiness]: bootstrap-readiness.md
-[prequeue-current]: wp1225-retained-gate-after-upload-body-sha-2026-11-30.json
-[installed-sweep]: wp1225-current-protected-correctness-2026-11-29.json
-[installed-quota]: wp1225-installed-lease-quota-sweep-2026-11-29.json
-[cold-build]: wp1225-current-cold-build-2026-11-29.json
-[startup-query]: wp1225-query-startup-2026-11-29.json
-[cold-history]: https://github.com/ZeromatterOSS/slug/blob/eaf9123fd146dad8dc0061277d7d7a2808f10172/thoughts/shared/plans/slug-v2-subplans/current-packet.md#L86-L95
 [current-history]: https://github.com/ZeromatterOSS/slug/blob/eaf9123fd146dad8dc0061277d7d7a2808f10172/thoughts/shared/plans/slug-v2-subplans/current-packet.md#L7-L136
 [previous-packet]: https://github.com/ZeromatterOSS/slug/blob/558cfcadfd75b0bcd85e55077ff2f974862f926d/thoughts/shared/plans/slug-v2-subplans/current-packet.md
 [physical-refusal]: https://github.com/ZeromatterOSS/slug/blob/3d8818046dd389c997ceceba4caefbcf6bb685da/thoughts/shared/plans/slug-v2-subplans/current-packet.md#L14-L19
-[recent-qualification-history]: https://github.com/ZeromatterOSS/slug/blob/5885de09377f468dce3059f57555f02f4a9f1924/thoughts/shared/plans/slug-v2-subplans/current-packet.md#L32-L159
-[post-observation-history]: https://github.com/ZeromatterOSS/slug/blob/6c182f9989c96a2efe11feabf8628afe129fba01/thoughts/shared/plans/slug-v2-subplans/current-packet.md#L7-L125

@@ -30,8 +30,8 @@ is not enough unless the stage1/stage2 action graphs and declared output
 manifests reach the fixed point below.
 
 The first product milestone is Linux self-hosting through the ordinary REAPI
-boundary, with pinned platform/toolchain inputs and the selected local actiond
-or hosted executor. Stage 7 establishes the reusable cache core while implementing
+boundary, with pinned platform/toolchain inputs and the managed NativeLink
+worker. Stage 7 establishes the reusable cache core while implementing
 bootstrap execution. Standalone library packaging, direct Bazel disk-cache
 interoperability, language bindings and mixed-language repository breadth are
 post-bootstrap work under [Stage 11](./11-bazel-compatible-cache-library.md)
@@ -66,9 +66,12 @@ inventory before the fixed-point gate.
 - Do not put tokens, remote headers, certificates, or credential-helper output
   into plans, fixture expected files, command lines recorded in evidence, or
   the repository `.bazelrc`.
-- BuildBuddy is the primary remote developer lane; CI is not admitted. Sibling `../actiond`
-  provides a local REAPI conformance lane when a hosted service is undesirable.
-  Both remain execution services behind REAPI, not Slug-core dependencies.
+- Use BuildBuddy for the hosted developer checks. CI is not admitted.
+  Keep the pinned NativeLink 1.7.1 worker for the local bootstrap runner.
+  Its worker executable observations and independent CAS reads depend on
+  that implementation. An [actiond shell smoke](../../../../tools/v2_oracle/README.md#local-reapi-smoke)
+  is separate evidence. Switching the runner requires equivalent observation,
+  cache isolation and output proofs.
 
 ## Implementation Slices
 

@@ -91,9 +91,12 @@ consume the resulting packet, not another copy of this list.
 
 ## Upstream-test and donor policy
 
-Bazel source and tests remain the compatibility oracle. Zabel, Buck2, V1, and
-other implementations may supply design ideas and fixture themes, but cannot
-replace Bazel 9.2 evidence for an exact claim.
+Bazel 9.2 source and tests remain the compatibility oracle. Consult the
+[Zabel and Blaze review](slug-v2-subplans/zabel-adoption-roadmap.md#current-donor-leads)
+only for a selected gap. For copied code or tests record the source revision,
+paths, license, applicable notices and modifications. Check that adaptation
+and validation cost less than extending the existing Slug owner. Neither
+donor output nor a newer Bazel version establishes exact compatibility.
 
 For an exact byte-algorithm donor, the packet may classify a bounded encoder or
 fingerprint helper as leaf reuse/concept input only after it lists every ordered

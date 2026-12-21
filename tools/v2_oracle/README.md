@@ -19,6 +19,42 @@ logs on exit. Querying the driver's portable limits needs no scratch space.
 `slug_cli_v2`. The harness does not assume the V1 `app/slug` binary is the V2
 implementation.
 
+## Local REAPI smoke
+
+Build the ordinary Linux CLI with `cargo build -p slug_cli_v2`. From the
+repository root, choose one of these commands. Use `--slug PATH` for a custom
+Cargo target directory and `--scratch-dir DIR` for a parent outside the checkout.
+
+```bash
+# Start and stop a private NativeLink worker (tested with 1.7.1).
+python3 -B -m tools.v2_oracle.local_reapi_smoke
+
+# Use an already running actiond VM on 127.0.0.1:8980.
+python3 -B -m tools.v2_oracle.local_reapi_smoke --actiond-port 8980
+```
+
+For NativeLink, set `SLUG_V2_NATIVELINK_BIN` or use the sibling
+`../nativelink/target/release/nativelink`. For actiond, start
+[`serve-vm`](https://github.com/hermeticbuild/actiond#start-the-worker) separately.
+The port selects the service by operator declaration. Verify the running
+worker and image separately for backend qualification. Neither mode falls
+back to another service or a local spawn.
+
+The smoke requests `--remote_default_exec_properties=requires-bash=` and
+uses one executor for Execute, AC and CAS. A per-run shell comment forces a
+new action even against a warm VM. The two JSON lines record a cold miss
+with uploads and a cleared-output hit with the same action digest, file
+bytes, path and mode, no new uploads and zero direct-local actions. The
+probe only needs Bash builtins. It does not qualify FileWrite tools, full
+bootstrap, or the VM itself. The bootstrap runners still require pinned
+NativeLink and their own executable and cache observations.
+
+When passing multiple execution properties to Slug, repeat
+`--remote_default_exec_properties=key=value` for each property.
+Commas belong to the value, as in Bazel 9.2.
+
+## Retained Rust Build comparison
+
 Run the retained Rust Build comparison with the O3
 [`installed_repository_qualification`](../../tests/v2_fixture_support/installed_repository_qualification/README.md)
 example installed in a protected directory.

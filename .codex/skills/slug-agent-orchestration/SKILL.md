@@ -15,9 +15,13 @@ commits.
 2. Compare its packet ID with canonical **Current packet** using a targeted
    search. If they differ, stop and report the mismatch to the root; only the
    root may reconcile scheduling documents.
-3. Check `git status --short --branch` and overlapping dirty diffs.
-4. Continue the manifest's packet. Read owner-plan context only for a reserved
-   decision or unresolved contradiction, and Stage 9 only for retained
+3. Check `git status --short --branch`, `git diff --cached`, `git diff` and
+   untracked inputs separately. A file can match HEAD on disk while the
+   index holds a different candidate. Preserve both in scoped integration.
+4. Start with the manifest's next check. For M7A/M8 compare the measured
+   revision, source overlay and profile with the actual candidate. Read
+   owner-plan context only for a reserved decision or unresolved
+   contradiction, and Stage 9 only for retained
    representation or reuse work. Read evidence files only as the task needs.
 5. Inspect agents/Cargo/`slugd` before overlapping work, retries, or
    daemon-sensitive validation. Run `python3 scripts/v2_plan_status.py` after
@@ -26,7 +30,12 @@ commits.
 Read `thoughts/shared/plans/slug-v2-plan-authoring-guide.md` before creating or
 materially revising a packet. Read
 `thoughts/shared/plans/slug-v2-subplans/zabel-adoption-roadmap.md` only when the
-current packet selects one of its workstreams; it never overrides Live Status.
+current packet selects a Zabel or Blaze lead. Check its version, license
+and ownership before reuse. Live Status still sets priority.
+
+Use managed NativeLink for local bootstrap and the explicit actiond option
+for VM checks. See [local REAPI smoke](../../../tools/v2_oracle/README.md#local-reapi-smoke).
+Keep the selected backend and the scope of its evidence in the receipt.
 
 Read `references/routing-log.md` only when a recent analogous packet may change
 an unclear route. Read `references/parity-source-anchors.md` only when the

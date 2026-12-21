@@ -71,10 +71,8 @@ impl RemoteConfig {
             } else if let Some(value) = arg.strip_prefix("--remote_retries=") {
                 config.retry_attempts = Some(parse_u32("--remote_retries", value)?);
             } else if let Some(value) = arg.strip_prefix("--remote_default_exec_properties=") {
-                for item in value.split(',').filter(|item| !item.is_empty()) {
-                    let (key, value) = parse_key_value("--remote_default_exec_properties", item)?;
-                    config.default_exec_properties.insert(key, value);
-                }
+                let (key, value) = parse_key_value("--remote_default_exec_properties", value)?;
+                config.default_exec_properties.insert(key, value);
             }
         }
 
@@ -137,7 +135,9 @@ fn parse_key_value(flag: &str, value: &str) -> Result<(String, String), RemoteCo
             .to_owned(),
         });
     };
-    if key.is_empty() || value.is_empty() {
+    // Bazel 9.2 RemoteOptions uses AssignmentConverter. An empty property
+    // value (e.g. actiond's requires-bash=) is distinct from an absent key.
+    if key.is_empty() || (value.is_empty() && flag != "--remote_default_exec_properties") {
         return Err(RemoteConfigError::InvalidKeyValue {
             flag: flag.to_owned(),
             value: if flag == "--remote_header" {

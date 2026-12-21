@@ -12,7 +12,10 @@ def validate_evidence(path: Path) -> list[str]:
     if not path.is_file():
         return [f"evidence file does not exist: {path}"]
 
-    for line_number, raw_line in enumerate(path.read_text(encoding="utf-8-sig").splitlines(), start=1):
+    content = path.read_text(encoding="utf-8-sig")
+    if not content.strip():
+        return ["evidence file contains no REAPI rows"]
+    for line_number, raw_line in enumerate(content.splitlines(), start=1):
         if not raw_line.strip():
             continue
         try:
@@ -47,8 +50,13 @@ def _validate_row(line_number: int, row: dict[str, Any]) -> list[str]:
     if not _nonempty_string_list(action_digests):
         failures.append(f"{prefix}: action digests must be nonempty")
 
-    if not _nonempty_list(row.get("uploaded_digests")):
-        failures.append(f"{prefix}: uploaded_digests must be nonempty")
+    uploads = row.get("uploaded_digests")
+    full_hit = (
+        _as_int(row.get("ac_hits")) == _as_int(row.get("reapi_actions")) > 0
+        and _as_int(row.get("ac_misses")) == 0
+    )
+    if not _nonempty_list(uploads) and not (full_hit and uploads == []):
+        failures.append(f"{prefix}: uploaded_digests must be nonempty unless all actions hit the AC")
     if not _nonempty_list(row.get("materialized_outputs")):
         failures.append(f"{prefix}: materialized_outputs must be nonempty")
 
@@ -64,7 +72,7 @@ def _validate_row(line_number: int, row: dict[str, Any]) -> list[str]:
 
 
 def _as_int(value: Any) -> int:
-    return value if isinstance(value, int) else -1
+    return value if type(value) is int else -1
 
 
 def _nonempty_list(value: Any) -> bool:

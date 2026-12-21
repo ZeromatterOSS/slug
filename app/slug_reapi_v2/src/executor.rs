@@ -644,7 +644,9 @@ impl VerifiedActionOutputs {
         cached_result: bool,
         uploads: Vec<ReapiDigest>,
     ) -> RemoteExecutionResult {
-        let mut evidence = ExecutionEvidence::reapi("nativelink").record_action();
+        // The protocol does not identify the worker implementation. The
+        // harness that selected the service owns backend-specific evidence.
+        let mut evidence = ExecutionEvidence::reapi("remote").record_action();
         evidence = if cached_result {
             evidence.record_ac_hit()
         } else {
@@ -1331,6 +1333,7 @@ mod tests {
 
         let config = RemoteConfig::from_args(&[]).unwrap();
         let cached = verified.finish(&identity, &command, true, Vec::new());
+        assert_eq!(cached.evidence.backend, "remote");
         for (expected, accepted) in [
             (expectation, true),
             (other, false),

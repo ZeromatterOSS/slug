@@ -36,11 +36,12 @@ or compatibility work merely to close a Linux bootstrap packet.
 
 Packet: WP-7-425-m7a-general-repository-process
 
-The Linux [protected cold build](./slug-v2-subplans/current-packet.md#current-result-and-next-checks)
-has produced `//app/slug_cli_v2:slug` through REAPI. General repository
-execution remains Disabled in production. The [active contract](./slug-v2-subplans/current-packet.md)
-owns the next check and its measured baseline. Whole-build memory fit
-and retained performance remain open. Preserve the earlier
+The Linux [protected build and cleared-output replay](./slug-v2-subplans/current-packet.md#current-result-and-next-checks)
+produced the same `//app/slug_cli_v2:slug` through NativeLink. Whole provider
+and action comparisons, ordinary production execution, whole-build memory fit
+and retained performance remain open. General repository execution remains
+Disabled in production. Start with the [next check](./slug-v2-subplans/current-packet.md#next-check).
+Preserve the earlier
 [fixture and timing evidence](https://github.com/ZeromatterOSS/slug/blob/d25438fb0a8c1154ef64b2bb1f4c8eca2252c6b1/thoughts/shared/plans/2026-06-26-slug-v2-clean-restart.md#L39-L60).
 
 ### Bootstrap command queue
@@ -66,10 +67,12 @@ remains M7A, M8, cache-library release, M7B, then M9.
   a local Bazel source citation or an oracle fixture result.
 - DICE owns semantic build state. Do not hide semantic discovery inside
   synchronous Starlark-visible APIs.
-- REAPI is the execution boundary. BuildBuddy is the primary scaled remote
-  development/CI lane; sibling `../actiond` is the preferred hermetic local
-  conformance backend; NativeLink remains a useful regression backend. All sit
-  behind the same REAPI boundary.
+- REAPI is the execution boundary. Use managed NativeLink for the working
+  Linux bootstrap and regression checks. Use an existing actiond VM for
+  [local conformance](../../../tools/v2_oracle/README.md#local-reapi-smoke)
+  where available. BuildBuddy is the hosted developer backend. CI remains
+  outside scope. Never silently substitute a backend or run a build action
+  directly on the host.
 - Bazel invocations may use ordinary RC discovery and consume the user's
   `~/.bazelrc` for BuildBuddy authentication. Agents and inspection tools must
   never read or copy its contents, and credentials or derived secret material
@@ -128,8 +131,8 @@ executor is admitted.
 - [DICE ownership](../../../docs/developers/dice.md) owns runtime invariants.
 - [Stage 9](./slug-v2-subplans/09-v1-extraction-ledger.md) owns retained reuse
   decisions; V1 is archival reference only.
-- [Adoption roadmap](./slug-v2-subplans/zabel-adoption-roadmap.md) supplies
-  bounded future work, not an alternate scheduler or Bazel compatibility oracle.
+- [Adoption roadmap](./slug-v2-subplans/zabel-adoption-roadmap.md) records
+  scoped Zabel and Blaze leads. Only Bazel 9.2 establishes compatibility.
 - [Plan history](./plan-history.md) preserves original acceptance inventories,
   source audits, and rejected experiments at immutable Git revisions.
 

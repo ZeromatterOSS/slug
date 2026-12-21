@@ -444,7 +444,9 @@ def start_nativelink(
     write_fd = None
     try:
         argv = [str(binary), str(config_path)]
-        launch = {}
+        # NativeLink 1.7.1 defaults to WARN. The readiness handshake below
+        # needs its INFO registration message even in a fresh shell.
+        launch = {"env": dict(os.environ, RUST_LOG="info")}
         probe_args = []
         if _probe_entrypoint is not None:
             read_fd, write_fd = os.pipe2(os.O_CLOEXEC | os.O_NONBLOCK)

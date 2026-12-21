@@ -66,10 +66,9 @@ canonical Bazel 9.2 source/test anchor, and preserve the `fixture.toml`
 provenance and comparison-mode contract above. Record why any apparently
 relevant upstream test is skipped.
 
-Wave A is a just-in-time catalog, not one prerequisite block. Admit each
-bounded oracle-only subset immediately before its semantic owner; keep the
-unrelated catalog behind the active M1 request-revision vertical and split any
-workspace or behavior family that would obscure error precedence.
+Select only cases that discriminate a gap in the current semantic owner.
+Consult the [Zabel and Blaze review](zabel-adoption-roadmap.md#current-donor-leads)
+for existing leads. Split cases that would obscure error precedence.
 
 | Theme | Required discrimination | Likely owner |
 |-------|-------------------------|--------------|
@@ -546,21 +545,16 @@ python3 -B -m pytest -q -p no:cacheprovider tests/v2_oracle/test_v2_oracle.py
 git diff --check -- tools/v2_oracle tools/v2_oracle_lib tests/v2_oracle thoughts/shared/plans/slug-v2-subplans/01-compliance-oracle-harness.md
 ```
 
-`shell-action-reapi` is a separate target-state gate and is not runnable as a
-NativeLink oracle today. After Stage 7 supplies and starts the NativeLink-backed
-harness, injects its remote endpoint into the fixture command, and records the
-required REAPI evidence, generate the Bazel result with:
+The checked-in `shell-action-reapi` oracle records Bazel 9.2 output bytes
+and mode from a Linux sandbox. Use the [local REAPI smoke](../../../../tools/v2_oracle/README.md#local-reapi-smoke)
+to check Slug execution and cleared-output replay. Its fresh shell comment
+changes the action digest across trials. Compare that digest only within
+one trial. Keep the Bazel output oracle separate from worker evidence.
 
-```bash
-cd "$(git rev-parse --show-toplevel)"
-python3 -B -m tools.v2_oracle run --tool bazel --fixture shell-action-reapi --bazel "$BAZEL_9_BIN" --update-expected
-```
+## Historical REAPI oracle integration checkpoints
 
-That command must replace the placeholder at
-`tests/v2_oracle/fixtures/shell-action-reapi/expected/oracle.json`; a result
-with `generated: false` is not acceptance evidence.
-
-## REAPI Oracle Integration Checkpoint
+The July entries describe the runs reported then. For the current fixture,
+use the checked-in command record and the separate worker check above.
 
 - 2026-07-14 Stage 1 REAPI oracle integration: the harness now starts a local
   NativeLink REAPI service for fixtures that declare `[reapi]

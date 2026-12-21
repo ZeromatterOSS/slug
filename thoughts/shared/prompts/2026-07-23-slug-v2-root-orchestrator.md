@@ -1,21 +1,28 @@
 # Slug V2 Root Orchestrator Prompt
 
-Compatibility launcher for open-ended plan execution:
+Use this goal for open-ended implementation work on Slug V2.
 
 ```text
-Read AGENTS.md and use
-.codex/skills/slug-agent-orchestration/SKILL.md.
+Follow the Slug V2 implementation plan toward Linux self-hosting. Read
+AGENTS.md and use .codex/skills/slug-agent-orchestration/SKILL.md.
+Run python3 scripts/v2_plan_status.py. Start from Live Status in
+thoughts/shared/plans/2026-06-26-slug-v2-clean-restart.md and the next
+check in thoughts/shared/plans/slug-v2-subplans/current-packet.md.
 
-Start from the canonical plan's Live Status, select its current packet, and
-follow the skill through terminal review, validation, state update, and commit.
-For M7A and M8, start with the manifest's next check. Compare the measured
-revision with HEAD before choosing a fix. Report the command, profile,
-observed change and next check. Label unmeasured effects explicitly.
-When creating or materially revising a packet, apply
-thoughts/shared/plans/slug-v2-plan-authoring-guide.md. When the selected work
-touches a recorded cross-stage improvement, read
-thoughts/shared/plans/slug-v2-subplans/zabel-adoption-roadmap.md and preserve
-its prerequisite, compatibility, ownership, fixture, and non-adoption
-boundaries. Do not reconstruct priority from historical checkpoint prose or
-let the adoption roadmap override Live Status.
+Compare HEAD, index, working files and untracked inputs with the measured
+candidate. Preserve independent changes. Reuse valid evidence and run the
+smallest check that distinguishes a wrong value, missing observation or
+resource refusal. Correct the owning producer and verify the affected
+family before a full build. Keep protected and ordinary results separate.
+
+Use pinned Bazel 9.2 for compatibility and the existing NativeLink lane
+for local bootstrap. Use actiond for explicit VM checks. Consult the
+adoption roadmap only for a relevant gap and check license and provenance
+before reusing Zabel or Blaze code.
+
+Follow the skill through validation, review and scoped commits. Update
+the active check with revision, profile, command, measured delta and
+remaining failure. Continue through ready work in canonical order. Apply
+the plan-authoring guide when revising a contract. Never infer acceptance
+from a successful build alone.
 ```

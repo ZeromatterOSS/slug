@@ -464,6 +464,20 @@ fn mixed_runfiles_results_keep_producer_indices_without_inventing_remote_evidenc
 }
 
 #[test]
+fn exec_properties_require_named_assignments_even_for_empty_values() {
+    for value in ["", "requires-bash", "=value"] {
+        let arg = format!("--remote_default_exec_properties={value}");
+        assert!(RemoteConfig::from_args(&[&arg]).is_err(), "{arg}");
+    }
+    // Bazel 9.2 AssignmentConverterTest.MandatoryAssignmentConverterTest.assignment
+    let config = RemoteConfig::from_args(&["--remote_default_exec_properties=A=B,C=D"]).unwrap();
+    assert_eq!(
+        config.default_exec_properties,
+        BTreeMap::from([("A".into(), "B,C=D".into())])
+    );
+}
+
+#[test]
 fn malformed_header_errors_never_retain_or_render_the_value() {
     for arg in [
         "--remote_header=sentinel-secret",

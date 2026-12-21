@@ -8,10 +8,8 @@ Make REAPI the primary and routine execution boundary for Slug V2.
 
 - REAPI `Command`, input tree, CAS upload, `Action`, AC lookup/update,
   `Execute`, output materialization, and evidence logging.
-- BuildBuddy as the primary scaled remote build/cache lane for Bazel-built and
-  Slug-built development/CI workloads.
-- sibling `../actiond` as the preferred local REAPI conformance backend, with
-  NativeLink retained for already-landed regression coverage.
+- BuildBuddy for hosted developer checks, managed NativeLink for local
+  bootstrap and regression runs, and actiond for local VM conformance.
 - direct-local execution only for narrowly scoped debugging, never as parity
   proof.
 - remote cache identity as `ActionDigest -> ActionResult`.
@@ -584,9 +582,8 @@ import mode, oracle, and validation.
   oracle fixtures: NativeLink config writing, process startup, evidence
   validation, what-ran checks, upload checks, and remote AC-hit assertions.
 - NativeLink is the retained baseline for the already-landed CAS, AC,
-  Execution, ByteStream, Capabilities, and WorkerApi fixtures. New scaled CI
-  proof uses BuildBuddy and new local backend conformance should also run
-  against actiond.
+  Execution, ByteStream, Capabilities, and WorkerApi fixtures. Run actiond
+  conformance separately when the VM is available.
 - Use
   `slug-v1-archive:.github/actions/setup_plan34_nativelink/action.yml`,
   `slug-v1-archive:.github/actions/run_plan34_reapi/action.yml`,
@@ -604,6 +601,13 @@ import mode, oracle, and validation.
 - Bare `--remote_executor` supplies CAS/AC endpoint unless overridden by
   `--remote_cache`, matching Bazel.
 - Cache-only configuration must not imply remote execution.
+- Pinned Bazel 9.2 `RemoteOptions.getRemoteDefaultExecProperties` and
+  `Converters.AssignmentConverter` allow a named property with an empty
+  value. Repeated keys use the last assignment. Preserve the distinction
+  from absence on both Command and Action and in both digests. As in
+  `AssignmentConverterTest.MandatoryAssignmentConverterTest.assignment`,
+  commas and additional equals signs belong to the value. Repeat the flag for
+  multiple properties. Headers retain separate validation.
 
 ### 7.3 Action IR to REAPI
 
@@ -696,15 +700,18 @@ the domains.
   name endpoints and non-secret options; credentials remain in the user's
   `~/.bazelrc` or injected CI secrets and must never be read, copied into
   evidence, or committed.
-- actiond at sibling commit
-  `ca39423bbd78916457f3225dcab826283c18f412` is the preferred local REAPI
-  testbed. It must sit behind REAPI with no Slug-core shortcut. Its acceptance
-  uses the same evidence with `remote_service=local_actiond` plus its own
-  focused e2e health command.
-- NativeLink remains a supported regression backend for the existing fixture
-  chain. The harness may discover `SLUG_V2_NATIVELINK_BIN` and a documented
-  sibling path, but future design must not be coupled to NativeLink-specific
-  worker APIs.
+- Use the [local shell smoke](../../../../tools/v2_oracle/README.md#local-reapi-smoke)
+  for an early Execute, AC and restoration check. Managed NativeLink is the
+  default. The bootstrap runner independently pins NativeLink 1.7.1.
+- For actiond, select an existing loopback VM explicitly. At sibling
+  `8a42c3d481df3a1bf1b80e95a9bb991a207fc035`, `shellRuntimeFromPlatform`
+  requires `requires-bash=`. The runtime supplies Bash and an env shim.
+  Check tool inputs separately before extending this to commands that need
+  `sh`, `cp` or `chmod`. Backend acceptance needs the actiond health check
+  and recorded worker identity alongside `remote_service=local_actiond`.
+  Keep the generic `remote` label in `VerifiedActionOutputs::finish` where
+  both AC hits and executed results acquire evidence. The harness records
+  the selected service without guessing from a port.
 - Every mandatory backend lane fails hard when its configured service or
   evidence validator is absent; optional lanes report skipped without being
   counted as parity proof.
@@ -853,9 +860,9 @@ concurrency, progress, and watch features are not a bootstrap prerequisite.
   cache deletion.
 - CI is not currently admitted. If a later user request admits a CI lane, that
   lane must fail closed on its declared mandatory REAPI proofs.
-- The accepted matrix includes BuildBuddy for scaled RBE/cache and actiond for
-  local REAPI conformance; NativeLink continues to run the historical
-  regression subset.
+- Keep hosted BuildBuddy, local NativeLink and actiond results separate.
+  A working NativeLink lane suffices for local bootstrap. Claim VM conformance
+  only after the actiond-specific checks pass.
 - Aquery's `ActionGraphContainer` record and REAPI `Command`/`Directory`/`Action`
   are distinct projections of the same retained semantic action and owner
   context. Verify shared semantic provenance and each projection's fields,
