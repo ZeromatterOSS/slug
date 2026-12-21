@@ -515,24 +515,31 @@ fn provider_tag(value: &PublishedValueRef) -> Option<u16> {
 }
 
 fn admits_rust_child(tag: u16, slot: usize, child: &PublishedValueRef) -> bool {
-    let kind = child.value_type();
-    let provider = provider_tag(child);
+    // Only variant slots and the alias payload need a provider lookup.
+    // DepInfo collections must be actual depsets, including native ones.
+    let optional = |expected| {
+        child.value_type() == AnalysisValueType::None || provider_tag(child) == Some(expected)
+    };
     match (tag, slot) {
-        (RUST_DEP_INFO, 0) => matches!(kind, AnalysisValueType::None | AnalysisValueType::Artifact),
+        (RUST_DEP_INFO, 0) => matches!(
+            child.value_type(),
+            AnalysisValueType::None | AnalysisValueType::Artifact
+        ),
         (RUST_DEP_INFO, _) => match child.node() {
             PublishedNode::Depset(_) => true,
-            PublishedNode::Native(value) => matches!(value.value().kind(), AnalysisValueKind::Depset(_)),
+            PublishedNode::Native(value) => {
+                matches!(value.value().kind(), AnalysisValueKind::Depset(_))
+            }
             _ => false,
         },
-        (RUST_ALIAS, 0) => provider == Some(RUST_CRATE),
-        (RUST_ALIAS, 1) => kind == AnalysisValueType::String,
-        (RUST_VARIANT, 0) => kind == AnalysisValueType::None || provider == Some(RUST_BUILD_INFO),
-        (RUST_VARIANT, 2) => kind == AnalysisValueType::None || provider == Some(RUST_CRATE_GROUP),
-        (RUST_VARIANT, 1) => kind == AnalysisValueType::None || provider == Some(32),
-        (RUST_VARIANT, 3) => kind == AnalysisValueType::None || provider == Some(RUST_CRATE),
-        (RUST_VARIANT, 4) => kind == AnalysisValueType::None || provider == Some(RUST_DEP_INFO),
+        (RUST_ALIAS, 0) => provider_tag(child) == Some(RUST_CRATE),
+        (RUST_ALIAS, 1) | (RUST_ENV_MAP, _) => child.value_type() == AnalysisValueType::String,
+        (RUST_VARIANT, 0) => optional(RUST_BUILD_INFO),
+        (RUST_VARIANT, 1) => optional(32),
+        (RUST_VARIANT, 2) => optional(RUST_CRATE_GROUP),
+        (RUST_VARIANT, 3) => optional(RUST_CRATE),
+        (RUST_VARIANT, 4) => optional(RUST_DEP_INFO),
         (RUST_CRATE_GROUP, 0) => matches!(child.node(), PublishedNode::Depset(_)),
-        (RUST_ENV_MAP, _) => kind == AnalysisValueType::String,
         _ => true,
     }
 }
@@ -4430,6 +4437,29 @@ fn crate_group_member_proofs_reuse_only_exact_definitions_and_survive_parent_rol
         ).unwrap();
     }
     let arena = draft.seal(Arc::new(OriginalsBinding(original_count))).unwrap();
+    for slot in 0..5 {
+        assert!(admits_rust_child(
+            RUST_VARIANT,
+            slot,
+            &arena.value(none).unwrap()
+        ));
+        for (declared, id) in [(2, first), (3, selected_crate), (4, ordinary)] {
+            assert_eq!(
+                admits_rust_child(RUST_VARIANT, slot, &arena.value(id).unwrap()),
+                slot == declared,
+            );
+        }
+    }
+    let depset = arena.value(inner).unwrap();
+    assert!(!admits_rust_child(RUST_DEP_INFO, 0, &depset));
+    for slot in 1..10 {
+        assert!(admits_rust_child(RUST_DEP_INFO, slot, &depset));
+        assert!(!admits_rust_child(
+            RUST_DEP_INFO,
+            slot,
+            &arena.value(none).unwrap()
+        ));
+    }
     let key = |id| Node::Sealed(arena.value(id).unwrap().identity());
     assert!(arena.value(shared).unwrap().publication_eq(&arena.value(independent).unwrap()));
     assert!(key(shared) != key(independent));
