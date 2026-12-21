@@ -1,5 +1,5 @@
 load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
-load("@slug_crates//:defs.bzl", "aliases", "all_crate_deps", "crate_edition")
+load("@slug_crates//:defs.bzl", "aliases", "all_crate_deps", "crate_deps", "crate_edition")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -31,12 +31,24 @@ rust_library(
 
 rust_test(
     name = "actions_test",
-    srcs = ["tests/actions.rs", "tests/source_paths.rs", "tests/native_link_args/mod.rs", "tests/root_support/mod.rs"],
+    srcs = [
+        "tests/actions.rs",
+        "tests/actions/resource_set_tests.rs",
+        "tests/root_support/mod.rs",
+        "tests/source_paths/mod.rs",
+    ],
+    compile_data = ["//app/slug_core_v2:src/runtime/source_staging/resource_set_test_support.rs"],
     crate_root = "tests/actions.rs",
     edition = crate_edition(),
     size = "small",
     visibility = ["//visibility:private"],
-    deps = [":slug_build_api_v2", "//app/slug_configuration_v2", "//app/slug_identity_v2"],
+    deps = crate_deps(["compact_str"]) + [
+        ":slug_build_api_v2",
+        "//allocative/allocative",
+        "//app/slug_configuration_v2",
+        "//app/slug_identity_v2",
+        "//gazebo/dupe",
+    ],
 )
 
 rust_test(

@@ -3,6 +3,11 @@ load("@slug_crates//:defs.bzl", "aliases", "all_crate_deps", "crate_deps", "crat
 
 package(default_visibility = ["//visibility:public"])
 
+exports_files(
+    ["src/runtime/source_staging/resource_set_test_support.rs"],
+    visibility = ["//app/slug_build_api_v2:__pkg__"],
+)
+
 rust_library(
     name = "slug_core_v2",
     srcs = glob(["src/**/*.rs"]),
