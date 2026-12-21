@@ -709,31 +709,64 @@ pub(super) fn records(bytes: &[u8]) -> Result<Vec<Value>, &'static str> {
 // The existing contributor witness has already bound each raw Bazel
 // producer/input coordinate to its rendered Slug counterpart. Match its
 // ordered alias-only commitment using the same ordinary File catalog.
-fn direct_alias_roles_match(rows: &[DirectAliasRow<'_>], aquery: &PairedAquery<'_>) -> bool {
-    use super::edges::{InputRef, PackedInputRef};
-    let role_proof = &aquery.proof["cache_rustc_contributor_groups"];
-    let roles = &role_proof["direct_alias_roles"];
-    if role_proof["matched"] != true || roles["members"].as_u64() != Some(rows.len() as u64) { return false; }
-    let Some(branch) = roles["branch"].as_str() else { return false; };
-    let Ok(mut writer) = super::rustc_wrapper_pair::DirectAliasRoles::new(branch) else { return false; };
+fn direct_alias_roles(
+    rows: &[DirectAliasRow<'_>],
+    files: &BazelFiles<'_>,
+    proof: &Value,
+) -> Option<[u8; 32]> {
+    use super::edges::InputRef;
+    use super::edges::PackedInputRef;
+    let roles = &proof["direct_alias_roles"];
+    if proof["matched"] != true || roles["members"].as_u64()? != rows.len() as u64 {
+        return None;
+    }
+    let branch = roles["branch"].as_str()?;
+    let mut writer = super::rustc_wrapper_pair::DirectAliasRoles::new(branch).ok()?;
     let coordinate = |file: &File<'_>| -> Option<PackedInputRef> {
-        let FileSlot::Unique(declaration) = aquery.bazel_files.paths.get(file.path)? else { return None; };
-        if declaration.directory { return None; }
-        InputRef::Produced { action: declaration.action, output: declaration.slot }.pack().ok()
+        let FileSlot::Unique(declaration) = files.paths.get(file.path)? else {
+            return None;
+        };
+        if declaration.directory {
+            return None;
+        }
+        InputRef::Produced {
+            action: declaration.action,
+            output: declaration.slot,
+        }
+        .pack()
+        .ok()
     };
     for row in rows {
-        let Some(object) = coordinate(&row.output) else { return false; };
-        let (input, role) = if branch == "metadata" && row.pipelining {
-            if let Some(metadata) = &row.metadata {
-                let Some(input) = coordinate(metadata) else { return false; };
-                let (InputRef::Produced { action: object_action, .. }, InputRef::Produced { action: input_action, .. }) =
-                    (object.unpack(), input.unpack()) else { return false; };
-                (input, if object_action == input_action { 1 } else { 2 })
-            } else { (object, 0) }
-        } else { (object, 0) };
-        if writer.record(row.name, role, object, input).is_err() { return false; }
+        let object = coordinate(&row.output)?;
+        let (input, role) = if branch == "metadata"
+            && row.pipelining
+            && let Some(metadata) = &row.metadata
+        {
+            let input = coordinate(metadata)?;
+            let (
+                InputRef::Produced {
+                    action: object_action,
+                    ..
+                },
+                InputRef::Produced {
+                    action: input_action,
+                    ..
+                },
+            ) = (object.unpack(), input.unpack())
+            else {
+                return None;
+            };
+            (input, if object_action == input_action { 1 } else { 2 })
+        } else {
+            (object, 0)
+        };
+        writer.record(row.name, role, object, input).ok()?;
     }
-    writer.finish() == *roles
+    let observed = writer.finish();
+    if observed != *roles {
+        return None;
+    }
+    checksum(observed["sha256"].as_str()?).ok()
 }
 
 fn typed_provider<'a>(value: &'a AnalysisValue, source: &str, name: &str, fields: &[&str]) -> Option<&'a ProviderOccurrence> {
@@ -944,7 +977,7 @@ pub(super) struct PairedDepInfo<'a> {
     owners: BTreeMap<CanonicalLabel, (&'a str, ConfiguredTargetKey)>,
     proofs: FileProofs<'a>,
     work: usize,
-    direct_alias_consumer: bool,
+    direct_alias_consumer: Option<[u8; 32]>,
 }
 
 /// Same selected configuration and exact Aquery File joins for a bounded
@@ -1111,8 +1144,15 @@ impl<'a> DepInfoInputs<'a> {
         aquery: PairedAquery<'_>,
     ) -> Result<PairedDepInfo<'r>, &'static str> {
         let expected_files = rows.0.values().flatten().flatten().flat_map(all_files).collect();
-        let direct_alias_consumer = self.direct_variants && rows.0.values().flatten().any(|fields| {
-            matches!(&fields[1], Field::DirectAliases(rows) if direct_alias_roles_match(rows, &aquery))
+        // The v4 capture admits only the configured cache owner. Carry the
+        // independently recomputed digest across the Aquery/Cquery boundary.
+        let direct_alias_consumer = rows.0.values().flatten().find_map(|fields| match &fields[1] {
+            Field::DirectAliases(rows) if self.direct_variants => direct_alias_roles(
+                rows,
+                aquery.bazel_files,
+                &aquery.proof["cache_rustc_contributor_groups"],
+            ),
+            _ => None,
         });
         let PairedProviderFiles { slug_configuration, owners, proofs, work } =
             pair_provider_files(self.configuration, &self.labels, expected_files, aquery)?;
@@ -1199,7 +1239,7 @@ impl PairedDepInfo<'_> {
                     (actual, Some(fields)) if matches!(&fields[index], Field::DirectAliases(..)) => {
                         let Field::DirectAliases(rows) = &fields[index] else { unreachable!() };
                         alias_stats = compare_direct_aliases(rows, actual,
-                            analysis.providers().user(&crate_id), &proofs, &mut work, &mut scratch, direct_alias_consumer);
+                            analysis.providers().user(&crate_id), &proofs, &mut work, &mut scratch, direct_alias_consumer.is_some());
                         // Only the consumed alias projection is proved here.
                         // Nested complete CrateInfo/DepInfo/CcInfo remains open.
                         Verdict::Open
@@ -1259,6 +1299,9 @@ impl PairedDepInfo<'_> {
                 "members":alias_stats.members, "body":alias_stats.body,
                 "nominal":alias_stats.nominal, "consumer":alias_stats.consumer,
             });
+            if alias_stats.consumer && let Some(digest) = direct_alias_consumer {
+                report["direct_alias_members"]["roles_sha256"] = json!(hex::encode(digest));
+            }
         }
         println!("SLUG_CQUERY_DEP_INFO_OBSERVABLE {report}");
         Ok(())
@@ -1641,4 +1684,69 @@ fn direct_alias_projection_requires_nominal_generated_roles_and_exact_order() {
     assert_eq!(stats.body, [1,0,0]);
     assert_eq!(stats.nominal, [1,0]);
     assert!(!stats.consumer);
+}
+
+#[test]
+fn direct_alias_consumer_binds_the_selected_input_and_producer_slot() {
+    use super::edges::InputRef;
+    let file = |path| File {
+        owner: "@@//pkg:lib",
+        root: "bazel-out/cfg/bin",
+        path,
+        source: false,
+        directory: false,
+        symlink: false,
+    };
+    let mut rows = [
+        DirectAliasRow {
+            name: "foo",
+            owner: "@@//pkg:lib",
+            output: file("bazel-out/cfg/bin/foo.rlib"),
+            metadata: Some(file("bazel-out/cfg/bin/foo.rmeta")),
+            pipelining: true,
+        },
+        DirectAliasRow {
+            name: "bar",
+            owner: "@@//pkg:lib",
+            output: file("bazel-out/cfg/bin/bar.rlib"),
+            metadata: None,
+            pipelining: false,
+        },
+    ];
+    let mut files = BazelFiles::from_files(
+        rows.iter()
+            .flat_map(|row| std::iter::once(&row.output).chain(&row.metadata)),
+    );
+    let metadata = rows[0].metadata.as_ref().unwrap().path;
+    files.record(rows[0].output.path, 4, 1, false);
+    files.record(metadata, 5, 2, false);
+    files.record(rows[1].output.path, 7, 0, false);
+    let output = |action, output| InputRef::Produced { action, output }.pack().unwrap();
+    let mut consumed = super::rustc_wrapper_pair::DirectAliasRoles::new("metadata").unwrap();
+    consumed
+        .record("foo", 2, output(4, 1), output(5, 2))
+        .unwrap();
+    consumed
+        .record("bar", 0, output(7, 0), output(7, 0))
+        .unwrap();
+    let proof = json!({"matched": true, "direct_alias_roles": consumed.finish()});
+    let expected = checksum(proof["direct_alias_roles"]["sha256"].as_str().unwrap()).unwrap();
+    assert_eq!(direct_alias_roles(&rows, &files, &proof), Some(expected));
+    assert_eq!(direct_alias_roles(&rows, &files, &Value::Null), None);
+    let mut wrong_branch = proof.clone();
+    wrong_branch["direct_alias_roles"]["branch"] = json!("objects");
+    assert_eq!(direct_alias_roles(&rows, &files, &wrong_branch), None);
+    rows.swap(0, 1);
+    assert_eq!(direct_alias_roles(&rows, &files, &proof), None);
+    rows.swap(0, 1);
+    rows[0].pipelining = false;
+    assert_eq!(direct_alias_roles(&rows, &files, &proof), None);
+    rows[0].pipelining = true;
+    let FileSlot::Unique(declaration) = files.paths.get_mut(metadata).unwrap() else {
+        panic!()
+    };
+    declaration.slot += 1;
+    assert_eq!(direct_alias_roles(&rows, &files, &proof), None);
+    files.record(metadata, 5, 2, false);
+    assert_eq!(direct_alias_roles(&rows, &files, &proof), None);
 }

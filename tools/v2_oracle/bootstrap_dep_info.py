@@ -387,13 +387,43 @@ def _configured_pair(pairing, configuration):
     return [configuration, slug]
 
 
-def verify_protected_report(stdout, returncode, *, bazel_raw, fixture, action_pairing):
+def _verify_alias_consumer(stats, fixture, pairing):
+    # The configured observer and the Rustc observer independently commit
+    # to the ordered names and producer/output slots. A count cannot bind them.
+    wrapper = fixture.get("rustc_wrapper")
+    attachment = wrapper.get("contributors") if isinstance(wrapper, dict) else None
+    proof = pairing.get("cache_rustc_contributor_groups")
+    roles = proof.get("direct_alias_roles") if isinstance(proof, dict) else None
+    selected = pairing.get("cache_rustc_wrapper_arg_files")
+    if (pairing.get("bazel_graph_sha256") != fixture["bazel_graph_sha256"]
+            or not isinstance(attachment, dict) or set(attachment) != {"path", "sha256"}
+            or attachment["path"] != str(Path(fixture["bazel_graph"]).with_name("rustc-cache-contributors.json"))
+            or not isinstance(attachment["sha256"], str) or not SHA256.fullmatch(attachment["sha256"])
+            or not isinstance(roles, dict) or set(roles) != {"members", "branch", "sha256"}
+            or proof.get("scope") != "cache_rustc_contributor_groups" or proof.get("matched") is not True
+            or proof.get("sha256") != attachment["sha256"]
+            or not isinstance(selected, dict) or selected.get("matched") is not True
+            or any(type(proof.get(key)) is not int or proof[key] < 0
+                   or type(selected.get(key)) is not int or selected[key] != proof[key]
+                   for key in ("bazel_action", "slug_action"))
+            or type(roles["members"]) is not int or roles["members"] != stats["members"]
+            or roles["branch"] not in ("objects", "metadata")
+            or not isinstance(roles["sha256"], str) or not SHA256.fullmatch(roles["sha256"])
+            or roles["sha256"] != stats["roles_sha256"]):
+        raise ValueError("DepInfo direct aliases lack the paired Rustc contributor proof")
+
+
+def verify_protected_report(stdout, returncode, *, bazel_raw, fixture, action_pairing,
+                            require_direct_alias_consumer=False):
     """Verify one ordinary installed Slug comparison against its staged Bazel input.
 
     The caller supplies the existing independently accepted Aquery pairing and
     manifest for the same guarded run. A valid report can still leave fields open.
+    A joint cache qualification can additionally require Rustc consumption.
+    This projection never closes the nested direct_crates field.
     """
-    if (type(returncode) is not int or returncode != 0
+    if (type(require_direct_alias_consumer) is not bool
+            or type(returncode) is not int or returncode != 0
             or type(stdout) is not bytes or not 0 < len(stdout) <= MAX_CHILD_OUTPUT):
         raise ValueError("DepInfo installed comparison did not complete")
     sidecar = fixture.get("dep_info_observable") if isinstance(fixture, dict) else None
@@ -401,6 +431,8 @@ def verify_protected_report(stdout, returncode, *, bazel_raw, fixture, action_pa
         raise ValueError("DepInfo fixture lacks capture binding")
     base = {key: value for key, value in fixture.items() if key != "dep_info_observable"}
     direct_variants = sidecar.get("scope") == DIRECT_VARIANT_SECTION
+    if require_direct_alias_consumer and not direct_variants:
+        raise ValueError("DepInfo alias consumption requires the configured cache capture")
     build_infos = direct_variants or sidecar.get("scope") == BUILD_INFO_SECTION
     expected, rows = fixture_sidecar(bazel_raw, sidecar.get("labels", ()),
                                      sidecar.get("configuration"), base, build_infos=build_infos,
@@ -477,7 +509,10 @@ def verify_protected_report(stdout, returncode, *, bazel_raw, fixture, action_pa
                    and fields["direct_crates"][0] == "direct_aliases"
                    for member in fields["direct_crates"][2]]
         stats = report["direct_alias_members"]
-        if (type(stats) is not dict or set(stats) != {"members", "body", "nominal", "consumer"}
+        keys = {"members", "body", "nominal", "consumer"}
+        if isinstance(stats, dict) and stats.get("consumer") is True:
+            keys.add("roles_sha256")
+        if (type(stats) is not dict or set(stats) != keys
                 or type(stats["members"]) is not int or stats["members"] != len(aliases)
                 or type(stats["body"]) is not list or len(stats["body"]) != 3
                 or type(stats["nominal"]) is not list or len(stats["nominal"]) != 2
@@ -485,10 +520,12 @@ def verify_protected_report(stdout, returncode, *, bazel_raw, fixture, action_pa
                 or sum(stats["body"]) != len(aliases) or stats["nominal"][0] != len(aliases)
                 or type(stats["consumer"]) is not bool
                 or stats["consumer"] and (not aliases or stats["body"][0] != len(aliases)
-                   or stats["nominal"][1] != len(aliases)
-                   or action_pairing.get("cache_rustc_contributor_groups", {}).get("matched") is not True
-                   or action_pairing["cache_rustc_contributor_groups"].get("direct_alias_roles", {}).get("members") != len(aliases))):
+                   or stats["nominal"][1] != len(aliases))):
             raise ValueError("direct alias body/nominal/consumer conservation")
+        if stats["consumer"]:
+            _verify_alias_consumer(stats, fixture, action_pairing)
+        elif require_direct_alias_consumer:
+            raise ValueError("DepInfo direct aliases lack Rustc consumption")
     complete = all(counts["matched"] == len(rows) for counts in verdicts.values())
     if report["matched"] != complete:
         raise ValueError("DepInfo overall verdict differs from its fields")

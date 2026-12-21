@@ -52,11 +52,11 @@ class DepInfoTransportTests(unittest.TestCase):
             "fields": {name: {"matched": 1, "different": 0, "open": 0} for name in FIELDS},
         }
 
-    def verify(self, *, stdout=None, returncode=0):
+    def verify(self, *, stdout=None, returncode=0, require_consumer=False):
         if stdout is None:
             stdout = b"running one test\n" + MARKER + json.dumps(self.report).encode() + b"\n"
         return verify_protected_report(stdout, returncode, bazel_raw=self.raw, fixture=self.fixture,
-                                       action_pairing=self.pairing)
+                                       action_pairing=self.pairing, require_direct_alias_consumer=require_consumer)
 
     def test_exact_selector_formatter_and_sidecar(self):
         self.assertEqual(configured_query(LABELS, BAZEL), f'config(set("{TARGET}"), "{BAZEL}")')
@@ -261,6 +261,54 @@ class DepInfoTransportTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             dep._field("direct_crates", ["direct_aliases", "default", [["crate", "@@//other:crate", file, None, False]]],
                        build_infos=True, direct_variants=True)
+
+    def test_cache_alias_consumer_requires_the_same_ordered_rustc_roles(self):
+        from tools.v2_oracle import bootstrap_dep_info as dep
+        output = ["@@//pkg:lib", "bazel-out/k/bin", "bazel-out/k/bin/pkg/lib.rlib", False, False, False]
+        fields = json.loads(rows(edits={
+            "direct_crates": ["direct_aliases", "default", [["lib", output[0], output, None, False]]],
+        }))[4]
+        self.raw = (json.dumps([dep.DIRECT_VARIANT_SECTION, dep.DIRECT_VARIANT_OWNER,
+                                PROVIDER, True, fields]) + "\n").encode("ascii")
+        self.fixture.pop("dep_info_observable")
+        self.fixture["dep_info_observable"], _ = dep.direct_variant_schema().fixture_sidecar(
+            self.raw, [dep.DIRECT_VARIANT_OWNER], BAZEL, self.fixture)
+        self.report.update(
+            bazel_capture_sha256=hashlib.sha256(self.raw).hexdigest(), matched=False,
+            build_info_members=dict(members=0, body=[0, 0, 0], nominal=[0, 0], complete=0),
+            direct_alias_members=dict(members=1, body=[1, 0, 0], nominal=[1, 1], consumer=False),
+        )
+        self.report["fields"]["direct_crates"] = dict(matched=0, different=0, open=1)
+        stats = self.report["direct_alias_members"]
+        self.assertFalse(self.verify()["direct_alias_members"]["consumer"])
+        with self.assertRaisesRegex(ValueError, "lack Rustc consumption"):
+            self.verify(require_consumer=True)
+
+        stats.update(consumer=True, roles_sha256="a" * 64)
+        attachment = {"path": "/slot/rustc-cache-contributors.json", "sha256": "b" * 64}
+        self.fixture["rustc_wrapper"] = {"contributors": attachment}
+        roles = dict(members=1, branch="metadata", sha256=stats["roles_sha256"])
+        proof = dict(matched=True, scope="cache_rustc_contributor_groups",
+                     direct_alias_roles=roles, sha256=attachment["sha256"], bazel_action=4, slug_action=5)
+        self.pairing.update(bazel_graph_sha256=GRAPH, cache_rustc_contributor_groups=proof,
+                            cache_rustc_wrapper_arg_files=dict(matched=True, bazel_action=4, slug_action=5))
+        self.assertFalse(self.verify(require_consumer=True)["matched"])
+        for row, key, wrong in (
+            (self.pairing, "bazel_graph_sha256", "0" * 64),
+            (self.fixture["rustc_wrapper"], "contributors", None),
+            (attachment, "path", "/elsewhere/rustc-cache-contributors.json"),
+            (proof, "sha256", "0" * 64), (proof, "matched", False), (proof, "slug_action", 6),
+            (proof, "direct_alias_roles", None), (roles, "members", True),
+            (roles, "sha256", "0" * 64), (stats, "nominal", [1, 0]),
+            (stats, "body", [0, 0, 1]), (stats, "roles_sha256", None),
+        ):
+            with self.subTest(key=key):
+                original, row[key] = row[key], wrong
+                try:
+                    with self.assertRaises(ValueError):
+                        self.verify()
+                finally:
+                    row[key] = original
 
 
 if __name__ == "__main__":
