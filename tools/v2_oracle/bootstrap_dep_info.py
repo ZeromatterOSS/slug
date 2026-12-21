@@ -19,13 +19,13 @@ BUILD_INFO_FORMATTER_BYTES = 12073
 BUILD_INFO_FORMATTER_SHA256 = "0614149f4cd3273bc05599643c9e0b21147c4b327f025eded9d7104400ab40e0"
 BUILD_INFO_FRAGMENT_BYTES = 4077
 BUILD_INFO_FRAGMENT_SHA256 = "f7e6dbd609330b19ee600a284b6c20123a6f4eeff9a4a78816f6cdebc9705b6c"
-DIRECT_VARIANT_SECTION = "slug-dep-info-observable-crate-closure-v4"
+DIRECT_VARIANT_SECTION = "slug-dep-info-observable-crate-closure-v5"
 DIRECT_VARIANT_OWNER = "@@//app/slug_reapi_cache_v2:slug_reapi_cache_v2"
-DIRECT_VARIANT_FORMATTER_BYTES = 50480
-DIRECT_VARIANT_FORMATTER_SHA256 = "8501215fa60450ea9f33782ed54b96a6349f4776fbf970c2cfe787c8d202ad70"
+DIRECT_VARIANT_FORMATTER_BYTES = 52957
+DIRECT_VARIANT_FORMATTER_SHA256 = "671de4d009800e092102e2136604bac41f676f3baf4f907cc40fe56ff9a558c3"
 DIRECT_VARIANT_FRAGMENT = Path(__file__).with_name("bootstrap_dep_info_direct_variants.bzl")
-DIRECT_VARIANT_FRAGMENT_BYTES = 5792
-DIRECT_VARIANT_FRAGMENT_SHA256 = "a7048af17e8d110cda1bdc0107b0f0e25e3636b4c77fc951b95a938f4b46fa50"
+DIRECT_VARIANT_FRAGMENT_BYTES = 8703
+DIRECT_VARIANT_FRAGMENT_SHA256 = "16b40086515ea5c5f91af601cd0beb06e936acebe82b19ef4135de995d9c0eaa"
 DIRECT_VARIANT_BUILD_BYTES = 1111
 DIRECT_VARIANT_BUILD_SHA256 = "6a0a6c24491096477855208582fa97371c62d1d18cd8136fbdcc67dfefeb5cd2"
 BUILD_INFO_FIELDS = ("compile_data", "dep_env", "flags", "link_search_paths", "linker_flags", "out_dir", "rustc_env")
@@ -112,10 +112,26 @@ def formatter_bytes(*, build_infos=False, direct_variants=False):
     fragment = fragment.replace(b"_CRATE_KINDS = {}", b"_CRATE_KINDS = " + owners)
     start = raw.index(b"def _build_info_witnesses(")
     stop = raw.index(b"def _build_info_members(", start)
+    dispatch = raw.index(b"def _field(", stop)
+    formatter = raw.index(b"def format(target):", dispatch)
     replacements = (
-        (b'_SECTION = "slug-dep-info-observable-build-infos-v2"', b'_SECTION = "slug-dep-info-observable-crate-closure-v4"'),
-        (raw[start:stop], fragment + b"\n"),
-        (b'    if name == "transitive_build_infos":', b'    if name == "direct_crates":\n        value = getattr(provider, name, None)\n        if type(value) == "depset" and value:\n            return _direct_aliases(value, available, budget, file_budget)\n    if name == "transitive_build_infos":'),
+        (b'_SECTION = "slug-dep-info-observable-build-infos-v2"', f'_SECTION = "{DIRECT_VARIANT_SECTION}"'.encode("ascii")),
+        # Share one independently discovered closure and nominal probe budget
+        # across all three provider fields. Keep the v2 body encoder intact.
+        (raw[start:stop], b""),
+        (raw[dispatch:formatter], fragment + b"\n"),
+        (b"def _build_info_members(value, members, available, dep, budget, file_budget):",
+         b"def _build_info_members(value, members, closure, budget, file_budget):"),
+        (b"    witnesses = _build_info_witnesses(available, dep)\n    probes = _MAX_NOMINAL_PROBES",
+         b"    witnesses = closure.builds\n    probes = closure.probes"),
+        (b"if probes == 0:", b"if probes[0] == 0:"),
+        (b"probes -= 1", b"probes[0] -= 1"),
+        (b"file_budget, build = False):", b"file_budget, build = False, outputs = None):"),
+        (b"    return encoded\n",
+         b'    if outputs != None and count <= _MAX_BUILD_INFO_ROWS and order == "default" and value == depset(transitive = [value]):\n'
+         b'        outputs.extend(members)\n    return encoded\n'),
+        (b"    file_budget = [_MAX_ROWS]", b"    file_budget = [_MAX_ROWS]\n    closure = _closure(available)"),
+        (b"left - len(head) - 2, file_budget, available)", b"left - len(head) - 2, file_budget, closure)"),
         (b'    available = providers(target)\n    if available == None or _PROVIDER not in available:', b'    available = providers(target)\n    if label != "@@//app/slug_reapi_cache_v2:slug_reapi_cache_v2" or available == None:\n        fail("DepInfo direct-variant producer scope")\n    crate = available.get(_CRATE_PROVIDER)\n    if crate == None or _canonical_label(getattr(crate, "owner", None)) != label:\n        fail("DepInfo direct-variant owner differs")\n    if available == None or _PROVIDER not in available:'),
     )
     for before, after in replacements:
@@ -179,6 +195,16 @@ def _field(name, body, *, build_infos=False, direct_variants=False):
     if not isinstance(body, list) or not body:
         raise ValueError("invalid DepInfo field evidence")
     tag = body[0]
+    if tag == "crate_members" and direct_variants and name == "transitive_crates" and len(body) == 3:
+        _, order, members = body
+        if order != "default" or type(members) is not list or not 1 <= len(members) <= MAX_BUILD_INFO_ROWS:
+            raise ValueError("invalid transitive crate depset")
+        for row in members:
+            if (type(row) is not list or len(row) != 2 or type(row[0]) is not str
+                    or not 1 <= len(row[0]) <= MAX_COORDINATE or not re.fullmatch(r"[A-Za-z0-9_]+", row[0])
+                    or row[1] not in ("rlib", "proc-macro")):
+                raise ValueError("invalid transitive crate member")
+        return ("crate_members", order, tuple(map(tuple, members)))
     if tag == "direct_aliases" and direct_variants and name == "direct_crates" and len(body) == 3:
         _, order, members = body
         if order != "default" or type(members) is not list or not 1 <= len(members) <= MAX_BUILD_INFO_ROWS:
@@ -306,6 +332,12 @@ def decode_capture(raw, labels, configuration, *, build_infos=False, direct_vari
             evidence = _field(name, field[1], build_infos=build_infos, direct_variants=direct_variants)
             if complete and evidence[:2] == ("open", "field_absent"):
                 raise ValueError("DepInfo complete schema has a missing field")
+            if evidence[0] == "crate_members":
+                outputs = normalized["transitive_crate_outputs"]
+                if (outputs[:2] != ("depset", "default") or len(outputs[2]) != len(evidence[2])
+                        or any(any(file[3:]) for file in outputs[2])
+                        or len({file[2] for file in outputs[2]}) != len(outputs[2])):
+                    raise ValueError("transitive crates require distinct ordered generated outputs")
             file_rows += sum(1 for _ in _file_coordinates(evidence))
             if evidence[0] == "build_infos":
                 build_rows += len(evidence[2])
@@ -414,13 +446,15 @@ def _verify_alias_consumer(stats, fixture, pairing):
 
 
 def verify_protected_report(stdout, returncode, *, bazel_raw, fixture, action_pairing,
-                            require_direct_alias_consumer=False):
+                            require_direct_alias_consumer=False, crate_inputs=None):
     """Verify one ordinary installed Slug comparison against its staged Bazel input.
 
     The caller supplies the existing independently accepted Aquery pairing and
     manifest for the same guarded run. A valid report can still leave fields open.
     A joint cache qualification can additionally require Rustc consumption.
-    This projection never closes the nested direct_crates field.
+    Pass the configured contributor capture and the exact staged Rustc
+    contributor bytes together as crate_inputs to require the ordered
+    search inputs too. Neither projection closes a nested crate field.
     """
     if (type(require_direct_alias_consumer) is not bool
             or type(returncode) is not int or returncode != 0
@@ -431,6 +465,10 @@ def verify_protected_report(stdout, returncode, *, bazel_raw, fixture, action_pa
         raise ValueError("DepInfo fixture lacks capture binding")
     base = {key: value for key, value in fixture.items() if key != "dep_info_observable"}
     direct_variants = sidecar.get("scope") == DIRECT_VARIANT_SECTION
+    if crate_inputs is not None:
+        if type(crate_inputs) is not tuple or len(crate_inputs) != 2:
+            raise ValueError("DepInfo requires both Rustc crate input captures")
+        require_direct_alias_consumer = True
     if require_direct_alias_consumer and not direct_variants:
         raise ValueError("DepInfo alias consumption requires the configured cache capture")
     build_infos = direct_variants or sidecar.get("scope") == BUILD_INFO_SECTION
@@ -454,7 +492,7 @@ def verify_protected_report(stdout, returncode, *, bazel_raw, fixture, action_pa
     if build_infos:
         keys.add("build_info_members")
     if direct_variants:
-        keys.add("direct_alias_members")
+        keys.update(("direct_alias_members", "transitive_crate_members"))
     if (not isinstance(report, dict)
             or set(report) != keys
             or report["bazel_capture_sha256"] != expected["sha256"]
@@ -469,7 +507,7 @@ def verify_protected_report(stdout, returncode, *, bazel_raw, fixture, action_pa
     verdicts = report["fields"]
     for name, counts in verdicts.items():
         open_rows = sum(not complete or fields[name][0] == "open"
-                        or fields[name][0] == "direct_aliases"
+                        or fields[name][0] in ("direct_aliases", "crate_members")
                         or fields[name][0] == "build_infos" and any(
                             not nominal or any(field[0] == "open" for field in body)
                             for nominal, body in fields[name][2])
@@ -505,6 +543,16 @@ def verify_protected_report(stdout, returncode, *, bazel_raw, fixture, action_pa
                    and stats["complete"] != len(members)):
             raise ValueError("nested BuildInfo body/nominal conservation")
     if direct_variants:
+        members = sum(len(fields["transitive_crates"][2]) for complete, fields in rows.values()
+                      if complete and fields["transitive_crates"][0] == "crate_members")
+        stats = report["transitive_crate_members"]
+        if (type(stats) is not dict or set(stats) != {"members", "body"}
+                or type(stats["members"]) is not int or stats["members"] != members
+                or type(stats["body"]) is not list or len(stats["body"]) != 3
+                or any(type(n) is not int or not 0 <= n <= members for n in stats["body"])
+                or sum(stats["body"]) != members
+                or stats["body"][0] and verdicts["transitive_crate_outputs"]["matched"] != len(rows)):
+            raise ValueError("transitive crate member conservation")
         aliases = [member for complete, fields in rows.values() if complete
                    and fields["direct_crates"][0] == "direct_aliases"
                    for member in fields["direct_crates"][2]]
@@ -526,6 +574,13 @@ def verify_protected_report(stdout, returncode, *, bazel_raw, fixture, action_pa
             _verify_alias_consumer(stats, fixture, action_pairing)
         elif require_direct_alias_consumer:
             raise ValueError("DepInfo direct aliases lack Rustc consumption")
+        if crate_inputs is not None:
+            from tools.v2_oracle.bootstrap_cache_rustc_contributors import verify_crate_inputs
+
+            if not members or report["transitive_crate_members"]["body"][0] != members:
+                raise ValueError("DepInfo lacks matched transitive crate inputs")
+            outputs = rows[DIRECT_VARIANT_OWNER][1]["transitive_crate_outputs"][2]
+            verify_crate_inputs(*crate_inputs, outputs=outputs, fixture=fixture, pairing=action_pairing)
     complete = all(counts["matched"] == len(rows) for counts in verdicts.values())
     if report["matched"] != complete:
         raise ValueError("DepInfo overall verdict differs from its fields")
@@ -551,7 +606,7 @@ def nested_build_info_schema():
 
 
 def direct_variant_schema():
-    """Pinned cache crate closure and direct alias projection."""
+    """Pinned cache closure with direct aliases and ordered transitive crate members."""
     from functools import partial
     from types import SimpleNamespace
     return SimpleNamespace(

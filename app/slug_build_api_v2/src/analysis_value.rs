@@ -1490,8 +1490,20 @@ impl AnalysisDepset {
         &self,
         charge: impl FnMut(usize, usize) -> Result<(), E>,
     ) -> Result<Vec<AnalysisValue>, crate::depset::DepsetTraversalError<E>> {
-        crate::depset::traverse_depset_bounded(
+        self.to_list_charged_with_capacity(0, charge)
+    }
+
+    /// Reserve for an expected number of distinct members on the first
+    /// insertion. The hint is charged and never limits or proves membership.
+    #[doc(hidden)]
+    pub fn to_list_charged_with_capacity<E>(
+        &self,
+        expected: usize,
+        charge: impl FnMut(usize, usize) -> Result<(), E>,
+    ) -> Result<Vec<AnalysisValue>, crate::depset::DepsetTraversalError<E>> {
+        crate::depset::traverse_depset_bounded_with_capacity(
             &self.0,
+            expected,
             charge,
             |value| Ok(fxhash::hash64(value)),
             |a, b| Ok(a == b),

@@ -34,6 +34,7 @@ pub use bounded_storage::DepsetStorageVisitError;
 pub use bounded_storage::DepsetStorageVisitSet;
 pub use bounded_traversal::DepsetTraversalError;
 pub use bounded_traversal::traverse_depset_bounded;
+pub(crate) use bounded_traversal::traverse_depset_bounded_with_capacity;
 pub(crate) use bounded_traversal::visit_borrowed_members;
 pub(crate) use bounded_traversal::visit_borrowed_members_after_root_visit;
 use dense_successors::DenseSuccessors;

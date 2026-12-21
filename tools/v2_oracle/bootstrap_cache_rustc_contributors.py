@@ -145,6 +145,65 @@ def read_capture(data):
             tuple(map(checked, row["dirnames"])))
 
 
+def verify_crate_inputs(configured_raw, contributors_raw, *, outputs, fixture, pairing):
+    """Join paired Rustc search inputs to the ordered DepInfo output projection.
+
+    The caller has already checked the configured capture, direct alias
+    consumer and action pairing. The paired graph supplies the artifact IDs.
+    Each directory can produce one word for several distinct crate outputs.
+    """
+    from tools.v2_oracle import bootstrap_cache_rustc_graph as graph
+
+    wrapper = fixture["rustc_wrapper"]
+    proof = pairing["cache_rustc_contributor_groups"]
+    words = pairing.get("cache_rustc_logical_words")
+    logical = wrapper.get("logical_words")
+    carrier = graph._json(contributors_raw, MAX_WIRE)
+    selected = carrier.get("selected")
+    if (type(selected) is not dict or type(words) is not dict or type(logical) is not dict
+            or graph._sha256(contributors_raw) != proof["sha256"]
+            or type(carrier.get("version")) is not int or carrier["version"] != 1
+            or carrier.get("scope") != "bazel_only"
+            or carrier.get("wrapper_sha256") != wrapper.get("sha256")
+            or carrier.get("logical_words_sha256") != logical.get("sha256")
+            or not all(isinstance(carrier.get(key), str) and graph.SHA256.fullmatch(carrier[key])
+                       for key in ("wrapper_sha256", "logical_words_sha256"))
+            or words.get("matched") is not True or words.get("sidecar_sha256") != logical["sha256"]
+            or any(type(words.get(key)) is not int or words[key] != proof[key]
+                   for key in ("bazel_action", "slug_action"))
+            or graph.graph_id(selected.get("primary_artifact")) != graph.graph_id(words.get("bazel_primary"))
+            or selected.get("configuration_checksum") != fixture["dep_info_observable"]["configuration"]):
+        raise ValueError("Rustc crate inputs differ from the selected action")
+
+    _, _, _, directories = read_capture(configured_raw)
+    ids = selected.get("dirnames")
+    counts = proof.get("members")
+    if (selected.get("configured_sha256") != graph._sha256(configured_raw)
+            or type(ids) is not list or len(ids) != len(outputs) or len(ids) != len(directories)
+            or type(counts) is not list or len(counts) != 2
+            or type(counts[1]) is not int or counts[1] != len(ids)):
+        raise ValueError("Rustc crate input capture or count differs")
+    groups = {}
+    artifacts = set()
+    for output, file, row in zip(outputs, directories, ids, strict=True):
+        group = groups.setdefault(file[3], len(groups))
+        if (output != (*file[:3], False, False, False)
+                or type(row) is not list or len(row) != 2
+                or graph.graph_id(row[0]) in artifacts or type(row[1]) is not int or row[1] != group):
+            raise ValueError("Rustc crate input coordinate or group differs")
+        artifacts.add(row[0])
+
+    ranges = proof.get("ranges")
+    if (type(ranges) is not list or len(ranges) != 2
+            or any(type(lane) is not list or len(lane) != 2
+                   or type(lane[1]) is not list or len(lane[1]) != 2
+                   or any(type(n) is not int or not 0 < n <= graph.MAX_ARGV for n in lane[1])
+                   or lane[1][1] - lane[1][0] != len(groups) for lane in ranges)
+            or ranges[0][1] != selected.get("dirname_range")
+            or any(type(n) is not int for n in selected["dirname_range"])):
+        raise ValueError("Rustc crate search word ranges differ")
+
+
 def select(data, argv, primary_path, resolve, debit, *, delimiter):
     """Resolve rows with the raw graph owner. `resolve(File, input)` returns
     exact `(artifact_id, producer_id, family)` or raises ValueError. Both the

@@ -276,6 +276,66 @@ class BootstrapAqueryTerminalAllowanceTest(unittest.TestCase):
 
 
 class BootstrapCacheRustcContributorTest(unittest.TestCase):
+    def test_transitive_crates_keep_order_across_shared_search_directories(self):
+        from tools.v2_oracle import bootstrap_cache_rustc_contributors as carrier
+
+        def file(owner, name):
+            root = "bazel-out/k/bin"
+            path = root + "/" + name
+            return [owner, root, path, path.rpartition("/")[0]]
+
+        files = [file("@@//pkg:" + name[-1], name) for name in ("a/x", "a/y", "b/z", "a/w")]
+        outputs = [(*row[:3], False, False, False) for row in files]
+        aliases = [[True, "x", files[0], None, False]]
+        capture = dict(version=1, target=carrier.OWNER, primary=file(carrier.OWNER, "bin/cache"),
+                       direct=aliases, union=aliases, dirnames=files)
+        configuration, wrapper, logical = ("1" * 64, "2" * 64, "3" * 64)
+        fixture = dict(rustc_wrapper=dict(sha256=wrapper, logical_words=dict(sha256=logical)),
+                       dep_info_observable=dict(configuration=configuration))
+        words = dict(matched=True, bazel_action=4, slug_action=5, bazel_primary=91, sidecar_sha256=logical)
+        proof = dict(bazel_action=4, slug_action=5, members=[1, 4],
+                     ranges=[[[3, 4], [4, 6]], [[6, 7], [7, 9]]])
+        pairing = dict(cache_rustc_logical_words=words, cache_rustc_contributor_groups=proof)
+        selected = dict(primary_artifact=91, configuration_checksum=configuration, dirname_range=[4, 6],
+                        dirnames=[[10, 0], [11, 0], [12, 1], [13, 0]])
+        sidecar = dict(version=1, scope="bazel_only", wrapper_sha256=wrapper,
+                       logical_words_sha256=logical, selected=selected)
+
+        def verify(*, stale_capture=False, stale_proof=False):
+            raw = json.dumps(capture).encode()
+            selected["configured_sha256"] = "0" * 64 if stale_capture else hashlib.sha256(raw).hexdigest()
+            data = json.dumps(sidecar).encode()
+            proof["sha256"] = "0" * 64 if stale_proof else hashlib.sha256(data).hexdigest()
+            carrier.verify_crate_inputs(raw, data, outputs=outputs, fixture=fixture, pairing=pairing)
+
+        verify()
+        with self.assertRaises(ValueError):
+            verify(stale_capture=True)
+        with self.assertRaises(ValueError):
+            verify(stale_proof=True)
+        for row, key, wrong in (
+            (capture, "dirnames", [files[1], files[0], *files[2:]]),
+            (capture, "dirnames", files[:-1]),
+            (outputs, 2, ("@@//other:z", *outputs[2][1:])),
+            (outputs, 2, (*outputs[2][:4], True, False)),
+            (selected["dirnames"], 3, [13, 1]),
+            (selected["dirnames"], 3, [10, 0]),
+            (selected, "configuration_checksum", "5" * 64),
+            (sidecar, "logical_words_sha256", "4" * 64),
+            (sidecar, "wrapper_sha256", "4" * 64),
+            (words, "bazel_primary", 92),
+            (words, "slug_action", 7),
+            (proof, "members", [1, 2]),
+            (proof["ranges"][1], 1, [7, 11]),
+        ):
+            with self.subTest(key=key, wrong=wrong):
+                original, row[key] = row[key], wrong
+                try:
+                    with self.assertRaises(ValueError):
+                        verify()
+                finally:
+                    row[key] = original
+
     def test_configured_contributor_carrier_preserves_order_and_refuses_ambiguous_members(self):
         from tools.v2_oracle import bootstrap_cache_rustc_contributors as carrier
         import json

@@ -83,6 +83,19 @@ pub(crate) fn visit_borrowed_members_after_root_visit<T, M, B, E>(
 /// equality, cloning, dropping, and individual successor accesses.
 pub fn traverse_depset_bounded<N, E>(
     root: &N,
+    charge: impl FnMut(usize, usize) -> std::result::Result<(), E>,
+    hash: impl FnMut(&N::Item) -> std::result::Result<u64, E>,
+    equals: impl FnMut(&N::Item, &N::Item) -> std::result::Result<bool, E>,
+) -> Result<Vec<N::Item>, E>
+where
+    N: DepsetView,
+{
+    traverse_depset_bounded_with_capacity(root, 0, charge, hash, equals)
+}
+
+pub(crate) fn traverse_depset_bounded_with_capacity<N, E>(
+    root: &N,
+    expected: usize,
     mut charge: impl FnMut(usize, usize) -> std::result::Result<(), E>,
     mut hash: impl FnMut(&N::Item) -> std::result::Result<u64, E>,
     mut equals: impl FnMut(&N::Item, &N::Item) -> std::result::Result<bool, E>,
@@ -145,8 +158,8 @@ where
                 }
 
                 let index = out.len();
-                push(&mut out, item, &mut charge)?;
-                push(&mut links, None, &mut charge)?;
+                push_with_capacity(&mut out, item, expected, &mut charge)?;
+                push_with_capacity(&mut links, None, expected, &mut charge)?;
                 match slot {
                     Probe::Found(slot) => {
                         let chain = leaves.get_mut(slot);
@@ -212,10 +225,24 @@ fn push<T, E>(
     value: T,
     charge: &mut impl FnMut(usize, usize) -> std::result::Result<(), E>,
 ) -> Result<(), E> {
+    push_with_capacity(values, value, 0, charge)
+}
+
+fn push_with_capacity<T, E>(
+    values: &mut Vec<T>,
+    value: T,
+    expected: usize,
+    charge: &mut impl FnMut(usize, usize) -> std::result::Result<(), E>,
+) -> Result<(), E> {
     pay(charge, 1, 0)?;
     if values.len() == values.capacity() {
         let len = values.len();
-        reserve(values, double(len)?.max(1), len, charge)?;
+        let capacity = if len == 0 {
+            expected.max(1)
+        } else {
+            double(len)?
+        };
+        reserve(values, capacity, len, charge)?;
     }
     values.push(value);
     Ok(())
@@ -386,6 +413,76 @@ mod tests {
             assert_eq!(
                 run(required_work, required_bytes - 1),
                 Err(DepsetTraversalError::Operation(Refusal::Storage))
+            );
+        }
+    }
+
+    #[test]
+    fn paid_capacity_is_only_a_hint_for_distinct_ordered_members() {
+        for order in [
+            DepsetOrder::Default,
+            DepsetOrder::Postorder,
+            DepsetOrder::Preorder,
+            DepsetOrder::Topological,
+        ] {
+            let child = Depset::from_direct(order, vec![1u64, 2, 3]).unwrap();
+            let root = Depset::new(order, vec![4, 2, 5], vec![child]).unwrap();
+            let expected = root.to_list();
+            let run = |hint, mut work: usize, mut bytes: usize| {
+                let mut charges = Vec::new();
+                let result = traverse_depset_bounded_with_capacity(
+                    &root,
+                    hint,
+                    |visits, storage| {
+                        work = work.checked_sub(visits).ok_or(Refusal::Work)?;
+                        bytes = bytes.checked_sub(storage).ok_or(Refusal::Storage)?;
+                        charges.push((visits, storage));
+                        Ok(())
+                    },
+                    |_| Ok(0),
+                    |a, b| Ok(a == b),
+                );
+                (result, charges)
+            };
+            let mut baseline = Vec::new();
+            traverse_depset_bounded(
+                &root,
+                |visits, bytes| {
+                    baseline.push((visits, bytes));
+                    Ok::<_, Refusal>(())
+                },
+                |_| Ok(0),
+                |a, b| Ok(a == b),
+            )
+            .unwrap();
+            for hint in [0, 2, 5, 7] {
+                let (result, charges) = run(hint, usize::MAX, usize::MAX);
+                assert_eq!(result.as_ref().unwrap(), &expected);
+                let work = charges.iter().map(|pair| pair.0).sum::<usize>();
+                let bytes = charges.iter().map(|pair| pair.1).sum::<usize>();
+                if hint == 0 {
+                    assert_eq!(charges, baseline);
+                } else if hint == expected.len() {
+                    // Geometric growth requested 1+2+4+8 slots per array.
+                    let slot = size_of::<u64>() + size_of::<Option<usize>>();
+                    assert_eq!(
+                        baseline.iter().map(|p| p.1).sum::<usize>() - bytes,
+                        10 * slot
+                    );
+                }
+                assert_eq!(run(hint, work, bytes).0, result);
+                assert_eq!(
+                    run(hint, work - 1, bytes).0,
+                    Err(DepsetTraversalError::Operation(Refusal::Work))
+                );
+                assert_eq!(
+                    run(hint, work, bytes - 1).0,
+                    Err(DepsetTraversalError::Operation(Refusal::Storage))
+                );
+            }
+            assert_eq!(
+                run(usize::MAX, usize::MAX, usize::MAX).0,
+                Err(DepsetTraversalError::SizeOverflow)
             );
         }
     }

@@ -26,6 +26,13 @@ def rows(*, edits=None, schema=True):
     return (json.dumps([SECTION, TARGET, PROVIDER, schema, list(fields.items())]) + "\n").encode("ascii")
 
 
+def cache_row(**edits):
+    from tools.v2_oracle import bootstrap_dep_info as dep
+    fields = json.loads(rows(edits=edits))[4]
+    return (json.dumps([dep.DIRECT_VARIANT_SECTION, dep.DIRECT_VARIANT_OWNER,
+                        PROVIDER, True, fields]) + "\n").encode("ascii")
+
+
 class DepInfoTransportTests(unittest.TestCase):
     def setUp(self):
         self.raw = rows()
@@ -52,11 +59,12 @@ class DepInfoTransportTests(unittest.TestCase):
             "fields": {name: {"matched": 1, "different": 0, "open": 0} for name in FIELDS},
         }
 
-    def verify(self, *, stdout=None, returncode=0, require_consumer=False):
+    def verify(self, *, stdout=None, returncode=0, require_consumer=False, crate_inputs=None):
         if stdout is None:
             stdout = b"running one test\n" + MARKER + json.dumps(self.report).encode() + b"\n"
         return verify_protected_report(stdout, returncode, bazel_raw=self.raw, fixture=self.fixture,
-                                       action_pairing=self.pairing, require_direct_alias_consumer=require_consumer)
+                                       action_pairing=self.pairing, require_direct_alias_consumer=require_consumer,
+                                       crate_inputs=crate_inputs)
 
     def test_exact_selector_formatter_and_sidecar(self):
         self.assertEqual(configured_query(LABELS, BAZEL), f'config(set("{TARGET}"), "{BAZEL}")')
@@ -215,9 +223,10 @@ class DepInfoTransportTests(unittest.TestCase):
         self.assertEqual(hashlib.sha256(schema.formatter_bytes()).hexdigest(), schema.FORMATTER_SHA256)
         record = json.loads(rows())
         record[1] = dep.DIRECT_VARIANT_OWNER
-        record[0] = "slug-dep-info-observable-direct-variants-v3"
-        with self.assertRaises(ValueError):
-            schema.decode_capture((json.dumps(record) + "\n").encode(), [record[1]], BAZEL)
+        for stale in ("slug-dep-info-observable-direct-variants-v3", "slug-dep-info-observable-crate-closure-v4"):
+            record[0] = stale
+            with self.assertRaises(ValueError):
+                schema.decode_capture((json.dumps(record) + "\n").encode(), [record[1]], BAZEL)
 
     def test_rejects_unpaired_stale_or_malformed_report(self):
         pairing = self.pairing
@@ -262,14 +271,86 @@ class DepInfoTransportTests(unittest.TestCase):
             dep._field("direct_crates", ["direct_aliases", "default", [["crate", "@@//other:crate", file, None, False]]],
                        build_infos=True, direct_variants=True)
 
+    def test_cache_transitive_members_share_distinct_generated_outputs(self):
+        from tools.v2_oracle import bootstrap_dep_info as dep
+        schema = dep.direct_variant_schema()
+        owner = dep.DIRECT_VARIANT_OWNER
+        outputs = [[TARGET, "bazel-out/k/bin", f"bazel-out/k/bin/{i}/lib.rlib", False, False, False]
+                   for i in range(dep.MAX_BUILD_INFO_ROWS)]
+        # Repeated names are legal. Each member uses its own configured File.
+        members = [["crate_2", "rlib"], ["crate_2", "proc-macro"]]
+
+        def decode(files, crates):
+            raw = cache_row(transitive_crate_outputs=files, transitive_crates=crates,
+                            transitive_metadata_outputs=["depset", "default", []])
+            return schema.decode_capture(raw, [owner], BAZEL)[1]
+
+        files = ["depset", "default", outputs[:2]]
+        crates = ["crate_members", "default", members]
+        decoded = decode(files, crates)
+        self.assertEqual(decoded[owner][1]["transitive_crates"],
+                         ("crate_members", "default", tuple(map(tuple, members))))
+        self.assertEqual(list(schema.file_coordinates(decoded)), list(map(tuple, outputs[:2])))
+        at_limit = [["_" * dep.MAX_COORDINATE, "rlib"]] * dep.MAX_BUILD_INFO_ROWS
+        decode(["depset", "default", outputs], ["crate_members", "default", at_limit])
+        for invalid in (
+            ["open", "member_limit", None, None], ["depset", "postorder", outputs[:2]],
+            ["depset", "default", outputs[:1]], ["depset", "default", [outputs[0], outputs[0]]],
+            ["depset", "default", [outputs[0], ["@@//app:other", *outputs[0][1:]]]],
+            *[["depset", "default", [outputs[0], [*outputs[1][:3], *flags]]]
+              for flags in ((True, False, False), (False, True, False), (False, False, True))],
+        ):
+            with self.subTest(outputs=invalid), self.assertRaisesRegex(ValueError, "ordered generated outputs"):
+                decode(invalid, crates)
+        for invalid in ([], members * 65, [[], members[0]], [["crate"], members[0]],
+                        [["", "rlib"]], [["é", "rlib"]], [["foo-bar", "rlib"]],
+                        [["a" * (dep.MAX_COORDINATE + 1), "rlib"]], [["a", "dylib"]], [[1, "rlib"]]):
+            with self.subTest(row=repr(invalid)[:60]), self.assertRaises(ValueError):
+                dep._field("transitive_crates", ["crate_members", "default", invalid], direct_variants=True)
+        with self.assertRaises(ValueError):
+            decode(files, ["crate_members", "preorder", members])
+        with self.assertRaises(ValueError):
+            dep._field("transitive_crates", crates, build_infos=True)
+        with self.assertRaises(ValueError):
+            dep._field("direct_crates", crates, direct_variants=True)
+
+    def test_cache_member_totals_cannot_close_nested_bodies(self):
+        from tools.v2_oracle import bootstrap_dep_info as dep
+        output = [TARGET, "bazel-out/k/bin", "bazel-out/k/bin/lib.so", False, False, False]
+        self.raw = cache_row(transitive_crate_outputs=["depset", "default", [output]],
+                             transitive_crates=["crate_members", "default", [["derive", "proc-macro"]]])
+        self.fixture.pop("dep_info_observable")
+        self.fixture["dep_info_observable"], _ = dep.direct_variant_schema().fixture_sidecar(
+            self.raw, [dep.DIRECT_VARIANT_OWNER], BAZEL, self.fixture)
+        self.report.update(
+            bazel_capture_sha256=hashlib.sha256(self.raw).hexdigest(), matched=False,
+            build_info_members=dict(members=0, body=[0, 0, 0], nominal=[0, 0], complete=0),
+            direct_alias_members=dict(members=0, body=[0, 0, 0], nominal=[0, 0], consumer=False),
+            transitive_crate_members=dict(members=1, body=[1, 0, 0]),
+        )
+        with self.assertRaisesRegex(ValueError, "overclaim"):
+            self.verify()
+        self.report["fields"]["transitive_crates"] = dict(matched=0, different=0, open=1)
+        self.assertEqual(self.verify(), self.report)
+        for reason in ("open", "different"):
+            outputs = self.report["fields"]["transitive_crate_outputs"]
+            outputs.update(matched=0, **{reason: 1})
+            with self.subTest(reason=reason), self.assertRaisesRegex(ValueError, "member conservation"):
+                self.verify()
+            self.report["transitive_crate_members"]["body"] = [0, 0, 1]
+            self.assertEqual(self.verify(), self.report)
+            self.report["transitive_crate_members"]["body"] = [1, 0, 0]
+            outputs.update(matched=1, **{reason: 0})
+        for count, body in ((True, [1, 0, 0]), (0, [0, 0, 0]), (1, [True, 0, 0]),
+                            (1, [0, 0, 0]), (1, [1, 0]), (1, [1, 1, 0]), (1, [1, -1, 1])):
+            self.report["transitive_crate_members"] = dict(members=count, body=body)
+            with self.subTest(count=count, body=body), self.assertRaisesRegex(ValueError, "member conservation"):
+                self.verify()
+
     def test_cache_alias_consumer_requires_the_same_ordered_rustc_roles(self):
         from tools.v2_oracle import bootstrap_dep_info as dep
         output = ["@@//pkg:lib", "bazel-out/k/bin", "bazel-out/k/bin/pkg/lib.rlib", False, False, False]
-        fields = json.loads(rows(edits={
-            "direct_crates": ["direct_aliases", "default", [["lib", output[0], output, None, False]]],
-        }))[4]
-        self.raw = (json.dumps([dep.DIRECT_VARIANT_SECTION, dep.DIRECT_VARIANT_OWNER,
-                                PROVIDER, True, fields]) + "\n").encode("ascii")
+        self.raw = cache_row(direct_crates=["direct_aliases", "default", [["lib", output[0], output, None, False]]])
         self.fixture.pop("dep_info_observable")
         self.fixture["dep_info_observable"], _ = dep.direct_variant_schema().fixture_sidecar(
             self.raw, [dep.DIRECT_VARIANT_OWNER], BAZEL, self.fixture)
@@ -277,6 +358,7 @@ class DepInfoTransportTests(unittest.TestCase):
             bazel_capture_sha256=hashlib.sha256(self.raw).hexdigest(), matched=False,
             build_info_members=dict(members=0, body=[0, 0, 0], nominal=[0, 0], complete=0),
             direct_alias_members=dict(members=1, body=[1, 0, 0], nominal=[1, 1], consumer=False),
+            transitive_crate_members=dict(members=0, body=[0, 0, 0]),
         )
         self.report["fields"]["direct_crates"] = dict(matched=0, different=0, open=1)
         stats = self.report["direct_alias_members"]
@@ -293,6 +375,10 @@ class DepInfoTransportTests(unittest.TestCase):
         self.pairing.update(bazel_graph_sha256=GRAPH, cache_rustc_contributor_groups=proof,
                             cache_rustc_wrapper_arg_files=dict(matched=True, bazel_action=4, slug_action=5))
         self.assertFalse(self.verify(require_consumer=True)["matched"])
+        with self.assertRaisesRegex(ValueError, "lacks matched transitive"):
+            self.verify(crate_inputs=(b"configured", b"contributors"))
+        with self.assertRaisesRegex(ValueError, "both Rustc"):
+            self.verify(crate_inputs=(b"configured",))
         for row, key, wrong in (
             (self.pairing, "bazel_graph_sha256", "0" * 64),
             (self.fixture["rustc_wrapper"], "contributors", None),

@@ -6,13 +6,13 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 
 ## Next check
 
-Check which `transitive_crates` members can be identified from the
-configured cache rule's pinned dependencies. Compare their exact generated
-Files in order with the 106 Rustc search-directory contributors on the
-same release graph. Reuse the existing producer and input pairing. Check
-duplicate directories, reordered members and proc macros. Measure capture
-and traversal headroom before expanding nested bodies. Keep projection
-coverage separate from whole-provider coverage.
+Inventory the remaining nested `CrateInfo` fields for the same 106
+configured outputs against the 25 names in `bootstrap_crate_info.bzl`.
+Check which fields are present and which File coordinates already have
+proofs. Start with `edition`, `root` and ordered `srcs`. Measure the extra
+bytes, distinct Files and traversal cost before another installed run.
+Keep missing fields distinct from explicit None and retain the two open
+DepInfo verdicts until the complete nested bodies agree.
 
 Preserve the installed Cquery comparison on changes to this path. Use the
 Linux x86-64 O3 `slug_core_v2` library harness, pinned nightly, feature
@@ -31,23 +31,27 @@ identity before comparing the old rows. Coverage can vary between runs.
 
 ## Current result and next checks
 
-Clean `857d00895` plus tree `79c7be068` (O3 image `334bbddd…`, 2,545 s)
-passed `installed_production_generated_edges`. The v4 DepInfo capture
-`17d20121…` and Rustc contributors `fb6fb01a…` shared Bazel 9.2 graph
-`c2c605e5…`. All 4,027 actions paired across four configurations, with
-80,160 generated and 305,846 Source memberships. Cache Rustc 254 ↔ 274
-matched 209/209 logical arguments. Both observers derived `ecc7e04f…`
-for seven ordered aliases, including the metadata branch and producer
-slots. The seven `--extern` arguments occupied `[95, 102)` and the 106
-search paths occupied `[102, 208)`.
+Clean `32eb43f1a` plus tree `4849201e0` (Linux O3 image `ae4d45d3…`,
+2,549 s) passed `installed_production_generated_edges`. The v5 DepInfo
+capture `782bcbba…` and Rustc contributors `096f925b…` shared Bazel 9.2
+graph `508f0278…`. All 4,027 actions paired across four configurations,
+with 80,160 generated and 305,846 Source memberships. Cache Rustc
+254 ↔ 274 matched all 209 logical arguments, seven ordered metadata
+aliases (`ecc7e04f…`, `[95, 102)`) and 106 search inputs (`[102, 208)`).
 
-Use `direct_variant_schema()` with the same graph's Rustc wrapper, logical
-words and contributors. Pass the full generated-edge report and
-`require_direct_alias_consumer=True` to `verify_protected_report`. At
-`62b819ee…` ↔ `slugcfg-v2:74bdf58f…`, 8/10 fields still match. All 16
-BuildInfo identities and bodies matched. The earlier controls found 12
-without proc macros and zero with same-shaped structs. `direct_crates`
-and `transitive_crates` remain open for nested bodies.
+All 106 nominal crate projections matched by name, kind, owner and exact
+generated File in order, including nine proc macros. Omitting proc macros
+found 97. Traversing through them found 114 witnesses for 106 members.
+The capture used 691,017 bytes and 3,618 File coordinates. Tree `3b3556a3b`
+left all 106 open. Reserving the five top-level File results by expected
+count avoids 78,672 bytes of growth requests on x86-64. The projection
+used 4,769 visits and 34,520 bytes, leaving 72,504 of 1 MiB.
+
+Use `direct_variant_schema()` and pass the full generated-edge report with
+`crate_inputs=(configured_raw, contributors_raw)` to `verify_protected_report`.
+This requires both Rustc joins on the same graph. All 16 BuildInfo identities
+and bodies matched. Coverage stays at 8/10 fields because `direct_crates`
+and `transitive_crates` still lack complete nested bodies.
 
 Clean `e719f42af` plus tree `729301c05`, traced in `b1c30b4c5` (O3
 image `e25b6645…`, 984 s). Terminal DepInfo retries now reuse repeated
@@ -108,7 +112,7 @@ ordinary work allowance. The receipt writer still had room.
 |---|---|---|
 | Protected graph, `bb7ee5406` | 20,808 Query nodes and 50,334 edges, 18,041 configured nodes and 68,964 edges, 4,027 paired actions in four configurations | Field completeness and ordinary command substitution |
 | Retained Cquery, `2b307907…` | 165 SourceTargets, 11 tag 26 pairs, exact prefix `cd342531…` and 2,692 provider omissions | Preserve retained coverage separately |
-| Clean comparison, `58540faa…` | Cache target matched 46/48 CcInfo, 24/25 CrateInfo and 7/10 DepInfo fields. Only 1/16 nested BuildInfo identities was observed on Bazel | Superseded for DepInfo by v4 above |
+| Clean comparison, `58540faa…` | Cache target matched 46/48 CcInfo, 24/25 CrateInfo and 7/10 DepInfo fields. Only 1/16 nested BuildInfo identities was observed on Bazel | Superseded for DepInfo by v5 above |
 | Clean Cquery, `afd6a75c6` | 186 SourceTargets, 13 committed pairs, both ordered prefixes and seven sections preserved. The earlier `2c1d069a…` recorded 2,695 provider omissions on a different candidate | Keep separate from the traced evaluation above |
 | Aquery, `eb3923f79` | All 126 Cargo commands, fixed maps and orders and eight C++ commands matched. All 947 Rustc actions rendered. Preserve 191 literal projections, 184/24/184 wrapper/link/output roles and the first 127 membership with 120/14/120 roles | Zero whole Rustc commands proved. Track 1,073 recipe omissions and eight other fields separately. C++ executable File identity and a Rustc fixed map remain open |
 | Clean Aquery, `e10a8285a` + four-file tree `3fc2c57f7`, O3 image `97a95fad…` | Pinned Bazel 9.2 graph `085f9080…` paired 4,027 actions, 80,160 generated and 305,846 Source memberships. Cache Rustc 254 ↔ 274 matched 209/209 logical words (57 raw, 152 typed, `5bcd94cb…`). Word 92 used all 36 standard-library Files in one directory within 8,192 visits | Selected diagnostic only. The provider body, executed cache-target parameter bytes and whole Rustc family remain open |

@@ -31,9 +31,9 @@ const PROVIDER_SOURCE: &str = "@@rules_rust+//rust/private:providers.bzl";
 const PROVIDER: &str = "@@rules_rust+//rust/private:providers.bzl%DepInfo";
 const SECTION: &str = "slug-dep-info-observable-v1";
 const BUILD_INFO_SECTION: &str = "slug-dep-info-observable-build-infos-v2";
-const DIRECT_VARIANT_SECTION: &str = "slug-dep-info-observable-crate-closure-v4";
+const DIRECT_VARIANT_SECTION: &str = "slug-dep-info-observable-crate-closure-v5";
 const DIRECT_VARIANT_OWNER: &str = "@@//app/slug_reapi_cache_v2:slug_reapi_cache_v2";
-const DIRECT_VARIANT_FORMATTER_SHA256: &str = "8501215fa60450ea9f33782ed54b96a6349f4776fbf970c2cfe787c8d202ad70";
+const DIRECT_VARIANT_FORMATTER_SHA256: &str = "671de4d009800e092102e2136604bac41f676f3baf4f907cc40fe56ff9a558c3";
 const DIRECT_VARIANT_FIELDS: &[&str] = &["build_info", "cc_info", "crate_group_info", "crate_info", "dep_info"];
 const BUILD_INFO_FORMATTER_SHA256: &str = "0614149f4cd3273bc05599643c9e0b21147c4b327f025eded9d7104400ab40e0";
 const BUILD_INFO_FIELDS: [&str; 7] = [
@@ -166,6 +166,13 @@ enum Field<'a> {
     Depset(DepsetOrder, Vec<File<'a>>),
     BuildInfos(DepsetOrder, Vec<BuildInfoRow<'a>>),
     DirectAliases(Vec<DirectAliasRow<'a>>),
+    CrateMembers(Vec<CrateMember<'a>>),
+}
+
+// Each member borrows its File coordinate by position from transitive_crate_outputs.
+struct CrateMember<'a> {
+    name: &'a str,
+    kind: &'a str,
 }
 
 struct DirectAliasRow<'a> {
@@ -276,6 +283,27 @@ fn field_with_build_infos(index: usize, value: &Value, enabled: bool) -> Result<
 }
 
 fn field_with_direct_variants(index: usize, value: &Value, build_infos: bool, direct_variants: bool) -> Result<Field<'_>, &'static str> {
+    if direct_variants && index == 5
+        && let [tag, mode, members] = items(value)?
+        && tag == "crate_members"
+    {
+        let members = items(members)?;
+        if mode != "default" || !(1..=MAX_BUILD_INFO_ROWS).contains(&members.len()) {
+            return Err("DepInfo crate member order or count");
+        }
+        let rows = members.iter().map(|row| {
+            let [name, kind] = items(row)? else { return Err("DepInfo crate member width"); };
+            let (name, kind) = (text(name)?, text(kind)?);
+            if !(1..=MAX_COORDINATE).contains(&name.len())
+                || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                || !matches!(kind, "rlib" | "proc-macro")
+            {
+                return Err("DepInfo crate member name or kind");
+            }
+            Ok(CrateMember { name, kind })
+        }).collect::<Result<_, _>>()?;
+        return Ok(Field::CrateMembers(rows));
+    }
     if direct_variants && index == 1
         && let [tag, mode, members] = items(value)?
         && tag == "direct_aliases"
@@ -346,6 +374,17 @@ fn read_rows<'a>(records: &'a [Value], labels: &BTreeSet<&str>, build_infos: boo
                 }
                 parsed.push(evidence);
             }
+            if let Field::CrateMembers(members) = &parsed[5] {
+                let Field::Depset(DepsetOrder::Default, outputs) = &parsed[4] else {
+                    return Err("DepInfo crate members require default outputs");
+                };
+                let mut paths = BTreeSet::new();
+                if outputs.len() != members.len() || outputs.iter().any(|file| {
+                    file.source || file.directory || file.symlink || !paths.insert(file.path)
+                }) {
+                    return Err("DepInfo crate members require distinct generated outputs");
+                }
+            }
             schema.then_some(parsed)
         };
         if rows.insert(selected, fields).is_some() {
@@ -359,7 +398,8 @@ fn files<'a, 'b>(field: &'a Field<'b>) -> &'a [File<'b>] {
     match field {
         Field::File(file) => std::slice::from_ref(file),
         Field::Depset(_, files) => files,
-        Field::Open | Field::None | Field::BuildInfos(..) | Field::DirectAliases(..) => &[],
+        Field::Open | Field::None | Field::BuildInfos(..) | Field::DirectAliases(..)
+        | Field::CrateMembers(..) => &[],
     }
 }
 
@@ -641,9 +681,12 @@ fn compare_field(
     work: &mut usize,
     scratch: &mut usize,
     index: usize,
+    reserve_files: bool,
 ) -> Verdict {
     match (evidence, observed.kind()) {
-        (Field::Open, _) => Verdict::Open,
+        // The compact rows omit nested provider bodies. Compare their
+        // projection separately after all ordinary fields have had a turn.
+        (Field::Open | Field::CrateMembers(_), _) => Verdict::Open,
         (Field::None, AnalysisValueKind::None) => Verdict::Matched,
         (Field::File(expected), _) => compare_file(expected, observed, proofs),
         (Field::Depset(order, expected), AnalysisValueKind::Depset(root)) => {
@@ -656,7 +699,11 @@ fn compare_field(
             if nested(index) || root.element_type() != AnalysisValueType::Artifact {
                 return Verdict::Open;
             }
-            let Ok(actual) = root.to_list_charged(|more_work, more_bytes| {
+            // The configured v5 capture bounds the total File count. Avoid
+            // repeated output and collision-link growth before checking crates.
+            // An underestimated count still walks every distinct member.
+            let hint = if reserve_files { expected.len() } else { 0 };
+            let Ok(actual) = root.to_list_charged_with_capacity(hint, |more_work, more_bytes| {
                 let remaining = work.checked_sub(more_work).ok_or(())?;
                 let bytes = scratch.checked_sub(more_bytes).ok_or(())?;
                 *work = remaining;
@@ -855,6 +902,81 @@ fn compare_direct_aliases(
     stats
 }
 
+fn compare_crate_members(
+    expected: &[CrateMember<'_>],
+    outputs: &[File<'_>],
+    actual: Option<&AnalysisValue>,
+    proofs: &FileProofs<'_>,
+    work: &mut usize,
+    scratch: &mut usize,
+) -> [usize; 3] {
+    let open = [0, 0, expected.len()];
+    let Some(actual) = actual else {
+        return open;
+    };
+    let different = [0, expected.len(), 0];
+    let AnalysisValueKind::Depset(root) = actual.kind() else {
+        return different;
+    };
+    if root.order() != DepsetOrder::Default || root.element_type() != AnalysisValueType::Struct {
+        return different;
+    }
+    let Ok(members) = root.to_list_charged(|visits, bytes| {
+        let (Some(left), Some(storage)) = (work.checked_sub(visits), scratch.checked_sub(bytes)) else {
+            eprintln!("DepInfo crate traversal refused {visits} visits and {bytes} bytes with {work} visits and {scratch} bytes left");
+            return Err(());
+        };
+        *work = left;
+        *scratch = storage;
+        Ok::<(), ()>(())
+    }) else {
+        return open;
+    };
+    if members.len() != expected.len() || outputs.len() != expected.len() {
+        return different;
+    }
+    let mut body = [0; 3];
+    for ((wanted, file), member) in expected.iter().zip(outputs).zip(&members) {
+        // One provider, four projected fields and the paired File lookup.
+        let Some(left) = work.checked_sub(6) else {
+            body[Verdict::Open as usize] += 1;
+            continue;
+        };
+        *work = left;
+        let verdict = (|| {
+            let AnalysisValueKind::Provider(info) = member.kind() else {
+                return Verdict::Open;
+            };
+            if !info.has_schema()
+                || !info
+                    .identity()
+                    .user_id()
+                    .is_some_and(|id| id.source_label() == PROVIDER_SOURCE && id.exported_name() == "CrateInfo")
+            {
+                return Verdict::Open;
+            }
+            let Some(AnalysisValueKind::Artifact(output)) = info.field("output").map(AnalysisValue::kind) else {
+                return Verdict::Different;
+            };
+            let AnalysisArtifact::Derived { owner, .. } = output else {
+                return Verdict::Different;
+            };
+            if !matches!(info.field("name").map(AnalysisValue::kind), Some(AnalysisValueKind::String(name)) if name == wanted.name)
+                || !matches!(info.field("type").map(AnalysisValue::kind), Some(AnalysisValueKind::String(kind)) if kind == wanted.kind)
+                || !matches!(info.field("owner").map(AnalysisValue::kind), Some(AnalysisValueKind::Label(label))
+                    if label == owner.label() && CanonicalLabel::parse(file.owner).is_ok_and(|expected| &expected == label))
+            {
+                return Verdict::Different;
+            }
+            // The existing proof binds the generated File's owner, configured
+            // producer and output slot to the Bazel File at this exact position.
+            compare_artifact(file, output, proofs)
+        })();
+        body[verdict as usize] += 1;
+    }
+    body
+}
+
 fn compare_build_infos(
     order: DepsetOrder,
     expected: &[BuildInfoRow<'_>],
@@ -917,7 +1039,7 @@ fn compare_build_infos(
         } else {
             for (index, (name, evidence)) in BUILD_INFO_FIELDS.iter().zip(&row.fields).enumerate() {
                 let member = provider.field(name).map_or(Verdict::Different, |value| {
-                    compare_field(evidence, value, proofs, work, scratch, if index == 0 { 2 } else { 0 })
+                    compare_field(evidence, value, proofs, work, scratch, if index == 0 { 2 } else { 0 }, false)
                 });
                 if member == Verdict::Different {
                     body = Verdict::Different;
@@ -1144,7 +1266,7 @@ impl<'a> DepInfoInputs<'a> {
         aquery: PairedAquery<'_>,
     ) -> Result<PairedDepInfo<'r>, &'static str> {
         let expected_files = rows.0.values().flatten().flatten().flat_map(all_files).collect();
-        // The v4 capture admits only the configured cache owner. Carry the
+        // The v5 capture admits only the configured cache owner. Carry the
         // independently recomputed digest across the Aquery/Cquery boundary.
         let direct_alias_consumer = rows.0.values().flatten().find_map(|fields| match &fields[1] {
             Field::DirectAliases(rows) if self.direct_variants => direct_alias_roles(
@@ -1214,6 +1336,7 @@ impl PairedDepInfo<'_> {
         let mut counts = [[0usize; 3]; FIELDS.len()];
         let mut build_stats = BuildInfoStats::default();
         let mut alias_stats = DirectAliasStats::default();
+        let mut crate_members = [0usize; 3];
         let crate_id = ProviderId::new(PROVIDER_SOURCE, "CrateInfo").unwrap();
         let mut scratch = MAX_WIRE;
         for analysis in evaluation.analyses() {
@@ -1255,10 +1378,28 @@ impl PairedDepInfo<'_> {
                         &mut work,
                         &mut scratch,
                         index,
+                        origin.direct_variants,
                     ),
                     _ => Verdict::Open,
                 };
                 counts[index][verdict as usize] += 1;
+            }
+            // The v5 capture has exactly one configured owner. Its compact
+            // projection can reuse field 4 only after that entire order matched.
+            if let Some(fields) = evidence
+                && let Field::CrateMembers(members) = &fields[5]
+            {
+                let actual = provider
+                    .filter(|_| counts[4][Verdict::Matched as usize] == 1)
+                    .and_then(|provider| provider.field(FIELDS[5]));
+                let before = (work, scratch);
+                crate_members = compare_crate_members(
+                    members, files(&fields[4]), actual, &proofs, &mut work, &mut scratch,
+                );
+                eprintln!(
+                    "DepInfo crate projection used {} visits and {} bytes, leaving {work} visits and {scratch} bytes",
+                    before.0 - work, before.1 - scratch,
+                );
             }
         }
         if seen.len() != rows.0.len() || !seen.iter().all(|selected| rows.0.contains_key(selected))
@@ -1295,6 +1436,10 @@ impl PairedDepInfo<'_> {
             });
         }
         if origin.direct_variants {
+            report["transitive_crate_members"] = json!({
+                "members": crate_members.iter().sum::<usize>(),
+                "body": crate_members,
+            });
             report["direct_alias_members"] = json!({
                 "members":alias_stats.members, "body":alias_stats.body,
                 "nominal":alias_stats.nominal, "consumer":alias_stats.consumer,
@@ -1550,7 +1695,7 @@ fn observable_dep_info_requires_structural_file_join_and_order() {
         )
     };
     let compare =
-        |value: &AnalysisValue| compare_field(&expected, value, &proofs, &mut 500, &mut 8192, 2);
+        |value: &AnalysisValue| compare_field(&expected, value, &proofs, &mut 500, &mut 8192, 2, true);
     assert_eq!(
         compare(&projected(DepsetOrder::Postorder, [a.clone(), b.clone()])),
         Verdict::Matched
@@ -1684,6 +1829,157 @@ fn direct_alias_projection_requires_nominal_generated_roles_and_exact_order() {
     assert_eq!(stats.body, [1,0,0]);
     assert_eq!(stats.nominal, [1,0]);
     assert!(!stats.consumer);
+}
+
+#[test]
+fn transitive_crate_members_require_distinct_ordered_generated_outputs() {
+    let file = |name: &str| {
+        json!([
+            "@@//pkg:lib",
+            "bazel-out/cfg/bin",
+            format!("bazel-out/cfg/bin/pkg/{name}"),
+            false,
+            false,
+            false
+        ])
+    };
+    let outputs = json!(["depset", "default", [file("lib.rlib"), file("lib.so")]]);
+    let members = json!(["crate_members", "default", [["lib_2", "rlib"], ["m", "proc-macro"]]]);
+    let parse = |outputs: &Value, members: &Value| {
+        let mut fields: Vec<_> = FIELDS
+            .iter()
+            .map(|name| json!([name, ["open", "wire_limit", null, null]]))
+            .collect();
+        fields[4][1] = outputs.clone();
+        fields[5][1] = members.clone();
+        let wire = [json!([
+            DIRECT_VARIANT_SECTION,
+            DIRECT_VARIANT_OWNER,
+            PROVIDER,
+            true,
+            fields
+        ])];
+        let rows = read_rows(&wire, &BTreeSet::from([DIRECT_VARIANT_OWNER]), true, true)?;
+        let fields = rows[DIRECT_VARIANT_OWNER].as_ref().unwrap();
+        Ok::<_, &'static str>(fields.iter().flat_map(all_files).count())
+    };
+    assert_eq!(parse(&outputs, &members), Ok(2));
+    assert!(field_with_direct_variants(5, &members, true, false).is_err());
+    assert!(field_with_direct_variants(1, &members, true, true).is_err());
+    for invalid in [
+        json!(["open", "wire_limit", null, null]),
+        json!(["depset", "default", []]),
+        json!(["depset", "default", [file("lib.rlib")]]),
+        json!(["depset", "default", [file("lib.rlib"), file("lib.rlib")]]),
+        json!(["depset", "postorder", outputs[2]]),
+    ] {
+        assert!(parse(&invalid, &members).is_err());
+    }
+    for bit in 3..=5 {
+        let mut invalid = outputs.clone();
+        invalid[2][0][bit] = json!(true);
+        assert!(parse(&invalid, &members).is_err());
+    }
+    for invalid in [
+        json!(["crate_members", "postorder", members[2]]),
+        json!(["crate_members", "default", []]),
+        json!([
+            "crate_members",
+            "default",
+            vec![json!(["a", "rlib"]); MAX_BUILD_INFO_ROWS + 1]
+        ]),
+        json!(["crate_members", "default", [["", "rlib"]]]),
+        json!(["crate_members", "default", [["a-b", "rlib"]]]),
+        json!(["crate_members", "default", [["a", "bin"]]]),
+        json!(["crate_members", "default", [["a", "rlib", "extra"]]]),
+    ] {
+        assert!(field_with_direct_variants(5, &invalid, true, true).is_err());
+    }
+}
+
+#[test]
+fn transitive_crate_members_bind_nominal_owner_kind_and_output_in_order() {
+    use slug_analysis_v2::ConfigurationKey;
+    use slug_build_api_v2::ActionOutput;
+    use slug_build_api_v2::AnalysisDepset;
+    use slug_build_api_v2::ProviderIdentity;
+
+    let raw = json!(["crate_members", "default", [["lib", "rlib"], ["mac", "proc-macro"]]]);
+    let field = field_with_direct_variants(5, &raw, true, true).unwrap();
+    let Field::CrateMembers(rows) = &field else {
+        panic!("crate members");
+    };
+    let root = crate::runtime::configured_output::test_root();
+    let owner = CanonicalLabel::parse("@@//pkg:lib").unwrap();
+    let key = ConfiguredTargetKey::new(owner.clone(), ConfigurationKey::from_slug(root.configuration().clone()));
+    let output = |name: &str| AnalysisArtifact::Derived {
+        owner: key.artifact_owner(),
+        output: ActionOutput::new(root.clone(), name, ActionOutputKind::File),
+    };
+    let lib = output("pkg/lib.rlib");
+    let mac = output("pkg/mac.so");
+    let coordinate = |path| File {
+        owner: "@@//pkg:lib",
+        root: "bazel-out/cfg/bin",
+        path,
+        source: false,
+        directory: false,
+        symlink: false,
+    };
+    let files = [
+        coordinate("bazel-out/cfg/bin/pkg/lib.rlib"),
+        coordinate("bazel-out/cfg/bin/pkg/mac.so"),
+    ];
+    let mut proofs = BTreeMap::from([(&files[0], Some(lib.clone())), (&files[1], Some(mac.clone()))]);
+    let info = |id: &str, schema, label: &CanonicalLabel, name: &str, kind: &str, file: &AnalysisArtifact| {
+        AnalysisValue::provider(
+            ProviderOccurrence::new(
+                ProviderIdentity::user(ProviderId::new(PROVIDER_SOURCE, id).unwrap()),
+                [
+                    ("name", AnalysisValue::string(name)),
+                    ("type", AnalysisValue::string(kind)),
+                    ("owner", AnalysisValue::label(label.clone())),
+                    ("output", AnalysisValue::artifact(file.clone())),
+                ],
+            )
+            .with_schema_classification(schema),
+        )
+    };
+    let a = info("CrateInfo", true, &owner, "lib", "rlib", &lib);
+    let b = info("CrateInfo", true, &owner, "mac", "proc-macro", &mac);
+    let deps = |order, first: &AnalysisValue, second: &AnalysisValue| {
+        AnalysisValue::depset(AnalysisDepset::new(order, vec![first.clone(), second.clone()], Vec::new()).unwrap())
+    };
+    let actual = deps(DepsetOrder::Default, &a, &b);
+    let check = |value: &AnalysisValue, mut visits, mut scratch| {
+        compare_crate_members(rows, &files, Some(value), &proofs, &mut visits, &mut scratch)
+    };
+    assert_eq!(check(&actual, 4096, MAX_WIRE), [2, 0, 0]);
+    assert_eq!(
+        compare_field(&field, &actual, &proofs, &mut 4096, &mut 4096, 5, true),
+        Verdict::Open
+    );
+    assert_eq!(check(&actual, 0, MAX_WIRE), [0, 0, 2]);
+    assert_eq!(check(&actual, 4096, 0), [0, 0, 2]);
+    assert_eq!(check(&deps(DepsetOrder::Default, &b, &a), 4096, MAX_WIRE), [0, 2, 0]);
+    assert_eq!(check(&deps(DepsetOrder::Postorder, &a, &b), 4096, MAX_WIRE), [0, 2, 0]);
+    let first = |value| check(&deps(DepsetOrder::Default, &value, &b), 4096, MAX_WIRE);
+    assert_eq!(first(info("Foreign", true, &owner, "lib", "rlib", &lib)), [1, 0, 1]);
+    assert_eq!(first(info("CrateInfo", false, &owner, "lib", "rlib", &lib)), [1, 0, 1]);
+    let other = CanonicalLabel::parse("@@//pkg:other").unwrap();
+    for changed in [
+        info("CrateInfo", true, &other, "lib", "rlib", &lib),
+        info("CrateInfo", true, &owner, "renamed", "rlib", &lib),
+        info("CrateInfo", true, &owner, "lib", "proc-macro", &lib),
+        info("CrateInfo", true, &owner, "lib", "rlib", &mac),
+    ] {
+        assert_eq!(first(changed), [1, 1, 0]);
+    }
+    proofs.insert(&files[0], None);
+    assert_eq!(
+        compare_crate_members(rows, &files, Some(&actual), &proofs, &mut 4096, &mut 4096),
+        [1, 0, 1]
+    );
 }
 
 #[test]

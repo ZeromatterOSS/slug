@@ -16,7 +16,7 @@ def _direct_variants(available):
             return None
     return variants
 
-def _direct_aliases(value, available, budget, file_budget):
+def _direct_aliases(value, available, budget, file_budget, probes):
     if value != depset(transitive = [value]):
         return _open("depset_order_unavailable")
     crate = available.get(_CRATE_PROVIDER)
@@ -37,6 +37,9 @@ def _direct_aliases(value, available, budget, file_budget):
     rows = []
     size = len('["direct_aliases","default",[]]')
     for alias, info in zip(members, crates):
+        if probes[0] == 0:
+            return _open("member_limit")
+        probes[0] -= 1
         if dir(alias) != ["dep", "name"] or alias.dep != info or alias.name != getattr(info, "name", None):
             return _open("nested_identity_unavailable", len(members), 0)
         name = alias.name
@@ -69,7 +72,7 @@ def _direct_aliases(value, available, budget, file_budget):
 # pinned cargo-bazel lock. The selected root has its own pinned BUILD.
 _CRATE_KINDS = {}
 
-def _build_info_witnesses(available, dep):
+def _provider_witnesses(available, probes):
     # rules_rust 0.73 rust/private/{rust,utils,rustc}.bzl: transform_deps
     # reads Target[BuildInfo] and Target[CrateInfo]. collect_deps propagates
     # BuildInfos even across proc macros whose crates it omits from
@@ -85,31 +88,90 @@ def _build_info_witnesses(available, dep):
         for attr in ("deps", "proc_macro_deps"):
             deps = getattr(crate, attr, None)
             if type(deps) != "depset" or deps != depset(transitive = [deps]):
-                return []
+                return [], {}
             variants = deps.to_list()
             # Include the root deps inspected separately by _direct_aliases.
             cost = len(variants) * (2 if index == 0 and attr == "deps" else 1)
             if cost > left:
-                return []
+                return [], {}
             left -= cost
             for variant in variants:
                 if dir(variant) != list(_DIRECT_VARIANT_FIELDS) or variant.crate_group_info != None:
-                    return []
+                    return [], {}
                 child = variant.crate_info
                 if child == None:
                     if variant.build_info != None:
                         if len(witnesses) == _MAX_BUILD_INFO_ROWS:
-                            return []
+                            return [], {}
                         witnesses.append(variant.build_info)
                     continue
                 owner = _canonical_label(getattr(child, "owner", None))
                 output = getattr(child, "output", None)
                 if owner not in _CRATE_KINDS or _CRATE_KINDS[owner] != getattr(child, "type", None):
-                    return []
+                    return [], {}
                 if type(output) != "File" or output.is_source or output.is_directory or output.is_symlink or output.owner != child.owner:
-                    return []
-                # A File is the configured output, not its rendered path.
-                if output not in seen:
-                    seen[output] = True
+                    return [], {}
+                # Validate every repeated edge before sharing a configured
+                # File's one independently reachable provider.
+                if output in seen:
+                    if probes[0] == 0:
+                        return [], {}
+                    probes[0] -= 1
+                    if seen[output] != child:
+                        return [], {}
+                else:
+                    seen[output] = child
                     pending.append(child)
-    return witnesses
+    return witnesses, seen
+
+def _closure(available):
+    probes = [_MAX_NOMINAL_PROBES]
+    builds, crates = _provider_witnesses(available, probes)
+    return struct(available = available, builds = builds, crates = crates, probes = probes, outputs = [])
+
+def _crate_members(value, closure, budget):
+    if value != depset(transitive = [value]):
+        return _open("depset_order_unavailable")
+    members = value.to_list()
+    if not members or len(members) > _MAX_BUILD_INFO_ROWS:
+        return _open("member_limit")
+    # The independent walk includes dependencies behind proc macros.
+    # Only the already emitted, ordered File field determines membership.
+    if len(members) != len(closure.outputs):
+        return _open("nested_identity_unavailable", len(members), 0)
+    opening = '["crate_members","default",['
+    size = len(opening) + 2
+    rows = []
+    paths = {}
+    for child, output in zip(members, closure.outputs):
+        if closure.probes[0] < 2:
+            return _open("member_limit")
+        closure.probes[0] -= 2
+        witness = closure.crates.get(output)
+        if witness == None or child != witness or child.output != output or output.path in paths:
+            return _open("nested_identity_unavailable", len(members), 0)
+        paths[output.path] = True
+        name = getattr(child, "name", None)
+        if type(name) != "string" or not name or len(name) > _MAX_FIELD_BYTES:
+            return _open("wire_limit")
+        plain = name.replace("_", "")
+        if plain and not plain.isalnum():
+            return _open("wire_limit")
+        row = json.encode((name, child.type))
+        size += len(row) + (1 if rows else 0)
+        if size > budget:
+            return _open("wire_limit")
+        rows.append(row)
+    return opening + ",".join(rows) + "]]"
+
+def _field(name, provider, budget, file_budget, closure):
+    if name in ("direct_crates", "transitive_build_infos", "transitive_crates"):
+        value = getattr(provider, name, None)
+        if type(value) == "depset" and value:
+            if name == "direct_crates":
+                return _direct_aliases(value, closure.available, budget, file_budget, closure.probes)
+            if name == "transitive_crates":
+                return _crate_members(value, closure, budget)
+            return _build_info_members(value, value.to_list(), closure, budget, file_budget)
+    outputs = closure.outputs if name == "transitive_crate_outputs" else None
+    return _simple_field(name, provider, budget, file_budget, outputs = outputs)
