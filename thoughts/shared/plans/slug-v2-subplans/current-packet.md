@@ -6,13 +6,13 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 
 ## Next check
 
-On clean main, locate the first missing DepInfo field for the cache target
-in the installed Bazel 9.2 comparison. Separate a missing provider from an
-unproved field and from repeated traversal of the same definition. Trace
-the first refusal through the sealed owner and test a narrow fix there.
-Keep [provider totals](../../../../tools/v2_oracle/typed_graph_capture.py),
-CrateInfo counts and expanded work separate. The 139 full-table refusals
-below belong to the retained overlay until reproduced on clean main.
+Trace the cache rule's DepInfo through the clean sealed receipt. Select
+the exact CLI configuration and provider slot. Record all attempts, the
+first refusal before rollback and the final admission or omission. Compare
+[provider totals](../../../../tools/v2_oracle/typed_graph_capture.py),
+CrateInfo counts and charged visits separately. The field comparison below
+reads the configured rule directly. It cannot prove a tag 14 receipt or
+attribute any of the retained overlay's 139 refusals to this rule.
 
 Preserve the installed Cquery comparison on changes to this path. Use the
 Linux x86-64 O3 `slug_core_v2` library harness, pinned nightly, feature
@@ -29,6 +29,17 @@ Compare ordered digests and work at the same committed boundaries within
 one evaluation. Different runs can start with different work allowances.
 
 ## Current result and next checks
+
+Clean `06a470223` plus tree `bd79fb19c` (O3 image `32e76e7f…`, 2,099 s)
+passed `installed_production_generated_edges` with the v4 DepInfo capture
+`17d20121…`. Bazel 9.2 graph `f4c2c226…` paired 4,027 actions in four
+configurations, 80,160 generated and 305,846 Source memberships. At the
+cache target (`62b819ee…` ↔ `slugcfg-v2:74bdf58f…`), 8/10 fields matched.
+Following pinned library and proc-macro dependencies identified all 16
+`transitive_build_infos` members by provider equality with unchanged bodies.
+Excluding proc macros found 12. Same-shaped structs matched none.
+`direct_crates` and `transitive_crates` remain open. All seven direct
+aliases matched, without proving nested crate bodies or testing consumption.
 
 Clean `61a7670ae` plus tree `afd6a75c6` (O3 image `a7608ab9…`, 981 s)
 passed. Bitmap and compact Source with the previous lookup order reached
@@ -66,8 +77,9 @@ ordinary work allowance. The receipt writer still had room.
 | Evidence | Proved | Still open |
 |---|---|---|
 | Protected graph, `bb7ee5406` | 20,808 Query nodes and 50,334 edges, 18,041 configured nodes and 68,964 edges, 4,027 paired actions in four configurations | Field completeness and ordinary command substitution |
-| Retained Cquery, `2b307907…` | 165 SourceTargets, 11 tag 26 pairs, exact prefix `cd342531…` and 2,692 provider omissions | Preserve the retained result while measuring new coverage. At the cache target 46/48 CcInfo, 24/25 CrateInfo and 7/10 DepInfo fields matched |
-| Clean Cquery, `afd6a75c6` | 186 SourceTargets, 13 committed pairs, both ordered prefixes and seven sections preserved. The earlier `2c1d069a…` recorded 2,695 provider omissions on a different candidate | Reconcile current omissions with the cache target and identify its first missing DepInfo field |
+| Retained Cquery, `2b307907…` | 165 SourceTargets, 11 tag 26 pairs, exact prefix `cd342531…` and 2,692 provider omissions | Preserve retained coverage separately |
+| Clean comparison, `58540faa…` | Cache target matched 46/48 CcInfo, 24/25 CrateInfo and 7/10 DepInfo fields. Only 1/16 nested BuildInfo identities was observed on Bazel | Superseded for DepInfo by v4 above |
+| Clean Cquery, `afd6a75c6` | 186 SourceTargets, 13 committed pairs, both ordered prefixes and seven sections preserved. The earlier `2c1d069a…` recorded 2,695 provider omissions on a different candidate | Identify the cache provider's sealed outcome |
 | Aquery, `eb3923f79` | All 126 Cargo commands, fixed maps and orders and eight C++ commands matched. All 947 Rustc actions rendered. Preserve 191 literal projections, 184/24/184 wrapper/link/output roles and the first 127 membership with 120/14/120 roles | Zero whole Rustc commands proved. Track 1,073 recipe omissions and eight other fields separately. C++ executable File identity and a Rustc fixed map remain open |
 | Clean Aquery, `e10a8285a` + four-file tree `3fc2c57f7`, O3 image `97a95fad…` | Pinned Bazel 9.2 graph `085f9080…` paired 4,027 actions, 80,160 generated and 305,846 Source memberships. Cache Rustc 254 ↔ 274 matched 209/209 logical words (57 raw, 152 typed, `5bcd94cb…`). Word 92 used all 36 standard-library Files in one directory within 8,192 visits | Selected diagnostic only. The provider body, executed cache-target parameter bytes and whole Rustc family remain open |
 | Installed O3, `7e4edac6e`, 39-file overlay `b4226769…` | NativeLink cold build 2,571 misses in 3,864.70 s, cleared-output replay 2,571 hits in 1,988.25 s, zero direct-local actions. Both produced `18d64474…/98650808`. The witness verified all Action blobs and the selected 46,015-byte parameter file | This single-stage result cannot qualify another revision, the separate 19,302-byte parameter projection, ordinary production execution or the stage1/stage2 fixed point |

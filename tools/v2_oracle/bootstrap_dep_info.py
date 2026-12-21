@@ -19,13 +19,13 @@ BUILD_INFO_FORMATTER_BYTES = 12073
 BUILD_INFO_FORMATTER_SHA256 = "0614149f4cd3273bc05599643c9e0b21147c4b327f025eded9d7104400ab40e0"
 BUILD_INFO_FRAGMENT_BYTES = 4077
 BUILD_INFO_FRAGMENT_SHA256 = "f7e6dbd609330b19ee600a284b6c20123a6f4eeff9a4a78816f6cdebc9705b6c"
-DIRECT_VARIANT_SECTION = "slug-dep-info-observable-direct-variants-v3"
+DIRECT_VARIANT_SECTION = "slug-dep-info-observable-crate-closure-v4"
 DIRECT_VARIANT_OWNER = "@@//app/slug_reapi_cache_v2:slug_reapi_cache_v2"
-DIRECT_VARIANT_FORMATTER_BYTES = 16332
-DIRECT_VARIANT_FORMATTER_SHA256 = "51a12110f41cae66da7dc136f2f2c609bfa1c413cf642d4c973defadbcec8600"
+DIRECT_VARIANT_FORMATTER_BYTES = 50480
+DIRECT_VARIANT_FORMATTER_SHA256 = "8501215fa60450ea9f33782ed54b96a6349f4776fbf970c2cfe787c8d202ad70"
 DIRECT_VARIANT_FRAGMENT = Path(__file__).with_name("bootstrap_dep_info_direct_variants.bzl")
-DIRECT_VARIANT_FRAGMENT_BYTES = 3444
-DIRECT_VARIANT_FRAGMENT_SHA256 = "9b137e46d3b7093e7076dcf5254cbce9c34eb8d6afbc1dd78971269d37a1a119"
+DIRECT_VARIANT_FRAGMENT_BYTES = 5792
+DIRECT_VARIANT_FRAGMENT_SHA256 = "a7048af17e8d110cda1bdc0107b0f0e25e3636b4c77fc951b95a938f4b46fa50"
 DIRECT_VARIANT_BUILD_BYTES = 1111
 DIRECT_VARIANT_BUILD_SHA256 = "6a0a6c24491096477855208582fa97371c62d1d18cd8136fbdcc67dfefeb5cd2"
 BUILD_INFO_FIELDS = ("compile_data", "dep_env", "flags", "link_search_paths", "linker_flags", "out_dir", "rustc_env")
@@ -51,6 +51,33 @@ BAZEL_CONFIGURATION = re.compile(r"[0-9a-f]{64}")
 SLUG_CONFIGURATION = re.compile(r"slugcfg-v2:[0-9a-f]{64}")
 SHA256 = BAZEL_CONFIGURATION
 COMPONENT = re.compile(r"[A-Za-z0-9_+.-]+")
+
+
+def _crate_kinds(root):
+    """Admit generated producers only in the reviewed offline bootstrap.
+
+    MODULE pins rules_rust 0.73 and the unmodified crate extension. The
+    bootstrap inventory authenticates its archive and cargo-bazel binary.
+    Restrict traversal to declared registry targets, excluding local, Git
+    and build-script rules. An owner string never certifies a member.
+    """
+    pinned(root / "MODULE.bazel", 2780, "144c59f5f145825c4c91f0d20df19fca8abf525175974a0a1f760bacbb8ccfdd")
+    pinned(root / "MODULE.bazel.lock", 58371, "bcdda78dd82aab5fd7ab1796985a78322b50178dceed7669c1b20173c2634302")
+    lock = pinned(root / "Cargo.Bazel.lock", 800242, "b5283ccdc92dd10bfd778d3fb65495ebbaf123cc60238dc94b5898276eb6b570")
+    kinds = {"Library": "rlib", "ProcMacro": "proc-macro"}
+    owners = {}
+    for crate in json.loads(lock)["crates"].values():
+        if "Http" not in (crate.get("repository") or {}):
+            continue
+        repo = f"@@rules_rust++crate+slug_crates__{crate['name']}-{crate['version']}"
+        for target in crate["targets"]:
+            for kind, data in target.items():
+                if kind in kinds:
+                    owner = f"{repo}//:{data['crate_name']}"
+                    if owner in owners:
+                        raise ValueError("ambiguous generated CrateInfo producer")
+                    owners[owner] = kinds[kind]
+    return owners
 
 
 def formatter_bytes(*, build_infos=False, direct_variants=False):
@@ -81,10 +108,13 @@ def formatter_bytes(*, build_infos=False, direct_variants=False):
     build = FORMATTER.parents[2] / "app/slug_reapi_cache_v2/BUILD.bazel"
     pinned(build, DIRECT_VARIANT_BUILD_BYTES, DIRECT_VARIANT_BUILD_SHA256)
     fragment = pinned(DIRECT_VARIANT_FRAGMENT, DIRECT_VARIANT_FRAGMENT_BYTES, DIRECT_VARIANT_FRAGMENT_SHA256)
+    owners = json.dumps(_crate_kinds(FORMATTER.parents[2]), sort_keys=True, separators=(",", ":")).encode("ascii")
+    fragment = fragment.replace(b"_CRATE_KINDS = {}", b"_CRATE_KINDS = " + owners)
+    start = raw.index(b"def _build_info_witnesses(")
+    stop = raw.index(b"def _build_info_members(", start)
     replacements = (
-        (b'_SECTION = "slug-dep-info-observable-build-infos-v2"', b'_SECTION = "slug-dep-info-observable-direct-variants-v3"'),
-        (b'def _build_info_witnesses(available, dep):', fragment + b'def _build_info_witnesses(available, dep):'),
-        (b'    if _BUILD_PROVIDER in available:\n        witnesses.append(available[_BUILD_PROVIDER])\n    crates = []', b'    if _BUILD_PROVIDER in available:\n        witnesses.append(available[_BUILD_PROVIDER])\n    variants = _direct_variants(available)\n    if variants != None:\n        for variant in variants:\n            if variant.build_info != None:\n                witnesses.append(variant.build_info)\n                if len(witnesses) == _MAX_BUILD_INFO_ROWS:\n                    return witnesses\n    crates = []'),
+        (b'_SECTION = "slug-dep-info-observable-build-infos-v2"', b'_SECTION = "slug-dep-info-observable-crate-closure-v4"'),
+        (raw[start:stop], fragment + b"\n"),
         (b'    if name == "transitive_build_infos":', b'    if name == "direct_crates":\n        value = getattr(provider, name, None)\n        if type(value) == "depset" and value:\n            return _direct_aliases(value, available, budget, file_budget)\n    if name == "transitive_build_infos":'),
         (b'    available = providers(target)\n    if available == None or _PROVIDER not in available:', b'    available = providers(target)\n    if label != "@@//app/slug_reapi_cache_v2:slug_reapi_cache_v2" or available == None:\n        fail("DepInfo direct-variant producer scope")\n    crate = available.get(_CRATE_PROVIDER)\n    if crate == None or _canonical_label(getattr(crate, "owner", None)) != label:\n        fail("DepInfo direct-variant owner differs")\n    if available == None or _PROVIDER not in available:'),
     )
@@ -421,6 +451,9 @@ def verify_protected_report(stdout, returncode, *, bazel_raw, fixture, action_pa
         members = [member for complete, fields in rows.values() if complete
                    and fields["transitive_build_infos"][0] == "build_infos"
                    for member in fields["transitive_build_infos"][2]]
+        # Body and identity must be established on the same member.
+        eligible = sum(nominal and all(field[0] != "open" for field in body)
+                       for nominal, body in members)
         stats = report["build_info_members"]
         if (type(stats) is not dict or set(stats) != {"members", "body", "nominal", "complete"}
                 or type(stats["members"]) is not int or stats["members"] != len(members)
@@ -432,7 +465,10 @@ def verify_protected_report(stdout, returncode, *, bazel_raw, fixture, action_pa
                 or stats["body"][0] > sum(all(field[0] != "open" for field in body)
                                            for _, body in members)
                 or stats["nominal"][0] != sum(int(nominal) for nominal, _ in members)
-                or stats["complete"] > min(stats["body"][0], *stats["nominal"])
+                or stats["complete"] > min(eligible, stats["body"][0], stats["nominal"][1])
+                or stats["complete"] < stats["body"][0] + sum(stats["nominal"]) - 2 * len(members)
+                or len(rows) == 1 and members and stats["complete"] == len(members)
+                   and verdicts["transitive_build_infos"]["matched"] != 1
                 or verdicts["transitive_build_infos"]["matched"] == len(rows)
                    and stats["complete"] != len(members)):
             raise ValueError("nested BuildInfo body/nominal conservation")
@@ -478,7 +514,7 @@ def nested_build_info_schema():
 
 
 def direct_variant_schema():
-    """Optional pinned cache direct-variant identity and consumed alias scope."""
+    """Pinned cache crate closure and direct alias projection."""
     from functools import partial
     from types import SimpleNamespace
     return SimpleNamespace(

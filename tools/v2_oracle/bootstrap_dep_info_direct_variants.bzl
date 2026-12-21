@@ -65,4 +65,51 @@ def _direct_aliases(value, available, budget, file_budget):
         rows.append(row)
     return '["direct_aliases","default",[' + ",".join(rows) + ']]'
 
+# The host substitutes only library and proc-macro declarations from the
+# pinned cargo-bazel lock. The selected root has its own pinned BUILD.
+_CRATE_KINDS = {}
 
+def _build_info_witnesses(available, dep):
+    # rules_rust 0.73 rust/private/{rust,utils,rustc}.bzl: transform_deps
+    # reads Target[BuildInfo] and Target[CrateInfo]. collect_deps propagates
+    # BuildInfos even across proc macros whose crates it omits from
+    # transitive_crates. Never seed this walk from the members under test.
+    pending = [available[_CRATE_PROVIDER]]
+    seen = {}
+    witnesses = []
+    left = _MAX_TARGET_WITNESSES
+    for index in range(_MAX_TARGET_WITNESSES + 1):
+        if index == len(pending):
+            break
+        crate = pending[index]
+        for attr in ("deps", "proc_macro_deps"):
+            deps = getattr(crate, attr, None)
+            if type(deps) != "depset" or deps != depset(transitive = [deps]):
+                return []
+            variants = deps.to_list()
+            # Include the root deps inspected separately by _direct_aliases.
+            cost = len(variants) * (2 if index == 0 and attr == "deps" else 1)
+            if cost > left:
+                return []
+            left -= cost
+            for variant in variants:
+                if dir(variant) != list(_DIRECT_VARIANT_FIELDS) or variant.crate_group_info != None:
+                    return []
+                child = variant.crate_info
+                if child == None:
+                    if variant.build_info != None:
+                        if len(witnesses) == _MAX_BUILD_INFO_ROWS:
+                            return []
+                        witnesses.append(variant.build_info)
+                    continue
+                owner = _canonical_label(getattr(child, "owner", None))
+                output = getattr(child, "output", None)
+                if owner not in _CRATE_KINDS or _CRATE_KINDS[owner] != getattr(child, "type", None):
+                    return []
+                if type(output) != "File" or output.is_source or output.is_directory or output.is_symlink or output.owner != child.owner:
+                    return []
+                # A File is the configured output, not its rendered path.
+                if output not in seen:
+                    seen[output] = True
+                    pending.append(child)
+    return witnesses

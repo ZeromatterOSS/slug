@@ -172,9 +172,52 @@ class DepInfoTransportTests(unittest.TestCase):
         self.fixture["dep_info_observable"], _ = schema.fixture_sidecar(self.raw, LABELS, BAZEL, self.fixture)
         self.report["bazel_capture_sha256"] = hashlib.sha256(self.raw).hexdigest()
         self.report["build_info_members"].update(nominal=[1,1], complete=1)
+        with self.assertRaisesRegex(ValueError, "nominal conservation"):
+            self.verify()
         self.report["fields"]["transitive_build_infos"] = {"matched":1,"different":0,"open":0}
         self.report["matched"] = True
         self.assertEqual(self.verify(), self.report)
+
+    def test_build_info_completion_requires_overlap_on_the_same_member(self):
+        from tools.v2_oracle import bootstrap_dep_info as dep
+
+        schema = dep.nested_build_info_schema()
+        body = [["depset", "default", []]] + [["none"]] * 6
+        partial = [body[0], ["open", "wire_limit", None, None], *body[2:]]
+        members = [[True, partial], [False, body]]
+        row = json.loads(rows(edits={"transitive_build_infos": ["build_infos", "default", members]}))
+        row[0] = schema.SECTION
+        self.raw = (json.dumps(row) + "\n").encode()
+        del self.fixture["dep_info_observable"]
+        self.fixture["dep_info_observable"], _ = schema.fixture_sidecar(
+            self.raw, LABELS, BAZEL, self.fixture)
+        self.report["bazel_capture_sha256"] = hashlib.sha256(self.raw).hexdigest()
+        self.report["matched"] = False
+        self.report["fields"]["transitive_build_infos"] = {"matched": 0, "different": 0, "open": 1}
+        self.report["build_info_members"] = {
+            "members": 2, "body": [1, 0, 1], "nominal": [1, 2], "complete": 0,
+        }
+        self.assertEqual(self.verify(), self.report)
+        # Each column has a match, but there is no fully proved row.
+        self.report["build_info_members"]["complete"] = 1
+        with self.assertRaisesRegex(ValueError, "nominal conservation"):
+            self.verify()
+
+    def test_cache_witnesses_require_pinned_library_and_macro_producers(self):
+        from tools.v2_oracle import bootstrap_dep_info as dep
+
+        kinds = dep._crate_kinds(dep.FORMATTER.parents[2])
+        self.assertEqual(kinds["@@rules_rust++crate+slug_crates__libc-0.2.189//:libc"], "rlib")
+        self.assertEqual(kinds["@@rules_rust++crate+slug_crates__rustversion-1.0.23//:rustversion"], "proc-macro")
+        self.assertNotIn(dep.DIRECT_VARIANT_OWNER, kinds)
+        self.assertNotIn("@@rules_rust++crate+slug_crates__libc-0.2.189//:build_script_build", kinds)
+        schema = dep.direct_variant_schema()
+        self.assertEqual(hashlib.sha256(schema.formatter_bytes()).hexdigest(), schema.FORMATTER_SHA256)
+        record = json.loads(rows())
+        record[1] = dep.DIRECT_VARIANT_OWNER
+        record[0] = "slug-dep-info-observable-direct-variants-v3"
+        with self.assertRaises(ValueError):
+            schema.decode_capture((json.dumps(record) + "\n").encode(), [record[1]], BAZEL)
 
     def test_rejects_unpaired_stale_or_malformed_report(self):
         pairing = self.pairing
