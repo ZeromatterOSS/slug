@@ -181,6 +181,10 @@ class FamilyGraphJoin:
         # The previous map belongs to this immutable graph only. Drain it
         # before decoding new paths. Every probe costs a visit, including
         # a miss. A hit completes that member's visit and scratch charge.
+        # Discard a much larger predecessor instead of probing across it
+        # for a small set of distinct IDs. Rebuild at the normal rates.
+        if prior and len(prior) > 3 * len(ids):
+            prior.clear()
         while prior and ids:
             self.debit("membership_probe", 1)
             row, artifact = prior.popitem()
@@ -378,12 +382,14 @@ def ordered_subset_sha256(ordered, expected, selected):
 
     The host supplies primary -> (Bazel action ordinal, logical word count)
     from the held graph and capture. Validate the entire emitted comparison
-    before projecting. Only the 44 bytes after each ID enter either digest.
+    before projecting. Expand both ordinals and restore the held word count
+    to reproduce the exact 44-byte digest input. No primary ID enters it.
     """
+    frame = struct.Struct(">IHH32s")
     encoded = ordered.get("complete_frames")
     count = ordered.get("complete")
     if (type(count) is not int or count <= 0 or type(encoded) is not str
-            or len(encoded) != count * 96 or len(encoded) > 32 << 10
+            or len(encoded) != count * 2 * frame.size or len(encoded) > 32 << 10
             or not re.fullmatch("[0-9a-f]+", encoded)):
         raise ValueError("Rustc ordered replay frames")
     if not 0 < len(selected) <= count:
@@ -395,15 +401,18 @@ def ordered_subset_sha256(ordered, expected, selected):
     subset = full.copy()
     frames = bytes.fromhex(encoded)
     primaries, left, right = set(), set(), set()
-    for offset in range(0, len(frames), 48):
-        primary, bazel, slug, words = struct.unpack_from(">IIII", frames, offset)
-        if (primary in primaries or bazel in left or slug in right
-                or expected.get(primary) != (bazel, words)):
+    for primary, bazel, slug, digest in frame.iter_unpack(frames):
+        entry = expected.get(primary)
+        if (not primary or primary in primaries or bazel in left or slug in right
+                or max(bazel, slug) >= graph.ACTION_LIMIT
+                or not isinstance(entry, tuple) or len(entry) != 2
+                or type(entry[0]) is not int or entry[0] != bazel
+                or type(entry[1]) is not int or not 1 <= entry[1] <= graph.MAX_ARGV):
             raise ValueError("Rustc ordered replay identity")
         primaries.add(primary)
         left.add(bazel)
         right.add(slug)
-        payload = frames[offset + 4:offset + 48]
+        payload = struct.pack(">III32s", bazel, slug, entry[1], digest)
         full.update(payload)
         if primary in wanted:
             subset.update(payload)
@@ -799,10 +808,10 @@ def _cargo_wrapper_pairs(ids):
 class _LinkedRows:
     """Atomic ordered projections in admission order, after the plain and Cargo rows."""
 
-    SINGLE, TREES, MULTI, ARG, TWO_ARGS, MANY_ARGS, CARGO_LINK = range(7)
+    SINGLE, TREES, MULTI, ARG, TWO_ARGS, MANY_ARGS, CARGO_LINK, PROC_MACRO = range(8)
 
     def __init__(self, enabled):
-        self.rows = [[] for _ in range(self.CARGO_LINK + 1)] if enabled else []
+        self.rows = [[] for _ in range(self.PROC_MACRO + 1)] if enabled else []
         self.wire = [0] * len(self.rows)
         self.discard()
 
@@ -1115,6 +1124,8 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
                 arg_count = 0
                 proc_macro = modern_edition = None
                 proc_macro_extern = False
+                standalone_at = None
+                allow_standalone = linked.accepts(linked.PROC_MACRO)
                 for i, word in enumerate(words):
                     if type(word) is not str:
                         raise ValueError("Rustc family word type")
@@ -1122,14 +1133,19 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
                     if not eligible:
                         continue
                     # Pinned rustc.bzl:1355–1360 appends two literal words
-                    # after the mapper batches for a non-2015 proc macro.
+                    # after the mapper batches, which may both be empty.
                     # Neither word is a File role. Keep both hashes exact.
                     if word == "--extern":
-                        if (arg_count < 2 or search_at is None or i != after
-                                or i + 1 >= len(words) or words[i + 1] != "proc_macro"):
+                        if proc_macro_extern or i + 1 >= len(words) or words[i + 1] != "proc_macro":
+                            eligible = False
+                        elif search_at is not None:
+                            if arg_count < 2 or i != after:
+                                eligible = False
+                        elif prefix or arg_count or env_position != 2 or not (proc_macro and modern_edition):
                             eligible = False
                         else:
-                            proc_macro_extern = True
+                            standalone_at = i
+                        proc_macro_extern = True
                     elif not prefix and word.startswith("--crate-type="):
                         proc_macro = proc_macro is None and extern_at is None and word == "--crate-type=proc-macro"
                     elif not prefix and word.startswith("--edition="):
@@ -1161,9 +1177,12 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
                             arg_count += 1
                         else:
                             allow_extern = False
-                    elif env_position == 0 and not prefix and (word in ("--out-dir", "--subst")
-                                                               or word.startswith("--subst=")):
-                        allow_extern = False
+                    elif not prefix and (word in ("--out-dir", "--subst") or word.startswith("--subst=")):
+                        allow_standalone = False
+                        if env_position == 0:
+                            allow_extern = False
+                    elif not prefix and word in ("--crate-type", "--edition"):
+                        allow_standalone = False
                     elif (word.startswith(("--arg-file=", "--env-file="))
                             or word == "--env-file" and not (prefix and i % 2 == 1)):
                         allow_extern = False
@@ -1173,6 +1192,8 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
                         elif word == "--env-file":
                             env_position = i + 1 if env_position is None else 0
                 if proc_macro_extern and not (proc_macro and modern_edition):
+                    eligible = False
+                if standalone_at is not None and (not allow_standalone or not allow_extern or extern_at is not None):
                     eligible = False
                 direct_count = search_count = 0
                 cargo_link = extern_at is not None and env_position == 0
@@ -1207,6 +1228,14 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
                                               allow_empty=not arg_count and blocks, arg_count=arg_count)
                     ordered = _ordered_word_row(offer[0], primary, words, roles, available, producer, tables,
                                                 2 if cargo_link else env_position, None if blocks else extern_at, trees)
+                    if standalone_at is not None and ordered is not None:
+                        # Exactly one generated env, the three pinned substitutions
+                        # and the joined Source before the type and edition flags.
+                        delimiter, sysroot = offer[0][:2]
+                        if (delimiter != 9 or words[3:9] != _WRAPPER_SUBSTITUTIONS or ordered[3] is None
+                                or words[delimiter + 2].startswith(("--crate-type=", "--edition="))
+                                or sysroot != standalone_at + 2):
+                            ordered = None
                     if blocks and ordered is not None:
                         if (not cargo_link and trees is None or extern_at <= offer[0][0] + 2
                                 or env_position is not None and ordered[3] is None):
@@ -1221,7 +1250,9 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
                         # primary roles. Quote it without a second large encode.
                         quote = len(ordered[1]) + len(encode([primary, "", ordered[2], ordered[3]]))
                         additions = []
-                        if blocks:
+                        if standalone_at is not None:
+                            additions.append((linked.PROC_MACRO, quote + 1, ordered))
+                        elif blocks:
                             tier = linked.CARGO_LINK if cargo_link else linked.block_tier(arg_count)
                             additions.append((tier, quote + 1, ordered))
                         elif extern_at is not None:

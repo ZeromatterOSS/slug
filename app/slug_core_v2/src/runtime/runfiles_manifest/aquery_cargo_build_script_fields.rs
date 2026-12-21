@@ -2113,7 +2113,7 @@ impl FamilyCommandObserver for FamilyComparison<'_> {
     fn admit_rustc_roles(&mut self, ordinal:u32, action:&ConfiguredAction, argv:&[String]) -> FamilyRustcRolePlan {
         let mut plan=FamilyRustcRolePlan::default();
         let Some(Ok(capture)) = self.rustc.as_mut() else { return plan; };
-        let Some((_,_,Some(expected)))=capture.pending.get(&(ordinal as usize)) else {return plan;};
+        let Some((_,_,Some(expected)))=capture.pending.get_mut(&(ordinal as usize)) else {return plan;};
         // The prefix's exact paired coordinate digest has at most six word
         // encodings and two SHA updates per offered role. Its diagnostic work
         // comes from the candidate's existing allowance, never the shadow.
@@ -2130,7 +2130,7 @@ impl FamilyCommandObserver for FamilyComparison<'_> {
         plan.wrapper=debit_role_quote(&mut capture.work,16+scan);
         if let Some(retained)=primary_retained_quote(action,&mut capture.work) {
             plan.primary=debit_role_quote(&mut capture.work,retained+2*256+7*scan);
-            if let (Some(Ok(bound)), Some(state)) = (&expected.ordered, &mut capture.ordered) {
+            if let (Some(Ok(bound)), Some(state)) = (&mut expected.ordered, &mut capture.ordered) {
                 plan.ordered = bound.admit(&mut state.work, scan, retained);
             }
         }
@@ -2212,8 +2212,8 @@ impl FamilyCommandObserver for FamilyComparison<'_> {
         let roles_equal = complete_scope && role_equal == roles.len() && role_equal == expected.roles.len();
         let complete = match (expected.ordered, &mut capture.ordered) {
             (Some(bound), Some(state)) => state.observe(
-                (self.bazel, self.slug, self.counterparts), [left, ordinal], bound, paths, words, &roles,
-                roles_equal && literals,
+                (self.bazel, self.slug, self.counterparts), [left, ordinal], bound, paths,
+                words.map(|words| (words, argv)), &roles, roles_equal && literals,
             ),
             (None, _) => roles_equal && literals && actual.words == expected.summary.words
                 && actual.opened == [0; 3] && expected.summary.opened == [0; 3],
@@ -2681,7 +2681,7 @@ fn rustc_summary(
     literal.update(b"slug.stage103.rustc-family-literals\0v1");
     let mut literal_count = 0;
     let mut opened = [0; 3];
-    let (raw, words) = LogicalWords::summarize(argv, ordered, |position, word| {
+    let (raw, words) = LogicalWords::summarize(argv, ordered, false, |position, word| {
         if roles.iter().any(|row| row.position == position) {
             return;
         }
@@ -2760,7 +2760,12 @@ fn rustc_family_compact_literal_and_exact_role_controls() {
     assert_eq!(both.literal, actual.literal);
     assert_eq!(both.opened, actual.opened);
     assert_eq!(ordered.raw_sha256, actual.raw);
-    assert_eq!(ordered.grammar.unwrap(), [0, 14, 8, 9, 15]);
+    assert!(ordered.grammar.is_none());
+    let grammar = |i| crate::runtime::aquery_receipt::rustc_wrapper::rendered_word_grammar(&words, i);
+    assert_eq!(
+        [0, 1, 2, 3, 4].map(grammar),
+        ["literal", "other_option", "extern", "dependency_search", "path_word"]
+    );
     let hashes: Vec<[u8; 32]> = words
         .iter()
         .map(|word| Sha256::digest(word.as_bytes()).into())

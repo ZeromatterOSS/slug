@@ -32,10 +32,12 @@ use crate::runtime::aquery_receipt::rustc_wrapper::MAX_LINK_ROLES;
 use crate::runtime::aquery_receipt::rustc_wrapper::MAX_TREE_ROLES;
 use crate::runtime::aquery_receipt::rustc_wrapper::TreeRole;
 use crate::runtime::aquery_receipt::rustc_wrapper::WrapperOperand;
+use crate::runtime::aquery_receipt::rustc_wrapper::rendered_word_grammar;
 
 const INVALID: &str = "rustc_family_ordered_capture";
 const LIMIT: &str = "rustc_family_ordered_work";
 const ROLE: &str = "rustc_family_ordered_role";
+const GENERATED_LOOKUPS: usize = 256;
 
 type Hash = [u8; 32];
 type Wire = (u32, String, (usize, u32), Option<Value>);
@@ -370,6 +372,7 @@ pub(in super::super) struct Bound {
     link: Option<Links<PackedInputRef>>,
     stdlib: pair::BoundStdlibSearch,
     reserved: Option<FamilyRequest>,
+    lookups_paid: bool,
 }
 
 fn hash(word: &str) -> Hash {
@@ -547,6 +550,7 @@ impl Request {
             link,
             stdlib,
             reserved: None,
+            lookups_paid: false,
         })
     }
 }
@@ -672,11 +676,53 @@ impl Bound {
     }
 
     /// The summary pays for NUL validation and the raw argv digest once.
-    /// Keep the remaining scans for per-word hashes, grammar, ordered
-    /// comparison and operand checks, plus registration and File lookups.
-    pub(super) fn admit(&self, work: &mut usize, scan: usize, retained: usize) -> bool {
-        self.reserved.is_some()
-            && debit_role_quote(work, 260 + retained + 4 * scan + self.words.hashes.len())
+    /// Pay for per-word hashes, ordered comparison and operand checks,
+    /// plus registration and File lookups. Grammar is diagnostic only and
+    /// charged separately for at most eight mismatching positions.
+    pub(super) fn admit(&mut self, work: &mut usize, scan: usize, retained: usize) -> bool {
+        let quote = GENERATED_LOOKUPS + 4 + retained + 3 * scan + self.words.hashes.len();
+        if self.reserved.is_none() || self.lookups_paid || !debit_role_quote(work, quote) {
+            return false;
+        }
+        self.lookups_paid = true;
+        true
+    }
+
+    // A plain command resolves only the donor and at most one generated
+    // environment File. With singleton outputs, each translation compares
+    // one path per graph. Keep two more path passes for producer and word
+    // checks, fixed slot lookups and both worst-case input binary searches.
+    fn lookup_spare(&self, bazel: &EdgeGraph, slug: &EdgeGraph, paths: &FamilyPaths<'_>) -> usize {
+        if !self.lookups_paid || self.link.is_some() || paths.link.is_some() {
+            return 0;
+        }
+        let cost = |input: PackedInputRef, file: &ArtifactSlot<'_>| {
+            let InputRef::Produced { action, .. } = input.unpack() else {
+                return GENERATED_LOOKUPS;
+            };
+            if !bazel
+                .actions
+                .get(action)
+                .is_some_and(|row| row.outputs.len() == 1)
+                || !slug
+                    .actions
+                    .get(file.producer)
+                    .is_some_and(|row| row.outputs.len() == 1)
+            {
+                return GENERATED_LOOKUPS;
+            }
+            16 + 4 * file.output.path().len().div_ceil(64)
+        };
+        let env = match (self.operands.as_slice(), paths.operands.as_slice()) {
+            ([], []) => 0,
+            ([(_, WrapperOperand::Env, input)], [(_, WrapperOperand::Env, file)]) => {
+                const SEARCH: usize =
+                    super::super::edges::MAX_ACTION_INPUT_MEMBERSHIPS.ilog2() as usize + 2;
+                cost(*input, file) + 2 * SEARCH
+            }
+            _ => return 0,
+        };
+        GENERATED_LOOKUPS.saturating_sub(cost(self.donor, &paths.donor) + env)
     }
 }
 
@@ -848,10 +894,10 @@ impl Links<PackedInputRef> {
     }
 }
 
-// A bounded diagnostic lets the host replay any earlier set of primary
-// IDs in this render's order. Each frame is a big-endian primary ID and
-// the exact 44 bytes fed to the ordered digest. No argv strings escape.
-const FRAME_BYTES: usize = 4 * 4 + 32;
+// Replay a subset in render order. Keep the full primary ID, two bounded
+// action ordinals and the comparison digest. The host restores the word
+// count from the held capture and checks the full v1 digest before use.
+const FRAME_BYTES: usize = 4 + 2 + 2 + 32;
 const REPLAY_BYTES: usize = 16 << 10;
 
 fn replay_buffer(requested: usize) -> Option<Vec<u8>> {
@@ -861,7 +907,26 @@ fn replay_buffer(requested: usize) -> Option<Vec<u8>> {
     }
     let mut frames = Vec::new();
     frames.try_reserve_exact(bytes).ok()?;
-    Some(frames)
+    (frames.capacity() == bytes).then_some(frames)
+}
+
+fn replay_frame(
+    frames: &mut Vec<u8>,
+    primary: u32,
+    actions: [usize; 2],
+    digest: &Hash,
+) -> Result<(), &'static str> {
+    const MAX: usize = super::super::inventory::MAX_ACTIONS;
+    const _: () = assert!(MAX <= u16::MAX as usize + 1);
+    if actions.iter().any(|&index| index >= MAX) || frames.capacity() - frames.len() < FRAME_BYTES {
+        return Err(LIMIT);
+    }
+    frames.extend_from_slice(&primary.to_be_bytes());
+    for index in actions {
+        frames.extend_from_slice(&(index as u16).to_be_bytes());
+    }
+    frames.extend_from_slice(digest);
+    Ok(())
 }
 
 pub(super) struct Totals {
@@ -937,7 +1002,7 @@ impl Totals {
         actions: [usize; 2],
         expected: Result<Bound, &'static str>,
         paths: Option<Result<FamilyPaths<'_>, &'static str>>,
-        words: Option<LogicalWords>,
+        words: Option<(LogicalWords, &[String])>,
         roles: &[RustcRole],
         roles_equal: bool,
     ) -> bool {
@@ -964,7 +1029,7 @@ impl Totals {
                     &paths.stdlib,
                 )
             })?;
-            let actual = words.ok_or(LIMIT)?;
+            let (actual, argv) = words.ok_or(LIMIT)?;
             let (direct, search) = bound
                 .link
                 .as_ref()
@@ -994,6 +1059,7 @@ impl Totals {
                 affix: "--sysroot=dirname",
             });
             let cargo = cargo_wrapper(&bound.operands);
+            let spare = bound.lookup_spare(bazel, slug, &paths);
             let differences = pair_wrapper(
                 graphs,
                 actions,
@@ -1045,7 +1111,21 @@ impl Totals {
             // substitutions on each side. The common comparator rejects any
             // overlap, missing position, extra argument or unequal raw word.
             paired.sort_unstable_by_key(|role| role.position);
-            let comparison = pair::compare_ordered_words(&bound.words, &actual, &paired, &paired)?;
+            let mut comparison =
+                pair::compare_ordered_words(&bound.words, &actual, &paired, &paired)?;
+            for (position, _, grammar) in &mut comparison.sample {
+                if let Some(word) = argv.get(*position) {
+                    if !debit_role_quote(&mut self.work, 1 + (word.len() + 4).div_ceil(64)) {
+                        return Err(LIMIT);
+                    }
+                    *grammar = rendered_word_grammar(argv, *position);
+                }
+            }
+            if comparison.counts[2] == 0
+                && let Some(frames) = &mut self.frames
+            {
+                replay_frame(frames, bound.primary, actions, &comparison.digest)?;
+            }
             self.compared += 1;
             self.plus_primaries += usize::from(paths.primary_has_plus);
             self.members += paths.stdlib.members.len();
@@ -1082,21 +1162,14 @@ impl Totals {
                 });
                 return Ok(false);
             }
+            self.work = self.work.checked_add(spare).ok_or(LIMIT)?;
             self.complete += 1;
-            let mut frame = [0u8; FRAME_BYTES];
-            for (dst, value) in frame[..16].chunks_exact_mut(4).zip([
-                bound.primary,
-                left as u32,
-                right as u32,
-                actual.hashes.len() as u32,
-            ]) {
-                dst.copy_from_slice(&value.to_be_bytes());
-            }
-            frame[16..].copy_from_slice(&comparison.digest);
-            if let Some(frames) = &mut self.frames {
-                frames.extend_from_slice(&frame);
-            }
-            let commit = |digest: &mut Sha256| digest.update(&frame[4..]);
+            let commit = |digest: &mut Sha256| {
+                for value in [left, right, actual.hashes.len()] {
+                    digest.update((value as u32).to_be_bytes());
+                }
+                digest.update(comparison.digest);
+            };
             commit(&mut self.digest);
             // These two controls project the previous rule sets across
             // the current roster. Exact historical ID sets use the frames.
@@ -1325,6 +1398,24 @@ mod tests {
         });
         assert_eq!(refused, Err(ROLE));
         assert_eq!(work, RUSTC_FILE_ROLE_VISITS + 63);
+    }
+
+    #[test]
+    fn ordered_replay_preserves_large_primaries_and_refuses_overflow() {
+        let mut frames = replay_buffer(409).unwrap();
+        assert!(replay_buffer(410).is_none());
+        assert!(replay_buffer(usize::MAX).is_none());
+        for bad in [[8192, 0], [0, usize::MAX]] {
+            assert_eq!(replay_frame(&mut frames, 1, bad, &[1; 32]), Err(LIMIT));
+            assert!(frames.is_empty());
+        }
+        for _ in 0..409 {
+            replay_frame(&mut frames, 0x89abcdef, [8191, 513], &[42; 32]).unwrap();
+        }
+        assert_eq!(&frames[..8], &[0x89, 0xab, 0xcd, 0xef, 0x1f, 0xff, 2, 1]);
+        assert_eq!(&frames[8..40], &[42; 32]);
+        assert_eq!(replay_frame(&mut frames, 1, [0, 0], &[0; 32]), Err(LIMIT));
+        assert_eq!(frames.len(), 409 * 40);
     }
 
     #[test]
@@ -2221,12 +2312,32 @@ mod tests {
                     slot: 0,
                 },
             ];
+            assert_eq!(bound.lookup_spare(&graph, &graph, &paths), 0);
+            let scan = super::super::rustc_family_word_quote(argv, &mut 100_000).unwrap();
+            let mut short = GENERATED_LOOKUPS + 4 + 3 * scan + bound.words.hashes.len() - 1;
+            assert!(!bound.admit(&mut short, scan, 0));
+            assert_eq!(bound.lookup_spare(&graph, &graph, &paths), 0);
+            assert!(bound.admit(&mut totals.work, scan, 0));
+            assert!(!bound.admit(&mut totals.work, scan, 0));
+            if link.is_some() {
+                assert_eq!(bound.lookup_spare(&graph, &graph, &paths), 0);
+            } else {
+                let blocks = outputs[anchor].path().len().div_ceil(64)
+                    + outputs[env].path().len().div_ceil(64);
+                assert_eq!(
+                    bound.lookup_spare(&graph, &graph, &paths),
+                    256 - 32 - 4 * blocks - 40
+                );
+            }
             let complete = totals.observe(
                 (&graph, &graph, &[0, 1, 2, 3, 4, 5, 6]),
                 [0, 0],
                 Ok(bound),
                 Some(Ok(paths)),
-                LogicalWords::capture(argv, Vec::new()).ok(),
+                LogicalWords::summarize(argv, true, false, |_, _| {})
+                    .unwrap()
+                    .1
+                    .map(|words| (words, argv)),
                 &roles,
                 equal,
             );
@@ -2267,14 +2378,13 @@ mod tests {
         let frame = hex::decode(report["complete_frames"].as_str().unwrap()).unwrap();
         assert_eq!(frame.len(), FRAME_BYTES);
         assert_eq!(&frame[..4], &50u32.to_be_bytes());
-        assert_eq!(&frame[12..16], &11u32.to_be_bytes());
+        assert_eq!(&frame[4..8], &[0; 4]);
         let mut replay = Sha256::new();
         replay.update(b"slug.stage103.ordered-rustc-family\0v1");
-        replay.update(&frame[4..]);
+        replay.update([0; 8]);
+        replay.update(11u32.to_be_bytes());
+        replay.update(&frame[8..]);
         assert_eq!(report["complete_sha256"], hex::encode(replay.finalize()));
-        assert!(replay_buffer(REPLAY_BYTES / FRAME_BYTES).is_some());
-        assert!(replay_buffer(REPLAY_BYTES / FRAME_BYTES + 1).is_none());
-        assert!(replay_buffer(usize::MAX).is_none());
         assert_eq!(report["prior_alphabet_complete"], 1);
         assert_eq!(report["prior_alphabet_sha256"], report["complete_sha256"]);
         let (complete, external) = compare(&argv, 1, 3, 2, true, true);
@@ -2298,6 +2408,11 @@ mod tests {
         let (complete, report) = compare(&argv, 1, 3, 2, true, false);
         assert!(!complete);
         assert_eq!(report["word_counts"], json!([4, 5, 2]));
+        assert_eq!(report["first_open"]["sample"][0][2], "literal");
+        argv[9] = "--extern=name=dir/libother.rlib".to_owned();
+        let (complete, report) = compare(&argv, 1, 3, 2, true, false);
+        assert!(!complete);
+        assert_eq!(report["first_open"]["sample"][0][2], "extern");
         assert!(report["complete_sha256"].is_null());
         assert_eq!(report["complete_frames"], "");
     }

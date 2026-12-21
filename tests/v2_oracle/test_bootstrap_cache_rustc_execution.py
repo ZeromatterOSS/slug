@@ -389,9 +389,11 @@ class ExactInputMembershipTest(unittest.TestCase):
         def table(a, b, c):
             return {
                 "pathFragments": {1: {"label": "pkg"}, 2: {"label": "a", "parentId": 1},
-                                  3: {"label": "b", "parentId": 1}, 4: {"label": "café", "parentId": 1}},
+                                  3: {"label": "b", "parentId": 1}, 4: {"label": "café", "parentId": 1},
+                                  5: {"label": "d", "parentId": 1}},
                 "artifacts": {a: {"pathFragmentId": 2}, b: {"pathFragmentId": 3}, c: {"pathFragmentId": 4},
-                              4: {"pathFragmentId": 2}, 5: {"pathFragmentId": 2, "isTreeArtifact": True}},
+                              4: {"pathFragmentId": 2}, 5: {"pathFragmentId": 2, "isTreeArtifact": True},
+                              6: {"pathFragmentId": 5}},
                 "depSetOfFiles": {
                     1: {"directArtifactIds": [a, b]},
                     2: {"directArtifactIds": [a, c]},
@@ -401,6 +403,10 @@ class ExactInputMembershipTest(unittest.TestCase):
                     6: {"directArtifactIds": [a, b], "transitiveDepSetIds": [6]},
                     7: {"directArtifactIds": [float(a), b]},
                     8: {"directArtifactIds": [4, b]},
+                    9: {"directArtifactIds": [a, b, c]},
+                    10: {"directArtifactIds": [a, b, c, 6]},
+                    11: {"directArtifactIds": [a, a]},
+                    12: {"directArtifactIds": [b]},
                 },
             }
 
@@ -455,6 +461,36 @@ class ExactInputMembershipTest(unittest.TestCase):
                     members(2, 2)
             self.assertEqual(join.work, 0)
 
+    def test_membership_discards_only_above_three_times_the_new_distinct_count(self):
+        # Root 11 repeats its only ID. At exactly 3:1 reuse the coordinate
+        # on both graphs. At 4:1 drop both maps before decoding any new path.
+        for prior in (9, 10):
+            join, members = self._memo()
+            old = members(prior, prior)
+            paths = join.spent["path"]
+            before = join.work
+            self.assertEqual(members(11, 11), {("pkg/a", False): 1})
+            self.assertEqual(old, {})
+            self.assertEqual(join.cache_hits[3], 2 if prior == 9 else 0)
+            self.assertEqual(join.spent["path"] - paths, 0 if prior == 9 else 4)
+            if prior == 10:
+                self.assertNotIn("membership_probe", join.spent)
+                cost = before - join.work
+        for budget in (cost, cost - 1):
+            join, members = self._memo()
+            members(10, 10)
+            join.work = budget
+            if budget == cost:
+                self.assertEqual(members(11, 11), {("pkg/a", False): 1})
+            else:
+                with self.assertRaisesRegex(ValueError, "graph work"):
+                    members(11, 11)
+            self.assertEqual(join.work, 0)
+        _, members = self._memo()
+        members(10, 10)
+        with self.assertRaisesRegex(ValueError, "input membership"):
+            members(11, 12)
+
     def test_carried_coordinate_still_consumes_membership_scratch(self):
         from tools.v2_oracle import bootstrap_action_family_commands as family
 
@@ -474,8 +510,11 @@ class BootstrapFamilyCommandCaptureTest(unittest.TestCase):
     def test_ordered_replay_projects_exact_ids_in_render_order(self):
         from tools.v2_oracle import bootstrap_action_family_commands as family
 
-        def frame(*values):
-            return b"".join(i.to_bytes(4, "big") for i in values) + b"x" * 32
+        def frame(primary, bazel, slug, words):
+            return b"".join(i.to_bytes(4, "big") for i in (primary, bazel, slug, words)) + b"x" * 32
+
+        def compact(*frames):
+            return b"".join(row[:4] + row[6:8] + row[10:12] + row[16:] for row in frames).hex()
 
         def digest(*frames):
             return hashlib.sha256(b"slug.stage103.ordered-rustc-family\0v1" +
@@ -483,19 +522,42 @@ class BootstrapFamilyCommandCaptureTest(unittest.TestCase):
 
         a, b, c = frame(30, 1, 3, 4), frame(10, 2, 5, 7), frame(20, 3, 6, 9)
         expected = {30: (1, 4), 10: (2, 7), 20: (3, 9), 40: (4, 8)}
-        report = {"complete": 3, "complete_frames": (a + b + c).hex(), "complete_sha256": digest(a, b, c)}
+        report = {"complete": 3, "complete_frames": compact(a, b, c), "complete_sha256": digest(a, b, c)}
         replay = family.ordered_subset_sha256
         self.assertEqual(replay(report, expected, [20, 30]), digest(a, c))
         for ids in ([10, 10], [10, 40], [True], []):
             with self.assertRaises(ValueError):
                 replay(report, expected, ids)
-        for invalid in (None, "", (a + c).hex(), (a + c + b).hex(), (a + b + c).hex().upper()):
+        for invalid in (None, "", compact(a, c), compact(a, c, b), compact(a, b, c).upper(), (a + b + c).hex()):
             with self.assertRaises(ValueError):
                 replay({**report, "complete_frames": invalid}, expected, [30])
         for wrong in (a, frame(40, 4, 3, 8), frame(10, 2, 5, 8), frame(10, 1, 5, 7)):
-            changed = {**report, "complete_frames": (a + wrong + c).hex(), "complete_sha256": digest(a, wrong, c)}
+            changed = {**report, "complete_frames": compact(a, wrong, c), "complete_sha256": digest(a, wrong, c)}
             with self.assertRaises(ValueError):
                 replay(changed, expected, [30])
+        for entry in ((True, 4), (2, False), (2, 6), (2, 4097), None):
+            with self.assertRaises(ValueError):
+                replay(report, {**expected, 10: entry}, [30])
+        # The ordinals fit in two bytes, the primary need not.
+        high = 0xffffffff
+        for left, right in ((8191, 513), (8192, 513), (0, 8192)):
+            row = frame(high, left, right, 4096)
+            wire = {"complete": 1, "complete_frames": compact(row), "complete_sha256": digest(row)}
+            if left == 8191:
+                self.assertEqual(replay(wire, {high: (left, 4096)}, [high]), digest(row))
+            else:
+                with self.assertRaises(ValueError):
+                    replay(wire, {high: (left, 4096)}, [high])
+        rows = [frame(i + 1, i, i, 1) for i in range(410)]
+        held = {i + 1: (i, 1) for i in range(410)}
+        for count in (409, 410):
+            wire = {"complete": count, "complete_frames": compact(*rows[:count]),
+                    "complete_sha256": digest(*rows[:count])}
+            if count == 409:
+                self.assertEqual(replay(wire, held, [1]), digest(rows[0]))
+            else:
+                with self.assertRaises(ValueError):
+                    replay(wire, held, [1])
 
     @staticmethod
     def _compiler_fixture():
@@ -1336,6 +1398,77 @@ class BootstrapFamilyCommandCaptureTest(unittest.TestCase):
                 "env": [2, 2], "args": [[4, 100], [6, 99]], "trees": [[14, 104], [16, 103], [18, 102], [20, 101]],
                 "externs": [[27, 10, "alias"], [28, 7, "derive"]], "search": [[29, 7], [30, 9], [31, 10]]}],
         ])
+
+    @staticmethod
+    def _standalone_proc_macro(base, edition="2021"):
+        return [*base[:12], "--crate-name=indoc", "--crate-type=proc-macro", "--edition=" + edition,
+                "--extern", "proc_macro", *base[12:14]]
+
+    def test_family_standalone_proc_macro_is_atomic_after_prior_orders(self):
+        from tools.v2_oracle import bootstrap_action_family_commands as family
+
+        broad, multi, peers = self._multi_fixture(extra=2)
+        for action in broad["actions"][-2:]:
+            broad["depSetOfFiles"][0]["directArtifactIds"].remove(action["primaryOutputId"])
+        peers[9] = self._standalone_proc_macro(multi)
+        peers[201] = self._standalone_proc_macro(multi, "2018")
+        peers[202] = peers[7]
+
+        def capture(**options):
+            return self._family_capture(broad, multi, extra_words=peers, split_after=5, prior_prefix_count=5,
+                                        narrow_ids={2: 20}, **options)
+
+        with patch.object(family, "MAX_RUSTC_COHORT_ROWS", 5):
+            prior, previous = capture()
+            full, stats = capture(ordered_words=True)
+            self.assertEqual(stats["work"], previous["work"])
+            self.assertEqual([r[0] for r in full["ordered"]], [6, 7, 9, 201, 202])
+            self.assertEqual(full["ordered"][2:4], [
+                [i, self._word_hashes(peers[i]), [17, 4], [2, 2]] for i in (9, 201)])
+            self.assertEqual(full, {**prior, "version": 3, "ordered": full["ordered"]})
+            old = {**full, "ordered": full["ordered"][:2] + full["ordered"][4:]}
+            size = len(_encode(full))
+            offered, left, _, _ = previous["work"]
+            with patch.object(graph, "RUST_WORK_LIMIT", offered - left):
+                for cap in (size + 1, size, size - 1, len(_encode(old))):
+                    self.assertEqual(capture(ordered_words=True, max_wire=cap)[0], full if cap >= size else old)
+            peers[202] = [None]
+            refused, _ = capture(ordered_words=True)
+            self.assertEqual(refused["cohorts"][-1], [2, 0, "cohort_refused"])
+            self.assertEqual(refused["ordered"], full["ordered"][:3])
+
+    def test_family_standalone_proc_macro_requires_exact_prefix_and_literal_position(self):
+        broad, base, _ = self._extern_tree_fixture(0)
+        words = self._standalone_proc_macro(base, "2024")
+
+        def capture(argv):
+            report, _ = self._family_capture(broad, argv, extra_words=["rustc"], prior_prefix_count=3,
+                                             ordered_words=True)
+            self.assertEqual(len(report["actions"]), 3)
+            return report["ordered"]
+
+        self.assertEqual(capture(words), [[6, self._word_hashes(words), [17, 4], [2, 2]]])
+        for at, value in ((2, words[11]), (4, "pwd=other"), (11, words[2]), (11, "missing.rs"),
+                          (13, "--crate-type=rlib"), (14, "--edition=2015"), (14, "--edition=20210"),
+                          (16, "proc_macro=foreign"), (16, "proc_macro2")):
+            with self.subTest(at=at, value=value):
+                self.assertEqual(capture(words[:at] + [value] + words[at + 1:]), [])
+        pair = words[15:17]
+        for invalid in (
+                words[:1] + words[3:], words[:3] + ["--arg-file", words[2]] + words[3:],
+                words[:9] + ["--subst", "other=other"] + words[9:],
+                words[:13] + words[14:], words[:14] + words[15:],
+                words[:13] + pair + words[13:15] + words[17:],
+                words[:15] + words[17:] + pair, words[:17] + ["--cfg=gap"] + words[17:],
+                words[:15] + base[-2:] + words[15:], words + base[-2:],
+                words + pair, words + ["--edition=2018"], words + ["--crate-type=proc-macro"],
+                words + ["--crate-type", "rlib"], words + ["--edition", "2015"],
+                words + ["--arg-file", words[2]], words + ["--env-file", words[2]],
+                words + ["--subst", "other=other"], words + ["--out-dir", "other"]):
+            with self.subTest(argv=invalid):
+                self.assertEqual(capture(invalid), [])
+        broad["actions"][1]["mnemonic"] = "FileWrite"
+        self.assertEqual(capture(words), [])
 
     def test_family_two_arg_proc_macro_extern_is_an_exact_pair_after_search(self):
         broad, _, _, multi, single = self._link_args_fixture(trees=2)

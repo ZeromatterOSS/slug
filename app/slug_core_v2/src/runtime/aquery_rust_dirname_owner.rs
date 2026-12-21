@@ -751,6 +751,32 @@ fn checked_role_dirname(file: &AnalysisArtifact, work: &mut usize) -> Result<Str
 }
 
 #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+fn stdlib_dirname<'a>(
+    file: &'a AnalysisArtifact,
+    work: &mut usize,
+) -> Result<std::borrow::Cow<'a, str>, GraphReceiptError> {
+    use std::borrow::Cow;
+
+    let AnalysisArtifact::Derived { output, .. } = file else {
+        return checked_role_dirname(file, work).map(Cow::Owned);
+    };
+    let path = output.path();
+    if path.len() > super::MAX_PATH_BYTES {
+        return Err(GraphReceiptError::Limit(GraphReceiptLimit::Bytes));
+    }
+    // Preserve the original local reservation. For a repeated directory
+    // only the leaf and final slash need to be scanned before comparison.
+    charge(work, 1 + path.len().div_ceil(64))?;
+    let dirname = match path.rsplit_once('/') {
+        Some((_, "")) => return Err(ROLE_RANGE),
+        Some(("", _)) => "/",
+        Some((parent, _)) => parent,
+        None => ".",
+    };
+    Ok(Cow::Borrowed(dirname))
+}
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
 fn verify_stdlib_words(
     files: &AnalysisDepset, words: &[String], work: &mut usize,
 ) -> Result<RenderedRustcFileRole, GraphReceiptError> {
@@ -759,8 +785,10 @@ fn verify_stdlib_words(
 
 #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
 pub(super) fn verify_stdlib_words_with_members(
-    files: &AnalysisDepset, words: &[String], work: &mut usize,
-    mut visit: impl FnMut(&AnalysisArtifact,u16,&mut usize)->Result<(),GraphReceiptError>,
+    files: &AnalysisDepset,
+    words: &[String],
+    work: &mut usize,
+    mut visit: impl FnMut(&AnalysisArtifact, u16, &mut usize) -> Result<(), GraphReceiptError>,
 ) -> Result<RenderedRustcFileRole, GraphReceiptError> {
     let slots = files.successors();
     let file_count = slots.len();
@@ -775,14 +803,14 @@ pub(super) fn verify_stdlib_words_with_members(
         let NativeFileSlot::Direct(file) = native_file_slot(slot, "Rust stdlib File")? else {
             return Err(ROLE_RANGE);
         };
-        let dirname = checked_role_dirname(file, work)?;
+        let dirname = stdlib_dirname(file, work)?;
         // The admitted default-order row has only direct Files. Removing a
         // repeated File cannot change the first occurrence of its directory.
         // The already verified output prefix supplies the deduplication keys.
         let mut seen = None;
         for (group,pair) in words[..consumed].chunks_exact(2).enumerate() {
             charge(work, 1 + dirname.len().min(pair[1].len()).div_ceil(64))?;
-            if pair[1] == dirname {
+            if pair[1] == dirname.as_ref() {
                 seen = Some(group);
                 break;
             }
@@ -791,11 +819,16 @@ pub(super) fn verify_stdlib_words_with_members(
             visit(file,group as u16,work)?;
             continue;
         }
+        // Every repeated group above matched the exact bytes of an
+        // earlier directory whose first occurrence passed this check.
+        if dirname.is_empty() || dirname.bytes().any(|byte| matches!(byte, 0 | b'\r' | b'\n')) {
+            return Err(ROLE_RANGE);
+        }
         let [flag, operand] = words.get(consumed..consumed + 2).ok_or(ROLE_RANGE)? else {
             return Err(ROLE_RANGE);
         };
         charge(work, 1 + dirname.len().min(operand.len()).div_ceil(64))?;
-        if flag != "-L" || operand != &dirname {
+        if flag != "-L" || operand != dirname.as_ref() {
             return Err(ROLE_RANGE);
         }
         visit(file,(consumed/2) as u16,work)?;
@@ -1078,6 +1111,53 @@ pub(super) fn check_stdlib_member_groups() {
         calls+=1; if calls==2 {Err(ROLE_RANGE)} else {Ok(())}
     }).is_err());
     assert_eq!(calls,2);
+}
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+#[test]
+fn stdlib_directory_reuse_requires_exact_nonempty_derived_members() {
+    use slug_build_api_v2::AnalysisValue;
+    use slug_build_api_v2::DepsetOrder;
+
+    let root = crate::runtime::configured_output::test_root();
+    let owner = AnalysisConfiguredTargetKey::new(
+        CanonicalLabel::parse("@@//:stdlib").unwrap(),
+        root.configuration().canonical_bytes(),
+    );
+    let file = |name: &str| AnalysisArtifact::Derived {
+        owner: owner.clone(),
+        output: ActionOutput::new(root.clone(), name, ActionOutputKind::File),
+    };
+    let first = file("λ/lib1");
+    let second = file("λ/lib2");
+    let words = ["-L".to_owned(), first.dirname()];
+    let verify = |second: AnalysisArtifact, work: &mut usize| {
+        let files = AnalysisDepset::new(
+            DepsetOrder::Default,
+            vec![
+                AnalysisValue::artifact(first.clone()),
+                AnalysisValue::artifact(second),
+            ],
+            vec![],
+        )
+        .unwrap();
+        verify_stdlib_words(&files, &words, work)
+    };
+    let cost = 2 * (2 + first.path().len().div_ceil(64) + words[1].len().div_ceil(64));
+    let mut left = cost;
+    assert!(verify(second.clone(), &mut left).is_ok());
+    assert_eq!(left, 0);
+    assert_eq!(
+        verify(second, &mut (cost - 1)),
+        Err(GraphReceiptError::Limit(GraphReceiptLimit::Visits))
+    );
+    for other in ["λ/", "λ/sub/lib", "λ2/lib", "λ\n/lib"] {
+        assert_eq!(verify(file(other), &mut 1024), Err(ROLE_RANGE));
+    }
+    assert_eq!(
+        verify(file(&"x".repeat(super::MAX_PATH_BYTES)), &mut 1024),
+        Err(GraphReceiptError::Limit(GraphReceiptLimit::Bytes))
+    );
 }
 
 #[cfg(all(test, feature = "installed-cquery-diagnostic"))]

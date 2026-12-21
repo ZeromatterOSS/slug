@@ -1452,7 +1452,7 @@ fn collect_bazel_projection(
                     visit_stdlib_inputs(
                         donor,
                         &mut paths,
-                        &raw_inputs,
+                        raw_inputs.iter().copied().map(StdlibInput::Raw),
                         &originals,
                         &producers,
                         work,
@@ -1551,6 +1551,10 @@ fn collect_bazel_projection(
                             request,
                             &mut family_paths,
                             &raw_inputs,
+                            action
+                                .inputs
+                                .as_deref()
+                                .ok_or("Rustc family declared inputs")?,
                             &originals,
                             &producers,
                             work,
@@ -1680,10 +1684,16 @@ impl StdlibPaths<'_> {
 }
 
 #[cfg(feature = "installed-cquery-diagnostic")]
+enum StdlibInput {
+    Raw(u32),
+    Packed(super::edges::PackedInputRef),
+}
+
+#[cfg(feature = "installed-cquery-diagnostic")]
 fn visit_stdlib_inputs(
     donor_id: u32,
     paths: &mut StdlibPaths<'_>,
-    raw_inputs: &HashSet<u32>,
+    inputs: impl IntoIterator<Item = StdlibInput>,
     originals: &[&Value],
     producers: &HashMap<u32, (usize, usize)>,
     work: &mut usize,
@@ -1711,28 +1721,48 @@ fn visit_stdlib_inputs(
     if *leaf != "rust.sysroot" || root.is_empty() {
         return Err(STDLIB);
     }
-    for &artifact in raw_inputs {
+    for input in inputs {
         debit(work, 1, "Bazel Rustc stdlib work limit").map_err(|_| STDLIB)?;
-        let Some(&(producer, output)) = producers.get(&artifact) else {
-            continue;
+        let (producer, output, raw) = match input {
+            StdlibInput::Raw(artifact) => {
+                let Some(&(producer, output)) = producers.get(&artifact) else {
+                    continue;
+                };
+                (producer, output, Some(artifact))
+            }
+            StdlibInput::Packed(input) => {
+                let InputRef::Produced { action, output } = input.unpack() else {
+                    continue;
+                };
+                (action, output, None)
+            }
         };
-        let row = originals[producer];
+        let row = *originals.get(producer).ok_or(STDLIB)?;
         if text(row, "mnemonic").ok() != Some("Symlink")
             || id(&row["targetId"]).ok() != Some(target)
             || id(&row["configurationId"]).ok() != Some(configuration)
         {
             continue;
         }
-        let member = index.artifacts.get(&artifact).ok_or(STDLIB)?;
         let [only] = rows(row, "outputIds").map_err(|_| STDLIB)? else {
             return Err(STDLIB);
         };
+        let artifact = id(only).map_err(|_| STDLIB)?;
+        // A packed member must round-trip through this graph's unique
+        // declaration, even if another producer shares the directory.
+        if let Some(raw) = raw {
+            if raw != artifact {
+                return Err(STDLIB);
+            }
+        } else if output != 0 || producers.get(&artifact) != Some(&(producer, output)) {
+            return Err(STDLIB);
+        }
+        let member = index.artifacts.get(&artifact).ok_or(STDLIB)?;
         if flag(member, "isTreeArtifact").map_err(|_| STDLIB)?
             || row.get("unresolvedSymlinkTarget").is_some()
             || !rows(row, "aspectDescriptorIds")
                 .map_err(|_| STDLIB)?
                 .is_empty()
-            || id(only).map_err(|_| STDLIB)? != artifact
             || optional_id(row, "primaryOutputId").map_err(|_| STDLIB)? != Some(artifact)
         {
             return Err(STDLIB);
@@ -1759,6 +1789,7 @@ fn bind_ordered_files(
     request: cargo_fields::ordered::Request,
     paths: &mut StdlibPaths<'_>,
     inputs: &HashSet<u32>,
+    packed: &[super::edges::PackedInputRef],
     originals: &[&Value],
     producers: &HashMap<u32, (usize, usize)>,
     work: &mut usize,
@@ -1915,8 +1946,17 @@ fn bind_ordered_files(
         }
     }
     request.bind(anchor, root, operands, &files, work, |remaining, record| {
+        // The graph already projected every produced input of this action
+        // and refused duplicate coordinates. Unproduced Sources cannot
+        // contribute outputs of a Symlink action.
         visit_stdlib_inputs(
-            marker_id, paths, inputs, originals, producers, remaining, record,
+            marker_id,
+            paths,
+            packed.iter().copied().map(StdlibInput::Packed),
+            originals,
+            producers,
+            remaining,
+            record,
         )
     })
 }
@@ -2652,11 +2692,12 @@ fn bazel_rustc_stdlib_parents_recheck_leaves_and_action_membership() {
             {"id":1,"label":"tc"}, {"id":2,"parentId":1,"label":"rust.sysroot"},
             {"id":3,"parentId":1,"label":"lib"}, {"id":4,"parentId":3,"label":"a"},
             {"id":5,"parentId":3,"label":"b".repeat(limit)},
-            {"id":6,"parentId":3,"label":"c".repeat(limit+1)}
+            {"id":6,"parentId":3,"label":"c".repeat(limit+1)},
+            {"id":7,"label":"source.rs"}
         ],
         "artifacts": [
             {"id":10,"pathFragmentId":2}, {"id":11,"pathFragmentId":4},
-            {"id":12,"pathFragmentId":5}
+            {"id":12,"pathFragmentId":5}, {"id":99,"pathFragmentId":7}
         ],
         "actions": [
             {"targetId":1,"configurationId":1},
@@ -2677,7 +2718,7 @@ fn bazel_rustc_stdlib_parents_recheck_leaves_and_action_membership() {
         visit_stdlib_inputs(
             10,
             &mut paths,
-            &HashSet::from([input]),
+            [StdlibInput::Raw(input)],
             &originals,
             &producers,
             &mut 100,
@@ -2695,6 +2736,38 @@ fn bazel_rustc_stdlib_parents_recheck_leaves_and_action_membership() {
             )]
         );
     }
+    // With a warm parent the marker costs two visits, the packed member
+    // one and its leaf and parent two. A raw Source still costs one more.
+    let packed = |output| InputRef::Produced { action: 1, output }.pack().unwrap();
+    let mut visit = |inputs: Vec<StdlibInput>, lookup: &HashMap<_, _>, mut work| {
+        let mut seen = Vec::new();
+        visit_stdlib_inputs(
+            10,
+            &mut paths,
+            inputs,
+            &originals,
+            lookup,
+            &mut work,
+            &mut |member, hash, _| {
+                seen.push((member, hash));
+                Ok(())
+            },
+        )?;
+        Ok::<_, &'static str>((seen, work))
+    };
+    let family = || vec![StdlibInput::Packed(packed(0))];
+    let cache = || vec![StdlibInput::Raw(11), StdlibInput::Raw(99)];
+    let exact = visit(family(), &producers, 5).unwrap();
+    assert_eq!(exact, (vec![(packed(0), expected)], 0));
+    assert_eq!(visit(cache(), &producers, 6), Ok(exact));
+    assert!(visit(family(), &producers, 4).is_err());
+    assert!(visit(cache(), &producers, 5).is_err());
+    let mut other = producers.clone();
+    other.insert(11, (2, 0));
+    assert!(visit(family(), &other, 100).is_err());
+    other.insert(11, (1, 1));
+    assert!(visit(family(), &other, 100).is_err());
+    assert!(visit(vec![StdlibInput::Packed(packed(1))], &other, 100).is_err());
     let root = &["tc"];
     assert_eq!(paths.directory(10, root, 5, &mut 2), Ok(Some(expected)));
     assert!(paths.directory(10, root, 5, &mut 1).is_err());

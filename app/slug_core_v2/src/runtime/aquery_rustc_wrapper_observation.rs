@@ -44,9 +44,10 @@ pub(in crate::runtime) struct LogicalWords {
 
 impl LogicalWords {
     pub(in crate::runtime) fn capture(
-        argv: &[String], primary_roles: Vec<(u16, &'static str)>,
+        argv: &[String],
+        primary_roles: Vec<(u16, &'static str)>,
     ) -> Result<Self, &'static str> {
-        let (_, words) = Self::summarize(argv, true, |_, _| {})?;
+        let (_, words) = Self::summarize(argv, true, true, |_, _| {})?;
         let mut words = words.ok_or(LOGICAL)?;
         words.primary_roles = primary_roles;
         Ok(words)
@@ -58,6 +59,7 @@ impl LogicalWords {
     pub(in crate::runtime) fn summarize(
         argv: &[String],
         ordered: bool,
+        capture_grammar: bool,
         mut visit: impl FnMut(usize, &str),
     ) -> Result<([u8; 32], Option<Self>), &'static str> {
         if argv.is_empty() || argv.len() > MAX_WORDS {
@@ -67,23 +69,18 @@ impl LogicalWords {
         let ordered = ordered && hashes.try_reserve_exact(argv.len()).is_ok();
         let mut grammar = Vec::new();
         let mut grammar =
-            (ordered && grammar.try_reserve_exact(argv.len()).is_ok()).then_some(grammar);
-        let mut search_operand = false;
+            (ordered && capture_grammar && grammar.try_reserve_exact(argv.len()).is_ok())
+                .then_some(grammar);
         let mut position = 0;
         let raw_sha256 = Self::digest(argv, |word| {
             visit(position, word);
-            position += 1;
             if ordered {
                 hashes.push(Sha256::digest(word.as_bytes()).into());
             }
             if let Some(grammar) = grammar.as_mut() {
-                grammar.push(if search_operand && word.contains('/') && !word.starts_with('-') {
-                    16
-                } else {
-                    word_grammar(word)
-                });
-                search_operand = word == "-L";
+                grammar.push(rendered_grammar_code(argv, position, word));
             }
+            position += 1;
         })?;
         let words = ordered.then_some(Self {
             raw_sha256,
@@ -113,6 +110,20 @@ impl LogicalWords {
         }
         Ok(raw.finalize().into())
     }
+}
+
+fn rendered_grammar_code(argv: &[String], position: usize, word: &str) -> u8 {
+    if position > 0 && argv[position - 1] == "-L" && word.contains('/') && !word.starts_with('-') {
+        16
+    } else {
+        word_grammar(word)
+    }
+}
+
+pub(in crate::runtime) fn rendered_word_grammar(argv: &[String], position: usize) -> &'static str {
+    argv.get(position).map_or("unavailable", |word| {
+        word_grammar_name(rendered_grammar_code(argv, position, word))
+    })
 }
 
 // Grammar categories are diagnostic only. No value, suffix or path text
@@ -147,7 +158,17 @@ fn mark_stdlib_operand_grammar(grammar:&mut [u8], argv:&[String], ends:&[usize],
 pub(in crate::runtime) fn check_logical_stdlib_grammar_names_only_exact_observed_call_range() {
     super::rust_dirname_owner::check_stdlib_member_groups();
     let argv=["-L","other/path","-L","stdlib/path","-L","foreign/path"].map(str::to_owned);
-    let mut grammar=LogicalWords::capture(&argv,Vec::new()).unwrap().grammar.unwrap();
+    let full = LogicalWords::capture(&argv, Vec::new()).unwrap();
+    let (raw, lazy) = LogicalWords::summarize(&argv, true, false, |_, _| {}).unwrap();
+    let lazy = lazy.unwrap();
+    assert_eq!((raw, &lazy.hashes), (full.raw_sha256, &full.hashes));
+    assert!(lazy.grammar.is_none());
+    let mut grammar = full.grammar.unwrap();
+    for (at, &code) in grammar.iter().enumerate() {
+        assert_eq!(rendered_word_grammar(&argv, at), word_grammar_name(code));
+    }
+    assert_eq!(rendered_word_grammar(&argv, argv.len()), "unavailable");
+    assert_eq!(rendered_word_grammar(&argv, usize::MAX), "unavailable");
     assert_eq!(word_grammar_name(grammar[3]),"search_path_operand");
     let old=grammar.clone();
     mark_stdlib_operand_grammar(&mut grammar,&argv,&[0,2,4,6],1,2..6);
@@ -683,6 +704,8 @@ const STDLIB_MEMBER: GraphReceiptError =
 pub(super) struct PendingStdlibMembers<'a> {
     members: Vec<StdlibSearchMember<'a>>,
     grouped: usize,
+    directories: usize,
+    spare_visits: usize,
     root: &'a str,
 }
 
@@ -701,6 +724,8 @@ impl<'a> PendingStdlibMembers<'a> {
         Ok(Self {
             members,
             grouped: 0,
+            directories: 0,
+            spare_visits: 0,
             root,
         })
     }
@@ -733,18 +758,33 @@ impl<'a> PendingStdlibMembers<'a> {
         if member.group != u16::MAX {
             return Err(STDLIB_MEMBER);
         }
-        // The owner writer verified exact native slot identity and order. The
-        // ordinary mapped range walks those same immutable direct slots.
-        // Pay only the remaining actual root comparison and group binding.
+        // The range walks the owner's same immutable slots. Its callback
+        // introduces groups in order and repeats an ordinal only on exact
+        // dirname equality with the already validated rendered operand.
         let path = member.file.output.path();
         *work = work
             .checked_sub(2 + self.root.len().min(path.len()).div_ceil(64))
             .ok_or(GraphReceiptError::Limit(GraphReceiptLimit::Visits))?;
-        if !path
-            .strip_prefix(self.root)
-            .is_some_and(|tail| tail.starts_with('/') && tail.len() > 1)
+        if usize::from(group) > self.directories
+            || path.len() <= self.root.len() + 1
+            || path.ends_with('/')
         {
             return Err(STDLIB_MEMBER);
+        }
+        if usize::from(group) == self.directories {
+            if !path
+                .strip_prefix(self.root)
+                .is_some_and(|tail| tail.starts_with('/'))
+            {
+                return Err(STDLIB_MEMBER);
+            }
+            self.directories += 1;
+        } else {
+            // Keep both fixed debits, every directory comparison, and
+            // the full possible reverse scan from the leaf to the root.
+            let tail = path.len() - self.root.len();
+            self.spare_visits +=
+                self.root.len().div_ceil(64) + (path.len().div_ceil(64) - tail.div_ceil(64));
         }
         member.group = group;
         self.grouped += 1;
@@ -793,7 +833,11 @@ fn prove_stdlib_search<'a>(
             _ => "rustc_stdlib_search_member",
         })?;
     // No partial rows are visible before the entire owner/range/parameter receipt finishes.
+    let spare = members.spare_visits;
     let members = members.finish()?;
+    let unused = unused
+        .checked_add(spare)
+        .ok_or("rustc_stdlib_search_bound")?;
     Ok((StdlibSearchObservation {
         range: [range.start, range.end],
         members,
@@ -930,22 +974,33 @@ impl FamilyRequest {
         }
     }
 
+    // The fourth window is exclusive. Standalone Cargo has no extern
+    // probe and reserves MAX_WORDS for its wrapper instead.
+    fn fourth_window(self) -> usize {
+        if self == Self::Cargo {
+            MAX_WORDS
+        } else {
+            self.link_visits()
+        }
+    }
+
     pub(in crate::runtime) fn quote(self) -> usize {
         super::rustc_sysroot::VISITS
             + super::RUSTC_FILE_ROLE_VISITS
             + self.input_visits()
-            + self.link_visits()
-            // Bounded wrapper registration, File visitor and prefix checks.
-            + if self == Self::Cargo { MAX_WORDS } else { 0 }
+            + self.fourth_window()
     }
 
     // Settle each metered window independently after the full proof. The
     // file-role receipt charges the registration scan as well as its rows.
-    pub(in crate::runtime) fn unused(self, [donor, inputs, files, link]: [usize; 4]) -> Option<usize> {
+    pub(in crate::runtime) fn unused(
+        self,
+        [donor, inputs, files, extra]: [usize; 4],
+    ) -> Option<usize> {
         (donor <= super::rustc_sysroot::VISITS && inputs <= self.input_visits()
             && files <= super::RUSTC_FILE_ROLE_VISITS
-            && link <= self.link_visits())
-            .then(|| donor + inputs + files + link)
+            && extra <= self.fourth_window())
+            .then(|| donor + inputs + files + extra)
     }
 }
 
@@ -1338,6 +1393,7 @@ pub(in crate::runtime) struct FamilyProbe<'a> {
     arg_call: Option<[usize; 2]>,
     arguments: Option<Vec<AnalysisArtifact>>,
     remaining_inputs: usize,
+    cargo_setup: usize,
     link: Option<Result<ExternProbe, &'static str>>,
 }
 
@@ -1374,6 +1430,61 @@ fn bound_arg_visits(
     Ok(())
 }
 
+fn cargo_wrapper_spare<T>(setup: usize, argv: &[String], trees: &[(u16, TreeRole, T)]) -> usize {
+    // tree_words can omit a failed group. Only settle when both complete
+    // groups occupy the pinned positions and every operand was observed.
+    let [
+        (18, TreeRole::OutDir, _),
+        (20, TreeRole::SubstDir, _),
+        (22, TreeRole::SubstDir, _),
+    ] = trees
+    else {
+        return 0;
+    };
+    let Some(prefix) = argv.get(..23) else {
+        return 0;
+    };
+    // Retain five full prefix passes and the Cargo File lookup/comparison
+    // rate for every operand, including literals and both halves of a subst.
+    let spare = MAX_WORDS.saturating_sub(setup).saturating_sub(5 * 23);
+    prefix[2..].iter().step_by(2).fold(spare, |left, value| {
+        left.saturating_sub(4 + 5 * value.len().div_ceil(64))
+    })
+}
+
+#[test]
+fn standalone_cargo_settles_only_its_reserved_wrapper_window() {
+    let cargo = FamilyRequest::Cargo;
+    assert_eq!(cargo.link_counts(), Ok(None));
+    assert_eq!(cargo.link_visits(), 0);
+    assert_eq!(
+        cargo.quote(),
+        super::rustc_sysroot::VISITS
+            + super::RUSTC_FILE_ROLE_VISITS
+            + CARGO_INPUT_VISITS
+            + MAX_WORDS
+    );
+    let trees = [
+        (18, TreeRole::OutDir, ()),
+        (20, TreeRole::SubstDir, ()),
+        (22, TreeRole::SubstDir, ()),
+    ];
+    let setup = 4 * 12 + 2 * 4;
+    let mut prefix = vec!["x".to_owned(); 23];
+    let spare = MAX_WORDS - setup - 5 * 23 - 11 * (4 + 5);
+    assert_eq!(cargo_wrapper_spare(setup, &prefix, &trees), spare);
+    assert_eq!(cargo.unused([0, 0, 0, spare]), Some(spare));
+    assert_eq!(cargo.unused([0, 0, 0, MAX_WORDS + 1]), None);
+    assert_eq!(FamilyRequest::Env.unused([0, 0, 0, 1]), None);
+    prefix[22] = "x".repeat(65);
+    assert_eq!(cargo_wrapper_spare(setup, &prefix, &trees), spare - 5);
+    assert_eq!(cargo_wrapper_spare(MAX_WORDS, &prefix, &trees), 0);
+    assert_eq!(cargo_wrapper_spare(setup, &prefix, &trees[1..]), 0);
+    let mut incomplete = trees;
+    incomplete[0].1 = TreeRole::SubstDir;
+    assert_eq!(cargo_wrapper_spare(setup, &prefix, &incomplete), 0);
+}
+
 impl<'a> FamilyProbe<'a> {
     pub(super) fn prepare(
         action: &'a ConfiguredAction,
@@ -1394,6 +1505,7 @@ impl<'a> FamilyProbe<'a> {
         };
         let mut arguments = Vec::new();
         let mut remaining_inputs = request.input_visits();
+        let mut cargo_setup = 0;
         let link_args = request.link_args();
         let arg_call = if request == FamilyRequest::Cargo || link_args != 0 {
             let (call, args, registrations) =
@@ -1404,12 +1516,16 @@ impl<'a> FamilyProbe<'a> {
             // callback count only after a complete capture.
             let mut allowance = MAX_WORDS / 4;
             bound_arg_visits(args, 16, &mut allowance)?;
+            let shape = MAX_WORDS / 4 - allowance;
             if link_args != 0 {
-                let shape = MAX_WORDS / 4 - allowance;
                 super::rustc_contributors::debit(&mut remaining_inputs, registrations + shape)?;
                 if remaining_inputs < shape {
                     return Err("rustc_family_arg_work");
                 }
+            } else {
+                // Selection, env and two tree registration walks, plus
+                // the complete shape preflight and bounded File dispatch.
+                cargo_setup = 4 * registrations + 2 * shape;
             }
             let coordinate = [0, call as usize];
             calls.insert(coordinate)?;
@@ -1429,6 +1545,7 @@ impl<'a> FamilyProbe<'a> {
             arg_call,
             arguments: Some(arguments),
             remaining_inputs,
+            cargo_setup,
             link,
         })
     }
@@ -1519,6 +1636,7 @@ impl<'a> FamilyProbe<'a> {
             prove_stdlib_search(self.files, &rendered, self.calls, ranges, producers, &donor)?;
         let mut operands = Vec::new();
         let mut remaining = self.remaining_inputs;
+        let mut spare_wrapper = 0;
         let link_args = self.request.link_args();
         let arguments = if link_args != 0 {
             let files = self
@@ -1608,6 +1726,7 @@ impl<'a> FamilyProbe<'a> {
                 if trees.len() != 3 {
                     return Err("rustc_family_tree_count");
                 }
+                spare_wrapper = cargo_wrapper_spare(self.cargo_setup, observed.argv(), &trees);
                 operands.extend(
                     trees
                         .into_iter()
@@ -1615,7 +1734,7 @@ impl<'a> FamilyProbe<'a> {
                 );
             }
         }
-        let (link, unused_link) = match self.link {
+        let (link, unused_extra) = match self.link {
             Some(probe) => {
                 let (link, unused) = probe?.finish(
                     spawn, &rendered, self.calls, ranges, producers,
@@ -1630,7 +1749,7 @@ impl<'a> FamilyProbe<'a> {
                 )?;
                 (Some(link), unused)
             }
-            None => (None, 0),
+            None => (None, spare_wrapper),
         };
         Ok(FamilyPaths {
             primary_has_plus: parameter.primary.contains('+'),
@@ -1638,7 +1757,7 @@ impl<'a> FamilyProbe<'a> {
                 proof.unused_visits.checked_add(spare_donor).ok_or(ROLE)?,
                 remaining,
                 unused_files.checked_add(spare_files).ok_or(ROLE)?,
-                unused_link,
+                unused_extra,
             ],
             link,
             donor,
@@ -3223,6 +3342,16 @@ fn stdlib_members_share_one_exact_producer_lookup_per_file() {
             row.charge_shape_visits(offered - remaining)
         })?;
         let digest = writer.finish()?;
+        let spare: usize = outputs[2..]
+            .iter()
+            .map(|output| {
+                let bytes = output.path().len();
+                root.len().div_ceil(64) + bytes.div_ceil(64) - (bytes - root.len()).div_ceil(64)
+            })
+            .sum();
+        assert_eq!(rows.directories, 2);
+        assert_eq!(rows.spare_visits, spare);
+        assert!(spare > 0 && spare < digest.visits);
         Ok((rows.finish().map_err(|_| STDLIB_MEMBER)?, digest))
     };
     let (finished, full) = prove(ordinary).unwrap();
@@ -3279,6 +3408,23 @@ fn stdlib_members_share_one_exact_producer_lookup_per_file() {
     }
     assert_eq!(wrong_root.group(0, &mut 8192), Err(STDLIB_MEMBER));
     assert!(wrong_root.finish().is_err());
+    // The first directory is in scope, the second has an equally long
+    // sibling path. The callback must check the new group independently.
+    let mut sibling = PendingStdlibMembers::new(36, &words[1]).unwrap();
+    for file in &artifacts {
+        sibling.bind(&producers, file).unwrap();
+    }
+    let mut charged = 0;
+    let result = verify_stdlib_words_with_members(&mapped, &words, &mut 8192, |_, group, work| {
+        let before = *work;
+        let result = sibling.group(group, work);
+        charged += before - *work;
+        result
+    });
+    assert_eq!(result, Err(STDLIB_MEMBER));
+    assert_eq!(charged, 2 * (2 + words[1].len().div_ceil(64)));
+    assert_eq!(sibling.spare_visits, 0);
+    assert!(sibling.finish().is_err());
     let mut partial = PendingStdlibMembers::new(36, root).unwrap();
     assert_eq!(partial.bind(&producers, &artifacts[0]), Ok((0, 0)));
     let foreign = AnalysisArtifact::Derived {
