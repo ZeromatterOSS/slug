@@ -1759,14 +1759,20 @@ fn bind_ordered_files(
         .try_reserve_exact(request.operands.len())
         .map_err(|_| OPEN)?;
     for (i, &(at, kind, artifact)) in request.operands.iter().enumerate() {
-        let (input, path, _) = if i == 0 {
+        let (input, path, _) = if request.link.is_some() && matches!(kind, WrapperOperand::Tree(_)) {
+            // Each transitive substitution names its own script's primary
+            // directory. Do not borrow another operand's producer.
+            file(artifact, "CargoBuildScriptRun", true, Some(artifact))?
+        } else if i == 0 {
             file(artifact, "ExtractCargoTomlEnvVars", true, None)?
         } else {
             file(artifact, "CargoBuildScriptRun", true, directory)?
         };
         let digest = match kind {
             WrapperOperand::Tree(role) => {
-                if path.contains(['%', '=']) {
+                if path.contains(['%', '='])
+                    || request.link.is_some() && path.contains(['\\', '\r', '\n'])
+                {
                     return Err(OPEN);
                 }
                 role.word_hash(&path)

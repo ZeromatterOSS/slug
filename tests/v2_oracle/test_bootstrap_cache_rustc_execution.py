@@ -509,7 +509,7 @@ class BootstrapFamilyCommandCaptureTest(unittest.TestCase):
         return broad, words
 
     def _family_capture(self, broad, words, *, extra_words=None, narrow_source=5, narrow_ids=None,
-                        narrow_inputs=None, **options):
+                        narrow_inputs=None, split_after=None, **options):
         from tools.v2_oracle import bootstrap_action_family_commands as family
         narrow = copy.deepcopy(broad)
         narrow["actions"] = [a for a in narrow["actions"] if a["mnemonic"] in ("Rustc", "RustcMetadata")]
@@ -537,8 +537,14 @@ class BootstrapFamilyCommandCaptureTest(unittest.TestCase):
                "MAX_EDGE_GRAPH_BYTES": graph.CAPTURE_BYTES, "TARGET": "//pkg:root"}
         stats = []
         options.setdefault("max_wire", family.MAX_SIDECAR)
+        actions = narrow["actions"]
+        batches = iter([actions] if split_after is None else [actions[:split_after], actions[split_after:]])
+
+        def capture_batch(*args, **kwargs):
+            return _encode({**narrow, "actions": next(batches)})
+
         report = json.loads(family.capture_rustc(
-            root, base, lambda *args, **kw: _encode(narrow), [f"--output_base={base}"],
+            root, base, capture_batch, [f"--output_base={base}"],
             ["--keep_going"], root / "release-edges.json", hashlib.sha256(raw).hexdigest(),
             api, observe_capture=stats.append, **options))
         return report, stats[0]
@@ -864,6 +870,167 @@ class BootstrapFamilyCommandCaptureTest(unittest.TestCase):
         broad["depSetOfFiles"][0]["directArtifactIds"][-1] = 8
         words[-2] = words[-2].replace(".rlib", ".rmeta")
         self.assertEqual([row[0] for row in capture(broad)[0]["ordered"]], [8])
+
+    def _extern_tree_fixture(self, count=2):
+        broad, words, peer = self._extern_fixture()
+        fragments = broad["pathFragments"]
+        lib = fragments[broad["artifacts"][6]["pathFragmentId"] - 1]
+        lib["label"] = "libderive.so"
+        words[-2] = "--extern=derive=bazel-out/target/bin/libderive.so"
+        prefix = ["--subst", "pwd=${pwd}", "--subst", "exec_root=${exec_root}",
+                  "--subst", "output_base=${output_base}"]
+        # The primary directory need not be its producer's only output.
+        fragments.append({**lib, "id": len(fragments) + 1, "label": "dep101.env"})
+        broad["artifacts"].append({"id": 100, "pathFragmentId": len(fragments)})
+        for tree in range(101, 101 + count):
+            name = f"dep+{tree}.out_dir"
+            fragments.append({**lib, "id": len(fragments) + 1, "label": name})
+            broad["artifacts"].append({"id": tree, "pathFragmentId": len(fragments), "isTreeArtifact": True})
+            broad["actions"].append({**broad["actions"][1], "mnemonic": "CargoBuildScriptRun",
+                                     "primaryOutputId": tree, "outputIds": [100, tree] if tree == 101 else [tree]})
+            broad["depSetOfFiles"][0]["directArtifactIds"].append(tree)
+            path = "bazel-out/target/bin/" + name
+            # Order comes from argv, not the input set or producer roster.
+            prefix[6:6] = ["--subst", path + "=" + path]
+        return broad, words[:3] + prefix + words[3:], peer
+
+    def test_family_extern_trees_preserve_argv_order_broad_ids_and_prior_wire(self):
+        broad, words, peer = self._extern_tree_fixture()
+        # Exercise the prior 30 singleton offers plus one new no-env peer.
+        fragments = broad["pathFragments"]
+        extra = {7: peer}
+        for primary in range(201, 231):
+            fragments.append({**fragments[-1], "id": len(fragments) + 1, "label": f"lib{primary}.rlib"})
+            broad["artifacts"].append({"id": primary, "pathFragmentId": len(fragments)})
+            broad["actions"].append({**broad["actions"][5], "primaryOutputId": primary, "outputIds": [primary]})
+            extra[primary] = words if primary < 230 else words[:1] + words[3:]
+
+        def capture(**options):
+            return self._family_capture(broad, words, extra_words=extra, prior_prefix_count=33,
+                                        narrow_ids={2: 20, 7: 70, 101: 401, 102: 402}, **options)
+
+        prior, previous = capture()
+        report, stats = capture(ordered_words=True)
+        old = {"env": [2, 2], "extern": [19, 7, "derive"]}
+        binding = {**old, "trees": [[10, 102], [12, 101]]}
+        bare = {"env": None, "extern": [17, 7, "derive"], "trees": [[8, 102], [10, 101]]}
+        self.assertEqual(stats["work"], previous["work"])
+        self.assertEqual(prior["prior_prefix"], [1, 6, 7, *range(201, 231)])
+
+        def expected(role):
+            rows = [[i, self._word_hashes(words), [16, 4], role] for i in (6, *range(201, 230))]
+            rows.insert(1, [7, self._word_hashes(peer), [6, 4], [2, 2]])
+            return {**prior, "version": 3, "ordered": rows}
+
+        legacy = expected(old)
+        full = expected(binding)
+        full["ordered"].append([230, self._word_hashes(extra[230]), [14, 4], bare])
+        self.assertEqual(report, full)
+        offered, left, _, _ = previous["work"]
+        size = len(_encode(report))
+        with patch.object(graph, "RUST_WORK_LIMIT", offered - left):
+            self.assertEqual(capture(ordered_words=True, max_wire=size)[0], report)
+            for cap in (size - 1, len(_encode(legacy))):
+                self.assertEqual(capture(ordered_words=True, max_wire=cap)[0], legacy)
+
+    def test_refused_oversized_cohort_keeps_prior_tree_proofs(self):
+        from tools.v2_oracle import bootstrap_action_family_commands as family
+
+        broad, words, peer = self._extern_tree_fixture()
+        broad["targets"].append({"id": 4, "label": "@@zz+//pkg:later", "ruleClassId": 1})
+        for primary in (201, 202):
+            fragments = broad["pathFragments"]
+            fragments.append({**fragments[-1], "id": len(fragments) + 1, "label": f"lib{primary}.rlib"})
+            broad["artifacts"].append({"id": primary, "pathFragmentId": len(fragments)})
+            broad["actions"].append({**broad["actions"][5], "targetId": 4,
+                                     "primaryOutputId": primary, "outputIds": [primary]})
+
+        def capture(limit):
+            # A large regular offer cannot be retained. Its peer then
+            # invalidates that entire cohort before any rows commit.
+            return self._family_capture(
+                broad, words, split_after=3, prior_prefix_count=3, ordered_words=True, max_wire=limit,
+                extra_words={7: peer, 201: peer + ["--cfg=large"] * 120, 202: [None]})[0]
+
+        with patch.object(family, "MAX_RUSTC_COHORT_ROWS", 3):
+            full = capture(family.MAX_SIDECAR)
+            self.assertEqual(full["cohorts"][1], [2, 0, "cohort_refused"])
+            self.assertEqual(full["ordered"][0][3]["trees"], [[10, 102], [12, 101]])
+            self.assertEqual(capture(len(_encode(full))), full)
+
+    def test_family_extern_without_env_requires_one_to_64_proved_trees(self):
+        for count in (0, 1, 64, 65):
+            with self.subTest(count=count):
+                broad, words, _ = self._extern_tree_fixture(count)
+                argv = words[:1] + words[3:]
+
+                def capture(**options):
+                    return self._family_capture(broad, argv, extra_words=["rustc"], prior_prefix_count=3,
+                                                ordered_words=True, **options)[0]
+
+                report = capture()
+                self.assertEqual(report["prior_prefix"], [1, 6, 7])
+                if count in (0, 65):
+                    self.assertEqual(report["ordered"], [])
+                    continue
+                trees = [[8 + 2 * i, 100 + count - i] for i in range(count)]
+                binding = {"env": None, "extern": [13 + 2 * count, 7, "derive"], "trees": trees}
+                self.assertEqual(report["ordered"], [[6, self._word_hashes(argv), [10 + 2 * count, 4], binding]])
+                size = len(_encode(report))
+                self.assertEqual(capture(max_wire=size), report)
+                self.assertEqual(capture(max_wire=size - 1), {**report, "ordered": []})
+
+    def test_family_extern_trees_require_the_entire_prefix_and_each_declared_input(self):
+        broad, words, _ = self._extern_tree_fixture()
+
+        def capture(candidate, argv, **options):
+            return self._family_capture(candidate, argv, extra_words=["rustc"], prior_prefix_count=3,
+                                        ordered_words=True, **options)
+
+        def unproved(candidate, argv=words):
+            legacy = {"env": [2, 2], "extern": [19, 7, "derive"]}
+            self.assertEqual(capture(candidate, argv)[0]["ordered"],
+                             [[6, self._word_hashes(argv), [16, 4], legacy]])
+            self.assertEqual(capture(candidate, argv[:1] + argv[3:])[0]["ordered"], [])
+
+        first, second = (words[i].partition("=")[0] for i in (10, 12))
+        for at, value in ((4, words[6]), (6, words[8]), (8, "output_base=other"),
+                          (11, "--out-dir"), (12, words[10]), (12, second), (12, second + "=" + first),
+                          (12, first + "=" + second), (12, words[12] + "=")):
+            with self.subTest(position=at, value=value):
+                unproved(broad, words[:at] + [value] + words[at + 1:])
+        for change in ({"mnemonic": "Symlink"}, {"primaryOutputId": 100}, {"primaryOutputId": 101.0},
+                       {"aspectDescriptorIds": [1]}, {"unresolvedSymlinkTarget": ""}):
+            with self.subTest(producer=change):
+                candidate = copy.deepcopy(broad)
+                candidate["actions"][-2].update(change)
+                unproved(candidate)
+        for change in ("unowned", "missing", "regular"):
+            with self.subTest(change=change):
+                candidate = copy.deepcopy(broad)
+                if change == "unowned":
+                    del candidate["actions"][-2]
+                elif change == "missing":
+                    candidate["depSetOfFiles"][0]["directArtifactIds"].remove(101)
+                else:
+                    candidate["artifacts"][-2]["isTreeArtifact"] = False
+                unproved(candidate)
+        for char in ("%", "=", "\\", "\n"):
+            with self.subTest(char=char):
+                candidate = copy.deepcopy(broad)
+                candidate["pathFragments"][-2]["label"] += char
+                unproved(candidate, words[:12] + [second + char + "=" + second + char] + words[13:])
+
+        # Disagreement or a second ID at the same input path refuses the
+        # underlying cohort, including any previously admitted ordered rows.
+        inputs = broad["depSetOfFiles"][0]["directArtifactIds"]
+        collision = copy.deepcopy(broad)
+        collision["artifacts"][-1]["pathFragmentId"] = broad["artifacts"][-2]["pathFragmentId"]
+        for candidate, narrow in ((broad, inputs[:-1]), (broad, inputs[:-1] + [102.0]), (collision, inputs)):
+            report, stats = capture(candidate, words, narrow_inputs=narrow)
+            self.assertEqual(stats["last_refusal_stage"], "membership")
+            self.assertEqual(report["cohorts"], [[3, 0, "cohort_refused"]])
+            self.assertEqual(report["ordered"], [])
 
     def _cargo_wrapper_fixture(self):
         broad, argv = self._compiler_fixture()

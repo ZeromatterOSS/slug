@@ -25,6 +25,7 @@ use crate::runtime::aquery_receipt::rustc_wrapper::ArtifactSlot;
 use crate::runtime::aquery_receipt::rustc_wrapper::FamilyPaths;
 use crate::runtime::aquery_receipt::rustc_wrapper::FamilyRequest;
 use crate::runtime::aquery_receipt::rustc_wrapper::LogicalWords;
+use crate::runtime::aquery_receipt::rustc_wrapper::MAX_TREE_ROLES;
 use crate::runtime::aquery_receipt::rustc_wrapper::TreeRole;
 use crate::runtime::aquery_receipt::rustc_wrapper::WrapperOperand;
 
@@ -72,19 +73,7 @@ fn wrapper_operands(
         return Ok(vec![(at, WrapperOperand::Env, id)]);
     }
     let entries: [(usize, u32); 8] = serde_json::from_value(value).map_err(|_| INVALID)?;
-    if launch != 24
-        || [
-            "--subst",
-            "pwd=${pwd}",
-            "--subst",
-            "exec_root=${exec_root}",
-            "--subst",
-            "output_base=${output_base}",
-        ]
-        .into_iter()
-        .enumerate()
-        .any(|(i, word)| hashes[11 + i] != hash(word))
-    {
+    if launch != 24 || !literal_substitutions(hashes, 11) {
         return Err(INVALID);
     }
     let mut result = Vec::new();
@@ -101,6 +90,63 @@ fn wrapper_operands(
         result.push((at, kind, id));
     }
     Ok(result)
+}
+
+fn literal_substitutions(hashes: &[Hash], start: usize) -> bool {
+    [
+        "--subst",
+        "pwd=${pwd}",
+        "--subst",
+        "exec_root=${exec_root}",
+        "--subst",
+        "output_base=${output_base}",
+    ]
+    .into_iter()
+    .enumerate()
+    .all(|(i, word)| hashes.get(start + i) == Some(&hash(word)))
+}
+
+// rustc.bzl adds one File-derived substitution per transitive build script.
+// Accept this prefix only in full. The wrapper without a generated env File
+// starts the three literal substitutions immediately after the executable.
+fn extern_operands(
+    env: Value,
+    trees: Option<Value>,
+    launch: usize,
+    hashes: &[Hash],
+) -> Result<Vec<(usize, WrapperOperand, u32)>, &'static str> {
+    let mut operands = wrapper_operands((!env.is_null()).then_some(env), launch, hashes)?;
+    let has_env = match operands.as_slice() {
+        [(_, WrapperOperand::Env, _)] => true,
+        [] if trees.is_some() => false,
+        _ => return Err(INVALID),
+    };
+    let Some(trees) = trees else {
+        return Ok(operands);
+    };
+    let count = trees.as_array().ok_or(INVALID)?.len();
+    let first = if has_env { 10 } else { 8 };
+    if !(1..=MAX_TREE_ROLES).contains(&count)
+        || has_env && operands[0].0 != 2
+        || launch != first + 2 * count
+        || !literal_substitutions(hashes, first - 7)
+    {
+        return Err(INVALID);
+    }
+    operands.try_reserve_exact(count).map_err(|_| LIMIT)?;
+    let subst = hash("--subst");
+    let rows: Vec<(usize, u32)> = serde_json::from_value(trees).map_err(|_| INVALID)?;
+    for (i, (at, id)) in rows.into_iter().enumerate() {
+        if at != first + 2 * i
+            || id == 0
+            || hashes.get(at - 1) != Some(&subst)
+            || operands.iter().any(|e| e.2 == id)
+        {
+            return Err(INVALID);
+        }
+        operands.push((at, WrapperOperand::Tree(TreeRole::SubstDir), id));
+    }
+    Ok(operands)
 }
 
 pub(in super::super) struct Request {
@@ -167,10 +213,10 @@ pub(super) fn read(
         {
             return Err(INVALID);
         }
-        // A linked pair augments only the singleton env form. Its second
-        // position is implicit and cannot be selected independently.
-        let (wrapper, link) = match wrapper {
-            Some(Value::Object(mut fields)) if fields.len() == 2 && opened[..2] == [1, 1] => {
+        // The second position of a linked pair is implicit and cannot
+        // be selected independently.
+        let (operands, link) = match wrapper {
+            Some(Value::Object(mut fields)) if opened[..2] == [1, 1] => {
                 let (at, id, name): (usize, u32, String) =
                     serde_json::from_value(fields.remove("extern").ok_or(INVALID)?)
                         .map_err(|_| INVALID)?;
@@ -193,15 +239,20 @@ pub(super) fn read(
                 {
                     return Err(INVALID);
                 }
-                (fields.remove("env"), Some((at, id, name)))
+                let env = fields.remove("env").ok_or(INVALID)?;
+                let trees = fields.remove("trees");
+                if !fields.is_empty() {
+                    return Err(INVALID);
+                }
+                let operands = extern_operands(env, trees, *launch, &hashes)?;
+                if operands.iter().any(|e| e.2 == id) {
+                    return Err(INVALID);
+                }
+                (operands, Some((at, id, name)))
             }
-            other if opened[..2] == [0, 0] => (other, None),
+            other if opened[..2] == [0, 0] => (wrapper_operands(other, *launch, &hashes)?, None),
             _ => return Err(INVALID),
         };
-        let operands = wrapper_operands(wrapper, *launch, &hashes)?;
-        if link.is_some() && !matches!(operands.as_slice(), [(_, WrapperOperand::Env, _)]) {
-            return Err(INVALID);
-        }
         for (at, _, _, digest) in &row.7 {
             if *at == source
                 || *at == position
@@ -309,12 +360,24 @@ impl Request {
 
 impl Bound {
     pub(super) fn reserve(&mut self, work: &mut usize) -> Option<FamilyRequest> {
-        let request = match self.operands.len() {
-            0 => FamilyRequest::Raw,
-            1 if self.link.is_some() => FamilyRequest::SingleExtern,
-            1 => FamilyRequest::Env,
-            8 => FamilyRequest::Cargo,
-            _ => return None,
+        let request = if self.link.is_some() {
+            let env = self.operands.first()?.1 == WrapperOperand::Env;
+            let count = self.operands.len() - usize::from(env);
+            if count == 0 {
+                FamilyRequest::SingleExtern
+            } else {
+                FamilyRequest::ExternTrees {
+                    env,
+                    count: u8::try_from(count).ok()?,
+                }
+            }
+        } else {
+            match self.operands.len() {
+                0 => FamilyRequest::Raw,
+                1 => FamilyRequest::Env,
+                8 => FamilyRequest::Cargo,
+                _ => return None,
+            }
         };
         if self.reserved.is_some() || !debit_role_quote(work, request.quote()) {
             return None;
@@ -344,6 +407,16 @@ impl Bound {
     }
 }
 
+// Counting positions alone would misclassify a transitive prefix with
+// eight operands as a local Cargo wrapper.
+fn cargo_wrapper(operands: &[(usize, WrapperOperand, PackedInputRef)]) -> bool {
+    operands.len() == CARGO_OPERANDS.len()
+        && operands
+            .iter()
+            .zip(CARGO_OPERANDS)
+            .all(|(&(at, kind, _), expected)| (at, kind) == expected)
+}
+
 fn pair_wrapper(
     (bazel, slug, counterparts): (&EdgeGraph, &EdgeGraph, &[usize]),
     [left, right]: [usize; 2],
@@ -356,7 +429,7 @@ fn pair_wrapper(
     if expected.len() != observed_files.len() {
         return Err(ROLE);
     }
-    let cargo = expected.len() == CARGO_OPERANDS.len();
+    let cargo = cargo_wrapper(expected);
     let mut differences = 0;
     for (&(at, kind, input), (position, observed, file)) in expected.iter().zip(observed_files) {
         if at != usize::from(position) || kind != observed {
@@ -401,6 +474,7 @@ pub(super) struct Totals {
     complete: usize,
     env_files: usize,
     single_externs: usize,
+    transitive_trees: usize,
     cargo_wrappers: usize,
     wrapper_differences: usize,
     prior_wrapper_complete: usize,
@@ -429,6 +503,7 @@ impl Totals {
             complete: 0,
             env_files: 0,
             single_externs: 0,
+            transitive_trees: 0,
             cargo_wrappers: 0,
             wrapper_differences: 0,
             prior_wrapper_complete: 0,
@@ -509,7 +584,7 @@ impl Totals {
                 identity: pair::logical_artifact(bound.donor)?,
                 affix: "--sysroot=dirname",
             });
-            let cargo = bound.operands.len() == CARGO_OPERANDS.len();
+            let cargo = cargo_wrapper(&bound.operands);
             let differences = pair_wrapper(
                 graphs,
                 actions,
@@ -569,6 +644,13 @@ impl Totals {
             self.members += paths.stdlib.members.len();
             self.cargo_wrappers += usize::from(cargo);
             self.wrapper_differences += differences;
+            if single {
+                self.transitive_trees += bound
+                    .operands
+                    .iter()
+                    .filter(|(_, kind, _)| *kind == WrapperOperand::Tree(TreeRole::SubstDir))
+                    .count();
+            }
             self.env_files += bound
                 .operands
                 .iter()
@@ -633,7 +715,7 @@ impl Totals {
             "first_open_by_grammar":self.open_kinds,"refusals":self.refusals,
             "env_files":self.env_files,"stdlib_members":self.members,"work_left":self.work,
             "plus_primaries":self.plus_primaries,
-            "single_externs":self.single_externs,
+            "single_externs":self.single_externs,"transitive_trees":self.transitive_trees,
             "cargo_wrappers":self.cargo_wrappers, "wrapper_differences":self.wrapper_differences,
             "prior_wrapper_complete":self.prior_wrapper_complete,
             "prior_wrapper_sha256":(self.prior_wrapper_complete>0).then(||hex::encode(self.prior_wrapper_digest.finalize())),
@@ -853,6 +935,146 @@ mod tests {
         assert_eq!(FamilyRequest::Raw.unused([0, 1, 0, 0]), None);
         assert_eq!(FamilyRequest::Cargo.unused([0, 16384, 0, 0]), Some(16384));
         assert_eq!(FamilyRequest::Cargo.unused([0, 16385, 0, 0]), None);
+    }
+
+    fn tree_request(
+        env: bool,
+        count: usize,
+        edit: impl FnOnce(&mut Value, &mut Vec<String>),
+    ) -> Result<Bound, &'static str> {
+        let mut words = vec!["wrapper".to_owned()];
+        let mut operands = Vec::new();
+        if env {
+            words.extend(["--env-file", "env"].map(str::to_owned));
+            operands.push((2, input(3), hash("env")));
+        }
+        words.extend(
+            [
+                "--subst",
+                "pwd=${pwd}",
+                "--subst",
+                "exec_root=${exec_root}",
+                "--subst",
+                "output_base=${output_base}",
+            ]
+            .map(str::to_owned),
+        );
+        let mut trees = Vec::new();
+        for i in 0..count {
+            let dir = format!("bin/tree{i}");
+            words.push("--subst".to_owned());
+            let at = words.len();
+            trees.push((at, 100 + i));
+            operands.push((at, input(7 + i), TreeRole::SubstDir.word_hash(&dir)));
+            words.push(format!("{dir}={dir}"));
+        }
+        words.push("--".into());
+        let launch = words.len();
+        words.extend(
+            [
+                "tc/bin/rustc",
+                "root.rs",
+                "--sysroot=tc",
+                "-L",
+                "tc/lib",
+                "--extern=dep=bin/libdep.so",
+                "-Ldependency=bin",
+            ]
+            .map(str::to_owned),
+        );
+        let mut bundle =
+            json!({"env":env.then_some([2,12]), "trees":trees, "extern":[launch+5,15,"dep"]});
+        edit(&mut bundle, &mut words);
+        let packed = words
+            .iter()
+            .map(|word| hex::encode(hash(word)))
+            .collect::<String>();
+        let digest = hex::encode(hash("graph"));
+        let raw = BTreeMap::from([(
+            50,
+            (
+                50,
+                "Rustc".into(),
+                "rust_library".into(),
+                digest.clone(),
+                digest.clone(),
+                false,
+                (
+                    words.len(),
+                    digest.clone(),
+                    1,
+                    digest,
+                    [1, 1, words.len() - 5],
+                ),
+                vec![
+                    (0, "wrapper".into(), 13, hex::encode(hash("wrapper"))),
+                    (
+                        launch,
+                        "compiler".into(),
+                        14,
+                        hex::encode(hash("tc/bin/rustc")),
+                    ),
+                ],
+            ),
+        )]);
+        let wire = json!([[50, packed, [launch + 2, 11], bundle]]);
+        read(wire, &raw)?.remove(&50).ok_or(INVALID)?.bind(
+            input(1),
+            "tc",
+            operands,
+            Some((input(6), "bin/libdep.so".into())),
+            &mut 20_000,
+            |work, record| record(input(2), hash("tc/lib"), work),
+        )
+    }
+
+    #[test]
+    fn transitive_substitutions_require_the_complete_ordered_prefix() {
+        for env in [false, true] {
+            let first = if env { 10 } else { 8 };
+            for count in [1, 2, 8 - usize::from(env), MAX_TREE_ROLES] {
+                let mut bound = tree_request(env, count, |_, _| {}).unwrap();
+                assert!(!cargo_wrapper(&bound.operands));
+                let request = FamilyRequest::ExternTrees {
+                    env,
+                    count: count as u8,
+                };
+                let mut work = request.quote() - 1;
+                assert_eq!(bound.reserve(&mut work), None);
+                work += 1;
+                assert_eq!(bound.reserve(&mut work), Some(request));
+                assert_eq!(work, 0);
+            }
+            for count in [0, MAX_TREE_ROLES + 1] {
+                assert!(tree_request(env, count, |_, _| {}).is_err());
+            }
+            for i in 1..first + 3 {
+                assert!(tree_request(env, 2, |_, words| words[i] = "wrong".into()).is_err());
+            }
+            for replacement in ["bin/tree0=other", "other=bin/tree0", "bin/tree0=bin/tree0="] {
+                assert!(
+                    tree_request(env, 2, |_, words| words[first] = replacement.into()).is_err()
+                );
+            }
+            for bad in [
+                json!(null),
+                json!([]),
+                json!([[first, 100]]),
+                json!([[first, 100], [first + 2, 100]]),
+                json!([[first + 2, 101], [first, 100]]),
+                json!([[first, 0], [first + 2, 101]]),
+                json!([[first, 15], [first + 2, 101]]),
+                json!([[usize::MAX, 100], [first + 2, 101]]),
+            ] {
+                assert!(tree_request(env, 2, |bundle, _| bundle["trees"] = bad).is_err());
+            }
+            assert!(
+                tree_request(env, 2, |bundle, _| {
+                    bundle.as_object_mut().unwrap().remove("env");
+                })
+                .is_err()
+            );
+        }
     }
 
     #[test]
