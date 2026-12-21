@@ -452,7 +452,7 @@ fn append_spawn(
         // Never replace a selected cache or mapper observation. The family
         // probe borrows only this action until its single ordinary render ends.
         #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
-        let family_probe = fields
+        let mut family_probe = fields
             .as_ref()
             .filter(|_| selected_calls.is_none() && wrapper_calls.is_none())
             .and_then(|fields| fields.prepare_family_rustc(action));
@@ -497,8 +497,15 @@ fn append_spawn(
                     );
                 }
                 #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
-                if let Some(Ok(probe)) = &family_probe {
-                    let calls = probe.calls();
+                if let Some(Ok(probe)) = &mut family_probe {
+                    let (selected, slot) = probe.selection();
+                    let calls = selected.as_slice();
+                    if let Some(slot) = slot {
+                        return spawn.observe_unspilled_argv_calls_with_files(
+                            args_context, ends, calls, &mut call_ranges[..calls.len()], |_, _, _| {},
+                            (slot, |file: &slug_build_api_v2::AnalysisArtifact| probe.visit(file)),
+                        );
+                    }
                     return spawn.observe_unspilled_argv_mapped_calls(
                         args_context, ends, calls, &mut call_ranges[..calls.len()], |_, _, _| {},
                     );

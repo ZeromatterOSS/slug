@@ -393,17 +393,19 @@ class BootstrapFamilyCommandCaptureTest(unittest.TestCase):
                  "--out-dir=bazel-out/target/bin", "--edition=2024"]
         return broad, words
 
-    def _family_capture(self, broad, words, *, extra_words=None, narrow_source=5, **options):
+    def _family_capture(self, broad, words, *, extra_words=None, narrow_source=5, narrow_ids=None, **options):
         from tools.v2_oracle import bootstrap_action_family_commands as family
         narrow = copy.deepcopy(broad)
         narrow["actions"] = [a for a in narrow["actions"] if a["mnemonic"] in ("Rustc", "RustcMetadata")]
         narrow["actions"][0]["arguments"] = ["rustc"]
         for action in narrow["actions"][1:]:
             action["arguments"] = words if action["primaryOutputId"] == 6 else extra_words
-        # A narrow graph can assign a different ID to the same compiler File.
-        narrow["artifacts"][2]["id"] = 30
+        # The narrow graph can assign different IDs to the same inputs.
+        remap = {3: 30, **(narrow_ids or {})}
+        for artifact in narrow["artifacts"]:
+            artifact["id"] = remap.get(artifact["id"], artifact["id"])
         inputs = narrow["depSetOfFiles"][0]["directArtifactIds"]
-        remap = {3: 30, 5: narrow_source}
+        remap[5] = narrow_source
         inputs[:] = [remap.get(i, i) for i in inputs]
         root = Path("/virtual-held-release")
         base = root / "bazel"
@@ -592,6 +594,119 @@ class BootstrapFamilyCommandCaptureTest(unittest.TestCase):
         candidate = copy.deepcopy(broad)
         candidate["depSetOfFiles"][0]["directArtifactIds"].remove(2)
         check(candidate, words)
+
+    def _cargo_wrapper_fixture(self):
+        broad, argv = self._compiler_fixture()
+        fragments = broad["pathFragments"]
+        leaf = fragments[broad["artifacts"][1]["pathFragmentId"] - 1]
+        leaf["label"] = "cargo_toml_env_vars.env"
+        prefix = "bazel-out/target/bin/"
+        extract = broad["actions"][1]
+        extract.update(mnemonic="ExtractCargoTomlEnvVars", configurationId=2)
+        names = ("_bs.out_dir", "_bs.env", "_bs.flags", "_bs.linkflags", "_bs.linksearchpaths")
+        for artifact, name in enumerate(names, 8):
+            fragments.append({**leaf, "id": len(fragments) + 1, "label": name})
+            broad["artifacts"].append({"id": artifact, "pathFragmentId": len(fragments),
+                                       "isTreeArtifact": artifact == 8})
+            broad["depSetOfFiles"][0]["directArtifactIds"].append(artifact)
+        cargo = {**extract, "mnemonic": "CargoBuildScriptRun", "primaryOutputId": 8,
+                 "outputIds": [8, 9, 10, 11, 12], "actionKey": "e" * 64}
+        broad["actions"][4:6] = [cargo]  # replace the repeated Symlink
+        tree, env, flags, linkflags, search = [prefix + name for name in names]
+        # The wrapper consumes Cargo slots 1, 4, 2, 3, 0, 0, 0 in that order.
+        words = [argv[0], "--env-file", prefix + leaf["label"], "--env-file", env,
+                 "--arg-file", search, "--arg-file", flags, "--arg-file", linkflags,
+                 "--subst", "pwd=${pwd}", "--subst", "exec_root=${exec_root}",
+                 "--subst", "output_base=${output_base}", "--out-dir", tree,
+                 "--subst", tree + "=" + tree, "--subst", tree + "=" + tree, *argv[3:]]
+        return broad, words
+
+    def test_family_cargo_wrapper_preserves_order_repeated_tree_and_legacy_limits(self):
+        broad, words = self._cargo_wrapper_fixture()
+        selected = broad["actions"][-1]
+        broad["actions"].append({**selected, "primaryOutputId": 7, "outputIds": [7], "actionKey": "d" * 64})
+        ids = [[2, 2], [4, 9], [6, 12], [8, 10], [10, 11], [18, 8], [20, 8], [22, 8]]
+        singleton = words[:3] + words[23:]
+        for peer, binding in ((singleton, [2, 2]), (words, ids)):
+            with self.subTest(peer=binding):
+                def capture(**options):
+                    return self._family_capture(
+                        broad, words, extra_words=peer, prior_prefix_count=3,
+                        narrow_ids={i: i + 100 for i in (2, 8, 9, 10, 11, 12)}, **options)
+
+                prior, previous = capture()
+                report, stats = capture(ordered_words=True)
+                self.assertEqual(prior["prior_prefix"], [1, 6, 7])
+                self.assertEqual(stats["work"], previous["work"])
+                self.assertEqual(report, {**prior, "version": 3, "ordered": [
+                    [6, self._word_hashes(words), [26, 4], ids],
+                    [7, self._word_hashes(peer), [peer.index(words[26]), 4], binding],
+                ]})
+                legacy = copy.deepcopy(report)
+                for row in legacy["ordered"]:
+                    if row[3] == ids:
+                        row[3] = None
+                size = len(_encode(report))
+                offered, left, _, _ = previous["work"]
+                with patch.object(graph, "RUST_WORK_LIMIT", offered - left):
+                    for cap in (size, size + 1):
+                        self.assertEqual(capture(ordered_words=True, max_wire=cap)[0], report)
+                    for cap in (size - 1, len(_encode(legacy))):
+                        self.assertEqual(capture(ordered_words=True, max_wire=cap)[0], legacy)
+
+        words[6], words[8] = words[8], words[6]
+        changed, _ = self._family_capture(broad, words, extra_words=singleton, prior_prefix_count=3, ordered_words=True)
+        self.assertEqual(changed["ordered"][0][3][2:5], [[6, 10], [8, 12], [10, 11]])
+
+    def test_family_cargo_wrapper_unsupported_shapes_keep_raw_ordered_evidence(self):
+        broad, words = self._cargo_wrapper_fixture()
+
+        def check(candidate, argv=words):
+            report, _ = self._family_capture(candidate, argv, ordered_words=True, prior_prefix_count=2)
+            self.assertEqual(report["prior_prefix"], [1, 6])
+            self.assertEqual(report["ordered"], [[6, self._word_hashes(argv), [argv.index(words[26]), 4], None]])
+
+        for at, replacement in ((2, words[4]), (4, words[2]), (6, words[4]), (7, "--env-file"),
+                                (8, words[10]), (10, "unknown"), (12, "pwd=other"), (14, words[16]),
+                                (16, words[14]), (17, "--subst"), (18, words[4]), (19, "--out-dir"),
+                                (20, "foreign=" + words[18]), (22, words[18] + "=foreign")):
+            with self.subTest(position=at):
+                check(broad, words[:at] + [replacement] + words[at + 1:])
+        check(broad, words[:23] + ["--subst", "extra=value"] + words[23:])
+        # A valid key=value pair for a different declared output directory
+        # still cannot replace the repeated primary tree.
+        candidate = copy.deepcopy(broad)
+        candidate["artifacts"][6]["isTreeArtifact"] = True
+        candidate["actions"][4]["outputIds"].append(7)
+        candidate["depSetOfFiles"][0]["directArtifactIds"].append(7)
+        other = "bazel-out/target/bin/repeated"
+        check(candidate, words[:22] + [other + "=" + other] + words[23:])
+        for artifact in (2, 8, 9, 10, 11, 12):
+            with self.subTest(artifact=artifact):
+                candidate = copy.deepcopy(broad)
+                candidate["depSetOfFiles"][0]["directArtifactIds"].remove(artifact)
+                check(candidate)
+                candidate = copy.deepcopy(broad)
+                candidate["artifacts"][artifact - 1]["isTreeArtifact"] = artifact != 8
+                check(candidate)
+        for index in (1, 4):
+            primary = broad["actions"][index]["primaryOutputId"]
+            for change in ({"mnemonic": "Symlink"}, {"mnemonic": "FileWrite"}, {"aspectDescriptorIds": [1]},
+                           {"unresolvedSymlinkTarget": ""}, {"primaryOutputId": 9}, {"primaryOutputId": float(primary)}):
+                with self.subTest(producer=index, change=change):
+                    candidate = copy.deepcopy(broad)
+                    candidate["actions"][index].update(change)
+                    check(candidate)
+            candidate = copy.deepcopy(broad)
+            del candidate["actions"][index]
+            check(candidate)
+        # A distinct producing action cannot stand in for another output of
+        # the selected Cargo action, even with the same owner and family.
+        cargo = broad["actions"][4]
+        cargo["outputIds"].remove(10)
+        check(broad)
+        broad["actions"].append({**cargo, "primaryOutputId": 10, "outputIds": [10], "actionKey": "f" * 64})
+        check(broad)
 
     def test_family_compiler_uses_declared_root_outside_spawn_inputs(self):
         broad, words = self._compiler_fixture()

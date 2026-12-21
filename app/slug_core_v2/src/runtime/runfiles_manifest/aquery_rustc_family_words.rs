@@ -21,21 +21,92 @@ use super::RustcRole;
 use super::debit_role_quote;
 use super::rustc_sha;
 use crate::runtime::aquery_receipt::RUSTC_FILE_ROLE_VISITS;
+use crate::runtime::aquery_receipt::rustc_wrapper::ArtifactSlot;
 use crate::runtime::aquery_receipt::rustc_wrapper::FamilyPaths;
 use crate::runtime::aquery_receipt::rustc_wrapper::FamilyRequest;
 use crate::runtime::aquery_receipt::rustc_wrapper::LogicalWords;
+use crate::runtime::aquery_receipt::rustc_wrapper::TreeRole;
+use crate::runtime::aquery_receipt::rustc_wrapper::WrapperOperand;
 
 const INVALID: &str = "rustc_family_ordered_capture";
 const LIMIT: &str = "rustc_family_ordered_work";
 const ROLE: &str = "rustc_family_ordered_role";
 
 type Hash = [u8; 32];
-type Wire = (u32, String, (usize, u32), Option<(usize, u32)>);
+type Wire = (u32, String, (usize, u32), Option<Value>);
+
+const CARGO_OPERANDS: [(usize, WrapperOperand); 8] = [
+    (2, WrapperOperand::Env),
+    (4, WrapperOperand::Env),
+    (6, WrapperOperand::Arg),
+    (8, WrapperOperand::Arg),
+    (10, WrapperOperand::Arg),
+    (18, WrapperOperand::Tree(TreeRole::OutDir)),
+    (20, WrapperOperand::Tree(TreeRole::SubstDir)),
+    (22, WrapperOperand::Tree(TreeRole::SubstDir)),
+];
+
+// v3 null and singleton env retain their original meaning. The extended
+// form is one complete pinned wrapper prefix. Roles never come from wire.
+fn wrapper_operands(
+    wire: Option<Value>,
+    launch: usize,
+    hashes: &[Hash],
+) -> Result<Vec<(usize, WrapperOperand, u32)>, &'static str> {
+    let Some(value) = wire else {
+        return Ok(Vec::new());
+    };
+    if value.as_array().is_some_and(|row| row.len() == 2) {
+        let (at, id): (usize, u32) = serde_json::from_value(value).map_err(|_| INVALID)?;
+        if id == 0
+            || at < 2
+            || at % 2 != 0
+            || at >= launch - 1
+            || hashes[at - 1] != hash("--env-file")
+            || (1..launch - 1)
+                .step_by(2)
+                .any(|i| i != at - 1 && hashes[i] == hashes[at - 1])
+        {
+            return Err(INVALID);
+        }
+        return Ok(vec![(at, WrapperOperand::Env, id)]);
+    }
+    let entries: [(usize, u32); 8] = serde_json::from_value(value).map_err(|_| INVALID)?;
+    if launch != 24
+        || [
+            "--subst",
+            "pwd=${pwd}",
+            "--subst",
+            "exec_root=${exec_root}",
+            "--subst",
+            "output_base=${output_base}",
+        ]
+        .into_iter()
+        .enumerate()
+        .any(|(i, word)| hashes[11 + i] != hash(word))
+    {
+        return Err(INVALID);
+    }
+    let mut result = Vec::new();
+    result.try_reserve_exact(entries.len()).map_err(|_| LIMIT)?;
+    for (i, ((at, id), (position, kind))) in entries.into_iter().zip(CARGO_OPERANDS).enumerate() {
+        if at != position
+            || id == 0
+            || hashes[at - 1] != hash(kind.flag())
+            || (i < 6 && entries[..i].iter().any(|entry| entry.1 == id))
+            || (i >= 6 && entries[5].1 != id)
+        {
+            return Err(INVALID);
+        }
+        result.push((at, kind, id));
+    }
+    Ok(result)
+}
 
 pub(in super::super) struct Request {
     pub(in super::super) compiler: u32,
     pub(in super::super) marker: u32,
-    pub(in super::super) env: Option<(usize, u32)>,
+    pub(in super::super) operands: Vec<(usize, WrapperOperand, u32)>,
     source: usize,
     position: usize,
     words: LogicalWords,
@@ -45,7 +116,7 @@ pub(in super::super) struct Bound {
     words: LogicalWords,
     position: usize,
     donor: PackedInputRef,
-    env: Option<(usize, PackedInputRef)>,
+    operands: Vec<(usize, WrapperOperand, PackedInputRef)>,
     stdlib: pair::BoundStdlibSearch,
     reserved: bool,
 }
@@ -64,7 +135,7 @@ pub(super) fn read(
     let rows: Vec<Wire> = serde_json::from_value(value).map_err(|_| INVALID)?;
     let mut requests = BTreeMap::new();
     let mut previous = 0;
-    for (primary, packed, (position, marker), env) in rows {
+    for (primary, packed, (position, marker), wrapper) in rows {
         let row = raw.get(&primary).ok_or(INVALID)?;
         let (count, digest, _, _, opened) = &row.6;
         if primary <= previous
@@ -93,23 +164,11 @@ pub(super) fn read(
         {
             return Err(INVALID);
         }
-        if let Some((at, id)) = env {
-            if id == 0
-                || at < 2
-                || at % 2 != 0
-                || at >= launch - 1
-                || hashes[at - 1] != hash("--env-file")
-                || (1..launch - 1)
-                    .step_by(2)
-                    .any(|i| i != at - 1 && hashes[i] == hashes[at - 1])
-            {
-                return Err(INVALID);
-            }
-        }
+        let operands = wrapper_operands(wrapper, *launch, &hashes)?;
         for (at, _, _, digest) in &row.7 {
             if *at == source
                 || *at == position
-                || env.is_some_and(|e| e.0 == *at)
+                || operands.iter().any(|e| e.0 == *at)
                 || hashes[*at] != rustc_sha(digest)?
             {
                 return Err(INVALID);
@@ -129,7 +188,7 @@ pub(super) fn read(
                 position,
                 source,
                 words,
-                env,
+                operands,
             },
         );
     }
@@ -154,7 +213,7 @@ impl Request {
         self,
         donor: PackedInputRef,
         root: &str,
-        env: Option<(usize, PackedInputRef, Hash)>,
+        inputs: Vec<(usize, PackedInputRef, Hash)>,
         work: &mut usize,
         visit: impl FnOnce(
             &mut usize,
@@ -162,10 +221,19 @@ impl Request {
         ) -> Result<(), &'static str>,
     ) -> Result<Bound, &'static str> {
         if self.words.hashes[self.position] != hash(&format!("--sysroot={root}"))
-            || self.env.map(|e| e.0) != env.map(|e| e.0)
-            || env.is_some_and(|(position, _, digest)| self.words.hashes[position] != digest)
+            || self.operands.len() != inputs.len()
         {
             return Err(INVALID);
+        }
+        let mut operands = Vec::new();
+        operands
+            .try_reserve_exact(inputs.len())
+            .map_err(|_| LIMIT)?;
+        for ((at, role, _), (position, input, digest)) in self.operands.into_iter().zip(inputs) {
+            if at != position || self.words.hashes[at] != digest {
+                return Err(INVALID);
+            }
+            operands.push((at, role, input));
         }
         let stdlib = window(work, |budget| {
             pair::bind_stdlib_search_words_metered(budget, &self.words, self.source, visit)
@@ -174,7 +242,7 @@ impl Request {
             words: self.words,
             position: self.position,
             donor,
-            env: env.map(|(p, input, _)| (p, input)),
+            operands,
             stdlib,
             reserved: false,
         })
@@ -183,8 +251,11 @@ impl Request {
 
 impl Bound {
     pub(super) fn reserve(&mut self, work: &mut usize) -> Option<FamilyRequest> {
-        let request = FamilyRequest {
-            env_file: self.env.is_some(),
+        let request = match self.operands.len() {
+            0 => FamilyRequest::Raw,
+            1 => FamilyRequest::Env,
+            8 => FamilyRequest::Cargo,
+            _ => return None,
         };
         if self.reserved || !debit_role_quote(work, request.quote()) {
             return None;
@@ -200,11 +271,49 @@ impl Bound {
     }
 }
 
+fn pair_wrapper(
+    (bazel, slug, counterparts): (&EdgeGraph, &EdgeGraph, &[usize]),
+    [left, right]: [usize; 2],
+    expected: &[(usize, WrapperOperand, PackedInputRef)],
+    observed_files: Vec<(u16, WrapperOperand, ArtifactSlot<'_>)>,
+    expected_words: &[Hash],
+    actual: &[Hash],
+    paired: &mut Vec<WordRole<'_>>,
+) -> Result<usize, &'static str> {
+    if expected.len() != observed_files.len() {
+        return Err(ROLE);
+    }
+    let cargo = expected.len() == CARGO_OPERANDS.len();
+    let mut differences = 0;
+    for (&(at, kind, input), (position, observed, file)) in expected.iter().zip(observed_files) {
+        if at != usize::from(position) || kind != observed {
+            return Err(ROLE);
+        }
+        let translated = pair::pair_output(bazel, slug, counterparts, input, &file)?;
+        if !pair::has_input(bazel, left, input) || !pair::has_input(slug, right, translated) {
+            return Err(ROLE);
+        }
+        if cargo && actual.get(at) != expected_words.get(at) {
+            differences += 1;
+        }
+        paired.push(WordRole {
+            position: at,
+            identity: pair::logical_artifact(input)?,
+            affix: kind.flag(),
+        });
+    }
+    Ok(differences)
+}
+
 pub(super) struct Totals {
     requested: usize,
     compared: usize,
     complete: usize,
     env_files: usize,
+    cargo_wrappers: usize,
+    wrapper_differences: usize,
+    prior_wrapper_complete: usize,
+    prior_wrapper_digest: Sha256,
     members: usize,
     counts: [usize; 3],
     digest: Sha256,
@@ -227,6 +336,10 @@ impl Totals {
             compared: 0,
             complete: 0,
             env_files: 0,
+            cargo_wrappers: 0,
+            wrapper_differences: 0,
+            prior_wrapper_complete: 0,
+            prior_wrapper_digest: digest.clone(),
             members: 0,
             counts: [0; 3],
             prior_digest: digest.clone(),
@@ -276,7 +389,7 @@ impl Totals {
             let actual = LogicalWords::capture(argv, Vec::new())?;
             let mut paired = Vec::new();
             paired
-                .try_reserve_exact(roles.len() + 2 + groups)
+                .try_reserve_exact(roles.len() + 1 + groups + bound.operands.len())
                 .map_err(|_| LIMIT)?;
             for role in roles {
                 let output = InputRef::Produced {
@@ -295,23 +408,16 @@ impl Totals {
                 identity: pair::logical_artifact(bound.donor)?,
                 affix: "--sysroot=dirname",
             });
-            match (bound.env, paths.env) {
-                (Some((at, input)), Some((position, file))) if at == usize::from(position) => {
-                    let translated = pair::pair_output(bazel, slug, counterparts, input, &file)?;
-                    if !pair::has_input(bazel, left, input)
-                        || !pair::has_input(slug, right, translated)
-                    {
-                        return Err(ROLE);
-                    }
-                    paired.push(WordRole {
-                        position: at,
-                        identity: pair::logical_artifact(input)?,
-                        affix: "--env-file",
-                    });
-                }
-                (None, None) => {}
-                _ => return Err(ROLE),
-            }
+            let cargo = bound.operands.len() == CARGO_OPERANDS.len();
+            let differences = pair_wrapper(
+                graphs,
+                actions,
+                &bound.operands,
+                paths.operands,
+                &bound.words.hashes,
+                &actual.hashes,
+                &mut paired,
+            )?;
             for group in 0..groups {
                 paired.push(WordRole {
                     position: paths.stdlib.range[0] + 2 * group + 1,
@@ -330,7 +436,13 @@ impl Totals {
             self.compared += 1;
             self.plus_primaries += usize::from(paths.primary_has_plus);
             self.members += paths.stdlib.members.len();
-            self.env_files += usize::from(bound.env.is_some());
+            self.cargo_wrappers += usize::from(cargo);
+            self.wrapper_differences += differences;
+            self.env_files += bound
+                .operands
+                .iter()
+                .filter(|(_, role, _)| *role == WrapperOperand::Env)
+                .count();
             for (count, n) in self.counts.iter_mut().zip(comparison.counts) {
                 *count += n;
             }
@@ -354,11 +466,15 @@ impl Totals {
                 digest.update(comparison.digest);
             };
             commit(&mut self.digest);
-            // Replay the prior primary alphabet on these exact successful
-            // comparisons, preserving the original order and digest domain.
-            if !paths.primary_has_plus {
-                self.prior_complete += 1;
-                commit(&mut self.prior_digest);
+            // Replay both previous successful cohorts in their original
+            // order and digest domain on this same render.
+            if !cargo {
+                self.prior_wrapper_complete += 1;
+                commit(&mut self.prior_wrapper_digest);
+                if !paths.primary_has_plus {
+                    self.prior_complete += 1;
+                    commit(&mut self.prior_digest);
+                }
             }
             Ok(true)
         })();
@@ -377,6 +493,9 @@ impl Totals {
             "first_open_by_grammar":self.open_kinds,"refusals":self.refusals,
             "env_files":self.env_files,"stdlib_members":self.members,"work_left":self.work,
             "plus_primaries":self.plus_primaries,
+            "cargo_wrappers":self.cargo_wrappers, "wrapper_differences":self.wrapper_differences,
+            "prior_wrapper_complete":self.prior_wrapper_complete,
+            "prior_wrapper_sha256":(self.prior_wrapper_complete>0).then(||hex::encode(self.prior_wrapper_digest.finalize())),
             "prior_alphabet_complete":self.prior_complete,
             "prior_alphabet_sha256":(self.prior_complete>0).then(||hex::encode(self.prior_digest.finalize())),
             "complete_sha256":(self.complete>0).then(||hex::encode(self.digest.finalize())),
@@ -393,7 +512,6 @@ mod tests {
     use super::super::super::inventory::ConfigurationRole;
     use super::super::super::inventory::OutputPath;
     use super::*;
-    use crate::runtime::aquery_receipt::rustc_wrapper::ArtifactSlot;
     use crate::runtime::aquery_receipt::rustc_wrapper::StdlibSearchMember;
     use crate::runtime::aquery_receipt::rustc_wrapper::StdlibSearchObservation;
 
@@ -447,7 +565,7 @@ mod tests {
         request(|_| {})?.bind(
             input(1),
             root,
-            Some((2, input(3), hash(env))),
+            vec![(2, input(3), hash(env))],
             &mut work,
             |work, record| record(input(2), hash(WORDS[8]), work),
         )
@@ -472,12 +590,12 @@ mod tests {
         assert!(bind("another-tc", "env").is_err());
         assert!(bind("tc", "other").is_err());
         let mut bound = bind("tc", "env").unwrap();
-        let quote = FamilyRequest { env_file: true }.quote();
+        let quote = FamilyRequest::Env.quote();
         let mut work = quote - 1;
         assert!(bound.reserve(&mut work).is_none());
         assert_eq!(work, quote - 1);
         work += 1;
-        assert!(bound.reserve(&mut work).unwrap().env_file);
+        assert_eq!(bound.reserve(&mut work), Some(FamilyRequest::Env));
         assert_eq!(work, 0);
         assert!(bound.reserve(&mut work).is_none());
         let mut work = RUSTC_FILE_ROLE_VISITS + 100;
@@ -488,6 +606,201 @@ mod tests {
         });
         assert_eq!(refused, Err(ROLE));
         assert_eq!(work, RUSTC_FILE_ROLE_VISITS + 63);
+    }
+
+    #[test]
+    fn cargo_wrapper_requires_the_entire_ordered_prefix() {
+        let words = [
+            "wrapper",
+            "--env-file",
+            "toml",
+            "--env-file",
+            "env",
+            "--arg-file",
+            "search",
+            "--arg-file",
+            "flags",
+            "--arg-file",
+            "link",
+            "--subst",
+            "pwd=${pwd}",
+            "--subst",
+            "exec_root=${exec_root}",
+            "--subst",
+            "output_base=${output_base}",
+            "--out-dir",
+            "dir",
+            "--subst",
+            "dir=dir",
+            "--subst",
+            "dir=dir",
+            "--",
+            "rustc",
+        ]
+        .map(hash);
+        let wire = json!([
+            [2, 1],
+            [4, 2],
+            [6, 3],
+            [8, 4],
+            [10, 5],
+            [18, 6],
+            [20, 6],
+            [22, 6]
+        ]);
+        let got = wrapper_operands(Some(wire.clone()), 24, &words).unwrap();
+        assert_eq!(got.len(), 8);
+        assert_eq!(got[7], (22, WrapperOperand::Tree(TreeRole::SubstDir), 6));
+        assert!(wrapper_operands(None, 24, &words).unwrap().is_empty());
+        assert!(wrapper_operands(Some(json!([2, 1])), 24, &words).is_err());
+        assert!(wrapper_operands(Some(wire.clone()), 22, &words).is_err());
+        for (i, entry) in [
+            (0, json!([2, 0])),
+            (1, json!([4, 1])),
+            (3, json!([6, 4])),
+            (5, json!([18, 3])),
+            (6, json!([20, 5])),
+            (7, json!([22, 7])),
+        ] {
+            let mut changed = wire.clone();
+            changed[i] = entry;
+            assert!(wrapper_operands(Some(changed), 24, &words).is_err());
+        }
+        for i in (1..23).step_by(2).chain([12, 14, 16]) {
+            let mut changed = words;
+            changed[i] = hash("other");
+            assert!(wrapper_operands(Some(wire.clone()), 24, &changed).is_err());
+        }
+        for (key, value) in [("dir", "other"), ("other", "dir")] {
+            assert_ne!(
+                TreeRole::SubstDir.word_hash("dir"),
+                hash(&format!("{key}={value}"))
+            );
+        }
+    }
+
+    #[test]
+    fn cargo_wrapper_pairs_every_output_and_repeated_directory_by_slot() {
+        let root = crate::runtime::configured_output::test_root();
+        let outputs = ["dir", "env", "flags", "link", "search", "toml"].map(|path| {
+            ActionOutput::new(
+                root.clone(),
+                path,
+                if path == "dir" {
+                    ActionOutputKind::Directory
+                } else {
+                    ActionOutputKind::File
+                },
+            )
+        });
+        let coords = [
+            (2, 0),
+            (1, 1),
+            (1, 4),
+            (1, 2),
+            (1, 3),
+            (1, 0),
+            (1, 0),
+            (1, 0),
+        ];
+        let expected = CARGO_OPERANDS
+            .into_iter()
+            .zip(coords)
+            .map(|((at, kind), (action, output))| {
+                (
+                    at,
+                    kind,
+                    InputRef::Produced { action, output }.pack().unwrap(),
+                )
+            })
+            .collect::<Vec<_>>();
+        let mut inputs = expected.iter().map(|row| row.2).collect::<Vec<_>>();
+        inputs.sort_unstable();
+        inputs.dedup();
+        let action = |name: &str, files: &[ActionOutput], inputs: Vec<PackedInputRef>| EdgeAction {
+            owner: "@@//:build".into(),
+            owner_id: 1,
+            config_id: 1,
+            role: ConfigurationRole::Target,
+            family: name.into(),
+            outputs: files
+                .iter()
+                .map(|o| OutputPath::Bin(o.root_relative_path().into()))
+                .collect(),
+            solib_portable_output: None,
+            inputs: Some(inputs.into_boxed_slice()),
+            source_inputs: Box::default(),
+            source_symlink: None,
+            repeated: 0,
+        };
+        let graph = |inputs| EdgeGraph {
+            actions: vec![
+                action("Rustc", &[], inputs),
+                action("CargoBuildScriptRun", &outputs[..5], vec![]),
+                action("ExtractCargoTomlEnvVars", &outputs[5..], vec![]),
+                action("CargoBuildScriptRun", &outputs[..5], vec![]),
+            ],
+            source_paths: Vec::new(),
+            source_visits: 0,
+        };
+        let full = graph(inputs.clone());
+        let observed = || {
+            CARGO_OPERANDS
+                .into_iter()
+                .zip(coords)
+                .map(|((at, kind), (producer, slot))| {
+                    (
+                        at as u16,
+                        kind,
+                        ArtifactSlot {
+                            producer,
+                            output: &outputs[if producer == 2 { 5 } else { slot }],
+                        },
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let compare = |left: &EdgeGraph, right: &EdgeGraph, files| {
+            let mut paired = Vec::new();
+            let differences = pair_wrapper(
+                (left, right, &[0, 1, 2, 3]),
+                [0, 0],
+                &expected,
+                files,
+                &[hash("left"); 24],
+                &[hash("right"); 24],
+                &mut paired,
+            )?;
+            Ok::<_, &'static str>((differences, paired.len()))
+        };
+        assert_eq!(compare(&full, &full, observed()), Ok((8, 8)));
+        for i in 0..8 {
+            let mut foreign = observed();
+            foreign[i].2.producer = 3;
+            assert!(compare(&full, &full, foreign).is_err());
+            let mut missing = observed();
+            missing.remove(i);
+            assert!(compare(&full, &full, missing).is_err());
+            let partial = graph(
+                inputs
+                    .iter()
+                    .copied()
+                    .filter(|v| *v != expected[i].2)
+                    .collect(),
+            );
+            assert!(compare(&full, &partial, observed()).is_err());
+            assert!(compare(&partial, &full, observed()).is_err());
+        }
+        let mut swapped = observed();
+        swapped[2].2.output = &outputs[2];
+        swapped[3].2.output = &outputs[4];
+        assert!(compare(&full, &full, swapped).is_err());
+        let mut reordered = observed();
+        reordered.swap(6, 7);
+        assert!(compare(&full, &full, reordered).is_err());
+        let mut wrong = observed();
+        wrong[7].1 = WrapperOperand::Tree(TreeRole::OutDir);
+        assert!(compare(&full, &full, wrong).is_err());
     }
 
     #[test]
@@ -552,7 +865,7 @@ mod tests {
                 primary_has_plus,
                 donor: file(anchor),
                 position: 6,
-                env: Some((2, file(env))),
+                operands: vec![(2, WrapperOperand::Env, file(env))],
                 stdlib: StdlibSearchObservation {
                     range: [7, 9],
                     members: vec![StdlibSearchMember {

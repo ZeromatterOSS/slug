@@ -6,21 +6,21 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 
 ## Next check
 
-Resolve the 64 open words on eight Rustc commands with Cargo build
-scripts. Each has two `--env-file` and three `--arg-file` operands.
-Bazel 178 ↔ Slug 234 first differs at positions 2, 4, 6, 8, 10, 18,
-20 and 22 of 51. Check the final three against `--out-dir` and repeated
-`--subst` directory roles in pinned `rustc.bzl`. Preserve repeated
-positions even when they name the same File.
+Try to admit the fourth whole Rustc cohort (191 → 255) within the
+2,000,000 capture visits and shared 4 MiB. Input membership stopped
+the last run. Of 312,900 IDs visited across both graphs, 162,336 also
+appeared in the previous action of the same cohort. Resolving those
+paths cost 619,203 visits. The exact root cache had no hits.
 
-Reuse `env_file_words`, `select_wrapper_arg_files`, `verify_wrapper_words`
-and `tree_words` on the same render. Bind exact declared inputs and
-paired producer/output slots for every substitution. Check both halves
-of directory substitutions. Keep all other words exact and ordered.
-Use `capture_rustc(..., prior_prefix_count=127, ordered_words=True)`.
-Preserve the 69 matches, 191 literal projections, paired prefix and
-earlier families. Keep the shared 4 MiB, work limits and whole cohorts.
-The fourth cohort still stops during input membership.
+In `bootstrap_action_family_commands.py`, measure reuse of the preceding
+action's validated coordinates separately in each immutable graph.
+Recheck input IDs, cycles, path and kind ambiguity, scratch limits and
+broad/narrow equality. Charge misses and clear on refusal or cohort end.
+Cover changed roots and remapped IDs in `test_bootstrap_cache_rustc_execution.py`.
+Replay identical captures with `prior_prefix_count=127, ordered_words=True`.
+Require the prior 191 rows, 77 ordered matches, paired prefix and earlier
+families to survive. Check Rust's separate work balance before expanding
+ordered coverage. Then address `--extern` and dependency search operands.
 
 Preserve the installed Cquery comparison on changes to this path. Use the
 Linux x86-64 O3 `slug_core_v2` library harness, pinned nightly, feature
@@ -39,27 +39,28 @@ identity before comparing the old rows. Coverage can vary between runs.
 
 ## Current result and next checks
 
-Clean `5f82f231b` plus tree `3f6886c5e` passed the installed family
-comparison (Linux O3 image `5c687738…`, 1,410 s). Bazel 9.2 graph
-`046be744…` paired 4,027 actions, 80,160 generated and 305,850 Source
+Clean `68106cc64` plus tree `b363ffd14` passed the installed family
+comparison (Linux O3 image `495ce818…`, 1,411 s). Bazel 9.2 graph
+`e55353b8…` paired 4,027 actions, 80,160 generated and 305,850 Source
 memberships. All 126 Cargo and eight C++ commands matched. Of 947 Rustc
-actions, 69 matched every logical argument in order (`9c55657d…`) and
-878 remain open. This diagnostic does not establish executed parameter
-bytes or ActionKeys.
+actions, 77 matched every logical argument in order (`95bf07f2…`) and
+870 remain open. Executed parameter bytes and ActionKeys remain deferred.
 
-All 77 ordered commands compared without refusal. The 3,059 positions
-include 2,534 exact words, 461 paired substitutions and 64 differences.
-All 67 previously refused primaries contained `+`. The strict observer
-now shares execution's destination checks. The original ten retained
-digest `5cdc90f5…`. The comparison paired 59 generated environment
-files and 2,772 standard-library members, leaving 604,680 visits.
+All 3,059 positions matched, with 2,534 exact words and 525 paired
+substitutions. Eight Cargo wrappers accounted for the last 64 differences.
+Each bound two environment files, three argument files and one directory
+at three positions, including both halves of each substitution. The same
+render preserved the digests for the previous 69 commands (`9c55657d…`)
+and the original ten (`5cdc90f5…`).
+It paired 75 environment files and 2,772 standard-library members, leaving
+439,935 visits.
 
-Replaying the prior producer preserved all 191 rows and cohorts. All
-2,207 literal words, 184 compilers, 184 wrappers, 24 link paths and
-184 output directories matched. The 127 IDs (`f8e14a57…`) retained
-120/14/120 roles and digest `2b659187…` on both schedules. Both sidecars
-used 2,074,337 bytes. The compiler is an input. Its `rust.sysroot`
-declaration must share its owner and configuration.
+Replaying the prior producer preserved all 191 rows, cohorts and work
+counts. All 2,207 literal words, 184 compilers, 184 wrappers, 24 link
+paths and 184 output directories matched. The 127 IDs (`f8e14a57…`)
+retained 120/14/120 roles and digest `2b659187…` on both schedules.
+Both sidecars used 2,074,954 bytes. The compiler is an input. Its
+`rust.sysroot` declaration must share its owner and configuration.
 
 Clean `40373365a` plus tree `d1a440e80` (Linux O3 image `534aa2a6…`,
 2,556 s) passed `installed_production_generated_edges`. Bazel 9.2 graph

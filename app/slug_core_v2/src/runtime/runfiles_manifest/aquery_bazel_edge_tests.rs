@@ -1684,22 +1684,35 @@ fn bind_ordered_files(
     use sha2::Digest;
     use sha2::Sha256;
     const OPEN: &str = "rustc_family_declaration";
-    let mut file = |artifact: u32, family: &str, input: bool| {
+    use crate::runtime::aquery_receipt::rustc_wrapper::WrapperOperand;
+    let mut file = |artifact: u32, family: &str, input: bool, script: Option<u32>| {
         let &(action, output) = producers.get(&artifact).ok_or(OPEN)?;
         let raw = originals[action];
         let node = index.artifacts.get(&artifact).ok_or(OPEN)?;
-        let [only] = rows(raw, "outputIds").map_err(|_| OPEN)? else {
-            return Err(OPEN);
-        };
+        // The broad index already bound each unique artifact to its
+        // producer and sorted output slot. The script outputs must all
+        // belong to the same action, with the directory as primary.
+        if let Some(primary) = script {
+            if producers.get(&primary).ok_or(OPEN)?.0 != action {
+                return Err(OPEN);
+            }
+        } else {
+            let [only] = rows(raw, "outputIds").map_err(|_| OPEN)? else {
+                return Err(OPEN);
+            };
+            if id(only).map_err(|_| OPEN)? != artifact {
+                return Err(OPEN);
+            }
+        }
         if input && !inputs.contains(&artifact)
             || text(raw, "mnemonic").map_err(|_| OPEN)? != family
-            || flag(node, "isTreeArtifact").map_err(|_| OPEN)?
+            || flag(node, "isTreeArtifact").map_err(|_| OPEN)? != (script == Some(artifact))
             || !rows(raw, "aspectDescriptorIds")
                 .map_err(|_| OPEN)?
                 .is_empty()
             || raw.get("unresolvedSymlinkTarget").is_some()
-            || id(only).map_err(|_| OPEN)? != artifact
-            || optional_id(raw, "primaryOutputId").map_err(|_| OPEN)? != Some(artifact)
+            || optional_id(raw, "primaryOutputId").map_err(|_| OPEN)?
+                != Some(script.unwrap_or(artifact))
         {
             return Err(OPEN);
         }
@@ -1710,15 +1723,23 @@ fn bind_ordered_files(
             || debit(work, 1, OPEN),
         )
         .map_err(|_| OPEN)?;
-        debit(work, 4 + component_bytes(&parts).div_ceil(64), OPEN).map_err(|_| OPEN)?;
+        // For trees also cover the two reserved-character checks and
+        // the second path in a directory substitution.
+        let passes = if script == Some(artifact) { 4 } else { 1 };
+        debit(
+            work,
+            4 + passes * component_bytes(&parts).div_ceil(64),
+            OPEN,
+        )
+        .map_err(|_| OPEN)?;
         Ok((
             InputRef::Produced { action, output }.pack()?,
             parts.join("/"),
             raw,
         ))
     };
-    let (_, compiler_path, compiler) = file(request.compiler, "ExecutableSymlink", true)?;
-    let (anchor, marker_path, marker) = file(request.marker, "FileWrite", false)?;
+    let (_, compiler_path, compiler) = file(request.compiler, "ExecutableSymlink", true, None)?;
+    let (anchor, marker_path, marker) = file(request.marker, "FileWrite", false, None)?;
     let root = marker_path
         .strip_suffix("/rust.sysroot")
         .filter(|p| !p.is_empty())
@@ -1732,15 +1753,30 @@ fn bind_ordered_files(
     {
         return Err(OPEN);
     }
-    let env = request
-        .env
-        .map(|(at, artifact)| {
-            let (input, path, _) = file(artifact, "ExtractCargoTomlEnvVars", true)?;
-            Ok::<_, &'static str>((at, input, Sha256::digest(path.as_bytes()).into()))
-        })
-        .transpose()?;
+    let directory = request.operands.get(5).map(|entry| entry.2);
+    let mut operands = Vec::new();
+    operands
+        .try_reserve_exact(request.operands.len())
+        .map_err(|_| OPEN)?;
+    for (i, &(at, kind, artifact)) in request.operands.iter().enumerate() {
+        let (input, path, _) = if i == 0 {
+            file(artifact, "ExtractCargoTomlEnvVars", true, None)?
+        } else {
+            file(artifact, "CargoBuildScriptRun", true, directory)?
+        };
+        let digest = match kind {
+            WrapperOperand::Tree(role) => {
+                if path.contains(['%', '=']) {
+                    return Err(OPEN);
+                }
+                role.word_hash(&path)
+            }
+            _ => Sha256::digest(path.as_bytes()).into(),
+        };
+        operands.push((at, input, digest));
+    }
     let marker_id = request.marker;
-    request.bind(anchor, root, env, work, |remaining, record| {
+    request.bind(anchor, root, operands, work, |remaining, record| {
         visit_stdlib_inputs(
             marker_id, index, inputs, originals, producers, remaining, record,
         )

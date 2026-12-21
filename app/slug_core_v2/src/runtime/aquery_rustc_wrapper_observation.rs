@@ -298,7 +298,7 @@ impl TreeRole {
 // Directory argument, with the substitution key exactly its unmapped path.
 fn tree_word_group<'a>(
     calls: &[RetainedArgCall], argv: &[String], end: usize, role: TreeRole,
-    producers: &Producers<'a>,
+    producers: &Producers<'a>, require: &mut impl FnMut(&AnalysisArtifact) -> Result<(), &'static str>,
 ) -> Result<Vec<(u16, TreeRole, ArtifactSlot<'a>)>, &'static str> {
     let mut positions = (1..end).step_by(2).filter(|&position| argv[position] == role.flag());
     let mut rows = Vec::new();
@@ -319,7 +319,7 @@ fn tree_word_group<'a>(
                     || options.terminate_with.is_some() || options.uniquify || !options.omit_if_empty || options.expand_directories
                 { return Err(LOGICAL); }
                 let RetainedVectorSource::Sequence(values) = vector.source() else { return Err(LOGICAL) };
-                let [RetainedScalarValue::Artifact(AnalysisArtifact::Derived { owner, output })] = values.as_ref() else { return Err(LOGICAL) };
+                let [RetainedScalarValue::Artifact(file @ AnalysisArtifact::Derived { owner, output })] = values.as_ref() else { return Err(LOGICAL) };
                 if output.kind() != ActionOutputKind::Directory || output.path().len() > MAX_PATH_BYTES { return Err(LOGICAL); }
                 let path = output.path();
                 match role {
@@ -333,6 +333,7 @@ fn tree_word_group<'a>(
                 if !declared.shares_backing_with(output) || declared.kind() != ActionOutputKind::Directory { return Err(LOGICAL); }
                 let position = positions.next().ok_or(LOGICAL)? + 1;
                 if !role.matches(path, &argv[position]) || rows.len() == MAX_TREE_ROLES { return Err(LOGICAL); }
+                require(file)?;
                 // The broad Slug graph independently proves actual declared
                 // input membership before translating this typed coordinate.
                 let artifact = ArtifactSlot { producer: declaration.ordinal as usize, output: declared };
@@ -346,7 +347,7 @@ fn tree_word_group<'a>(
     Ok(rows)
 }
 
-fn tree_words<'a>(action: &ConfiguredAction, observed: &ObservedSpawnArguments<'_>, producers: &Producers<'a>) -> Vec<(u16, TreeRole, ArtifactSlot<'a>)> {
+fn tree_words<'a>(action: &ConfiguredAction, observed: &ObservedSpawnArguments<'_>, producers: &Producers<'a>, mut require: impl FnMut(&AnalysisArtifact) -> Result<(), &'static str>) -> Vec<(u16, TreeRole, ArtifactSlot<'a>)> {
     let Some(spawn) = action.spawn_spec() else { return Vec::new() };
     let Some(RetainedCommandLineSegment::ArgsSnapshot(snapshot)) = spawn.command_line().segments().first() else { return Vec::new() };
     let argv = observed.argv();
@@ -356,7 +357,7 @@ fn tree_words<'a>(action: &ConfiguredAction, observed: &ObservedSpawnArguments<'
         || argv[*end] != "--" || calls.len() > MAX_WORDS { return Vec::new(); }
     let mut result = Vec::new();
     for role in [TreeRole::OutDir, TreeRole::SubstDir] {
-        if let Ok(rows) = tree_word_group(calls, argv, *end, role, producers) {
+        if let Ok(rows) = tree_word_group(calls, argv, *end, role, producers, &mut require) {
             if result.len() + rows.len() > MAX_TREE_ROLES || result.try_reserve_exact(rows.len()).is_err() { return Vec::new(); }
             result.extend(rows);
         }
@@ -631,7 +632,7 @@ impl<'a> Probe<'a> {
             let env_files = if self.request.logical_words {
                 self.roles.as_mut().ok().and_then(|roles| env_file_words(action, observed, producers, |coordinate, _| roles.require(coordinate)).ok()).unwrap_or_default()
             } else { Vec::new() };
-            let tree_roles = if self.request.logical_words { tree_words(action, observed, producers) } else { Vec::new() };
+            let tree_roles = if self.request.logical_words { tree_words(action, observed, producers, |_| Ok(())) } else { Vec::new() };
             let stdlib_search = self.stdlib_file_roles.take().map(|prepared| {
                 let paths=paths.as_ref().and_then(|entry|entry.as_ref().ok()).ok_or("rustc_stdlib_path_donor")?;
                 let parameter=&paths.parameter_link.as_ref().ok_or("rustc_stdlib_parameter")?.parameter;
@@ -775,19 +776,46 @@ fn prove_stdlib_search<'a>(
 
 /// Extra evidence for a single wrapped command selected by the paired graph.
 /// No probe, call range or borrowed File survives the per-action callback.
-pub(in crate::runtime) struct FamilyRequest {
-    pub(in crate::runtime) env_file: bool,
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::runtime) enum FamilyRequest {
+    Raw,
+    Env,
+    Cargo,
 }
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::runtime) enum WrapperOperand {
+    Env,
+    Arg,
+    Tree(TreeRole),
+}
+
+impl WrapperOperand {
+    pub(in crate::runtime) fn flag(self) -> &'static str {
+        match self {
+            Self::Env => "--env-file",
+            Self::Arg => "--arg-file",
+            Self::Tree(role) => role.flag(),
+        }
+    }
+}
+
+const FAMILY_ENV_VISITS: usize = 2048;
+const CARGO_INPUT_VISITS: usize = 8 * FAMILY_ENV_VISITS;
 
 impl FamilyRequest {
     pub(in crate::runtime) fn quote(&self) -> usize {
         super::rustc_sysroot::VISITS
             + super::RUSTC_FILE_ROLE_VISITS
-            + if self.env_file { FAMILY_ENV_VISITS } else { 0 }
+            + match self {
+                Self::Raw => 0,
+                Self::Env => FAMILY_ENV_VISITS,
+                // Input membership plus bounded wrapper registration, File
+                // visitor and ordered scalar, directory and argument checks.
+                Self::Cargo => CARGO_INPUT_VISITS + MAX_WORDS,
+            }
     }
 }
-
-const FAMILY_ENV_VISITS: usize = 2048;
 
 pub(in crate::runtime) struct FamilyProbe<'a> {
     action: &'a ConfiguredAction,
@@ -795,6 +823,8 @@ pub(in crate::runtime) struct FamilyProbe<'a> {
     calls: RustcObservedCalls,
     donor: SysrootDonor<'a>,
     files: super::PreparedRustcFileRoles<'a>,
+    arg_call: Option<[usize; 2]>,
+    arguments: Option<Vec<AnalysisArtifact>>,
 }
 
 pub(in crate::runtime) struct FamilyPaths<'a> {
@@ -803,7 +833,29 @@ pub(in crate::runtime) struct FamilyPaths<'a> {
     pub(in crate::runtime) donor: ArtifactSlot<'a>,
     pub(in crate::runtime) position: usize,
     pub(in crate::runtime) stdlib: StdlibSearchObservation<'a>,
-    pub(in crate::runtime) env: Option<(u16, ArtifactSlot<'a>)>,
+    pub(in crate::runtime) operands: Vec<(u16, WrapperOperand, ArtifactSlot<'a>)>,
+}
+
+// Bound observer dispatch even if the render later refuses a large
+// vector. Count every edge, including shared children, before attaching
+// the visitor. This is only an upper bound, never evidence of File order.
+fn bound_arg_visits(
+    set: &slug_build_api_v2::AnalysisDepset,
+    depth: usize,
+    remaining: &mut usize,
+) -> Result<(), &'static str> {
+    const LIMIT: &str = "rustc_family_arg_work";
+    if depth == 0 {
+        return Err(LIMIT);
+    }
+    let slots = set.successors();
+    *remaining = remaining.checked_sub(1 + slots.len()).ok_or(LIMIT)?;
+    for slot in slots {
+        if let slug_build_api_v2::AnalysisDepsetSuccessor::Transitive(child) = slot {
+            bound_arg_visits(&child, depth - 1, remaining)?;
+        }
+    }
+    Ok(())
 }
 
 impl<'a> FamilyProbe<'a> {
@@ -815,17 +867,50 @@ impl<'a> FamilyProbe<'a> {
         let mut calls = RustcObservedCalls::new(donor.call);
         let files = super::PreparedRustcFileRoles::for_action(action, &mut calls)
             .map_err(|_| "rustc_family_file_registration")?;
+        let mut arguments = Vec::new();
+        let arg_call = if request == FamilyRequest::Cargo {
+            let (call, args, _) =
+                select_wrapper_arg_files(action.spawn_spec().ok_or(SCOPE)?.command_line())
+                    .map_err(|_| "rustc_family_arg_call")?;
+            // At most a quarter of the wrapper quote each for this shape
+            // scan and for callbacks. The two other quarters cover the
+            // bounded registration (128 calls) and 23-word prefix checks.
+            bound_arg_visits(args, 16, &mut (MAX_WORDS / 4))?;
+            let coordinate = [0, call as usize];
+            calls.insert(coordinate)?;
+            arguments.try_reserve_exact(3).map_err(|_| ROLE)?;
+            Some(coordinate)
+        } else {
+            None
+        };
         Ok(Self {
             action,
             request,
             calls,
             donor,
             files,
+            arg_call,
+            arguments: Some(arguments),
         })
     }
 
-    pub(in crate::runtime) fn calls(&self) -> &[[usize; 2]] {
-        self.calls.as_slice()
+    pub(in crate::runtime) fn selection(&self) -> (RustcObservedCalls, Option<usize>) {
+        // Calls are sorted by coordinate. The wrapper can precede both
+        // previously selected rustc calls.
+        let slot = self
+            .arg_call
+            .and_then(|call| self.calls.as_slice().binary_search(&call).ok());
+        (self.calls, slot)
+    }
+
+    // Observe the evaluator's actual order, including any depset ordering
+    // and deduplication. Never retain the handles beyond this render.
+    pub(in crate::runtime) fn visit(&mut self, file: &AnalysisArtifact) {
+        match &mut self.arguments {
+            Some(files) if files.len() < 3 => files.push(file.clone()),
+            Some(_) => self.arguments = None,
+            None => {}
+        }
     }
 
     pub(super) fn capture<'p>(
@@ -865,36 +950,84 @@ impl<'a> FamilyProbe<'a> {
         }
         let stdlib =
             prove_stdlib_search(self.files, &rendered, self.calls, ranges, producers, &donor)?;
-        let env = if self.request.env_file {
-            let mut remaining = FAMILY_ENV_VISITS;
-            let mut files = env_file_words(action, observed, producers, |_, file| {
-                family_env_input(spawn.inputs(), file, &mut remaining)
-            })?;
-            if files.len() != 1 {
+        let mut operands = Vec::new();
+        if self.request != FamilyRequest::Raw {
+            let cargo = self.request == FamilyRequest::Cargo;
+            if cargo && !matches!(observed.segment_ends(), [1, 23, ..]) {
+                return Err(RANGE);
+            }
+            let mut remaining = if cargo {
+                CARGO_INPUT_VISITS
+            } else {
+                FAMILY_ENV_VISITS
+            };
+            let mut require =
+                |file: &AnalysisArtifact| family_env_input(spawn.inputs(), file, &mut remaining);
+            let env = env_file_words(action, observed, producers, |_, file| require(file))?;
+            if env.len() != if cargo { 2 } else { 1 } {
                 return Err("rustc_family_env_file_count");
             }
-            files.pop()
-        } else {
-            None
-        };
+            operands
+                .try_reserve_exact(if cargo { 8 } else { 1 })
+                .map_err(|_| ROLE)?;
+            operands.extend(
+                env.into_iter()
+                    .map(|(at, file)| (at, WrapperOperand::Env, file)),
+            );
+            if cargo {
+                let range = self
+                    .calls
+                    .range(ranges, self.arg_call.ok_or(RANGE)?)
+                    .ok_or(RANGE)?;
+                let arguments = self
+                    .arguments
+                    .filter(|files| files.len() == 3)
+                    .ok_or("rustc_family_arg_count")?;
+                let mut files = Vec::new();
+                files.try_reserve_exact(3).map_err(|_| ROLE)?;
+                for file in &arguments {
+                    let AnalysisArtifact::Derived { output, .. } = file else {
+                        return Err(ROLE);
+                    };
+                    let (slot, _) = ArtifactSlot::resolve(producers, file)?;
+                    if !slot.output.shares_backing_with(output) {
+                        return Err(ROLE);
+                    }
+                    require(file)?;
+                    files.push(slot);
+                }
+                verify_wrapper_words(observed, &range, &files)?;
+                for (i, file) in files.into_iter().enumerate() {
+                    operands.push(((range.start + 2 * i + 1) as u16, WrapperOperand::Arg, file));
+                }
+                let trees = tree_words(action, observed, producers, require);
+                if trees.len() != 3 {
+                    return Err("rustc_family_tree_count");
+                }
+                operands.extend(
+                    trees
+                        .into_iter()
+                        .map(|(at, role, file)| (at, WrapperOperand::Tree(role), file)),
+                );
+            }
+        }
         Ok(FamilyPaths {
             primary_has_plus: parameter.primary.contains('+'),
             donor,
             position: proof.positions[2],
             stdlib,
-            env,
+            operands,
         })
     }
 }
 
-// The graph also contains tools and the executable. Require the exact scalar
+// The graph also contains tools and the executable. Require the exact
 // File in the Input role independently before comparing its paired coordinate.
 fn family_env_input(
     inputs: &slug_build_api_v2::ArtifactInputs,
     file: &AnalysisArtifact,
     remaining: &mut usize,
 ) -> Result<(), &'static str> {
-    use slug_build_api_v2::AnalysisDepsetSuccessor;
     use slug_build_api_v2::ArtifactInputSource;
     use slug_build_api_v2::depset::DepsetTraversalError;
     const OPEN: &str = "rustc_family_env_input";
@@ -909,35 +1042,22 @@ fn family_env_input(
         let found = match input {
             ArtifactInputSource::Direct(value) => value == file,
             ArtifactInputSource::Depset(set) => {
-                // rustc.bzl collect_inputs puts build_env_files directly on
-                // the compile_inputs root, alongside transitive toolchains.
-                // An exact direct match proves membership without walking
-                // those children. The paired graph still checks all edges.
-                charge(1, 0)?;
-                let slots = set.retained_depset().successors();
-                charge(slots.len(), 0)?;
-                let mut transitive = false;
-                for slot in slots {
-                    match slot {
-                        AnalysisDepsetSuccessor::Direct(value) => {
-                            charge(1, 0)?;
-                            let AnalysisValueKind::Artifact(actual) = value.kind() else {
-                                return Err(OPEN);
-                            };
-                            if actual == file {
-                                return Ok(());
-                            }
-                        }
-                        AnalysisDepsetSuccessor::Transitive(_) => transitive = true,
+                // collect_inputs puts env Files at the root, build script
+                // outputs just below it and the flags and search paths one
+                // level deeper. Search those levels before paying for the
+                // entire transitive toolchain. A match proves membership
+                // only, never position in the rendered argument vector.
+                let root = set.retained_depset();
+                for depth in 0..=2 {
+                    if family_input_at_depth(root, file, depth, &mut charge)? {
+                        return Ok(());
                     }
                 }
-                transitive
-                    && set.contains_charged(file, &mut charge, || OPEN).map_err(
-                        |err| match err {
-                            DepsetTraversalError::Operation(reason) => reason,
-                            _ => OPEN,
-                        },
-                    )?
+                set.contains_charged(file, &mut charge, || OPEN)
+                    .map_err(|err| match err {
+                        DepsetTraversalError::Operation(reason) => reason,
+                        _ => OPEN,
+                    })?
             }
             ArtifactInputSource::FilesToRun(_) => false,
         };
@@ -946,6 +1066,38 @@ fn family_env_input(
         }
     }
     Err(OPEN)
+}
+
+fn family_input_at_depth(
+    set: &slug_build_api_v2::AnalysisDepset,
+    file: &AnalysisArtifact,
+    depth: usize,
+    charge: &mut impl FnMut(usize, usize) -> Result<(), &'static str>,
+) -> Result<bool, &'static str> {
+    use slug_build_api_v2::AnalysisDepsetSuccessor;
+    charge(1, 0)?;
+    let slots = set.successors();
+    charge(slots.len(), 0)?;
+    for slot in slots {
+        match slot {
+            AnalysisDepsetSuccessor::Direct(value) if depth == 0 => {
+                charge(1, 0)?;
+                let AnalysisValueKind::Artifact(actual) = value.kind() else {
+                    return Err("rustc_family_env_input");
+                };
+                if actual == file {
+                    return Ok(true);
+                }
+            }
+            AnalysisDepsetSuccessor::Transitive(child) if depth > 0 => {
+                if family_input_at_depth(&child, file, depth - 1, charge)? {
+                    return Ok(true);
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(false)
 }
 
 #[test]
@@ -989,6 +1141,12 @@ fn family_env_file_requires_the_exact_input_within_the_shared_visit_limit() {
         slot,
         slug_build_api_v2::AnalysisDepsetSuccessor::Transitive(_)
     )));
+    // One root and its two slots, one child and its two direct leaves.
+    let mut dispatch = 6;
+    assert_eq!(bound_arg_visits(&direct_root, 2, &mut dispatch), Ok(()));
+    assert_eq!(dispatch, 0);
+    assert!(bound_arg_visits(&direct_root, 2, &mut 5).is_err());
+    assert!(bound_arg_visits(&direct_root, 1, &mut 6).is_err());
     let direct = input(direct_root);
     // Source, root, two slots and one exact comparison. No child scratch fits.
     let mut exact = 5;

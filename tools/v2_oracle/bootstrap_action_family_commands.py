@@ -457,8 +457,8 @@ def _ordered_word_row(offer, primary, words, roles, available, producer, tables,
     source_id = available.get((words[source], False))
     if source_id is None or source_id in producer:
         return None
-    # Source words receive no substitution. Only one authenticated generated
-    # env operand can be offered, even when a repeated operand names one File.
+    # The base v3 projection offers only a single generated env operand.
+    # Keep its exact wire quote until all whole cohorts have been admitted.
     env = None
     if position and all(role[0] != position for role in roles):
         artifact = available.get((words[position], False))
@@ -469,6 +469,42 @@ def _ordered_word_row(offer, primary, words, roles, available, producer, tables,
         else:
             env = [position, artifact]
     return [primary, hashes, [sysroot, marker], env]
+
+
+_CARGO_WRAPPER_POSITIONS = (2, 4, 6, 8, 10, 18, 20, 22)
+
+
+def _cargo_wrapper_ids(words, available, producer, tables):
+    # The wrapper grammar is already authenticated. Check only the fixed
+    # process_wrapper_flags slots and delimiter from pinned rustc.bzl.
+    if (len(words) <= 23 or words[23] != "--"
+            or words[1:11:2] != ["--env-file", "--env-file", "--arg-file", "--arg-file", "--arg-file"]
+            or words[11:18] != ["--subst", "pwd=${pwd}", "--subst", "exec_root=${exec_root}",
+                                "--subst", "output_base=${output_base}", "--out-dir"]
+            or words[19] != "--subst" or words[21] != "--subst"):
+        return None
+    try:
+        # The charged broad/narrow membership join has already checked every
+        # ID, bounded the paths, and rejected ambiguous names or kinds.
+        files = tuple(available[(words[i], False)] for i in _CARGO_WRAPPER_POSITIONS[:5])
+        directory = words[18]
+        tree = available[(directory, True)]
+        if (len(set(files)) != 5 or "%" in directory or "=" in directory
+                or words[20] != directory + "=" + directory or words[22] != words[20]):
+            return None
+        _sole_file(files[0], "ExtractCargoTomlEnvVars", producer, tables)
+        script = producer[tree]
+        if (script["mnemonic"] != "CargoBuildScriptRun" or graph.graph_id(script["primaryOutputId"]) != tree
+                or graph.rows(script, "aspectDescriptorIds") or "unresolvedSymlinkTarget" in script
+                or any(producer[file] is not script for file in files[1:])):
+            return None
+        return (*files, tree, tree, tree)
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def _cargo_wrapper_pairs(ids):
+    return list(zip(_CARGO_WRAPPER_POSITIONS, ids, strict=True))
 
 
 class RustcFamilyCaptureRefusal(ValueError):
@@ -607,6 +643,7 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
         prefix_wire -= len(b',"ordered":[]')
     ordered_active = ordered_words
     ordered_wire = 0
+    wrapper_offers = []
     def encode(value):
         return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
     # Bound aggregate materialized compact wire before appending each cohort.
@@ -669,6 +706,7 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
             expected = set(keys)
             rows = []
             ordered_rows = [] if ordered_active else None
+            cohort_wrappers = []
             cohort_wire = 0
             narrow_actions = graph.rows(narrow, "actions")
             if len(narrow_actions) != len(expected):
@@ -729,6 +767,10 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
                         cohort_wire += len(ordered[1]) + len(encode([primary, "", ordered[2], ordered[3]]))
                         if ordered_fits(cohort_wire):
                             ordered_rows.append(ordered)
+                            if env_position == 0:
+                                ids = _cargo_wrapper_ids(words, available, producer, tables)
+                                if ids is not None:
+                                    cohort_wrappers.append((ordered, ids))
                         else:
                             ordered_rows = None
                     ordered = None
@@ -754,9 +796,11 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
                 if ordered_rows is None:
                     ordered_active = False
                     report["ordered"].clear()
+                    wrapper_offers.clear()
                     ordered_wire = 0
                 else:
                     report["ordered"].extend(ordered_rows)
+                    wrapper_offers.extend(cohort_wrappers)
                     ordered_wire += cohort_wire
         except DiskGrowthExceeded:
             raise
@@ -777,7 +821,7 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
         finally:
             # No raw narrow capture, word array or graph-local table survives to the next cohort.
             selected = narrow = nt = narrow_actions = rows = available = words = action = roles = memo = None
-            ordered_rows = offer = ordered = None
+            ordered_rows = cohort_wrappers = offer = ordered = None
     phase("serialize")
     report["actions"].sort(key=lambda row: row[0])
     if prefix_ids is not None and len(prefix_ids) == prior_prefix_count:
@@ -790,8 +834,16 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
         # A later refusal marker also consumes the shared envelope.
         if not ordered_fits(0):
             report["ordered"].clear()
+            wrapper_offers.clear()
         else:
             report["ordered"].sort(key=lambda row: row[0])
+            # Replace nulls together, only after pricing every old row, the
+            # prefix and any refusal markers. A short wire keeps v3 intact.
+            extra = sum(len(encode(_cargo_wrapper_pairs(ids))) - len(b"null") for _, ids in wrapper_offers)
+            if ordered_fits(extra):
+                for row, ids in wrapper_offers:
+                    row[3] = _cargo_wrapper_pairs(ids)
+                wire += extra
             wire += ordered_wire
     result = encode(report)
     if len(result) > max_wire or len(result) > wire:
