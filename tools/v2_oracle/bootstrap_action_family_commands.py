@@ -362,43 +362,46 @@ def rustc_cohort_query(keys, target):
     return f'mnemonic("^(Rustc|RustcMetadata)$", filter("{pattern}", deps({target})))'
 
 
+def _sole_file(artifact, family, producer, tables):
+    action = producer[artifact]
+    if (action["mnemonic"] != family or graph.rows(action, "outputIds") != [artifact]
+            or graph.graph_id(action["primaryOutputId"]) != artifact
+            or graph.rows(action, "aspectDescriptorIds") or "unresolvedSymlinkTarget" in action
+            or graph.flag(tables["artifacts"][artifact], "isTreeArtifact")):
+        raise ValueError("Rustc family File producer")
+    return action
+
+
 def _rustc_compiler(words, delimiter, available, producer, tables):
     compiler = words[delimiter + 1]
     compiler_id = available.get((compiler, False))
     outputs = tables["sysroot_outputs"]
     if compiler_id is None or outputs.get(compiler) != compiler_id:
         return None
-    anchor = None
+    sysroot_position = None
     for position in range(delimiter + 2, len(words)):
         word = words[position]
         if word in ("--sysroot", "--"):
             return None
         if word.startswith("--sysroot="):
-            if anchor is not None or len(word) > len("--sysroot=") + graph.PATH_LIMIT:
+            if sysroot_position is not None or len(word) > len("--sysroot=") + graph.PATH_LIMIT:
                 return None
             directory = word.removeprefix("--sysroot=")
             # The joined File path already has bounded, normalized components.
             if compiler != directory + "/bin/rustc" or "\r" in directory or "\n" in directory:
                 return None
-            anchor = directory + "/" + graph.SYSROOT_ANCHOR
-    marker_id = outputs.get(anchor)
-    if marker_id is None:
+            marker_id = outputs.get(directory + "/" + graph.SYSROOT_ANCHOR)
+            if marker_id is None:
+                return None
+            sysroot_position = position
+    if sysroot_position is None:
         return None
 
     # Mirror the cache Rustc donor proof. The marker is a declaration from
     # the held graph, whereas the executable must also be a joined input.
-    def sole_output(artifact, family):
-        action = producer[artifact]
-        if (action["mnemonic"] != family or graph.rows(action, "outputIds") != [artifact]
-                or graph.graph_id(action["primaryOutputId"]) != artifact
-                or graph.rows(action, "aspectDescriptorIds") or "unresolvedSymlinkTarget" in action
-                or graph.flag(tables["artifacts"][artifact], "isTreeArtifact")):
-            raise ValueError("Rustc family sysroot producer")
-        return action
-
     try:
-        link = sole_output(compiler_id, "ExecutableSymlink")
-        marker = sole_output(marker_id, "FileWrite")
+        link = _sole_file(compiler_id, "ExecutableSymlink", producer, tables)
+        marker = _sole_file(marker_id, "FileWrite", producer, tables)
         owner = graph.graph_id(marker["targetId"])
         config = graph.graph_id(marker["configurationId"])
         if (graph.flag(marker, "isExecutable") or owner != graph.graph_id(link["targetId"])
@@ -409,12 +412,12 @@ def _rustc_compiler(words, delimiter, available, producer, tables):
         graph.flag(configuration, "isTool")
         if not graph.SHA256.fullmatch(configuration["checksum"]):
             return None
-        return compiler_id
+        return compiler_id, sysroot_position, marker_id
     except (KeyError, TypeError, ValueError):
         return None
 
 
-def rustc_roles(words, primary, primary_path, available, producer, broad_tables):
+def rustc_roles(words, primary, primary_path, available, producer, broad_tables, *, observe_ordered=None):
     # Pin the existing process-wrapper CLI, exact broad File IDs, and actual
     # producer family. Unknown launch forms still contribute raw/literal evidence.
     import hashlib
@@ -432,16 +435,40 @@ def rustc_roles(words, primary, primary_path, available, producer, broad_tables)
         configuration = broad_tables["configuration"][graph.graph_id(wrapper_action["configurationId"])]
         if graph._label(owner, graph.PATH_LIMIT) == graph.WRAPPER_OWNER and wrapper_action["mnemonic"] == "Rustc" and graph.flag(configuration, "isTool"):
             add(0, "wrapper", wrapper_id)
-    compiler_id = _rustc_compiler(words, delimiter, available, producer, broad_tables)
-    if compiler_id is not None:
-        add(delimiter + 1, "compiler", compiler_id)
+    compiler = _rustc_compiler(words, delimiter, available, producer, broad_tables)
+    if compiler is not None:
+        add(delimiter + 1, "compiler", compiler[0])
     summary = graph.logical_word_row(words, primary, primary_path, delimiter, "0" * 64)
     for position, role in summary["primary_roles"]:
         add(position, role, primary)
     result.sort()
     if len(result) > 8 or len({row[0] for row in result}) != len(result):
         raise ValueError("Rustc family role roster")
+    if observe_ordered is not None and compiler is not None and result[0][1] == "wrapper":
+        observe_ordered((delimiter, compiler[1], compiler[2], summary["word_sha256s"]))
     return result
+
+
+def _ordered_word_row(offer, primary, words, roles, available, producer, tables, position):
+    delimiter, sysroot, marker, hashes = offer
+    source = delimiter + 2
+    if source >= sysroot or any(role[0] in (source, sysroot) for role in roles):
+        return None
+    source_id = available.get((words[source], False))
+    if source_id is None or source_id in producer:
+        return None
+    # Source words receive no substitution. Only one authenticated generated
+    # env operand can be offered, even when a repeated operand names one File.
+    env = None
+    if position and all(role[0] != position for role in roles):
+        artifact = available.get((words[position], False))
+        try:
+            _sole_file(artifact, "ExtractCargoTomlEnvVars", producer, tables)
+        except (KeyError, TypeError, ValueError):
+            pass
+        else:
+            env = [position, artifact]
+    return [primary, hashes, [sysroot, marker], env]
 
 
 class RustcFamilyCaptureRefusal(ValueError):
@@ -457,7 +484,7 @@ RUSTC_CAPTURE_REFUSALS = frozenset((
 
 def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release_sha256,
                   edge_tools, *, max_wire, observe_roster=None, observe_progress=None,
-                  observe_capture=None, prior_prefix_count=None, observe_prefix=None):
+                  observe_capture=None, prior_prefix_count=None, observe_prefix=None, ordered_words=False):
     """One held Stage0 base, complete broad roster, bounded compact cohorts.
 
     Refused cohorts admit no partial rows. The full original primary roster
@@ -468,6 +495,8 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
             observe_progress(name)
 
     phase("scope")
+    if type(ordered_words) is not bool or ordered_words and prior_prefix_count is None:
+        raise RustcFamilyCaptureRefusal("scope")
     if (release != root/"release-edges.json" or [w for w in startup if w.startswith("--output_base=")] != [f"--output_base={bazel_base}"]
             or any(common.count(flag) != 1 for flag in edge_tools["EDGE_CONFIGURATION_FLAGS"])
             or edge_tools["MAX_EDGE_GRAPH_BYTES"] != graph.CAPTURE_BYTES):
@@ -570,6 +599,14 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
     if prior_prefix_count is not None:
         report["version"] = 2
         report["prior_prefix"] = None
+    if ordered_words:
+        report["version"] = 3
+        report["ordered"] = []
+        # The legacy prefix reserve has 16 bytes beyond 11 per u32 ID.
+        # Spend its slack on the empty field to keep the v2 cohort frontier.
+        prefix_wire -= len(b',"ordered":[]')
+    ordered_active = ordered_words
+    ordered_wire = 0
     def encode(value):
         return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
     # Bound aggregate materialized compact wire before appending each cohort.
@@ -577,6 +614,14 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
     wire = len(encode(report))
     if wire + prefix_wire > max_wire:
         raise RustcFamilyCaptureRefusal("wire_bound")
+
+    def ordered_fits(extra):
+        # The legacy quote includes a leading comma in each nonempty list.
+        # Use the exact envelope for the optional payload without changing
+        # the existing cohort or prior-prefix admission rules.
+        base = wire - bool(report["actions"]) - bool(report["cohorts"])
+        return base + ordered_wire + extra <= max_wire
+
     phase("cohorts")
     stop, queries, refusal_stage = "cohorts_complete", 0, None
     for keys in rustc_cohorts(candidates):
@@ -623,6 +668,8 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
             cohort_stage = "identity"
             expected = set(keys)
             rows = []
+            ordered_rows = [] if ordered_active else None
+            cohort_wire = 0
             narrow_actions = graph.rows(narrow, "actions")
             if len(narrow_actions) != len(expected):
                 raise ValueError("Rustc family cohort roster")
@@ -641,14 +688,51 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
                 words = graph.rows(action, "arguments")
                 if len(words) > graph.MAX_ARGV:
                     raise ValueError("Rustc family word bound")
-                for word in words:
+                # Classify during the existing charged word walk. The source
+                # and optional env operand use indexed lookups on these same
+                # inputs. No second scan may spend a later row's allowance.
+                eligible = ordered_rows is not None and key[0] == "Rustc"
+                prefix = True
+                env_position = None
+                for i, word in enumerate(words):
                     if type(word) is not str:
                         raise ValueError("Rustc family word type")
                     join.debit("word", 1 + len(word.encode("utf-8"))//256)
+                    if not eligible:
+                        continue
+                    if (word == "--extern" or word.startswith(("--extern=", "-Ldependency=", "-L=dependency="))
+                            or i and words[i - 1] == "-L" and word.startswith("dependency=")):
+                        eligible = False
+                    elif prefix and i % 2 == 1:
+                        if word == "--":
+                            prefix = False
+                        elif word == "--env-file":
+                            env_position = i + 1 if env_position is None else 0
                 primary = graph.graph_id(previous["primaryOutputId"])
                 join.debit("sysroot_pair", 2)
-                roles = rustc_roles(words, primary, key[7][0], available, producer, tables)
-                rows.append([primary, key[0], key[2], key[3], key[6], key[9], rustc_word_summary(words, roles), roles])
+                offer = None
+                if not eligible:
+                    roles = rustc_roles(words, primary, key[7][0], available, producer, tables)
+                else:
+                    offer = []
+                    roles = rustc_roles(words, primary, key[7][0], available, producer, tables,
+                                        observe_ordered=offer.append)
+                summary = rustc_word_summary(words, roles)
+                rows.append([primary, key[0], key[2], key[3], key[6], key[9], summary, roles])
+                if offer and not any(summary[4][:2]):
+                    ordered = _ordered_word_row(offer[0], primary, words, roles, available, producer, tables,
+                                                env_position)
+                    if ordered is not None:
+                        # The hexadecimal payload is already materialized for
+                        # primary roles. Quote it without a second large encode.
+                        cohort_wire += bool(ordered_wire or cohort_wire)
+                        cohort_wire += len(ordered[1]) + len(encode([primary, "", ordered[2], ordered[3]]))
+                        if ordered_fits(cohort_wire):
+                            ordered_rows.append(ordered)
+                        else:
+                            ordered_rows = None
+                    ordered = None
+                offer = None
             if expected:
                 raise ValueError("Rustc family cohort missing rows")
             marker = [len(keys),len(rows),hashlib.sha256(selected).hexdigest()]
@@ -664,6 +748,16 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
             report["cohorts"].append(marker)
             report["actions"].extend(rows)
             wire += added
+            if ordered_active:
+                # Supplemental evidence is all-or-nothing and never displaces
+                # a legacy cohort. A refused cohort commits neither projection.
+                if ordered_rows is None:
+                    ordered_active = False
+                    report["ordered"].clear()
+                    ordered_wire = 0
+                else:
+                    report["ordered"].extend(ordered_rows)
+                    ordered_wire += cohort_wire
         except DiskGrowthExceeded:
             raise
         except (ValueError, KeyError, TypeError, RecursionError, RuntimeError, subprocess.TimeoutExpired, subprocess.CalledProcessError):
@@ -683,6 +777,7 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
         finally:
             # No raw narrow capture, word array or graph-local table survives to the next cohort.
             selected = narrow = nt = narrow_actions = rows = available = words = action = roles = memo = None
+            ordered_rows = offer = ordered = None
     phase("serialize")
     report["actions"].sort(key=lambda row: row[0])
     if prefix_ids is not None and len(prefix_ids) == prior_prefix_count:
@@ -691,6 +786,13 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
         wire += len(encode(prefix_ids)) - len(b"null")
     if observe_prefix is not None:
         observe_prefix(None if report.get("prior_prefix") is None else tuple(report["prior_prefix"]))
+    if ordered_words:
+        # A later refusal marker also consumes the shared envelope.
+        if not ordered_fits(0):
+            report["ordered"].clear()
+        else:
+            report["ordered"].sort(key=lambda row: row[0])
+            wire += ordered_wire
     result = encode(report)
     if len(result) > max_wire or len(result) > wire:
         raise RustcFamilyCaptureRefusal("wire_bound")

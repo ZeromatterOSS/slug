@@ -449,6 +449,13 @@ fn append_spawn(
         let wrapper_calls = fields
             .as_ref()
             .and_then(|fields| fields.rustc_wrapper.as_ref()?.coordinates(action));
+        // Never replace a selected cache or mapper observation. The family
+        // probe borrows only this action until its single ordinary render ends.
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+        let family_probe = fields
+            .as_ref()
+            .filter(|_| selected_calls.is_none() && wrapper_calls.is_none())
+            .and_then(|fields| fields.prepare_family_rustc(action));
         let offset_storage = fields.as_ref().and_then(|fields| {
             #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
             let ends = fields.spawn_segment_ends(
@@ -489,6 +496,13 @@ fn append_spawn(
                         (0, |file: &slug_build_api_v2::AnalysisArtifact| fields.rustc_wrapper_file(file)),
                     );
                 }
+                #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+                if let Some(Ok(probe)) = &family_probe {
+                    let calls = probe.calls();
+                    return spawn.observe_unspilled_argv_mapped_calls(
+                        args_context, ends, calls, &mut call_ranges[..calls.len()], |_, _, _| {},
+                    );
+                }
                 spawn.observe_unspilled_argv(args_context, ends)
             })
             .transpose()
@@ -517,7 +531,7 @@ fn append_spawn(
                 fields.observe_cache_rustc(spawn, argv, observed.as_ref());
             }
             #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
-            fields.observe_family_spawn(action, argv, observed.as_ref());
+            fields.observe_family_spawn(action, argv, observed.as_ref(), family_probe, &call_ranges);
             fields.spawn(
                 spawn,
                 argv,

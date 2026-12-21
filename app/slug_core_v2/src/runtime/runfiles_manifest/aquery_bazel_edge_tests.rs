@@ -1435,44 +1435,9 @@ fn collect_bazel_projection(
                     let path = parts.join("/");
                     Ok((InputRef::Produced { action: producer, output }.pack()?, role.word_hash(&path)))
                 });
-                request.bind_stdlib_search(&mut bound,|work,record| {
-                    use sha2::Digest;
-                    const STDLIB:&str="rustc_stdlib_bazel_member";
-                    let paths=request.paths.as_ref().ok_or(STDLIB)?;
-                    let &(anchor,_)=producers.get(&paths.donor).ok_or(STDLIB)?;
-                    let donor=originals[anchor];
-                    let target=id(&donor["targetId"]).map_err(|_|STDLIB)?;
-                    let configuration=id(&donor["configurationId"]).map_err(|_|STDLIB)?;
-                    let artifact=index.artifacts.get(&paths.donor).ok_or(STDLIB)?;
-                    let path=metered_artifact_components(&index.fragments,
-                        id(&artifact["pathFragmentId"]).map_err(|_|STDLIB)?,inventory::MAX_PATH_BYTES,
-                        ||debit(work,1,"Bazel Rustc stdlib work limit"),
-                    ).map_err(|_|STDLIB)?;
-                    let (leaf,root)=path.split_last().ok_or(STDLIB)?;
-                    if *leaf!="rust.sysroot" || root.is_empty(){return Err(STDLIB);}
-                    for &artifact in &raw_inputs {
-                        debit(work,1,"Bazel Rustc stdlib work limit").map_err(|_|STDLIB)?;
-                        let Some(&(producer,output))=producers.get(&artifact) else {continue;};
-                        let row=originals[producer];
-                        if text(row,"mnemonic").ok()!=Some("Symlink") || id(&row["targetId"]).ok()!=Some(target)
-                            || id(&row["configurationId"]).ok()!=Some(configuration) {continue;}
-                        let member=index.artifacts.get(&artifact).ok_or(STDLIB)?;
-                        let [only]=rows(row,"outputIds").map_err(|_|STDLIB)? else {return Err(STDLIB);};
-                        if flag(member,"isTreeArtifact").map_err(|_|STDLIB)? || row.get("unresolvedSymlinkTarget").is_some()
-                            || !rows(row,"aspectDescriptorIds").map_err(|_|STDLIB)?.is_empty()
-                            || id(only).map_err(|_|STDLIB)?!=artifact || optional_id(row,"primaryOutputId").map_err(|_|STDLIB)?!=Some(artifact)
-                        {return Err(STDLIB);}
-                        let path=metered_artifact_components(&index.fragments,
-                            id(&member["pathFragmentId"]).map_err(|_|STDLIB)?,inventory::MAX_PATH_BYTES,
-                            ||debit(work,1,"Bazel Rustc stdlib work limit"),
-                        ).map_err(|_|STDLIB)?;
-                        let (_,parent)=path.split_last().ok_or(STDLIB)?;
-                        if !parent.starts_with(root){continue;}
-                        debit(work,1+component_bytes(parent).div_ceil(64),"Bazel Rustc stdlib work limit").map_err(|_|STDLIB)?;
-                        let hash=sha2::Sha256::digest(parent.join("/").as_bytes()).into();
-                        record(InputRef::Produced {action:producer,output}.pack()?,hash,work)?;
-                    }
-                    Ok(())
+                request.bind_stdlib_search(&mut bound, |work, record| {
+                    let donor = request.paths.as_ref().ok_or("rustc_stdlib_bazel_member")?.donor;
+                    visit_stdlib_inputs(donor, &index, &raw_inputs, &originals, &producers, work, record)
                 });
                 request.bind_contributors(&mut bound, |id, required| {
                     let &(producer, output) = producers.get(&id).ok_or(ROLE)?;
@@ -1556,6 +1521,11 @@ fn collect_bazel_projection(
                         ||debit(&mut rustc_family_work,1,"Rustc family role path work")).ok()?;
                     Some((producer,slot,parts.join("/")))
                 });
+                capture.bind_ordered(primary, ordinal, &mut rustc_family_work, |request, work| {
+                    bind_ordered_files(
+                        request, &index, &raw_inputs, &originals, &producers, work,
+                    )
+                });
                 Ok(())
             })();
             if captured.is_err(){capture.refuse_rustc();}
@@ -1599,6 +1569,10 @@ fn collect_bazel_projection(
             });
         }
     }
+    // Ordered render evidence can use only the unspent part of this walk.
+    if let Some(capture) = family_commands {
+        capture.finish_rustc_binding(rustc_family_work);
+    }
     Ok((
         EdgeGraph {
             actions,
@@ -1607,6 +1581,170 @@ fn collect_bazel_projection(
         },
         capture,
     ))
+}
+
+#[cfg(feature = "installed-cquery-diagnostic")]
+fn visit_stdlib_inputs(
+    donor_id: u32,
+    index: &BazelGraph<'_>,
+    raw_inputs: &HashSet<u32>,
+    originals: &[&Value],
+    producers: &HashMap<u32, (usize, usize)>,
+    work: &mut usize,
+    record: &mut dyn FnMut(
+        super::edges::PackedInputRef,
+        [u8; 32],
+        &mut usize,
+    ) -> Result<(), &'static str>,
+) -> Result<(), &'static str> {
+    use sha2::Digest;
+    const STDLIB: &str = "rustc_stdlib_bazel_member";
+    let &(anchor, _) = producers.get(&donor_id).ok_or(STDLIB)?;
+    let donor = originals[anchor];
+    let target = id(&donor["targetId"]).map_err(|_| STDLIB)?;
+    let configuration = id(&donor["configurationId"]).map_err(|_| STDLIB)?;
+    let artifact = index.artifacts.get(&donor_id).ok_or(STDLIB)?;
+    let path = metered_artifact_components(
+        &index.fragments,
+        id(&artifact["pathFragmentId"]).map_err(|_| STDLIB)?,
+        inventory::MAX_PATH_BYTES,
+        || debit(work, 1, "Bazel Rustc stdlib work limit"),
+    )
+    .map_err(|_| STDLIB)?;
+    let (leaf, root) = path.split_last().ok_or(STDLIB)?;
+    if *leaf != "rust.sysroot" || root.is_empty() {
+        return Err(STDLIB);
+    }
+    for &artifact in raw_inputs {
+        debit(work, 1, "Bazel Rustc stdlib work limit").map_err(|_| STDLIB)?;
+        let Some(&(producer, output)) = producers.get(&artifact) else {
+            continue;
+        };
+        let row = originals[producer];
+        if text(row, "mnemonic").ok() != Some("Symlink")
+            || id(&row["targetId"]).ok() != Some(target)
+            || id(&row["configurationId"]).ok() != Some(configuration)
+        {
+            continue;
+        }
+        let member = index.artifacts.get(&artifact).ok_or(STDLIB)?;
+        let [only] = rows(row, "outputIds").map_err(|_| STDLIB)? else {
+            return Err(STDLIB);
+        };
+        if flag(member, "isTreeArtifact").map_err(|_| STDLIB)?
+            || row.get("unresolvedSymlinkTarget").is_some()
+            || !rows(row, "aspectDescriptorIds")
+                .map_err(|_| STDLIB)?
+                .is_empty()
+            || id(only).map_err(|_| STDLIB)? != artifact
+            || optional_id(row, "primaryOutputId").map_err(|_| STDLIB)? != Some(artifact)
+        {
+            return Err(STDLIB);
+        }
+        let path = metered_artifact_components(
+            &index.fragments,
+            id(&member["pathFragmentId"]).map_err(|_| STDLIB)?,
+            inventory::MAX_PATH_BYTES,
+            || debit(work, 1, "Bazel Rustc stdlib work limit"),
+        )
+        .map_err(|_| STDLIB)?;
+        let (_, parent) = path.split_last().ok_or(STDLIB)?;
+        if !parent.starts_with(root) {
+            continue;
+        }
+        debit(
+            work,
+            1 + component_bytes(parent).div_ceil(64),
+            "Bazel Rustc stdlib work limit",
+        )
+        .map_err(|_| STDLIB)?;
+        let hash = sha2::Sha256::digest(parent.join("/").as_bytes()).into();
+        record(
+            InputRef::Produced {
+                action: producer,
+                output,
+            }
+            .pack()?,
+            hash,
+            work,
+        )?;
+    }
+    Ok(())
+}
+
+#[cfg(feature = "installed-cquery-diagnostic")]
+fn bind_ordered_files(
+    request: cargo_fields::ordered::Request,
+    index: &BazelGraph<'_>,
+    inputs: &HashSet<u32>,
+    originals: &[&Value],
+    producers: &HashMap<u32, (usize, usize)>,
+    work: &mut usize,
+) -> Result<cargo_fields::ordered::Bound, &'static str> {
+    use sha2::Digest;
+    use sha2::Sha256;
+    const OPEN: &str = "rustc_family_declaration";
+    let mut file = |artifact: u32, family: &str, input: bool| {
+        let &(action, output) = producers.get(&artifact).ok_or(OPEN)?;
+        let raw = originals[action];
+        let node = index.artifacts.get(&artifact).ok_or(OPEN)?;
+        let [only] = rows(raw, "outputIds").map_err(|_| OPEN)? else {
+            return Err(OPEN);
+        };
+        if input && !inputs.contains(&artifact)
+            || text(raw, "mnemonic").map_err(|_| OPEN)? != family
+            || flag(node, "isTreeArtifact").map_err(|_| OPEN)?
+            || !rows(raw, "aspectDescriptorIds")
+                .map_err(|_| OPEN)?
+                .is_empty()
+            || raw.get("unresolvedSymlinkTarget").is_some()
+            || id(only).map_err(|_| OPEN)? != artifact
+            || optional_id(raw, "primaryOutputId").map_err(|_| OPEN)? != Some(artifact)
+        {
+            return Err(OPEN);
+        }
+        let parts = metered_artifact_components(
+            &index.fragments,
+            id(&node["pathFragmentId"]).map_err(|_| OPEN)?,
+            inventory::MAX_PATH_BYTES,
+            || debit(work, 1, OPEN),
+        )
+        .map_err(|_| OPEN)?;
+        debit(work, 4 + component_bytes(&parts).div_ceil(64), OPEN).map_err(|_| OPEN)?;
+        Ok((
+            InputRef::Produced { action, output }.pack()?,
+            parts.join("/"),
+            raw,
+        ))
+    };
+    let (_, compiler_path, compiler) = file(request.compiler, "ExecutableSymlink", true)?;
+    let (anchor, marker_path, marker) = file(request.marker, "FileWrite", false)?;
+    let root = marker_path
+        .strip_suffix("/rust.sysroot")
+        .filter(|p| !p.is_empty())
+        .ok_or(OPEN)?;
+    if compiler_path.strip_prefix(root) != Some("/bin/rustc")
+        || flag(marker, "isExecutable").map_err(|_| OPEN)?
+        || id(&marker["targetId"]).map_err(|_| OPEN)?
+            != id(&compiler["targetId"]).map_err(|_| OPEN)?
+        || id(&marker["configurationId"]).map_err(|_| OPEN)?
+            != id(&compiler["configurationId"]).map_err(|_| OPEN)?
+    {
+        return Err(OPEN);
+    }
+    let env = request
+        .env
+        .map(|(at, artifact)| {
+            let (input, path, _) = file(artifact, "ExtractCargoTomlEnvVars", true)?;
+            Ok::<_, &'static str>((at, input, Sha256::digest(path.as_bytes()).into()))
+        })
+        .transpose()?;
+    let marker_id = request.marker;
+    request.bind(anchor, root, env, work, |remaining, record| {
+        visit_stdlib_inputs(
+            marker_id, index, inputs, originals, producers, remaining, record,
+        )
+    })
 }
 
 #[cfg(feature = "installed-cquery-diagnostic")]

@@ -233,7 +233,7 @@ pub(super) fn primary_output_words(
 // the whole ordered group, including repeated Files, to the ordinary render.
 fn env_file_words<'a>(
     action: &ConfiguredAction, observed: &ObservedSpawnArguments<'_>, producers: &Producers<'a>,
-    inputs: &mut InputRoles,
+    mut require: impl FnMut([u16; 2], &AnalysisArtifact) -> Result<(), &'static str>,
 ) -> Result<Vec<(u16, ArtifactSlot<'a>)>, &'static str> {
     let spawn = action.spawn_spec().ok_or(LOGICAL)?;
     let Some(RetainedCommandLineSegment::ArgsSnapshot(snapshot)) = spawn.command_line().segments().first() else { return Err(LOGICAL) };
@@ -261,7 +261,7 @@ fn env_file_words<'a>(
         };
         let (artifact, coordinate) = ArtifactSlot::resolve(producers, file)?;
         if !artifact.output.shares_backing_with(output) || argv[position] != artifact.output.path() { return Err(LOGICAL); }
-        inputs.require(coordinate)?;
+        require(coordinate, file)?;
         result.try_reserve_exact(1).map_err(|_| LOGICAL)?;
         result.push((u16::try_from(position).map_err(|_| LOGICAL)?, artifact));
     }
@@ -629,7 +629,7 @@ impl<'a> Probe<'a> {
                 Ok(words)
             });
             let env_files = if self.request.logical_words {
-                self.roles.as_mut().ok().and_then(|roles| env_file_words(action, observed, producers, roles).ok()).unwrap_or_default()
+                self.roles.as_mut().ok().and_then(|roles| env_file_words(action, observed, producers, |coordinate, _| roles.require(coordinate)).ok()).unwrap_or_default()
             } else { Vec::new() };
             let tree_roles = if self.request.logical_words { tree_words(action, observed, producers) } else { Vec::new() };
             let stdlib_search = self.stdlib_file_roles.take().map(|prepared| {
@@ -771,6 +771,147 @@ fn prove_stdlib_search<'a>(
         members,
         digest,
     })
+}
+
+/// Extra evidence for a single wrapped command selected by the paired graph.
+/// No probe, call range or borrowed File survives the per-action callback.
+pub(in crate::runtime) struct FamilyRequest {
+    pub(in crate::runtime) env_file: bool,
+}
+
+impl FamilyRequest {
+    pub(in crate::runtime) fn quote(&self) -> usize {
+        super::rustc_sysroot::VISITS
+            + super::RUSTC_FILE_ROLE_VISITS
+            + if self.env_file { FAMILY_ENV_VISITS } else { 0 }
+    }
+}
+
+const FAMILY_ENV_VISITS: usize = 2048;
+
+pub(in crate::runtime) struct FamilyProbe<'a> {
+    action: &'a ConfiguredAction,
+    request: FamilyRequest,
+    calls: RustcObservedCalls,
+    donor: SysrootDonor<'a>,
+    files: super::PreparedRustcFileRoles<'a>,
+}
+
+pub(in crate::runtime) struct FamilyPaths<'a> {
+    pub(in crate::runtime) donor: ArtifactSlot<'a>,
+    pub(in crate::runtime) position: usize,
+    pub(in crate::runtime) stdlib: StdlibSearchObservation<'a>,
+    pub(in crate::runtime) env: Option<(u16, ArtifactSlot<'a>)>,
+}
+
+impl<'a> FamilyProbe<'a> {
+    pub(super) fn prepare(
+        action: &'a ConfiguredAction,
+        request: FamilyRequest,
+    ) -> Result<Self, &'static str> {
+        let donor = SysrootDonor::admit(action)?;
+        let mut calls = RustcObservedCalls::new(donor.call);
+        let files = super::PreparedRustcFileRoles::for_action(action, &mut calls)
+            .map_err(|_| "rustc_family_file_registration")?;
+        Ok(Self {
+            action,
+            request,
+            calls,
+            donor,
+            files,
+        })
+    }
+
+    pub(in crate::runtime) fn calls(&self) -> &[[usize; 2]] {
+        self.calls.as_slice()
+    }
+
+    pub(super) fn capture<'p>(
+        self,
+        ordinal: u32,
+        action: &'p ConfiguredAction,
+        observed: Option<&ObservedSpawnArguments<'_>>,
+        ranges: &RustcObservedCallRanges,
+        declarations: &[u8; 32],
+        producers: &Producers<'p>,
+    ) -> Result<FamilyPaths<'p>, &'static str>
+    where
+        'a: 'p,
+    {
+        if !std::ptr::eq(action, self.action) {
+            return Err(SCOPE);
+        }
+        let spawn = action.spawn_spec().ok_or(SCOPE)?;
+        let observed = observed
+            .filter(|o| o.execution_directories_for(spawn))
+            .ok_or(RANGE)?;
+        let parameter = spawn
+            .observe_forced_multiline_param(observed.argv(), observed.segment_ends())
+            .ok_or(RANGE)?;
+        let rendered = RustcRenderedCalls {
+            observed,
+            parameter: &parameter,
+            declarations,
+            ordinal,
+        };
+        let range = self.calls.range(ranges, self.donor.call);
+        let proof = self.donor.prove_typed(&rendered, range, producers)?;
+        let (donor, coordinate) = ArtifactSlot::resolve(producers, proof.anchor)?;
+        if coordinate != proof.producer {
+            return Err(ROLE);
+        }
+        let stdlib =
+            prove_stdlib_search(self.files, &rendered, self.calls, ranges, producers, &donor)?;
+        let env = if self.request.env_file {
+            let mut remaining = FAMILY_ENV_VISITS;
+            let mut files = env_file_words(action, observed, producers, |_, file| {
+                family_env_input(spawn.inputs(), file, &mut remaining)
+            })?;
+            if files.len() != 1 {
+                return Err("rustc_family_env_file_count");
+            }
+            files.pop()
+        } else {
+            None
+        };
+        Ok(FamilyPaths {
+            donor,
+            position: proof.positions[2],
+            stdlib,
+            env,
+        })
+    }
+}
+
+// The graph also contains tools and the executable. Require the exact scalar
+// File in the Input role independently before comparing its paired coordinate.
+fn family_env_input(
+    inputs: &slug_build_api_v2::ArtifactInputs,
+    file: &AnalysisArtifact,
+    remaining: &mut usize,
+) -> Result<(), &'static str> {
+    use slug_build_api_v2::ArtifactInputSource;
+    const OPEN: &str = "rustc_family_env_input";
+    let mut charge = |visits: usize, bytes: usize| {
+        *remaining = remaining
+            .checked_sub(visits + bytes.div_ceil(64))
+            .ok_or(OPEN)?;
+        Ok::<_, &'static str>(())
+    };
+    for input in inputs.sources() {
+        charge(1, 0)?;
+        let found = match input {
+            ArtifactInputSource::Direct(value) => value == file,
+            ArtifactInputSource::Depset(set) => set
+                .contains_charged(file, &mut charge, || OPEN)
+                .map_err(|_| OPEN)?,
+            ArtifactInputSource::FilesToRun(_) => false,
+        };
+        if found {
+            return Ok(());
+        }
+    }
+    Err(OPEN)
 }
 
 fn verify_wrapper_words(

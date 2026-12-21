@@ -522,6 +522,8 @@ impl<'a> AqueryDeclarationReceipt<'a> {
             rustc_wrapper: None,
             #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
             family_command: None,
+            #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+            family_declarations: self.declarations.sha256,
             manifest_layout: ManifestLayoutReceipt::default(),
             cpp_values: None,
         }
@@ -1671,6 +1673,8 @@ pub(super) struct ActionFields<'a> {
     #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
     pub(super) rustc_wrapper: Option<rustc_wrapper::Probe<'a>>,
     #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    family_declarations: [u8; 32],
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
     pub(super) family_command: Option<std::rc::Rc<std::cell::RefCell<dyn FamilyCommandObserver + 'a>>>,
     manifest_layout: ManifestLayoutReceipt,
     cpp_values: Option<cpp_values::CppValues>,
@@ -1720,7 +1724,18 @@ impl CppWordOrigin {
 pub(in crate::runtime) trait FamilyCommandObserver {
     fn wants_rustc_family(&self, _ordinal:u32) -> bool { false }
     fn admit_rustc_roles(&mut self, _ordinal:u32, _action:&ConfiguredAction, _argv:&[String]) -> FamilyRustcRolePlan { FamilyRustcRolePlan::default() }
-    fn rustc_family(&mut self, _ordinal:u32, _argv:&[String], _roles:&[FamilyRustcRole<'_>], _plan:FamilyRustcRolePlan) {}
+    fn reserve_ordered_rustc(&mut self, _ordinal: u32) -> Option<rustc_wrapper::FamilyRequest> {
+        None
+    }
+    fn rustc_family(
+        &mut self,
+        _ordinal: u32,
+        _argv: &[String],
+        _roles: &[FamilyRustcRole<'_>],
+        _plan: FamilyRustcRolePlan,
+        _paths: Option<Result<rustc_wrapper::FamilyPaths<'_>, &'static str>>,
+    ) {
+    }
     fn spawn(&mut self, ordinal:u32, action:&ConfiguredAction, argv:&[String],
         coordinate:&dyn Fn(&AnalysisArtifact)->Option<(u32,u32)>, cargo_authority:bool);
     fn cpp(&mut self, ordinal:u32, view:ConfiguredCppCompileActionView<'_>, options:&[CompactString],
@@ -1734,6 +1749,7 @@ pub(in crate::runtime) struct FamilyRustcRolePlan {
     pub(in crate::runtime) wrapper: bool,
     pub(in crate::runtime) primary: bool,
     pub(in crate::runtime) compiler: Option<[usize; 2]>,
+    pub(in crate::runtime) ordered: bool,
     pub(in crate::runtime) prior_summary: bool,
     pub(in crate::runtime) prior_roles: bool,
 }
@@ -2213,21 +2229,37 @@ struct PreparedRustcFileRoles<'a> {
 #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
 impl<'a> PreparedRustcFileRoles<'a> {
     fn admit(request: &mut RustcCallRangeRequest<'a>) -> Result<Self, GraphReceiptError> {
-        let view = slug_analysis_v2::ConfiguredSpawnActionView::from_configured_action(request.action)
+        Self::for_action(request.action, &mut request.observed_calls)
+    }
+
+    fn for_action(
+        action: &'a ConfiguredAction,
+        calls: &mut RustcObservedCalls,
+    ) -> Result<Self, GraphReceiptError> {
+        let view = slug_analysis_v2::ConfiguredSpawnActionView::from_configured_action(action)
             .map_err(GraphReceiptError::Unsupported)?;
         let mut work_left = RUSTC_FILE_ROLE_VISITS;
         let owner = rust_dirname_owner::admit(
             &view,
-            &request.action.context().owner().artifact_owner(),
+            &action.context().owner().artifact_owner(),
             &mut work_left,
         )?;
         let (stdlib, out_dir) = owner.range_coordinates();
-        let out_dir = out_dir.ok_or(GraphReceiptError::Unsupported("rustc_file_role_out_dir_registration"))?;
-        let mut calls = request.observed_calls;
-        calls.insert(stdlib).and_then(|()| calls.insert(out_dir))
+        let out_dir = out_dir.ok_or(GraphReceiptError::Unsupported(
+            "rustc_file_role_out_dir_registration",
+        ))?;
+        let mut selected = *calls;
+        selected
+            .insert(stdlib)
+            .and_then(|()| selected.insert(out_dir))
             .map_err(GraphReceiptError::Unsupported)?;
-        request.observed_calls = calls;
-        Ok(Self { owner, stdlib, out_dir, work_left })
+        *calls = selected;
+        Ok(Self {
+            owner,
+            stdlib,
+            out_dir,
+            work_left,
+        })
     }
 
     fn prove(
@@ -3720,21 +3752,62 @@ impl ActionFields<'_> {
     }
 
     #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
-    pub(super) fn observe_family_spawn(&mut self, action:&ConfiguredAction, argv:&[String], observed:Option<&ObservedSpawnArguments<'_>>) {
+    pub(super) fn prepare_family_rustc<'a>(
+        &self,
+        action: &'a ConfiguredAction,
+    ) -> Option<Result<rustc_wrapper::FamilyProbe<'a>, &'static str>> {
+        let request = self
+            .family_command
+            .as_ref()?
+            .borrow_mut()
+            .reserve_ordered_rustc(self.ordinal)?;
+        Some(rustc_wrapper::FamilyProbe::prepare(action, request))
+    }
+
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    pub(super) fn observe_family_spawn(
+        &mut self,
+        action: &ConfiguredAction,
+        argv: &[String],
+        observed: Option<&ObservedSpawnArguments<'_>>,
+        ordered: Option<Result<rustc_wrapper::FamilyProbe<'_>, &'static str>>,
+        ranges: &RustcObservedCallRanges,
+    ) {
         if let Some(observer) = self.family_command.as_ref() {
             let mut rustc = observer.borrow_mut();
             if rustc.wants_rustc_family(self.ordinal) {
                 let mut plan = rustc.admit_rustc_roles(self.ordinal, action, argv);
                 let roles = if plan.wrapper || plan.primary || plan.compiler.is_some() {
                     self.family_rustc_roles(action, observed, &mut plan)
-                } else { Vec::new() };
-                rustc.rustc_family(self.ordinal, argv, &roles, plan);
+                } else {
+                    Vec::new()
+                };
+                let paths = ordered.filter(|_| plan.ordered).map(|probe| {
+                    probe?.capture(
+                        self.ordinal,
+                        action,
+                        observed,
+                        ranges,
+                        &self.family_declarations,
+                        &self.producers,
+                    )
+                });
+                rustc.rustc_family(self.ordinal, argv, &roles, plan, paths);
                 return;
             }
             drop(rustc);
-            let coordinate=|artifact:&AnalysisArtifact| declared_artifact_coordinate(&self.producers,artifact);
-            let authority=cargo_manifest_inputs::pinned_command_authority(action,self.ordinal,argv,&coordinate);
-            observer.borrow_mut().spawn(self.ordinal,action,argv,&coordinate,authority);
+            let coordinate = |artifact: &AnalysisArtifact| {
+                declared_artifact_coordinate(&self.producers, artifact)
+            };
+            let authority = cargo_manifest_inputs::pinned_command_authority(
+                action,
+                self.ordinal,
+                argv,
+                &coordinate,
+            );
+            observer
+                .borrow_mut()
+                .spawn(self.ordinal, action, argv, &coordinate, authority);
         }
     }
 
@@ -5682,6 +5755,8 @@ fn aquery_rustc_parameter_survives_field_writer_refusal() {
         rustc_wrapper: None,
         #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
         family_command: None,
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+        family_declarations: [0; 32],
         manifest_layout: ManifestLayoutReceipt::default(),
         cpp_values: None,
     };

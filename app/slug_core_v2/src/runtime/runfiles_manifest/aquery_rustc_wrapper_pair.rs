@@ -72,7 +72,7 @@ struct BoundContributors {
 use crate::runtime::aquery_receipt::rustc_wrapper::{MAX_STDLIB_FILES,StdlibSearchObservation};
 const STDLIB_SEARCH: &str="rustc_stdlib_search_pair";
 
-struct BoundStdlibSearch {
+pub(super) struct BoundStdlibSearch {
     range:[usize;2],
     // Actual same-donor generated inputs under each observed directory,
     // ordered by operand position and exact packed producer coordinate.
@@ -84,58 +84,98 @@ fn stdlib_debit(work:&mut usize,amount:usize)->Result<(),&'static str> {
     Ok(())
 }
 
-fn bind_stdlib_search_words(words:&LogicalWords,source_position:usize,
-    visit:impl FnOnce(&mut usize,&mut dyn FnMut(PackedInputRef,[u8;32],&mut usize)->Result<(),&'static str>)->Result<(),&'static str>,
-)->Result<BoundStdlibSearch,&'static str> {
-    let mut work=crate::runtime::aquery_receipt::RUSTC_FILE_ROLE_VISITS;
-    stdlib_debit(&mut work,words.hashes.len())?;
-    let flag:[u8;32]=Sha256::digest(b"-L").into();
-    let mut positions=Vec::new();
-    positions.try_reserve_exact(MAX_STDLIB_FILES).map_err(|_|STDLIB_SEARCH)?;
-    if positions.capacity()!=MAX_STDLIB_FILES {return Err(STDLIB_SEARCH);}
-    for (index,pair) in words.hashes.windows(2).enumerate() {
-        if index>source_position && pair[0]==flag {
-            if positions.len()==positions.capacity(){return Err(STDLIB_SEARCH);}
-            positions.push((index+1,pair[1]));
+fn bind_stdlib_search_words(
+    words: &LogicalWords,
+    source_position: usize,
+    visit: impl FnOnce(
+        &mut usize,
+        &mut dyn FnMut(PackedInputRef, [u8; 32], &mut usize) -> Result<(), &'static str>,
+    ) -> Result<(), &'static str>,
+) -> Result<BoundStdlibSearch, &'static str> {
+    let mut work = crate::runtime::aquery_receipt::RUSTC_FILE_ROLE_VISITS;
+    bind_stdlib_search_words_metered(&mut work, words, source_position, visit)
+}
+
+pub(super) fn bind_stdlib_search_words_metered(
+    work: &mut usize,
+    words: &LogicalWords,
+    source_position: usize,
+    visit: impl FnOnce(
+        &mut usize,
+        &mut dyn FnMut(PackedInputRef, [u8; 32], &mut usize) -> Result<(), &'static str>,
+    ) -> Result<(), &'static str>,
+) -> Result<BoundStdlibSearch, &'static str> {
+    stdlib_debit(work, words.hashes.len())?;
+    let flag: [u8; 32] = Sha256::digest(b"-L").into();
+    let mut positions = Vec::new();
+    positions
+        .try_reserve_exact(MAX_STDLIB_FILES)
+        .map_err(|_| STDLIB_SEARCH)?;
+    if positions.capacity() != MAX_STDLIB_FILES {
+        return Err(STDLIB_SEARCH);
+    }
+    for (index, pair) in words.hashes.windows(2).enumerate() {
+        if index > source_position && pair[0] == flag {
+            if positions.len() == positions.capacity() {
+                return Err(STDLIB_SEARCH);
+            }
+            positions.push((index + 1, pair[1]));
         }
     }
-    let mut members:Vec<(usize,PackedInputRef)>=Vec::new();
-    members.try_reserve_exact(MAX_STDLIB_FILES).map_err(|_|STDLIB_SEARCH)?;
-    if members.capacity()!=MAX_STDLIB_FILES {return Err(STDLIB_SEARCH);}
-    visit(&mut work,&mut |input,hash,work| {
-        stdlib_debit(work,positions.len())?;
-        let mut matching=positions.iter().filter(|(_,expected)|*expected==hash);
-        let Some(&(position,_))=matching.next() else {return Ok(());};
-        if matching.next().is_some() || members.len()==members.capacity() {return Err(STDLIB_SEARCH);}
-        let member=(position,input);
+    let mut members: Vec<(usize, PackedInputRef)> = Vec::new();
+    members
+        .try_reserve_exact(MAX_STDLIB_FILES)
+        .map_err(|_| STDLIB_SEARCH)?;
+    if members.capacity() != MAX_STDLIB_FILES {
+        return Err(STDLIB_SEARCH);
+    }
+    visit(work, &mut |input, hash, work| {
+        stdlib_debit(work, positions.len())?;
+        let mut matching = positions.iter().filter(|(_, expected)| *expected == hash);
+        let Some(&(position, _)) = matching.next() else {
+            return Ok(());
+        };
+        if matching.next().is_some() || members.len() == members.capacity() {
+            return Err(STDLIB_SEARCH);
+        }
+        let member = (position, input);
         // Pay each actual comparison and shifted row in the tiny bounded
         // ordered set. No unaccounted sort or duplicate admission.
-        let mut lower=0;
-        let mut upper=members.len();
-        while lower<upper {
-            let middle=lower+(upper-lower)/2;
-            stdlib_debit(work,1)?;
+        let mut lower = 0;
+        let mut upper = members.len();
+        while lower < upper {
+            let middle = lower + (upper - lower) / 2;
+            stdlib_debit(work, 1)?;
             match members[middle].cmp(&member) {
-                std::cmp::Ordering::Less=>lower=middle+1,
-                std::cmp::Ordering::Greater=>upper=middle,
-                std::cmp::Ordering::Equal=>return Err(STDLIB_SEARCH),
+                std::cmp::Ordering::Less => lower = middle + 1,
+                std::cmp::Ordering::Greater => upper = middle,
+                std::cmp::Ordering::Equal => return Err(STDLIB_SEARCH),
             }
         }
-        stdlib_debit(work,1+members.len()-lower)?;
-        members.insert(lower,member);
+        stdlib_debit(work, 1 + members.len() - lower)?;
+        members.insert(lower, member);
         Ok(())
     })?;
-    if members.is_empty(){return Err(STDLIB_SEARCH);}
-    let first=members[0].0;
-    let mut position=first;
+    if members.is_empty() {
+        return Err(STDLIB_SEARCH);
+    }
+    let first = members[0].0;
+    let mut position = first;
     for rows in members.windows(2) {
-        if rows[0]==rows[1] {return Err(STDLIB_SEARCH);}
-        if rows[1].0!=position {
-            if rows[1].0!=position+2 {return Err(STDLIB_SEARCH);}
-            position=rows[1].0;
+        if rows[0] == rows[1] {
+            return Err(STDLIB_SEARCH);
+        }
+        if rows[1].0 != position {
+            if rows[1].0 != position + 2 {
+                return Err(STDLIB_SEARCH);
+            }
+            position = rows[1].0;
         }
     }
-    Ok(BoundStdlibSearch {range:[first-1,position+1],members})
+    Ok(BoundStdlibSearch {
+        range: [first - 1, position + 1],
+        members,
+    })
 }
 
 pub(super) struct BazelWanted {
@@ -968,56 +1008,154 @@ fn compare_contributors(
 }
 
 fn compare_stdlib_search(
-    bazel:&EdgeGraph,slug:&EdgeGraph,counterparts:&[usize],bazel_action:usize,slug_action:usize,
-    (left_donor,right_donor):(PackedInputRef,PackedInputRef),bound:&BoundStdlibSearch,local:&StdlibSearchObservation<'_>,
-)->Result<([u8;32],usize),&'static str> {
-    if bound.range!=local.range || local.range[0]>=local.range[1] || local.range[1]>MAX_WORDS
-        || (local.range[1]-local.range[0])%2!=0 || bound.members.is_empty() || local.members.is_empty()
-        || local.members.len()>MAX_STDLIB_FILES || bound.members.len()>MAX_STDLIB_FILES {return Err(STDLIB_SEARCH);}
-    let groups=(local.range[1]-local.range[0])/2;
-    let InputRef::Produced {action:left_anchor,..}=left_donor.unpack() else {return Err(STDLIB_SEARCH);};
-    let InputRef::Produced {action:right_anchor,..}=right_donor.unpack() else {return Err(STDLIB_SEARCH);};
-    let same_toolchain=|graph:&EdgeGraph,anchor:usize,action:usize| {
-        graph.actions.get(anchor).zip(graph.actions.get(action)).is_some_and(|(anchor,action)|
-            anchor.family=="FileWrite" && action.family=="Symlink"
-            && anchor.owner_id==action.owner_id && anchor.config_id==action.config_id)
+    bazel: &EdgeGraph,
+    slug: &EdgeGraph,
+    counterparts: &[usize],
+    bazel_action: usize,
+    slug_action: usize,
+    (left_donor, right_donor): (PackedInputRef, PackedInputRef),
+    bound: &BoundStdlibSearch,
+    local: &StdlibSearchObservation<'_>,
+) -> Result<([u8; 32], usize), &'static str> {
+    let mut work = crate::runtime::aquery_receipt::RUSTC_FILE_ROLE_VISITS;
+    compare_stdlib_search_metered(
+        &mut work,
+        bazel,
+        slug,
+        counterparts,
+        bazel_action,
+        slug_action,
+        (left_donor, right_donor),
+        bound,
+        local,
+    )
+}
+
+pub(super) fn compare_stdlib_search_metered(
+    work: &mut usize,
+    bazel: &EdgeGraph,
+    slug: &EdgeGraph,
+    counterparts: &[usize],
+    bazel_action: usize,
+    slug_action: usize,
+    (left_donor, right_donor): (PackedInputRef, PackedInputRef),
+    bound: &BoundStdlibSearch,
+    local: &StdlibSearchObservation<'_>,
+) -> Result<([u8; 32], usize), &'static str> {
+    if bound.range != local.range
+        || local.range[0] >= local.range[1]
+        || local.range[1] > MAX_WORDS
+        || (local.range[1] - local.range[0]) % 2 != 0
+        || bound.members.is_empty()
+        || local.members.is_empty()
+        || local.members.len() > MAX_STDLIB_FILES
+        || bound.members.len() > MAX_STDLIB_FILES
+    {
+        return Err(STDLIB_SEARCH);
+    }
+    let groups = (local.range[1] - local.range[0]) / 2;
+    let InputRef::Produced {
+        action: left_anchor,
+        ..
+    } = left_donor.unpack()
+    else {
+        return Err(STDLIB_SEARCH);
     };
-    let mut covered=[false;MAX_STDLIB_FILES];
-    let mut work=crate::runtime::aquery_receipt::RUSTC_FILE_ROLE_VISITS;
-    let mut digest=Sha256::new();
+    let InputRef::Produced {
+        action: right_anchor,
+        ..
+    } = right_donor.unpack()
+    else {
+        return Err(STDLIB_SEARCH);
+    };
+    let same_toolchain = |graph: &EdgeGraph, anchor: usize, action: usize| {
+        graph
+            .actions
+            .get(anchor)
+            .zip(graph.actions.get(action))
+            .is_some_and(|(anchor, action)| {
+                anchor.family == "FileWrite"
+                    && action.family == "Symlink"
+                    && anchor.owner_id == action.owner_id
+                    && anchor.config_id == action.config_id
+            })
+    };
+    let mut covered = [false; MAX_STDLIB_FILES];
+    let mut digest = Sha256::new();
     digest.update(b"slug.stage103.rustc-stdlib-observable-group-pair\0v1");
     digest.update(local.digest);
-    for value in [left_anchor,right_anchor,local.range[0],local.range[1],local.members.len(),groups] {
+    for value in [
+        left_anchor,
+        right_anchor,
+        local.range[0],
+        local.range[1],
+        local.members.len(),
+        groups,
+    ] {
         digest.update((value as u32).to_be_bytes());
     }
-    let mut seen_groups=0usize;
+    let mut seen_groups = 0usize;
     for member in &local.members {
-        let group=usize::from(member.group);
-        if group>=groups || group>seen_groups {return Err(STDLIB_SEARCH);}
-        if group==seen_groups {seen_groups+=1;}
-        let position=local.range[0]+2*group+1;
-        let mut found=None;
-        for (index,&(at,input)) in bound.members.iter().enumerate() {
-            stdlib_debit(&mut work,1)?;
-            if at!=position {continue;}
-            let InputRef::Produced {action,..}=input.unpack() else {return Err(STDLIB_SEARCH);};
-            if counterparts.get(action).copied()!=Some(member.file.producer) {continue;}
-            let left_inputs=bazel.actions.get(bazel_action).and_then(|row|row.inputs.as_ref()).ok_or(STDLIB_SEARCH)?;
-            let right_inputs=slug.actions.get(slug_action).and_then(|row|row.inputs.as_ref()).ok_or(STDLIB_SEARCH)?;
-            stdlib_debit(&mut work,4+left_inputs.len().max(1).ilog2() as usize
-                +right_inputs.len().max(1).ilog2() as usize+member.file.output.root_relative_path().len().div_ceil(64))?;
-            let paired=pair_output(bazel,slug,counterparts,input,&member.file).map_err(|_|STDLIB_SEARCH)?;
-            if !same_toolchain(bazel,left_anchor,action) || !same_toolchain(slug,right_anchor,member.file.producer)
-                || !has_input(bazel,bazel_action,input) || !has_input(slug,slug_action,paired)
-                || found.replace((index,paired)).is_some() {return Err(STDLIB_SEARCH);}
+        let group = usize::from(member.group);
+        if group >= groups || group > seen_groups {
+            return Err(STDLIB_SEARCH);
         }
-        let (index,paired)=found.ok_or(STDLIB_SEARCH)?;
-        covered[index]=true;
-        let InputRef::Produced {action,output}=paired.unpack() else {return Err(STDLIB_SEARCH);};
-        digest.update((action as u32).to_be_bytes());digest.update((output as u32).to_be_bytes());digest.update(member.group.to_be_bytes());
+        if group == seen_groups {
+            seen_groups += 1;
+        }
+        let position = local.range[0] + 2 * group + 1;
+        let mut found = None;
+        for (index, &(at, input)) in bound.members.iter().enumerate() {
+            stdlib_debit(work, 1)?;
+            if at != position {
+                continue;
+            }
+            let InputRef::Produced { action, .. } = input.unpack() else {
+                return Err(STDLIB_SEARCH);
+            };
+            if counterparts.get(action).copied() != Some(member.file.producer) {
+                continue;
+            }
+            let left_inputs = bazel
+                .actions
+                .get(bazel_action)
+                .and_then(|row| row.inputs.as_ref())
+                .ok_or(STDLIB_SEARCH)?;
+            let right_inputs = slug
+                .actions
+                .get(slug_action)
+                .and_then(|row| row.inputs.as_ref())
+                .ok_or(STDLIB_SEARCH)?;
+            stdlib_debit(
+                work,
+                4 + left_inputs.len().max(1).ilog2() as usize
+                    + right_inputs.len().max(1).ilog2() as usize
+                    + member.file.output.root_relative_path().len().div_ceil(64),
+            )?;
+            let paired = pair_output(bazel, slug, counterparts, input, &member.file)
+                .map_err(|_| STDLIB_SEARCH)?;
+            if !same_toolchain(bazel, left_anchor, action)
+                || !same_toolchain(slug, right_anchor, member.file.producer)
+                || !has_input(bazel, bazel_action, input)
+                || !has_input(slug, slug_action, paired)
+                || found.replace((index, paired)).is_some()
+            {
+                return Err(STDLIB_SEARCH);
+            }
+        }
+        let (index, paired) = found.ok_or(STDLIB_SEARCH)?;
+        covered[index] = true;
+        let InputRef::Produced { action, output } = paired.unpack() else {
+            return Err(STDLIB_SEARCH);
+        };
+        digest.update((action as u32).to_be_bytes());
+        digest.update((output as u32).to_be_bytes());
+        digest.update(member.group.to_be_bytes());
     }
-    if seen_groups!=groups || covered[..bound.members.len()].contains(&false) {return Err(STDLIB_SEARCH);}
-    Ok((digest.finalize().into(),groups))
+    if seen_groups != groups || covered[..bound.members.len()].contains(&false) {
+        return Err(STDLIB_SEARCH);
+    }
+    Ok((digest.finalize().into(), groups))
 }
 
 #[cfg(test)]
@@ -1072,7 +1210,7 @@ fn check_paired_stdlib_search_groups() {
     assert!(compare(&graph(),&graph(),&bound(&changed,&[(2,0),(3,1),(4,0)]).unwrap(),&local).is_err());
 }
 
-fn logical_artifact(input: PackedInputRef) -> Result<WordIdentity<'static>, &'static str> {
+pub(super) fn logical_artifact(input: PackedInputRef) -> Result<WordIdentity<'static>, &'static str> {
     match input.unpack() {
         InputRef::Produced { action, output } => Ok(WordIdentity::Artifact(FieldArtifactId::Produced { action, output })),
         _ => Err(PAIR),
@@ -1080,29 +1218,58 @@ fn logical_artifact(input: PackedInputRef) -> Result<WordIdentity<'static>, &'st
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum WordIdentity<'a> {
+pub(super) enum WordIdentity<'a> {
     Artifact(FieldArtifactId<'a>),
     Group { cohort: [u8; 32], group: u16 },
     Unpaired,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct WordRole<'a> {
-    position: usize,
-    identity: WordIdentity<'a>,
-    affix: &'static str,
+pub(super) struct WordRole<'a> {
+    pub(super) position: usize,
+    pub(super) identity: WordIdentity<'a>,
+    pub(super) affix: &'static str,
 }
 
 fn compare_logical_words(
     left: &LogicalWords, right: &LogicalWords, left_roles: &[WordRole<'_>], right_roles: &[WordRole<'_>],
     bazel_action: usize, slug_action: usize,
 ) -> Result<Value, &'static str> {
+    let comparison = compare_ordered_words(left, right, left_roles, right_roles)?;
+    let LogicalComparison { counts, first, sample, .. } = comparison;
+    Ok(json!({
+        "matched": counts[2] == 0, "scope": "cache_rustc_logical_words",
+        "bazel_action": bazel_action, "slug_action": slug_action,
+        "word_counts": [left.hashes.len(), right.hashes.len()], "counts": counts,
+        "first_open": first,
+        "open_grammar": sample,
+        "raw_sha256": [hex::encode(left.raw_sha256), hex::encode(right.raw_sha256)],
+        "normalized_sha256": (counts[2] == 0).then(|| hex::encode(comparison.digest)),
+    }))
+}
+
+pub(super) struct LogicalComparison {
+    pub(super) counts: [usize; 3],
+    pub(super) first: Option<(usize, &'static str)>,
+    pub(super) sample: Vec<(usize, &'static str, &'static str)>,
+    pub(super) digest: [u8; 32],
+}
+
+pub(super) fn compare_ordered_words(
+    left: &LogicalWords,
+    right: &LogicalWords,
+    left_roles: &[WordRole<'_>],
+    right_roles: &[WordRole<'_>],
+) -> Result<LogicalComparison, &'static str> {
     const INVALID: &str = "rustc_logical_word_role_order";
     for (words, roles) in [(left, left_roles), (right, right_roles)] {
-        if words.hashes.is_empty() || words.hashes.len() > MAX_WORDS
+        if words.hashes.is_empty()
+            || words.hashes.len() > MAX_WORDS
             || roles.len() > MAX_WORDS
             || roles.iter().any(|role| role.position >= words.hashes.len())
-            || roles.windows(2).any(|pair| pair[0].position >= pair[1].position)
+            || roles
+                .windows(2)
+                .any(|pair| pair[0].position >= pair[1].position)
         {
             return Err(INVALID);
         }
@@ -1116,7 +1283,10 @@ fn compare_logical_words(
     for position in 0..left.hashes.len().max(right.hashes.len()) {
         let mut roles = [None, None];
         for (index, side) in [left_roles, right_roles].into_iter().enumerate() {
-            if let Some(role) = side.get(cursors[index]).filter(|role| role.position == position) {
+            if let Some(role) = side
+                .get(cursors[index])
+                .filter(|role| role.position == position)
+            {
                 roles[index] = Some(*role);
                 cursors[index] += 1;
             }
@@ -1128,7 +1298,9 @@ fn compare_logical_words(
                 normalized.update(a);
                 None
             }
-            (Some(_), Some(_), [Some(a), Some(b)]) if a == b && a.identity != WordIdentity::Unpaired => {
+            (Some(_), Some(_), [Some(a), Some(b)])
+                if a == b && a.identity != WordIdentity::Unpaired =>
+            {
                 counts[1] += 1;
                 normalized.update([1]);
                 normalized.update((a.affix.len() as u32).to_be_bytes());
@@ -1161,21 +1333,23 @@ fn compare_logical_words(
             counts[2] += 1;
             first.get_or_insert((position, reason));
             if sample.len() < 8 {
-                let grammar = right.grammar.as_ref().and_then(|words| words.get(position))
-                    .map_or("unavailable", |&code| crate::runtime::aquery_receipt::rustc_wrapper::word_grammar_name(code));
+                let grammar = right
+                    .grammar
+                    .as_ref()
+                    .and_then(|words| words.get(position))
+                    .map_or("unavailable", |&code| {
+                        crate::runtime::aquery_receipt::rustc_wrapper::word_grammar_name(code)
+                    });
                 sample.push((position, reason, grammar));
             }
         }
     }
-    Ok(json!({
-        "matched": counts[2] == 0, "scope": "cache_rustc_logical_words",
-        "bazel_action": bazel_action, "slug_action": slug_action,
-        "word_counts": [left.hashes.len(), right.hashes.len()], "counts": counts,
-        "first_open": first,
-        "open_grammar": sample,
-        "raw_sha256": [hex::encode(left.raw_sha256), hex::encode(right.raw_sha256)],
-        "normalized_sha256": (counts[2] == 0).then(|| hex::encode(normalized.finalize())),
-    }))
+    Ok(LogicalComparison {
+        counts,
+        first,
+        sample,
+        digest: normalized.finalize().into(),
+    })
 }
 
 #[test]
@@ -1210,12 +1384,12 @@ fn logical_word_pair_only_normalizes_authenticated_ordered_artifacts() {
     assert_eq!(compare_logical_words(&left, &left, &unpaired, &unpaired, 0, 2).unwrap()["first_open"], json!([1, "role_position_or_identity"]));
 }
 
-fn has_input(graph: &EdgeGraph, action: usize, input: PackedInputRef) -> bool {
+pub(super) fn has_input(graph: &EdgeGraph, action: usize, input: PackedInputRef) -> bool {
     graph.actions.get(action).and_then(|row| row.inputs.as_ref())
         .is_some_and(|inputs| inputs.binary_search(&input).is_ok())
 }
 
-fn pair_output(
+pub(super) fn pair_output(
     bazel: &EdgeGraph, slug: &EdgeGraph, counterparts: &[usize],
     left: PackedInputRef, right: &ArtifactSlot<'_>,
 ) -> Result<PackedInputRef, &'static str> {

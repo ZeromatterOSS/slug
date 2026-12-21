@@ -393,29 +393,205 @@ class BootstrapFamilyCommandCaptureTest(unittest.TestCase):
                  "--out-dir=bazel-out/target/bin", "--edition=2024"]
         return broad, words
 
-    def _compiler_capture(self, broad, words):
+    def _family_capture(self, broad, words, *, extra_words=None, narrow_source=5, **options):
         from tools.v2_oracle import bootstrap_action_family_commands as family
         narrow = copy.deepcopy(broad)
-        narrow["actions"] = [a for a in narrow["actions"] if a["mnemonic"] == "Rustc"]
+        narrow["actions"] = [a for a in narrow["actions"] if a["mnemonic"] in ("Rustc", "RustcMetadata")]
         narrow["actions"][0]["arguments"] = ["rustc"]
-        narrow["actions"][1]["arguments"] = words
+        for action in narrow["actions"][1:]:
+            action["arguments"] = words if action["primaryOutputId"] == 6 else extra_words
         # A narrow graph can assign a different ID to the same compiler File.
         narrow["artifacts"][2]["id"] = 30
         inputs = narrow["depSetOfFiles"][0]["directArtifactIds"]
-        inputs[:] = [30 if i == 3 else i for i in inputs]
+        remap = {3: 30, 5: narrow_source}
+        inputs[:] = [remap.get(i, i) for i in inputs]
         root = Path("/virtual-held-release")
         base = root / "bazel"
         raw = _encode(broad)
         api = {"read_file": lambda path, cap: raw, "EDGE_CONFIGURATION_FLAGS": ["--keep_going"],
                "MAX_EDGE_GRAPH_BYTES": graph.CAPTURE_BYTES, "TARGET": "//pkg:root"}
         stats = []
+        options.setdefault("max_wire", family.MAX_SIDECAR)
         report = json.loads(family.capture_rustc(
             root, base, lambda *args, **kw: _encode(narrow), [f"--output_base={base}"],
             ["--keep_going"], root / "release-edges.json", hashlib.sha256(raw).hexdigest(),
-            api, max_wire=family.MAX_SIDECAR, observe_capture=stats.append))
+            api, observe_capture=stats.append, **options))
+        return report, stats[0]
+
+    def _compiler_capture(self, broad, words):
+        report, stats = self._family_capture(broad, words)
         self.assertEqual(report["all"], [[1, "Rustc"], [6, "Rustc"]])
         self.assertEqual([row[0] for row in report["actions"]], [1, 6])
-        return report["actions"][1], stats[0]
+        return report["actions"][1], stats
+
+    @staticmethod
+    def _word_hashes(words):
+        return "".join(hashlib.sha256(word.encode("utf-8")).hexdigest() for word in words)
+
+    def test_family_ordered_words_bind_each_primary_and_preserve_legacy_cohort(self):
+        broad, argv = self._compiler_fixture()
+        # Replace the repeated Symlink with a second compilation, queried in
+        # reverse primary order. Only the two non-role cfg values trade places.
+        selected = broad["actions"][-1]
+        broad["actions"][4:] = [{**selected, "primaryOutputId": 7, "outputIds": [7],
+                                 "actionKey": "d" * 64}, selected]
+        words = [argv[0], *argv[3:6], *argv[8:], "-L", "bazel-out/tool/bin/sysroot/lib",
+                 argv[6], "--cfg", "linux", "--cfg", "région"]
+        other = words.copy()
+        other[10], other[12] = other[12], other[10]
+
+        def capture(command=words, **options):
+            return self._family_capture(broad, command, extra_words=other, **options)[0]
+
+        legacy = capture()
+        prior = capture(prior_prefix_count=3)
+        self.assertEqual(legacy["version"], 1)
+        self.assertNotIn("ordered", legacy)
+        self.assertNotIn("prior_prefix", legacy)
+        self.assertEqual(prior, {**legacy, "version": 2, "prior_prefix": [1, 6, 7]})
+        options = {"prior_prefix_count": 3, "ordered_words": True}
+        ordered, stats = self._family_capture(broad, words, extra_words=other, **options)
+        offered, left, spent, failed = stats["work"]
+        self.assertEqual(offered, 2_000_000)
+        self.assertEqual(sum(spent.values()), offered - left)
+        self.assertIsNone(failed)
+        # Both eligible rows must fit at the exact legacy limit. A scan
+        # charged to primary 7 used to displace the final row and its cohort.
+        _, previous = self._family_capture(broad, words, extra_words=other, prior_prefix_count=3)
+        self.assertEqual(stats["work"], previous["work"])
+        with patch.object(graph, "RUST_WORK_LIMIT", offered - left):
+            self.assertEqual(capture(prior_prefix_count=3), prior)
+            self.assertEqual(capture(**options), ordered)
+        self.assertEqual(ordered, {**prior, "version": 3, "ordered": [
+            [6, self._word_hashes(words), [8, 4], None],
+            [7, self._word_hashes(other), [8, 4], None],
+        ]})
+        # The exact wire fits. One byte less cannot produce a partial cohort.
+        size = len(_encode(ordered))
+        self.assertEqual(capture(max_wire=size, **options), ordered)
+        limited = capture(max_wire=size - 1, **options)
+        self.assertEqual(limited, {**ordered, "ordered": []})
+        self.assertLess(len(_encode(limited)), size)
+        # Primary 7 was processed first. An ineligible peer preserves that
+        # offer, while a malformed command rolls the entire cohort back.
+        mixed = capture(words + ["--extern=x=x.rlib"], **options)
+        self.assertEqual(mixed["ordered"], ordered["ordered"][1:])
+        self.assertEqual(mixed["prior_prefix"], [1, 6, 7])
+        refused = capture(words + [None], **options)
+        self.assertEqual(refused["cohorts"], [[3, 0, "cohort_refused"]])
+        self.assertEqual(refused["actions"], [])
+        self.assertEqual(refused["ordered"], [])
+        self.assertIsNone(refused["prior_prefix"])
+
+    def test_family_ordered_words_preserve_the_exact_legacy_wire_and_work_limits(self):
+        broad, words = self._compiler_fixture()
+
+        def capture(**options):
+            return self._family_capture(broad, words, prior_prefix_count=2, **options)
+
+        legacy, stats = capture()
+        self.assertEqual(legacy["prior_prefix"], [1, 6])
+        expected = {**legacy, "version": 3, "ordered": []}
+        # V2 quotes a leading comma on both lists and reserves its prefix
+        # while the wire still contains null. Match the exact admission bound.
+        prefix = legacy["prior_prefix"]
+        reserve = 11 * len(prefix) + 16
+        cap = len(_encode(legacy)) + 2 + reserve - (len(_encode(prefix)) - len(b"null"))
+        with self.subTest(bound="wire"):
+            self.assertEqual(capture(max_wire=cap - 1)[0]["actions"], [])
+            self.assertEqual(capture(max_wire=cap)[0], legacy)
+            self.assertEqual(capture(max_wire=cap, ordered_words=True)[0], expected)
+        # The last word consumes the final visit. Its ordered evidence
+        # must already have been classified on that same walk.
+        offered, left, _, _ = stats["work"]
+        with self.subTest(bound="work"), patch.object(graph, "RUST_WORK_LIMIT", offered - left):
+            self.assertEqual(capture()[0], legacy)
+            actual, tight = capture(ordered_words=True)
+            self.assertEqual(actual, {**expected, "ordered": [
+                [6, self._word_hashes(words), [6, 4], None]]})
+            self.assertEqual(tight["work"][:2], [offered - left, 0])
+            self.assertIsNone(tight["work"][3])
+
+    def test_family_ordered_words_exclude_metadata_without_losing_its_legacy_roles(self):
+        broad, words = self._compiler_fixture()
+        broad["actions"][-1]["mnemonic"] = "RustcMetadata"
+        words[7] = "--emit=metadata=" + words[2]
+        prior, _ = self._family_capture(broad, words, prior_prefix_count=2)
+        self.assertEqual(prior["all"], [[1, "Rustc"], [6, "RustcMetadata"]])
+        self.assertEqual([role[1] for role in prior["actions"][1][7]],
+                         ["wrapper", "wrapper_output", "compiler", "emit_metadata", "primary_out_dir"])
+        report, _ = self._family_capture(broad, words, prior_prefix_count=2, ordered_words=True)
+        self.assertEqual(report, {**prior, "version": 3, "ordered": []})
+
+    def test_family_ordered_words_require_joined_source_launch_and_single_marker(self):
+        broad, words = self._compiler_fixture()
+        options = {"prior_prefix_count": 2, "ordered_words": True}
+        for invalid in ({"ordered_words": True}, {**options, "ordered_words": 1}):
+            with self.assertRaises(ValueError):
+                self._family_capture(broad, words, **invalid)
+
+        def check(candidate, argv):
+            report, _ = self._family_capture(candidate, argv, **options)
+            self.assertEqual(report["ordered"], [])
+            self.assertEqual([row[0] for row in report["actions"]], [1, 6])
+            self.assertEqual(report["prior_prefix"], [1, 6])
+
+        for position, word in ((0, "unknown-wrapper"), (4, "other-rustc"),
+                               (5, "unknown.rs"), (5, "bazel-out/target/bin/args"),
+                               (6, "--sysroot=other")):
+            with self.subTest(position=position, word=word):
+                check(broad, words[:position] + [word] + words[position + 1:])
+        for extra in (["--extern=name=lib.rlib"], ["--extern", "name=lib.rlib"],
+                      ["-Ldependency=dir"], ["-L=dependency=dir"], ["-L", "dependency=dir"], [words[6]]):
+            with self.subTest(extra=extra):
+                check(broad, words + extra)
+        candidate = copy.deepcopy(broad)
+        candidate["actions"][3]["mnemonic"] = "Symlink"
+        check(candidate, words)
+        candidate = copy.deepcopy(broad)
+        candidate["artifacts"][4]["isTreeArtifact"] = True
+        check(candidate, words)
+        candidate = copy.deepcopy(broad)
+        candidate["depSetOfFiles"][0]["directArtifactIds"].remove(5)
+        check(candidate, words)
+        # A malformed narrow membership invalidates the entire cohort.
+        for raw in (True, 5.0, 999):
+            with self.subTest(narrow_source=raw):
+                report, stats = self._family_capture(broad, words, narrow_source=raw, **options)
+                self.assertEqual(stats["last_refusal_stage"], "membership")
+                self.assertEqual(report["cohorts"], [[2, 0, "cohort_refused"]])
+                self.assertEqual(report["actions"], [])
+                self.assertEqual(report["ordered"], [])
+                self.assertIsNone(report["prior_prefix"])
+
+    def test_family_ordered_words_bind_one_generated_env_operand(self):
+        broad, words = self._compiler_fixture()
+        broad["actions"][1]["mnemonic"] = "ExtractCargoTomlEnvVars"
+        pair = ["--env-file", "bazel-out/target/bin/args"]
+        words[3:3] = pair
+
+        def check(candidate, argv, env=None):
+            report, _ = self._family_capture(candidate, argv, ordered_words=True, prior_prefix_count=2)
+            self.assertEqual(report["ordered"], [
+                [6, self._word_hashes(argv), [argv.index(words[8]), 4], env]])
+
+        check(broad, words, [4, 2])
+        check(broad, words[:3] + pair + words[3:])
+        check(broad, words[:4] + ["unknown.env"] + words[5:])
+        for change in ({"mnemonic": "FileWrite"}, {"primaryOutputId": 2.0}, {"outputIds": [2, 8]},
+                       {"aspectDescriptorIds": [1]}, {"unresolvedSymlinkTarget": "foreign"}):
+            with self.subTest(change=change):
+                candidate = copy.deepcopy(broad)
+                candidate["actions"][1].update(change)
+                if "outputIds" in change:
+                    candidate["artifacts"].append({**candidate["artifacts"][1], "id": 8})
+                check(candidate, words)
+        candidate = copy.deepcopy(broad)
+        candidate["artifacts"][1]["isTreeArtifact"] = True
+        check(candidate, words)
+        candidate = copy.deepcopy(broad)
+        candidate["depSetOfFiles"][0]["directArtifactIds"].remove(2)
+        check(candidate, words)
 
     def test_family_compiler_uses_declared_root_outside_spawn_inputs(self):
         broad, words = self._compiler_fixture()

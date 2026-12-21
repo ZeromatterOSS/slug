@@ -2,6 +2,11 @@
 
 use std::collections::BTreeSet;
 
+use crate::runtime::aquery_receipt::rustc_wrapper::{FamilyPaths, FamilyRequest};
+
+#[path = "aquery_rustc_family_words.rs"]
+pub(super) mod ordered;
+
 pub(super) const MAX_FIELDS: usize = 65_536;
 pub(super) const MAX_FIELD_BYTES: usize = 4 << 20;
 pub(super) const OWNER: &str = "@@//app/slug_reapi_cache_v2:build_script";
@@ -1773,6 +1778,40 @@ impl BazelFamilyCommands {
             }
         }
     }
+    pub(super) fn bind_ordered(
+        &mut self,
+        primary: u32,
+        ordinal: usize,
+        work: &mut usize,
+        bind: impl FnOnce(ordered::Request, &mut usize) -> Result<ordered::Bound, &'static str>,
+    ) {
+        let Some(Ok(capture)) = self.rustc.as_mut() else {
+            return;
+        };
+        let Some(request) = capture.requests.remove(&primary) else {
+            return;
+        };
+        let Some((_, Some(row))) = capture.bound.get_mut(&ordinal) else {
+            capture.invalid = true;
+            return;
+        };
+        // Every nonempty path component after the first also costs a slash.
+        // Protect the worst-case walk for every remaining legacy declaration.
+        let protected = capture.remaining_roles * super::inventory::MAX_PATH_BYTES.div_ceil(2);
+        let offered = work.saturating_sub(protected);
+        let mut left = offered;
+        row.ordered = Some(bind(request, &mut left));
+        *work -= offered - left;
+    }
+
+    pub(super) fn finish_rustc_binding(&mut self, remaining: usize) {
+        if let Some(Ok(capture)) = self.rustc.as_mut()
+            && let Some(ordered) = &mut capture.ordered
+        {
+            ordered.work = remaining;
+        }
+    }
+
     pub(super) fn refuse_rustc(&mut self) { if let Some(Ok(capture)) = self.rustc.as_mut() { capture.invalid=true; } }
     pub(super) fn wants_rustc(&self) -> bool { self.rustc.as_ref().is_some_and(Result::is_ok) }
     pub(super) fn refuse(&mut self) { self.invalid=true; }
@@ -1882,6 +1921,7 @@ pub(super) struct FamilyComparison<'a> {
     bazel: &'a EdgeGraph,
     slug: &'a EdgeGraph,
     inverse: Vec<usize>,
+    counterparts: &'a [usize],
     graph_sha256: [u8;32],
     evidence: [u8;32],
     invalid: bool,
@@ -1892,7 +1932,7 @@ pub(super) struct FamilyComparison<'a> {
     rustc: Option<Result<RustcFamilyComparison, &'static str>>,
 }
 impl<'a> FamilyComparison<'a> {
-    pub(super) fn new(mut capture:BazelFamilyCommands,bazel:&'a EdgeGraph,slug:&'a EdgeGraph,counterparts:&[usize],
+    pub(super) fn new(mut capture:BazelFamilyCommands,bazel:&'a EdgeGraph,slug:&'a EdgeGraph,counterparts:&'a [usize],
         fixed_roster: Option<super::fixed_environment::FixedRoleRoster>) -> Result<Self,&'static str> {
         if capture.invalid || !capture.rows.is_empty() || capture.fingerprints.len()!=capture.roster.iter().sum::<usize>()
             || bazel.actions.len()!=slug.actions.len() || counterparts.len()!=bazel.actions.len() || counterparts.len()>8192 { return Err(FAMILY_REFUSAL); }
@@ -1912,7 +1952,7 @@ impl<'a> FamilyComparison<'a> {
         }
         if [totals[0].roster,totals[1].roster]!=capture.roster || !capture.fingerprints.is_empty() { return Err(FAMILY_REFUSAL); }
         let rustc = capture.rustc.take().map(|row| row.and_then(|capture| RustcFamilyComparison::new(capture,bazel,slug,counterparts)));
-        Ok(Self {pending,totals,bazel,slug,inverse,graph_sha256:capture.graph_sha256,evidence:capture.evidence,invalid:false,work:super::edges::MAX_INPUT_WORK,
+        Ok(Self {pending,totals,bazel,slug,inverse,counterparts,graph_sha256:capture.graph_sha256,evidence:capture.evidence,invalid:false,work:super::edges::MAX_INPUT_WORK,
             fixed_budget:FixedRoleBudget::default(),fixed_roster,fixed_totals:FixedRoleTotals::default(),rustc})
     }
     fn runner(&self, ordinal:usize)->bool {
@@ -2058,6 +2098,14 @@ impl FamilyCommandObserver for FamilyComparison<'_> {
     fn wants_rustc_family(&self, ordinal: u32) -> bool {
         self.rustc.as_ref().is_some_and(Result::is_ok) && self.slug.actions.get(ordinal as usize).is_some_and(|row|rustc_family_index(&row.family).is_some())
     }
+    fn reserve_ordered_rustc(&mut self, ordinal: u32) -> Option<FamilyRequest> {
+        let capture = self.rustc.as_mut()?.as_mut().ok()?;
+        let state = capture.ordered.as_mut()?;
+        let (_, _, row) = capture.pending.get_mut(&(ordinal as usize))?;
+        let bound = row.as_mut()?.ordered.as_mut()?.as_mut().ok()?;
+        bound.reserve(&mut state.work)
+    }
+
     fn admit_rustc_roles(&mut self, ordinal:u32, action:&ConfiguredAction, argv:&[String]) -> FamilyRustcRolePlan {
         let mut plan=FamilyRustcRolePlan::default();
         let Some(Ok(capture)) = self.rustc.as_mut() else { return plan; };
@@ -2078,13 +2126,23 @@ impl FamilyCommandObserver for FamilyComparison<'_> {
         plan.wrapper=debit_role_quote(&mut capture.work,16+scan);
         if let Some(retained)=primary_retained_quote(action,&mut capture.work) {
             plan.primary=debit_role_quote(&mut capture.work,retained+2*256+7*scan);
+            if let (Some(Ok(bound)), Some(state)) = (&expected.ordered, &mut capture.ordered) {
+                plan.ordered = bound.admit(&mut state.work, scan, retained);
+            }
         }
         if expected.roles.iter().any(|role|role.role==1) {
             plan.reserve_compiler(&mut capture.work);
         }
         plan
     }
-    fn rustc_family(&mut self, ordinal:u32, argv:&[String], observed:&[crate::runtime::aquery_receipt::FamilyRustcRole<'_>], mut plan: FamilyRustcRolePlan) {
+    fn rustc_family(
+        &mut self,
+        ordinal: u32,
+        argv: &[String],
+        observed: &[crate::runtime::aquery_receipt::FamilyRustcRole<'_>],
+        mut plan: FamilyRustcRolePlan,
+        paths: Option<Result<FamilyPaths<'_>, &'static str>>,
+    ) {
         let Some(Ok(capture))=self.rustc.as_mut() else { return; };
         let ordinal=ordinal as usize;
         let Some((left,family,expected))=capture.pending.remove(&ordinal) else { capture.invalid=true; return; };
@@ -2143,9 +2201,21 @@ impl FamilyCommandObserver for FamilyComparison<'_> {
             }
         }
         let complete_scope=expected.roles.is_empty() || plan.wrapper && plan.primary && plan.compiler.is_some();
-        if complete_scope && literals && role_equal==roles.len() && role_equal==expected.roles.len() && actual.words==expected.summary.words
-            && actual.opened==[0;3] && expected.summary.opened==[0;3] { total.complete+=1; }
-        else {total.first_open.get_or_insert(([left,ordinal],"rustc_family_roles_or_words_open"));}
+        let roles_equal = complete_scope && role_equal == roles.len() && role_equal == expected.roles.len();
+        let complete = match (expected.ordered, &mut capture.ordered) {
+            (Some(bound), Some(state)) => state.observe(
+                (self.bazel, self.slug, self.counterparts), [left, ordinal], bound, paths, argv, &roles,
+                roles_equal && literals,
+            ),
+            (None, _) => roles_equal && literals && actual.words == expected.summary.words
+                && actual.opened == [0; 3] && expected.summary.opened == [0; 3],
+            _ => false,
+        };
+        if complete {
+            total.complete += 1;
+        } else {
+            total.first_open.get_or_insert(([left, ordinal], "rustc_family_roles_or_words_open"));
+        }
     }
     fn spawn(&mut self,ordinal:u32,action:&ConfiguredAction,argv:&[String],coordinate:&dyn Fn(&AnalysisArtifact)->Option<(u32,u32)>,cargo_authority:bool) {
         if action.spawn_spec().is_none_or(|spawn|spawn.mnemonic()!=FAMILY){return;}
@@ -2321,12 +2391,20 @@ type RustcRawRow = (u32, String, String, String, String, bool, (usize, String, u
 struct RustcSummary { words: usize, raw: [u8; 32], literal_count: usize, literal: [u8; 32], opened: [usize; 3] }
 #[derive(Clone, Copy, Eq, PartialEq)]
 struct RustcRole { position: usize, role: usize, producer: usize, slot: usize }
-struct RustcFingerprint { summary: RustcSummary, roles: Vec<RustcRole>, prior_prefix: bool }
+struct RustcFingerprint {
+    summary: RustcSummary,
+    roles: Vec<RustcRole>,
+    prior_prefix: bool,
+    ordered: Option<Result<ordered::Bound, &'static str>>,
+}
 struct RustcFamilyCapture {
     all: std::collections::BTreeMap<u32, usize>, raw: std::collections::BTreeMap<u32, RustcRawRow>,
     bound: std::collections::BTreeMap<usize, (usize, Option<RustcFingerprint>)>, roster: [usize; 2],
     evidence: [u8; 32], invalid: bool,
     prefix_requested: bool, prior_prefix: Option<Vec<u32>>,
+    remaining_roles: usize,
+    requests: std::collections::BTreeMap<u32, ordered::Request>,
+    ordered: Option<ordered::Totals>,
 }
 impl RustcFamilyCapture {
     fn read(bytes: &[u8], graph: &[u8; 32]) -> Result<Self, &'static str> {
@@ -2334,8 +2412,13 @@ impl RustcFamilyCapture {
         if bytes.is_empty() || bytes.len() > MAX_FIELD_BYTES { return Err(RUSTC_FAMILY_REFUSAL); }
         let mut value:serde_json::Value=serde_json::from_slice(bytes).map_err(|_|RUSTC_FAMILY_REFUSAL)?;
         let fields=value.as_object().map(|row|row.len()).ok_or(RUSTC_FAMILY_REFUSAL)?;
-        if !matches!(fields,7|8) || serde_json::to_vec(&value).map_err(|_|RUSTC_FAMILY_REFUSAL)?!=bytes {return Err(RUSTC_FAMILY_REFUSAL);}
-        let prefix_requested=fields==8;
+        if !matches!(fields,7..=9) || serde_json::to_vec(&value).map_err(|_|RUSTC_FAMILY_REFUSAL)?!=bytes {return Err(RUSTC_FAMILY_REFUSAL);}
+        let prefix_requested = fields >= 8;
+        let ordered = if fields == 9 {
+            Some(std::mem::take(value.get_mut("ordered").ok_or(RUSTC_FAMILY_REFUSAL)?))
+        } else {
+            None
+        };
         let prior_prefix:Option<Vec<u32>>=if prefix_requested {
             let prefix=value.get("prior_prefix").ok_or(RUSTC_FAMILY_REFUSAL)?;
             if !prefix.is_null() && !prefix.as_array().is_some_and(|ids|(1..=127).contains(&ids.len())) {return Err(RUSTC_FAMILY_REFUSAL);}
@@ -2350,7 +2433,7 @@ impl RustcFamilyCapture {
             actions:serde_json::from_value(std::mem::take(&mut value["actions"])).map_err(|_|RUSTC_FAMILY_REFUSAL)?,
             cohorts:serde_json::from_value(std::mem::take(&mut value["cohorts"])).map_err(|_|RUSTC_FAMILY_REFUSAL)?,
         };
-        if row.version != if prefix_requested {2} else {1} {return Err(RUSTC_FAMILY_REFUSAL);}
+        if usize::from(row.version) != fields - 6 {return Err(RUSTC_FAMILY_REFUSAL);}
         if row.scope != RUSTC_FAMILY_SCOPE || rustc_sha(&row.release_graph_sha256)? != *graph || row.roster.len() != 2
             || row.all.is_empty() || row.all.len() > 8192 || row.actions.len() > row.all.len() || row.cohorts.len() > 32 { return Err(RUSTC_FAMILY_REFUSAL); }
         let mut census = [0usize; 2];
@@ -2382,6 +2465,7 @@ impl RustcFamilyCapture {
         if prefix_count!=prefix_len {return Err(RUSTC_FAMILY_REFUSAL);}
         if inspected > all.len() || captured != row.actions.len() { return Err(RUSTC_FAMILY_REFUSAL); }
         let mut raw = std::collections::BTreeMap::new();
+        let mut remaining_roles = 0;
         prior = 0;
         for action in row.actions {
             let (words, _, literals, _, opened) = &action.6;
@@ -2399,10 +2483,14 @@ impl RustcFamilyCapture {
                 positions = Some(*position); roles[role] = true; rustc_sha(digest)?;
             }
             prior = action.0;
+            remaining_roles += action.7.len();
             raw.insert(action.0, action);
         }
         if prior_prefix.as_ref().is_some_and(|ids|ids.windows(2).any(|w|w[0]>=w[1]) || ids.iter().any(|id|!raw.contains_key(id))) {return Err(RUSTC_FAMILY_REFUSAL);}
-        Ok(Self { all, raw, bound: Default::default(), roster: census, evidence: Sha256::digest(bytes).into(), invalid: false, prefix_requested, prior_prefix })
+        let requests = ordered.map(|value| ordered::read(value, &raw)).transpose()?;
+        let ordered = requests.as_ref().map(|rows| ordered::Totals::new(rows.len()));
+        Ok(Self { all, raw, bound: Default::default(), roster: census, evidence: Sha256::digest(bytes).into(),
+            invalid: false, prefix_requested, prior_prefix, remaining_roles, requests: requests.unwrap_or_default(), ordered })
     }
     fn bind(&mut self, primary: u32, ordinal: usize, family: usize, key: &str, config: &str, rule: &str, discovers: bool,
             mut resolve: impl FnMut(u32, usize) -> Option<(usize, usize, String)>) -> Result<(), &'static str> {
@@ -2410,6 +2498,7 @@ impl RustcFamilyCapture {
         if self.all.remove(&primary) != Some(family) { return Err(RUSTC_FAMILY_REFUSAL); }
         let fingerprint = self.raw.remove(&primary).map(|row| {
             if row.2 != rule || row.3 != config || row.4 != key || row.5 != discovers { return Err(RUSTC_FAMILY_REFUSAL); }
+            self.remaining_roles -= row.7.len();
             let mut roles = Vec::new();
             for (position, name, artifact, digest) in row.7 {
                 let role = rustc_role(&name).ok_or(RUSTC_FAMILY_REFUSAL)?;
@@ -2420,7 +2509,7 @@ impl RustcFamilyCapture {
                 roles.push(RustcRole { position, role, producer, slot });
             }
             let prior_prefix=self.prior_prefix.as_ref().is_some_and(|ids|ids.binary_search(&primary).is_ok());
-            Ok(RustcFingerprint { summary: RustcSummary { words: row.6.0, raw: rustc_sha(&row.6.1)?, literal_count: row.6.2, literal: rustc_sha(&row.6.3)?, opened: row.6.4 }, roles, prior_prefix })
+            Ok(RustcFingerprint { summary: RustcSummary { words: row.6.0, raw: rustc_sha(&row.6.1)?, literal_count: row.6.2, literal: rustc_sha(&row.6.3)?, opened: row.6.4 }, roles, prior_prefix, ordered: None })
         }).transpose()?;
         if self.bound.insert(ordinal, (family, fingerprint)).is_some() { return Err(RUSTC_FAMILY_REFUSAL); }
         Ok(())
@@ -2477,10 +2566,11 @@ struct RustcFamilyComparison {
     pending: std::collections::BTreeMap<usize, (usize, usize, Option<RustcFingerprint>)>,
     totals: [RustcFamilyTotals; 2], evidence: [u8; 32], work: usize, invalid: bool,
     prefix_requested:bool, prior_prefix:Option<RustcPriorPrefix>, unpaid:[usize;8],
+    ordered: Option<ordered::Totals>,
 }
 impl RustcFamilyComparison {
     fn new(capture: RustcFamilyCapture, bazel: &EdgeGraph, slug: &EdgeGraph, counterparts: &[usize]) -> Result<Self, &'static str> {
-        if capture.invalid || !capture.all.is_empty() || !capture.raw.is_empty() || capture.bound.len() != capture.roster.iter().sum::<usize>() { return Err(RUSTC_FAMILY_REFUSAL); }
+        if capture.invalid || !capture.all.is_empty() || !capture.raw.is_empty() || !capture.requests.is_empty() || capture.remaining_roles != 0 || capture.bound.len() != capture.roster.iter().sum::<usize>() { return Err(RUSTC_FAMILY_REFUSAL); }
         let mut totals = [RustcFamilyTotals::default(), RustcFamilyTotals::default()];
         let mut pending = std::collections::BTreeMap::new();
         let mut bound = capture.bound;
@@ -2495,7 +2585,7 @@ impl RustcFamilyComparison {
         let prefix_work=capture.prior_prefix.as_ref().map_or(0,|ids|1+ids.len());
         let prior_prefix=capture.prior_prefix.as_deref().map(RustcPriorPrefix::new);
         Ok(Self { pending, totals, evidence: capture.evidence, work: super::edges::MAX_INPUT_WORK-prefix_work, invalid: false,
-            prefix_requested:capture.prefix_requested,prior_prefix,unpaid:[0;8] })
+            prefix_requested:capture.prefix_requested,prior_prefix,unpaid:[0;8],ordered:capture.ordered })
     }
     fn finish(mut self) -> serde_json::Value {
         if self.invalid { return serde_json::json!({"matched":false,"reason":"rustc_family_roster"}); }
@@ -2515,6 +2605,9 @@ impl RustcFamilyComparison {
         let mut report=serde_json::json!({"scope":"paired_rustc_family_logical_words","matched":self.totals.iter().all(|t| t.complete==t.roster),
             "sidecar_sha256":hex::encode(self.evidence),"role_names":RUSTC_ROLE_NAMES,
             "families":{"Rustc":row(&self.totals[0]),"RustcMetadata":row(&self.totals[1])}});
+        if let Some(ordered) = self.ordered {
+            report["ordered"] = ordered.finish();
+        }
         if self.prefix_requested {
             report["prior_prefix_roles"]=self.prior_prefix.map(RustcPriorPrefix::finish).unwrap_or_else(||serde_json::json!({"authenticated":false,"reason":"prefix_unavailable"}));
             report["role_unpaid"]=serde_json::json!(self.unpaid);
