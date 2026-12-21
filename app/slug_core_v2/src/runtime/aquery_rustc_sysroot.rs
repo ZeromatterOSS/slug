@@ -54,6 +54,7 @@ pub(super) struct ProvedSysrootDonor<'a> {
     pub(super) producer: [u16; 2],
     pub(super) positions: [usize; 6],
     pub(super) digest: [u8; 32],
+    pub(super) unused_visits: usize,
     row: usize,
 }
 
@@ -232,7 +233,14 @@ impl<'a> SysrootDonor<'a> {
             Ok::<_, WitnessError>(wire.finish())
         })()
         .map_err(|_| LIMIT)?;
-        Ok(ProvedSysrootDonor { anchor: self.anchor, producer, positions, digest, row: self.row })
+        Ok(ProvedSysrootDonor {
+            anchor: self.anchor,
+            producer,
+            positions,
+            digest,
+            unused_visits: budget.remaining().0,
+            row: self.row,
+        })
     }
 }
 

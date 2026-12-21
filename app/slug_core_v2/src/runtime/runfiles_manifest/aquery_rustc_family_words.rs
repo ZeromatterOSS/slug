@@ -104,6 +104,7 @@ fn wrapper_operands(
 }
 
 pub(in super::super) struct Request {
+    primary: u32,
     pub(in super::super) compiler: u32,
     pub(in super::super) marker: u32,
     pub(in super::super) operands: Vec<(usize, WrapperOperand, u32)>,
@@ -113,12 +114,13 @@ pub(in super::super) struct Request {
 }
 
 pub(in super::super) struct Bound {
+    primary: u32,
     words: LogicalWords,
     position: usize,
     donor: PackedInputRef,
     operands: Vec<(usize, WrapperOperand, PackedInputRef)>,
     stdlib: pair::BoundStdlibSearch,
-    reserved: bool,
+    reserved: Option<FamilyRequest>,
 }
 
 fn hash(word: &str) -> Hash {
@@ -183,6 +185,7 @@ pub(super) fn read(
         requests.insert(
             primary,
             Request {
+                primary,
                 compiler: *compiler,
                 marker,
                 position,
@@ -239,12 +242,13 @@ impl Request {
             pair::bind_stdlib_search_words_metered(budget, &self.words, self.source, visit)
         })?;
         Ok(Bound {
+            primary: self.primary,
             words: self.words,
             position: self.position,
             donor,
             operands,
             stdlib,
-            reserved: false,
+            reserved: None,
         })
     }
 }
@@ -257,17 +261,31 @@ impl Bound {
             8 => FamilyRequest::Cargo,
             _ => return None,
         };
-        if self.reserved || !debit_role_quote(work, request.quote()) {
+        if self.reserved.is_some() || !debit_role_quote(work, request.quote()) {
             return None;
         }
-        self.reserved = true;
+        self.reserved = Some(request);
         Some(request)
+    }
+
+    // An absent or failed probe never returns credit. A successful one
+    // settles once, even if a subsequent paired comparison refuses.
+    fn settle(&mut self, remaining: [usize; 2], work: &mut usize) -> Result<(), &'static str> {
+        let unused = self
+            .reserved
+            .take()
+            .ok_or(ROLE)?
+            .unused(remaining)
+            .ok_or(LIMIT)?;
+        *work = work.checked_add(unused).ok_or(LIMIT)?;
+        Ok(())
     }
 
     /// Pay the selected action's additional word hashes, ordered comparison,
     /// bounded scalar registration scan, and generated File lookups.
     pub(super) fn admit(&self, work: &mut usize, scan: usize, retained: usize) -> bool {
-        self.reserved && debit_role_quote(work, 256 + retained + 6 * scan + self.words.hashes.len())
+        self.reserved.is_some()
+            && debit_role_quote(work, 260 + retained + 6 * scan + self.words.hashes.len())
     }
 }
 
@@ -305,8 +323,25 @@ fn pair_wrapper(
     Ok(differences)
 }
 
+// A bounded diagnostic lets the host replay any earlier set of primary
+// IDs in this render's order. Each frame is a big-endian primary ID and
+// the exact 44 bytes fed to the ordered digest. No argv strings escape.
+const FRAME_BYTES: usize = 4 * 4 + 32;
+const REPLAY_BYTES: usize = 16 << 10;
+
+fn replay_buffer(requested: usize) -> Option<Vec<u8>> {
+    let bytes = requested.checked_mul(FRAME_BYTES)?;
+    if bytes > REPLAY_BYTES {
+        return None;
+    }
+    let mut frames = Vec::new();
+    frames.try_reserve_exact(bytes).ok()?;
+    Some(frames)
+}
+
 pub(super) struct Totals {
     requested: usize,
+    frames: Option<Vec<u8>>,
     compared: usize,
     complete: usize,
     env_files: usize,
@@ -333,6 +368,7 @@ impl Totals {
         digest.update(b"slug.stage103.ordered-rustc-family\0v1");
         Self {
             requested,
+            frames: replay_buffer(requested),
             compared: 0,
             complete: 0,
             env_files: 0,
@@ -365,9 +401,10 @@ impl Totals {
         roles_equal: bool,
     ) -> bool {
         let result = (|| {
-            let bound = expected?;
+            let mut bound = expected?;
             let paths = paths.ok_or("rustc_family_ordered_unavailable")??;
-            if !roles_equal || !bound.reserved || bound.position != paths.position {
+            bound.settle(paths.unused_visits, &mut self.work)?;
+            if !roles_equal || bound.position != paths.position {
                 return Err(ROLE);
             }
             let (bazel, slug, counterparts) = graphs;
@@ -459,15 +496,23 @@ impl Totals {
                 return Ok(false);
             }
             self.complete += 1;
-            let commit = |digest: &mut Sha256| {
-                for value in [left, right, actual.hashes.len()] {
-                    digest.update((value as u32).to_be_bytes());
-                }
-                digest.update(comparison.digest);
-            };
+            let mut frame = [0u8; FRAME_BYTES];
+            for (dst, value) in frame[..16].chunks_exact_mut(4).zip([
+                bound.primary,
+                left as u32,
+                right as u32,
+                actual.hashes.len() as u32,
+            ]) {
+                dst.copy_from_slice(&value.to_be_bytes());
+            }
+            frame[16..].copy_from_slice(&comparison.digest);
+            if let Some(frames) = &mut self.frames {
+                frames.extend_from_slice(&frame);
+            }
+            let commit = |digest: &mut Sha256| digest.update(&frame[4..]);
             commit(&mut self.digest);
-            // Replay both previous successful cohorts in their original
-            // order and digest domain on this same render.
+            // These two controls project the previous rule sets across
+            // the current roster. Exact historical ID sets use the frames.
             if !cargo {
                 self.prior_wrapper_complete += 1;
                 commit(&mut self.prior_wrapper_digest);
@@ -498,6 +543,7 @@ impl Totals {
             "prior_wrapper_sha256":(self.prior_wrapper_complete>0).then(||hex::encode(self.prior_wrapper_digest.finalize())),
             "prior_alphabet_complete":self.prior_complete,
             "prior_alphabet_sha256":(self.prior_complete>0).then(||hex::encode(self.prior_digest.finalize())),
+            "complete_frames":self.frames.map(hex::encode),
             "complete_sha256":(self.complete>0).then(||hex::encode(self.digest.finalize())),
         })
     }
@@ -606,6 +652,30 @@ mod tests {
         });
         assert_eq!(refused, Err(ROLE));
         assert_eq!(work, RUSTC_FILE_ROLE_VISITS + 63);
+    }
+
+    #[test]
+    fn ordered_reservations_settle_each_window_only_once() {
+        let mut bound = bind("tc", "env").unwrap();
+        let mut work = FamilyRequest::Env.quote();
+        assert_eq!(bound.settle([1, 1], &mut work), Err(ROLE));
+        assert_eq!(bound.reserve(&mut work), Some(FamilyRequest::Env));
+        assert_eq!(work, 0);
+        bound.settle([3700, 2038], &mut work).unwrap();
+        assert_eq!(work, 5738);
+        assert_eq!(bound.settle([1, 1], &mut work), Err(ROLE));
+        assert_eq!(work, 5738);
+        for bad in [[4097, 0], [0, 2049], [usize::MAX, usize::MAX]] {
+            let mut bound = bind("tc", "env").unwrap();
+            let mut work = FamilyRequest::Env.quote();
+            bound.reserve(&mut work).unwrap();
+            assert_eq!(bound.settle(bad, &mut work), Err(LIMIT));
+            assert_eq!(work, 0);
+        }
+        assert_eq!(FamilyRequest::Raw.unused([4096, 0]), Some(4096));
+        assert_eq!(FamilyRequest::Raw.unused([0, 1]), None);
+        assert_eq!(FamilyRequest::Cargo.unused([0, 16384]), Some(16384));
+        assert_eq!(FamilyRequest::Cargo.unused([0, 16385]), None);
     }
 
     #[test]
@@ -863,6 +933,7 @@ mod tests {
             };
             let paths = FamilyPaths {
                 primary_has_plus,
+                unused_visits: [500, 1200],
                 donor: file(anchor),
                 position: 6,
                 operands: vec![(2, WrapperOperand::Env, file(env))],
@@ -904,6 +975,17 @@ mod tests {
         assert!(complete);
         assert_eq!(report["word_counts"], json!([6, 5, 0]));
         assert_eq!(report["complete"], 1);
+        let frame = hex::decode(report["complete_frames"].as_str().unwrap()).unwrap();
+        assert_eq!(frame.len(), FRAME_BYTES);
+        assert_eq!(&frame[..4], &50u32.to_be_bytes());
+        assert_eq!(&frame[12..16], &11u32.to_be_bytes());
+        let mut replay = Sha256::new();
+        replay.update(b"slug.stage103.ordered-rustc-family\0v1");
+        replay.update(&frame[4..]);
+        assert_eq!(report["complete_sha256"], hex::encode(replay.finalize()));
+        assert!(replay_buffer(REPLAY_BYTES / FRAME_BYTES).is_some());
+        assert!(replay_buffer(REPLAY_BYTES / FRAME_BYTES + 1).is_none());
+        assert!(replay_buffer(usize::MAX).is_none());
         assert_eq!(report["prior_alphabet_complete"], 1);
         assert_eq!(report["prior_alphabet_sha256"], report["complete_sha256"]);
         let (complete, external) = compare(&argv, 1, 3, 2, true, true);
@@ -928,5 +1010,6 @@ mod tests {
         assert!(!complete);
         assert_eq!(report["word_counts"], json!([4, 5, 2]));
         assert!(report["complete_sha256"].is_null());
+        assert_eq!(report["complete_frames"], "");
     }
 }

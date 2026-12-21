@@ -2606,6 +2606,7 @@ impl RustcFamilyComparison {
             "sidecar_sha256":hex::encode(self.evidence),"role_names":RUSTC_ROLE_NAMES,
             "families":{"Rustc":row(&self.totals[0]),"RustcMetadata":row(&self.totals[1])}});
         if let Some(ordered) = self.ordered {
+            report["role_work_left"] = serde_json::json!(self.work);
             report["ordered"] = ordered.finish();
         }
         if self.prefix_requested {

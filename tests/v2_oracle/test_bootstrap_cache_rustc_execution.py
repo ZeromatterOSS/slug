@@ -381,7 +381,122 @@ class BootstrapCacheRustcContributorTest(unittest.TestCase):
             selected()
 
 
+class ExactInputMembershipTest(unittest.TestCase):
+    @staticmethod
+    def _memo():
+        from tools.v2_oracle import bootstrap_action_family_commands as family
+
+        def table(a, b, c):
+            return {
+                "pathFragments": {1: {"label": "pkg"}, 2: {"label": "a", "parentId": 1},
+                                  3: {"label": "b", "parentId": 1}, 4: {"label": "café", "parentId": 1}},
+                "artifacts": {a: {"pathFragmentId": 2}, b: {"pathFragmentId": 3}, c: {"pathFragmentId": 4},
+                              4: {"pathFragmentId": 2}, 5: {"pathFragmentId": 2, "isTreeArtifact": True}},
+                "depSetOfFiles": {
+                    1: {"directArtifactIds": [a, b]},
+                    2: {"directArtifactIds": [a, c]},
+                    3: {"directArtifactIds": [a, b, 4]},
+                    4: {"directArtifactIds": [a, b, 5]},
+                    5: {"directArtifactIds": [5, b]},
+                    6: {"directArtifactIds": [a, b], "transitiveDepSetIds": [6]},
+                    7: {"directArtifactIds": [float(a), b]},
+                    8: {"directArtifactIds": [4, b]},
+                },
+            }
+
+        join = family.FamilyGraphJoin(census=True)
+        # Every shared numeric ID refers to a different path in the other graph.
+        memo = family.ExactInputMembershipMemo(join, table(1, 2, 3), table(3, 1, 2))
+
+        def members(broad, narrow):
+            return memo.members({"inputDepSetIds": [broad]}, {"inputDepSetIds": [narrow]})
+
+        return join, members
+
+    def test_changed_roots_reuse_only_graph_local_ids_and_return_current_broad_ids(self):
+        join, members = self._memo()
+        self.assertEqual(members(1, 1), {("pkg/a", False): 1, ("pkg/b", False): 2})
+        cold = join.spent["path"]
+        self.assertEqual(members(2, 2), {("pkg/a", False): 1, ("pkg/café", False): 3})
+        # Both graphs must visit the new input, but neither walks pkg/a again.
+        self.assertEqual(join.spent["path"] - cold, 4)
+        self.assertEqual(join.spent["membership_probe"], 4)  # two hits and two discarded IDs
+        self.assertEqual(members(8, 1), {("pkg/a", False): 4, ("pkg/b", False): 2})
+        self.assertEqual(members(5, 5), {("pkg/a", True): 5, ("pkg/b", False): 2})
+
+    def test_changed_roots_revalidate_and_any_refusal_drops_both_maps(self):
+        for root, reason in ((3, "ambiguous input"), (4, "ambiguous input kind"),
+                             (5, "input membership"), (6, "cyclic"), (7, "graph ID"), (True, "graph ID")):
+            for pair in ((root, 1), (1, root)):
+                with self.subTest(roots=pair):
+                    join, members = self._memo()
+                    members(1, 1)
+                    cold = join.spent["path"]
+                    with self.assertRaisesRegex(ValueError, reason):
+                        members(*pair)
+                    before = join.spent["path"]
+                    members(1, 1)
+                    self.assertEqual(join.spent["path"] - before, cold)
+
+    def test_membership_transfer_pays_for_hits_and_misses_before_publication(self):
+        join, members = self._memo()
+        members(1, 1)
+        before = join.work
+        members(2, 2)
+        spent = before - join.work
+        for available in (spent, spent - 1):
+            join, members = self._memo()
+            members(1, 1)
+            join.work = available
+            if available == spent:
+                self.assertEqual(len(members(2, 2)), 2)
+            else:
+                with self.assertRaisesRegex(ValueError, "graph work"):
+                    members(2, 2)
+            self.assertEqual(join.work, 0)
+
+    def test_carried_coordinate_still_consumes_membership_scratch(self):
+        from tools.v2_oracle import bootstrap_action_family_commands as family
+
+        quote = sum(len(path.encode()) + 128 for path in ("pkg/a", "pkg/café"))
+        for cap in (quote, quote - 1):
+            with self.subTest(cap=cap), patch.object(family, "MAX_SIDECAR", cap):
+                _, members = self._memo()
+                members(1, 1)
+                if cap == quote:
+                    self.assertEqual(len(members(2, 2)), 2)
+                else:
+                    with self.assertRaisesRegex(ValueError, "scratch bound"):
+                        members(2, 2)
+
+
 class BootstrapFamilyCommandCaptureTest(unittest.TestCase):
+    def test_ordered_replay_projects_exact_ids_in_render_order(self):
+        from tools.v2_oracle import bootstrap_action_family_commands as family
+
+        def frame(*values):
+            return b"".join(i.to_bytes(4, "big") for i in values) + b"x" * 32
+
+        def digest(*frames):
+            return hashlib.sha256(b"slug.stage103.ordered-rustc-family\0v1" +
+                                  b"".join(row[4:] for row in frames)).hexdigest()
+
+        a, b, c = frame(30, 1, 3, 4), frame(10, 2, 5, 7), frame(20, 3, 6, 9)
+        expected = {30: (1, 4), 10: (2, 7), 20: (3, 9), 40: (4, 8)}
+        report = {"complete": 3, "complete_frames": (a + b + c).hex(), "complete_sha256": digest(a, b, c)}
+        replay = family.ordered_subset_sha256
+        self.assertEqual(replay(report, expected, [20, 30]), digest(a, c))
+        for ids in ([10, 10], [10, 40], [True], []):
+            with self.assertRaises(ValueError):
+                replay(report, expected, ids)
+        for invalid in (None, "", (a + c).hex(), (a + c + b).hex(), (a + b + c).hex().upper()):
+            with self.assertRaises(ValueError):
+                replay({**report, "complete_frames": invalid}, expected, [30])
+        for wrong in (a, frame(40, 4, 3, 8), frame(10, 2, 5, 8), frame(10, 1, 5, 7)):
+            changed = {**report, "complete_frames": (a + wrong + c).hex(), "complete_sha256": digest(a, wrong, c)}
+            with self.assertRaises(ValueError):
+                replay(changed, expected, [30])
+
     @staticmethod
     def _compiler_fixture():
         broad, _, paths = _fixture()

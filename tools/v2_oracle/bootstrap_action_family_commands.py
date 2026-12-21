@@ -3,6 +3,7 @@
 import hashlib
 import json
 import re
+import struct
 import subprocess
 
 from tools.v2_oracle_lib.bounded_process import DiskGrowthExceeded
@@ -18,7 +19,7 @@ class FamilyGraphJoin:
         self.work = graph.RUST_WORK_LIMIT
         self.spent = {} if census else None
         self.exhausted = None
-        self.cache_hits = [0, 0, 0]  # full path, exact parent, identical input roots
+        self.cache_hits = [0, 0, 0, 0]  # full path, parent, identical roots, carried coordinates
 
     def debit(self, category, count):
         if count > self.work:
@@ -142,13 +143,14 @@ class FamilyGraphJoin:
                 checksum,graph.flag(config,"isTool"),graph._label(action["executionPlatform"],graph.PATH_LIMIT),key,
                 self.coordinate(t,primary),output_paths,graph.flag(action,"discoversInputs"))
 
-    def memberships(self, t, action, *, with_ids=False, bounded=False):
-        ids = graph.input_artifact_ids(action,t["depSetOfFiles"],t["artifacts"],self.debit,limit=8192 if bounded else graph.MEMBERSHIP_LIMIT)
+    def memberships(self, t, action, *, with_ids=False, bounded=False, prior=None):
+        ids = graph.input_artifact_ids(action, t["depSetOfFiles"], t["artifacts"], self.debit,
+                                       limit=8192 if bounded else graph.MEMBERSHIP_LIMIT)
         remaining = MAX_SIDECAR
         members = {} if with_ids else set()
-        for artifact in ids:
-            self.debit("membership",1)
-            row = self.coordinate(t,artifact)
+
+        def record(row, artifact):
+            nonlocal remaining
             if bounded:
                 remaining -= len(row[0].encode("utf-8")) + 128
                 if remaining < 0:
@@ -159,10 +161,26 @@ class FamilyGraphJoin:
                 members[row] = artifact
             else:
                 members.add(row)
-        if len({name for name,_ in members})!=len(members):
+
+        # The previous map belongs to this immutable graph only. Drain it
+        # before decoding new paths. Every probe costs a visit, including
+        # a miss. A hit completes that member's visit and scratch charge.
+        while prior and ids:
+            self.debit("membership_probe", 1)
+            row, artifact = prior.popitem()
+            if artifact in ids:
+                ids.remove(artifact)
+                record(row, artifact)
+                self.cache_hits[3] += 1
+        if prior is not None:
+            prior.clear()  # Release the old table before resolving new paths.
+            row = None  # Do not hold the last discarded path across the rebuild.
+        for artifact in ids:
+            self.debit("membership", 1)
+            record(self.coordinate(t, artifact), artifact)
+        if len({name for name, _ in members}) != len(members):
             raise ValueError("family command ambiguous input kind")
         return members
-
 
 
 class ExactInputMembershipMemo:
@@ -170,31 +188,34 @@ class ExactInputMembershipMemo:
         self.join = join
         self.broad = broad
         self.narrow = narrow
-        self.roots = None
-        self.available = None
+        self.last = None
 
     def members(self, previous, action):
-        # Borrow the raw immutable root vectors from these exact two captures.
+        # The returned broad map is borrowed until the next call. Detach
+        # both maps before any fallible probe. Only a fully verified pair
+        # can be reused, and never beyond this cohort's narrow capture.
+        last, self.last = self.last, None
         roots = (graph.rows(previous, "inputDepSetIds"), graph.rows(action, "inputDepSetIds"))
-        if self.roots is not None and all(len(a) == len(b) <= 8 for a, b in zip(roots, self.roots, strict=True)):
-            same = True
-            for actual, verified in zip(roots, self.roots, strict=True):
-                self.join.debit("root_memo_probe", len(actual))
-                for raw, prior in zip(actual, verified, strict=True):
-                    # Validate raw ID type as well as value: bool/int and
-                    # float/int equality cannot authenticate a graph ID.
-                    if graph.graph_id(raw) != prior:
-                        same = False
-            if same:
-                self.join.cache_hits[2] += 1
-                return self.available
-        self.roots = None
-        self.available = None
-        available = self.join.memberships(self.broad, previous, with_ids=True, bounded=True)
-        if available.keys() != self.join.memberships(self.narrow, action, bounded=True):
+        broad = narrow = None
+        if last is not None:
+            verified, broad, narrow = last
+            if all(len(a) == len(b) <= 8 for a, b in zip(roots, verified, strict=True)):
+                same = True
+                for actual, known in zip(roots, verified, strict=True):
+                    self.join.debit("root_memo_probe", len(actual))
+                    for raw, prior in zip(actual, known, strict=True):
+                        # bool/int and float/int equality cannot authenticate a graph ID.
+                        if graph.graph_id(raw) != prior:
+                            same = False
+                if same:
+                    self.join.cache_hits[2] += 1
+                    self.last = last
+                    return broad
+        available = self.join.memberships(self.broad, previous, with_ids=True, bounded=True, prior=broad)
+        observed = self.join.memberships(self.narrow, action, with_ids=True, bounded=True, prior=narrow)
+        if available.keys() != observed.keys():
             raise ValueError("Rustc family input membership")
-        self.roots = roots
-        self.available = available
+        self.last = roots, available, observed
         return available
 
 
@@ -325,6 +346,45 @@ def rustc_word_summary(words, roles):
             category = 0 if word.startswith("--extern=") else 1 if word.startswith("-Ldependency=") else 2
             opened[category] += 1
     return [len(words), raw.hexdigest(), count, literal.hexdigest(), opened]
+
+
+def ordered_subset_sha256(ordered, expected, selected):
+    """Replay a set of previously proved primary IDs in the current render order.
+
+    The host supplies primary -> (Bazel action ordinal, logical word count)
+    from the held graph and capture. Validate the entire emitted comparison
+    before projecting. Only the 44 bytes after each ID enter either digest.
+    """
+    encoded = ordered.get("complete_frames")
+    count = ordered.get("complete")
+    if (type(count) is not int or count <= 0 or type(encoded) is not str
+            or len(encoded) != count * 96 or len(encoded) > 32 << 10
+            or not re.fullmatch("[0-9a-f]+", encoded)):
+        raise ValueError("Rustc ordered replay frames")
+    if not 0 < len(selected) <= count:
+        raise ValueError("Rustc ordered replay selection")
+    wanted = {graph.graph_id(value) for value in selected}
+    if len(wanted) != len(selected):
+        raise ValueError("Rustc ordered replay selection")
+    full = hashlib.sha256(b"slug.stage103.ordered-rustc-family\0v1")
+    subset = full.copy()
+    frames = bytes.fromhex(encoded)
+    primaries, left, right = set(), set(), set()
+    for offset in range(0, len(frames), 48):
+        primary, bazel, slug, words = struct.unpack_from(">IIII", frames, offset)
+        if (primary in primaries or bazel in left or slug in right
+                or expected.get(primary) != (bazel, words)):
+            raise ValueError("Rustc ordered replay identity")
+        primaries.add(primary)
+        left.add(bazel)
+        right.add(slug)
+        payload = frames[offset + 4:offset + 48]
+        full.update(payload)
+        if primary in wanted:
+            subset.update(payload)
+    if full.hexdigest() != ordered.get("complete_sha256") or not wanted <= primaries:
+        raise ValueError("Rustc ordered replay digest or coverage")
+    return subset.hexdigest()
 
 
 def rustc_cohorts(candidates):
@@ -719,7 +779,7 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
                 expected.remove(key)
                 previous = candidates[key]
                 cohort_stage = "membership"
-                # Retire the caller's prior map before any memo miss rebuild.
+                # Release the borrowed map before the memo can drain it.
                 available = None
                 available = memo.members(previous, action)
                 cohort_stage = "words"

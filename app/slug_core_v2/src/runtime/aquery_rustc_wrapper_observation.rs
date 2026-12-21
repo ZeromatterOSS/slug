@@ -804,16 +804,27 @@ const FAMILY_ENV_VISITS: usize = 2048;
 const CARGO_INPUT_VISITS: usize = 8 * FAMILY_ENV_VISITS;
 
 impl FamilyRequest {
-    pub(in crate::runtime) fn quote(&self) -> usize {
+    fn input_visits(self) -> usize {
+        match self {
+            Self::Raw => 0,
+            Self::Env => FAMILY_ENV_VISITS,
+            Self::Cargo => CARGO_INPUT_VISITS,
+        }
+    }
+
+    pub(in crate::runtime) fn quote(self) -> usize {
         super::rustc_sysroot::VISITS
             + super::RUSTC_FILE_ROLE_VISITS
-            + match self {
-                Self::Raw => 0,
-                Self::Env => FAMILY_ENV_VISITS,
-                // Input membership plus bounded wrapper registration, File
-                // visitor and ordered scalar, directory and argument checks.
-                Self::Cargo => CARGO_INPUT_VISITS + MAX_WORDS,
-            }
+            + self.input_visits()
+            // Bounded wrapper registration, File visitor and prefix checks.
+            + if self == Self::Cargo { MAX_WORDS } else { 0 }
+    }
+
+    // Only the independently metered donor and input windows can return
+    // visits. The file role receipt and wrapper checks stay fully charged.
+    pub(in crate::runtime) fn unused(self, [donor, inputs]: [usize; 2]) -> Option<usize> {
+        (donor <= super::rustc_sysroot::VISITS && inputs <= self.input_visits())
+            .then(|| donor + inputs)
     }
 }
 
@@ -830,6 +841,7 @@ pub(in crate::runtime) struct FamilyProbe<'a> {
 pub(in crate::runtime) struct FamilyPaths<'a> {
     // Diagnostic only. No File identity is inferred from the spelling.
     pub(in crate::runtime) primary_has_plus: bool,
+    pub(in crate::runtime) unused_visits: [usize; 2],
     pub(in crate::runtime) donor: ArtifactSlot<'a>,
     pub(in crate::runtime) position: usize,
     pub(in crate::runtime) stdlib: StdlibSearchObservation<'a>,
@@ -951,16 +963,12 @@ impl<'a> FamilyProbe<'a> {
         let stdlib =
             prove_stdlib_search(self.files, &rendered, self.calls, ranges, producers, &donor)?;
         let mut operands = Vec::new();
+        let mut remaining = self.request.input_visits();
         if self.request != FamilyRequest::Raw {
             let cargo = self.request == FamilyRequest::Cargo;
             if cargo && !matches!(observed.segment_ends(), [1, 23, ..]) {
                 return Err(RANGE);
             }
-            let mut remaining = if cargo {
-                CARGO_INPUT_VISITS
-            } else {
-                FAMILY_ENV_VISITS
-            };
             let mut require =
                 |file: &AnalysisArtifact| family_env_input(spawn.inputs(), file, &mut remaining);
             let env = env_file_words(action, observed, producers, |_, file| require(file))?;
@@ -1013,6 +1021,7 @@ impl<'a> FamilyProbe<'a> {
         }
         Ok(FamilyPaths {
             primary_has_plus: parameter.primary.contains('+'),
+            unused_visits: [proof.unused_visits, remaining],
             donor,
             position: proof.positions[2],
             stdlib,
