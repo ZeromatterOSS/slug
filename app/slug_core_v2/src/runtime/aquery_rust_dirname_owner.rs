@@ -479,11 +479,73 @@ impl RustFileMapperOwner<'_> {
 }
 
 #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+fn mapper_spare(rows: usize) -> usize {
+    // Keep the full reachable table, even if the source matched early,
+    // plus the immutable call, callable and source lookups.
+    if rows == 0 {
+        return 0;
+    }
+    MAX_MAPPER_SOURCE_ROWS.saturating_sub(rows).saturating_sub(8)
+}
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+pub(super) fn ordered_mapper_spare(mapper: &PublishedValueRef) -> usize {
+    let PublishedNode::Function(function) = mapper.node() else {
+        return 0;
+    };
+    mapper_spare(function.code.source.data().reachable.len())
+}
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+fn stdlib_spare(slots: usize) -> usize {
+    if !(1..=MAX_SLOTS).contains(&slots) {
+        return 0;
+    }
+    3 * (MAX_SLOTS - slots)
+}
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+#[test]
+fn ordered_spare_visits_keep_used_slots_and_mapper_lookups() {
+    assert_eq!(stdlib_spare(36), 276);
+    assert_eq!(stdlib_spare(1), 3 * (MAX_SLOTS - 1));
+    for slots in [0, MAX_SLOTS, MAX_SLOTS + 1, usize::MAX] {
+        assert_eq!(stdlib_spare(slots), 0);
+    }
+    assert_eq!(mapper_spare(1), MAX_MAPPER_SOURCE_ROWS - 9);
+    assert_eq!(mapper_spare(MAX_MAPPER_SOURCE_ROWS - 9), 1);
+    for rows in [0, MAX_MAPPER_SOURCE_ROWS - 8, MAX_MAPPER_SOURCE_ROWS, usize::MAX] {
+        assert_eq!(mapper_spare(rows), 0);
+    }
+}
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
 impl<'a> RustFileMapperOwner<'a> {
-    /// The out-dir call is only a candidate until the body writer binds its
-    /// pinned mapper and exact primary producer.
     pub(super) fn stdlib_file_count(&self) -> usize {
         self.mapped.successors().len()
+    }
+
+    /// Settle only after the ordered probe proves both ranges. Until then
+    /// OUT_DIR is only a candidate and its mapper may never be charged.
+    pub(super) fn ordered_spare_visits(&self) -> usize {
+        let Some(out_dir) = &self.out_dir else {
+            return 0;
+        };
+        let [segment, call] = self.files.coordinate();
+        let Some(RetainedCommandLineSegment::ArgsSnapshot(args)) =
+            self.spawn.command_line().segments().get(segment)
+        else {
+            return 0;
+        };
+        let Some(RetainedArgCall::AddAll(vector)) = args.recipe().calls().get(call) else {
+            return 0;
+        };
+        let RetainedVectorSource::Mapped { mapper, .. } = vector.source() else {
+            return 0;
+        };
+        stdlib_spare(self.stdlib_file_count())
+            + ordered_mapper_spare(mapper.published_callable())
+            + ordered_mapper_spare(out_dir.mapper)
     }
 
     pub(super) fn range_coordinates(&self) -> ([usize; 2], Option<[usize; 2]>) {

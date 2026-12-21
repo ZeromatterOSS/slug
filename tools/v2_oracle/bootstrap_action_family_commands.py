@@ -564,7 +564,26 @@ def _extern_operand(words, at, available, producer, primary, roles, *, singleton
     return [at, artifact, alias]
 
 
-def _extern_blocks(ordered, words, roles, available, producer, roster, trees, start, search, end, *, arg_count):
+def _link_search_args(words, first, count, available, producer, scripts):
+    # The argument order and the tree substitution order are independent.
+    # Each File must belong to a distinct, already proved primary tree.
+    args = []
+    for at in range(first, first + 2 * count, 2):
+        path = words[at]
+        artifact = available.get((path, False))
+        script = producer.get(artifact)
+        if (script is None or not path.endswith(".linksearchpaths")
+                or any(c in path for c in ("\\", "\r", "\n"))):
+            return None
+        primary = script.get("primaryOutputId")
+        if type(primary) is not int or scripts.pop(primary, None) is not script:
+            return None
+        args.append([at, artifact])
+    return args
+
+
+def _extern_blocks(ordered, words, roles, available, producer, roster, trees, start, search, end, *,
+                   arg_count, cargo_end=None):
     # The wrapper itself is a Rustc output. Every other Rustc-family input
     # must be the sole primary in exactly one requested directory.
     if (len(roster) != 1 + end - search or ordered[2][0] in range(start, end)
@@ -602,32 +621,27 @@ def _extern_blocks(ordered, words, roles, available, producer, roster, trees, st
         aliases.add(operand[2])
     if not ids.issubset(artifact for _, artifact in directories):
         return None
-    fields = {"env": ordered[3], "trees": trees}
+    if cargo_end is not None:
+        cargo = _linked_cargo_operands(words, cargo_end, ordered[3], arg_count, available, producer)
+        if cargo is None:
+            return None
+        fields = {"cargo": cargo}
+    else:
+        fields = {"env": ordered[3], "trees": trees}
+        if arg_count:
+            scripts = {tree: producer[tree] for _, tree in trees}
+            first = 2 if ordered[3] is None else 4
+            args = _link_search_args(words, first, arg_count, available, producer, scripts)
+            if args is None:
+                return None
+            if arg_count == 1:
+                fields["arg"] = args[0]
+            else:
+                fields["args"] = args
     if len(directories) == 1:
         fields["extern"] = direct[0]
     else:
         fields.update(externs=direct, search=directories)
-    if arg_count:
-        # The argument order and the tree substitution order are independent.
-        # Each File must belong to a distinct, already proved primary tree.
-        args = []
-        scripts = {tree: producer[tree] for _, tree in trees}
-        first = 2 if ordered[3] is None else 4
-        for at in range(first, first + 2 * arg_count, 2):
-            path = words[at]
-            artifact = available.get((path, False))
-            script = producer.get(artifact)
-            if (script is None or not path.endswith(".linksearchpaths")
-                    or any(c in path for c in ("\\", "\r", "\n"))):
-                return None
-            primary = script.get("primaryOutputId")
-            if type(primary) is not int or scripts.pop(primary, None) is not script:
-                return None
-            args.append([at, artifact])
-        if arg_count == 1:
-            fields["arg"] = args[0]
-        else:
-            fields["args"] = args
     ordered[3] = fields
     return ordered
 
@@ -656,6 +670,10 @@ def _extern_trees(words, delimiter, env_position, available, producer, *, allow_
     if (not arg_count <= len(positions) <= graph.MAX_TREE_ROLES or not allow_empty and not positions
             or words[start:end] != _WRAPPER_SUBSTITUTIONS):
         return None
+    return _substitution_trees(words, positions, available, producer)
+
+
+def _substitution_trees(words, positions, available, producer):
     pairs, seen = [], set()
     try:
         for at in positions:
@@ -676,6 +694,43 @@ def _extern_trees(words, delimiter, env_position, available, producer, *, allow_
     except (KeyError, TypeError, ValueError):
         return None
     return pairs
+
+
+def _linked_cargo_operands(words, delimiter, toml, arg_count, available, producer):
+    # rustc.bzl:1051–1056,1119–1149,2419–2485. After the one argument
+    # list, OUT_DIR occurs once among the transitive substitutions and
+    # once more as the final substitution. Keep both observed positions.
+    literals = 5 + 2 * arg_count
+    out = literals + len(_WRAPPER_SUBSTITUTIONS) + 1
+    if (not 3 <= arg_count <= graph.MAX_OPERANDS or delimiter != out + 2 * (arg_count - 1) + 1
+            or words[1:5:2] != ["--env-file", "--env-file"]
+            or words[literals:out - 1] != _WRAPPER_SUBSTITUTIONS or words[out - 1] != "--out-dir"
+            or words[delimiter - 2] != "--subst"):
+        return None
+    path = words[out]
+    tree = available.get((path, True))
+    if tree is None or words[delimiter - 1] != path + "=" + path:
+        return None
+    trees = _substitution_trees(words, range(out + 2, delimiter - 1, 2), available, producer)
+    if trees is None:
+        return None
+    scripts = {key: producer[key] for _, key in trees}
+    local = scripts.pop(tree, None)
+    if local is None:
+        return None
+    deps = _link_search_args(words, 6, arg_count - 3, available, producer, scripts)
+    if deps is None or scripts:
+        return None
+    files = []
+    for at, suffix in ((4, ".env"), (literals - 5, ".linksearchpaths"),
+                       (literals - 3, ".flags"), (literals - 1, ".linkflags")):
+        path = words[at]
+        artifact = available.get((path, False))
+        if (producer.get(artifact) is not local or not path.endswith(suffix)
+                or any(c in path for c in ("\\", "\r", "\n"))):
+            return None
+        files.append([at, artifact])
+    return [toml, files[0], *deps, *files[1:], [out, tree], *trees, [delimiter - 1, tree]]
 
 
 def _ordered_word_row(offer, primary, words, roles, available, producer, tables, position, extern_at=None, trees=None):
@@ -744,10 +799,10 @@ def _cargo_wrapper_pairs(ids):
 class _LinkedRows:
     """Atomic ordered projections in admission order, after the plain and Cargo rows."""
 
-    SINGLE, TREES, MULTI, ARG, TWO_ARGS, MANY_ARGS = range(6)
+    SINGLE, TREES, MULTI, ARG, TWO_ARGS, MANY_ARGS, CARGO_LINK = range(7)
 
     def __init__(self, enabled):
-        self.rows = [[] for _ in range(self.MANY_ARGS + 1)] if enabled else []
+        self.rows = [[] for _ in range(self.CARGO_LINK + 1)] if enabled else []
         self.wire = [0] * len(self.rows)
         self.discard()
 
@@ -1093,11 +1148,18 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
                             search_at = i
                         after = i + 1
                     elif word == "--arg-file":
-                        if (prefix and arg_count < graph.MAX_OPERANDS and i == 1 + (env_position or 0) + 2 * arg_count
-                                and linked.accepts(linked.block_tier(arg_count + 1))):
+                        # Two environment Files reserve the local Cargo form.
+                        # Its complete prefix is checked after the charged walk.
+                        first = 5 if env_position == 0 else 1 + (env_position or 0)
+                        tier = linked.CARGO_LINK if env_position == 0 else linked.block_tier(arg_count + 1)
+                        if (prefix and arg_count < graph.MAX_OPERANDS and i == first + 2 * arg_count
+                                and linked.accepts(tier)):
                             arg_count += 1
                         else:
                             allow_extern = False
+                    elif env_position == 0 and not prefix and (word in ("--out-dir", "--subst")
+                                                               or word.startswith("--subst=")):
+                        allow_extern = False
                     elif (word.startswith(("--arg-file=", "--env-file="))
                             or word == "--env-file" and not (prefix and i % 2 == 1)):
                         allow_extern = False
@@ -1109,8 +1171,9 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
                 if proc_macro_extern and not (proc_macro and modern_edition):
                     eligible = False
                 direct_count = search_count = 0
+                cargo_link = extern_at is not None and env_position == 0
                 if extern_at is not None:
-                    if search_at is None or not allow_extern or env_position == 0:
+                    if search_at is None or not allow_extern or cargo_link and (arg_count < 3 or proc_macro_extern):
                         eligible = False
                     else:
                         direct_count, search_count = search_at - extern_at, after - search_at
@@ -1135,18 +1198,19 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
                         arg_count = 0
                     blocks = search_count > 1 or arg_count > 0
                     trees = None
-                    if extern_at is not None and linked.accepts(linked.TREES):
+                    if extern_at is not None and not cargo_link and linked.accepts(linked.TREES):
                         trees = _extern_trees(words, offer[0][0], env_position, available, producer,
                                               allow_empty=not arg_count and blocks, arg_count=arg_count)
                     ordered = _ordered_word_row(offer[0], primary, words, roles, available, producer, tables,
-                                                env_position, None if blocks else extern_at, trees)
+                                                2 if cargo_link else env_position, None if blocks else extern_at, trees)
                     if blocks and ordered is not None:
-                        if (trees is None or extern_at <= offer[0][0] + 2
+                        if (not cargo_link and trees is None or extern_at <= offer[0][0] + 2
                                 or env_position is not None and ordered[3] is None):
                             ordered = None
                         else:
                             ordered = _extern_blocks(ordered, words, roles, available, producer, memo.rustc_inputs,
-                                                     trees, extern_at, search_at, after, arg_count=arg_count)
+                                                     trees, extern_at, search_at, after, arg_count=arg_count,
+                                                     cargo_end=offer[0][0] if cargo_link else None)
                         trees = None  # Already included in the complete block.
                     if ordered is not None:
                         # The hexadecimal payload is already materialized for
@@ -1154,7 +1218,7 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
                         quote = len(ordered[1]) + len(encode([primary, "", ordered[2], ordered[3]]))
                         additions = []
                         if blocks:
-                            tier = linked.block_tier(arg_count)
+                            tier = linked.CARGO_LINK if cargo_link else linked.block_tier(arg_count)
                             additions.append((tier, quote + 1, ordered))
                         elif extern_at is not None:
                             # A tree upgrade shares the original singleton row.

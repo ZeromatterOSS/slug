@@ -1753,7 +1753,8 @@ fn bind_ordered_files(
     const OPEN: &str = "rustc_family_declaration";
     use crate::runtime::aquery_receipt::rustc_wrapper::WrapperOperand;
     let index = paths.index;
-    let directory = request.operands.get(5).map(|entry| entry.2);
+    let out = cargo_fields::ordered::cargo_directory(&request.operands);
+    let directory = out.map(|i| request.operands[i].2);
     let file = |artifact: u32, family: &str, input: bool, script: Option<u32>, work: &mut usize| {
         let &(action, output) = producers.get(&artifact).ok_or(OPEN)?;
         let raw = originals[action];
@@ -1834,8 +1835,11 @@ fn bind_ordered_files(
         .try_reserve_exact(request.operands.len())
         .map_err(|_| OPEN)?;
     for (i, &(at, kind, artifact)) in request.operands.iter().enumerate() {
-        let (input, path, _) = if request.link.is_some() && matches!(kind, WrapperOperand::Tree(_))
-        {
+        let (input, path, _) = if out.is_some_and(|at| i == 1 || (at - 3..=at).contains(&i)) {
+            // The second env File, search, flags and linker flags are all
+            // co-outputs of the local OUT_DIR, independent of dependency order.
+            file(artifact, "CargoBuildScriptRun", true, directory, work)?
+        } else if request.link.is_some() && matches!(kind, WrapperOperand::Tree(_)) {
             // Each transitive substitution names its own script's primary
             // directory. Do not borrow another operand's producer.
             file(artifact, "CargoBuildScriptRun", true, Some(artifact), work)?
@@ -1855,14 +1859,21 @@ fn bind_ordered_files(
         } else {
             file(artifact, "CargoBuildScriptRun", true, directory, work)?
         };
-        let digest = match kind {
-            WrapperOperand::Arg
-                if request.link.is_some()
-                    && (!path.ends_with(".linksearchpaths")
-                        || path.contains(['\\', '\r', '\n'])) =>
+        if request.link.is_some() {
+            let suffix = match kind {
+                WrapperOperand::Env if i == 1 => Some(".env"),
+                WrapperOperand::Arg if out == Some(i + 2) => Some(".flags"),
+                WrapperOperand::Arg if out == Some(i + 1) => Some(".linkflags"),
+                WrapperOperand::Arg => Some(".linksearchpaths"),
+                _ => None,
+            };
+            if suffix
+                .is_some_and(|suffix| !path.ends_with(suffix) || path.contains(['\\', '\r', '\n']))
             {
                 return Err(OPEN);
             }
+        }
+        let digest = match kind {
             WrapperOperand::Tree(role) => {
                 if path.contains(['%', '='])
                     || request.link.is_some() && path.contains(['\\', '\r', '\n'])

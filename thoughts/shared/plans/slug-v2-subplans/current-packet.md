@@ -6,23 +6,19 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 
 ## Next check
 
-Compare the 15 captured Rustc commands that combine local Cargo
-OUT_DIR with extern and search arguments. All have two environment
-Files and three to seven argument Files. Four have a single search
-directory. Eleven have multiple directories.
-
-Follow pinned `rustc.bzl:1051–1056,1119–1149,1355–1360,2419–2485,2565–2634`.
-Bind the TOML environment separately. From one registered argument
-list, distinguish dependency search Files from the local script's
-search, flags and linker flags. Pair its environment, three Files,
-OUT_DIR and both substitutions to the same primary. Check every
-dependency tree and both mapper batches in their own order. Keep
-the standalone Cargo and transitive cases distinct.
+Recover the sixth Rustc cohort. Keep the one-time broad candidate
+scan out of the input path cache. Preserve the sysroot declaration
+index, exact input membership, whole owners and the 256 KiB cache.
+On six saved queries this reduced path visits from 823,428 to 614,659
+and left 201,725 of 2,000,000 capture visits. The replay preserved all
+prior rows and projected 381 literal rows and 334 ordered commands.
+The new rows still need installed verification.
 
 Use `capture_rustc(..., prior_prefix_count=127, ordered_words=True)`.
-Price additions after prior rows. Keep whole cohorts, 2,000,000 capture
-visits and shared 4 MiB. Replay all 258 completed primary IDs with
-`ordered_subset_sha256` and preserve all 318 literal projections.
+Keep the shared 4 MiB wire limit and the 16 KiB replay buffer. Verify
+all 318 prior literal rows and replay the 273 complete primary IDs with
+`ordered_subset_sha256`. Measure Slug's separate work allowance before
+admitting 61 more commands. Preserve prior coverage on refusal.
 
 Preserve the installed Cquery comparison on changes to this path. Use the
 Linux x86-64 O3 `slug_core_v2` library harness, pinned nightly, feature
@@ -41,25 +37,24 @@ identity before comparing the old rows. Coverage can vary between runs.
 
 ## Current result and next checks
 
-Clean `d8d770fdf` plus tree `d8b503dff` passed
-`installed_production_generated_edges` in 1,408 s (Linux O3 image
-`bb4046e9…`). Bazel 9.2 graph `b01d336a…` paired 4,027 actions, 80,160
+Clean `78650fe97` plus tree `52b727196` passed
+`installed_production_generated_edges` in 1,411 s (Linux O3 image
+`33c40d74…`). Bazel 9.2 graph `b219b28b…` paired 4,027 actions, 80,160
 generated and 305,850 Source memberships. All 126 Cargo and eight C++
-commands matched. Of 947 Rustc actions, 258 matched every logical
-argument in order (`2be0f5f9…`) and 689 remain open. Execution bytes
+commands matched. Of 947 Rustc actions, 273 matched every logical
+argument in order (`1965136c…`) and 674 remain open. Execution bytes
 and ActionKeys remain deferred.
 
-The 18 new commands matched 74 Cargo `.linksearchpaths` Files, 76
-direct aliases, 323 search directories and 104 tree substitutions.
-Two also matched the literal pair `--extern proc_macro`. Across 12,106
-words, 8,969 matched exactly and 3,137 by paired roles. The first
-run skipped two prior commands at the work limit. Reusing each
-verified directory boundary restored both and left 133,467 visits. Replay
-reproduced all 240 prior commands (`4d8016dc…`) and the 215, 184, 159,
-151, 125, 117 and ten command subsets.
+The 15 new commands combined local Cargo OUT_DIR with externs and
+search paths. They matched 30 environment Files, 70 argument Files,
+43 direct aliases, 63 search directories and 40 transitive trees.
+Across 13,084 words, 9,596 matched exactly and 3,488 by paired roles.
+No requested command was refused. Ordered checks left 203,887 visits.
+Replay reproduced all 258 prior commands (`2be0f5f9…`) and the 240,
+215, 184, 159, 151, 125, 117 and ten command subsets.
 
-The prior capture reproduced all 318 rows within the same five cohorts.
-The sixth stopped during input membership. Both sidecars used 2,759,764
+All 318 literal projections matched across five cohorts.
+The sixth stopped during input membership. Both sidecars used 2,826,308
 bytes. All 3,867 literals, 311 compilers, 311 wrappers, 30 link paths
 and 311 output directories matched. The 127-ID prefix retained its
 paired digest `2b659187…`. Role checks left 996,413 visits.

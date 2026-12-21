@@ -791,6 +791,11 @@ pub(in crate::runtime) enum FamilyRequest {
         direct: u8,
         search: u8,
     },
+    CargoLinks {
+        args: u8,
+        direct: u8,
+        search: u8,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -819,7 +824,7 @@ pub(in crate::runtime) const MAX_LINK_ROLES: usize = 64;
 impl FamilyRequest {
     fn link_args(self) -> usize {
         match self {
-            Self::LinkArg { args, .. } => usize::from(args),
+            Self::LinkArg { args, .. } | Self::CargoLinks { args, .. } => usize::from(args),
             _ => 0,
         }
     }
@@ -828,7 +833,7 @@ impl FamilyRequest {
         match self {
             Self::Raw => 0,
             Self::Env | Self::SingleExtern => FAMILY_ENV_VISITS,
-            Self::Cargo | Self::LinkArg { .. } => CARGO_INPUT_VISITS,
+            Self::Cargo | Self::LinkArg { .. } | Self::CargoLinks { .. } => CARGO_INPUT_VISITS,
             Self::ExternTrees { env, count } | Self::MultiExtern { env, count, .. } => {
                 // Even an all-literal prefix must pay its registration scan.
                 ((usize::from(env) + usize::from(count)).max(1) * FAMILY_ENV_VISITS)
@@ -840,7 +845,9 @@ impl FamilyRequest {
     fn link_visits(self) -> usize {
         match self {
             Self::SingleExtern | Self::ExternTrees { .. } => EXTERN_VISITS,
-            Self::MultiExtern { .. } | Self::LinkArg { .. } => MULTI_EXTERN_VISITS,
+            Self::MultiExtern { .. } | Self::LinkArg { .. } | Self::CargoLinks { .. } => {
+                MULTI_EXTERN_VISITS
+            }
             _ => 0,
         }
     }
@@ -852,6 +859,19 @@ impl FamilyRequest {
                 Ok(Some([1, 1]))
             }
             Self::ExternTrees { .. } => Err("rustc_family_tree_count"),
+            Self::CargoLinks {
+                args,
+                direct,
+                search,
+            } => {
+                if !(3..=MAX_FILES).contains(&usize::from(args))
+                    || !(1..=MAX_LINK_ROLES).contains(&usize::from(search))
+                    || !(1..=search).contains(&direct)
+                {
+                    return Err("rustc_family_link_count");
+                }
+                Ok(Some([usize::from(direct), usize::from(search)]))
+            }
             Self::LinkArg { env, args, .. }
                 if !(1..=MAX_FILES).contains(&usize::from(args)) || (args == 1 && !env) =>
             {
@@ -1031,7 +1051,7 @@ impl ExternProbe {
         calls: RustcObservedCalls,
         ranges: &RustcObservedCallRanges,
         producers: &Producers<'p>,
-        arguments: Option<(&[AnalysisArtifact], &[AnalysisArtifact], &mut usize)>,
+        arguments: Option<(&[AnalysisArtifact], LinkPrefix<'_>, &mut usize)>,
     ) -> Result<(FamilyLinks<'p>, usize), &'static str> {
         let direct = calls.range(ranges, self.direct).ok_or(RANGE)?;
         let search = calls.range(ranges, self.search).ok_or(RANGE)?;
@@ -1418,6 +1438,8 @@ impl<'a> FamilyProbe<'a> {
             ordinal,
         };
         let range = self.calls.range(ranges, self.donor.call);
+        let spare_donor = self.donor.ordered_spare_visits();
+        let spare_files = self.files.owner.ordered_spare_visits();
         let proof = self.donor.prove_typed(&rendered, range, producers)?;
         let (donor, coordinate) = ArtifactSlot::resolve(producers, proof.anchor)?;
         if coordinate != proof.producer {
@@ -1446,7 +1468,17 @@ impl<'a> FamilyProbe<'a> {
             | FamilyRequest::LinkArg { env, count, .. } => Some((env, count)),
             _ => None,
         };
-        if let Some((env, count)) = tree_prefix {
+        let cargo_links = matches!(self.request, FamilyRequest::CargoLinks { .. });
+        if cargo_links {
+            operands = cargo_link_operands(
+                action,
+                observed,
+                producers,
+                arguments.as_ref().ok_or(RANGE)?,
+                &mut prefix_inputs,
+                &mut remaining,
+            )?;
+        } else if let Some((env, count)) = tree_prefix {
             operands = extern_tree_operands(
                 action,
                 observed,
@@ -1517,7 +1549,14 @@ impl<'a> FamilyProbe<'a> {
             Some(probe) => {
                 let (link, unused) = probe?.finish(
                     spawn, &rendered, self.calls, ranges, producers,
-                    arguments.map(|(_, files)| (files, prefix_inputs.as_slice(), &mut remaining)),
+                    arguments.map(|(_, files)| {
+                        let prefix = if cargo_links {
+                            LinkPrefix::Cargo(&prefix_inputs)
+                        } else {
+                            LinkPrefix::Transitive(&prefix_inputs)
+                        };
+                        (files, prefix, &mut remaining)
+                    }),
                 )?;
                 (Some(link), unused)
             }
@@ -1525,13 +1564,360 @@ impl<'a> FamilyProbe<'a> {
         };
         Ok(FamilyPaths {
             primary_has_plus: parameter.primary.contains('+'),
-            unused_visits: [proof.unused_visits, remaining, unused_files, unused_link],
+            unused_visits: [
+                proof.unused_visits.checked_add(spare_donor).ok_or(ROLE)?,
+                remaining,
+                unused_files.checked_add(spare_files).ok_or(ROLE)?,
+                unused_link,
+            ],
             link,
             donor,
             position: proof.positions[2],
             stdlib,
             operands,
         })
+    }
+}
+
+const WRAPPER_LITERALS: [&str; 6] = [
+    "--subst",
+    "pwd=${pwd}",
+    "--subst",
+    "exec_root=${exec_root}",
+    "--subst",
+    "output_base=${output_base}",
+];
+
+// The local build script adds a second environment File, two flag Files
+// after its search File, and an OUT_DIR before the substitutions. The final
+// substitution repeats that directory (rustc.bzl:1119–1149).
+fn cargo_link_prefix(
+    argv: &[String],
+    end: usize,
+    range: &Range<usize>,
+    args: usize,
+) -> Result<usize, &'static str> {
+    if !(3..=MAX_FILES).contains(&args) || range != &(5..5 + 2 * args) {
+        return Err(RANGE);
+    }
+    let out = range.end + WRAPPER_LITERALS.len() + 1;
+    if end != out + 1 + 2 * (args - 1)
+        || argv.get(end).is_none_or(|word| word != "--")
+        || argv[1] != "--env-file"
+        || argv[3] != "--env-file"
+        || range.clone().step_by(2).any(|at| argv[at] != "--arg-file")
+        || argv[range.end..out - 1]
+            .iter()
+            .map(String::as_str)
+            .ne(WRAPPER_LITERALS)
+        || argv[out - 1] != "--out-dir"
+        || (out + 1..end).step_by(2).any(|at| argv[at] != "--subst")
+    {
+        return Err(RANGE);
+    }
+    Ok(out)
+}
+
+fn cargo_link_path(path: &str, from_end: usize) -> bool {
+    let suffix = match from_end {
+        0 => ".linkflags",
+        1 => ".flags",
+        _ => ".linksearchpaths",
+    };
+    path.ends_with(suffix) && !path.contains(['\\', '\r', '\n'])
+}
+
+fn cargo_link_producers(
+    env: &[(u16, ArtifactSlot<'_>)],
+    args: &[ArtifactSlot<'_>],
+    out: &[(u16, TreeRole, ArtifactSlot<'_>)],
+    trees: &[(u16, TreeRole, ArtifactSlot<'_>)],
+    position: usize,
+) -> bool {
+    let [(2, toml), (4, script)] = env else {
+        return false;
+    };
+    let [(at, TreeRole::OutDir, local)] = out else {
+        return false;
+    };
+    if !(3..=MAX_FILES).contains(&args.len())
+        || trees.len() != args.len() - 1
+        || usize::from(*at) != position
+        || script.producer != local.producer
+        || toml.producer == local.producer
+        || args[args.len() - 3..]
+            .iter()
+            .any(|file| file.producer != local.producer)
+    {
+        return false;
+    }
+    let Some(((_, _, last), transitive)) = trees.split_last() else {
+        return false;
+    };
+    // The first n-2 argument Files and the transitive trees must describe
+    // precisely the same distinct actions, in independently observed orders.
+    if last.producer != local.producer || !link_arg_producers(&args[..args.len() - 2], transitive) {
+        return false;
+    }
+    trees.iter().enumerate().all(|(i, (at, role, tree))| {
+        *role == TreeRole::SubstDir
+            && usize::from(*at) == position + 2 * (i + 1)
+            && (tree.producer != local.producer || tree.output.shares_backing_with(local.output))
+    })
+}
+
+fn cargo_link_operands<'p>(
+    action: &ConfiguredAction,
+    observed: &ObservedSpawnArguments<'_>,
+    producers: &Producers<'p>,
+    (range, files): &(Range<usize>, &[AnalysisArtifact]),
+    prefix_inputs: &mut Vec<AnalysisArtifact>,
+    remaining: &mut usize,
+) -> Result<Vec<(u16, WrapperOperand, ArtifactSlot<'p>)>, &'static str> {
+    let spawn = action.spawn_spec().ok_or(SCOPE)?;
+    let Some(RetainedCommandLineSegment::ArgsSnapshot(snapshot)) =
+        spawn.command_line().segments().first()
+    else {
+        return Err(RANGE);
+    };
+    let calls = snapshot.recipe().calls();
+    let argv = observed.argv();
+    let [1, end, ..] = observed.segment_ends() else {
+        return Err(RANGE);
+    };
+    let end = *end;
+    let n = files.len();
+    if calls.len() > 128 || argv.len() > MAX_WORDS || end >= argv.len() || n > MAX_FILES {
+        return Err(RANGE);
+    }
+    // Three registration scans, the prefix and range checks, duplicate
+    // and producer joins, and temporary File handles for the batch.
+    super::rustc_contributors::debit(
+        remaining,
+        3 * calls.len() + 5 * end + 2 * n * n + 2 * (n + 2),
+    )?;
+    let position = cargo_link_prefix(argv, end, range, n)?;
+    let mut slots = Vec::new();
+    slots.try_reserve_exact(n).map_err(|_| ROLE)?;
+    for (i, file) in files.iter().enumerate() {
+        let AnalysisArtifact::Derived { output, .. } = file else {
+            return Err(ROLE);
+        };
+        if output.kind() != ActionOutputKind::File || output.path().len() > MAX_PATH_BYTES {
+            return Err(ROLE);
+        }
+        super::rustc_contributors::debit(remaining, 3 + 3 * output.path().len().div_ceil(64))?;
+        let (slot, [_, raw]) = ArtifactSlot::resolve(producers, file)?;
+        if raw == 0
+            || !slot.output.shares_backing_with(output)
+            || !cargo_link_path(output.path(), n - i - 1)
+        {
+            return Err(ROLE);
+        }
+        slots.push(slot);
+    }
+    verify_wrapper_words(observed, range, &slots)?;
+    prefix_inputs.try_reserve_exact(n + 2).map_err(|_| ROLE)?;
+    let mut retain = |file: &AnalysisArtifact, family: &str, primary: bool| {
+        let AnalysisArtifact::Derived { owner, output } = file else {
+            return Err(ROLE);
+        };
+        if prefix_inputs.len() >= n + 2 {
+            return Err(ROLE);
+        }
+        super::rustc_contributors::debit(remaining, 4 + 5 * output.path().len().div_ceil(64))?;
+        let producer = producers.get(&(owner.clone(), output)).ok_or(ROLE)?;
+        if (producer.slot == 0) != primary
+            || !producer
+                .declaration
+                .spawn_spec()
+                .is_some_and(|s| s.mnemonic() == family)
+        {
+            return Err(ROLE);
+        }
+        prefix_inputs.push(file.clone());
+        Ok(())
+    };
+    let mut env_count = 0;
+    let env = env_file_words(action, observed, producers, |_, file| {
+        env_count += 1;
+        match env_count {
+            1 => retain(file, "ExtractCargoTomlEnvVars", true),
+            2 => retain(file, "CargoBuildScriptRun", false),
+            _ => Err(ROLE),
+        }
+    })?;
+    if !env.get(1).is_some_and(|(_, script)| {
+        let path = script.output.path();
+        path.ends_with(".env") && !path.contains(['\\', '\r', '\n'])
+    }) {
+        return Err(ROLE);
+    }
+    let mut directory = |file: &AnalysisArtifact| retain(file, "CargoBuildScriptRun", true);
+    let trees = tree_word_group(
+        calls,
+        argv,
+        end,
+        TreeRole::SubstDir,
+        producers,
+        &mut directory,
+    )?;
+    let out = tree_word_group(
+        calls,
+        argv,
+        end,
+        TreeRole::OutDir,
+        producers,
+        &mut directory,
+    )?;
+    if prefix_inputs.len() != n + 2 || !cargo_link_producers(&env, &slots, &out, &trees, position) {
+        return Err("rustc_family_cargo_links");
+    }
+    // The last substitution and OUT_DIR are now proven references to the
+    // same declaration as one transitive directory. Only membership is
+    // shared. Every occurrence stays in the ordered operand proof.
+    prefix_inputs.truncate(n);
+    let mut operands = Vec::new();
+    operands.try_reserve_exact(2 * n + 2).map_err(|_| ROLE)?;
+    operands.extend(
+        env.into_iter()
+            .map(|(at, file)| (at, WrapperOperand::Env, file)),
+    );
+    operands.extend(
+        slots
+            .into_iter()
+            .enumerate()
+            .map(|(i, file)| ((6 + 2 * i) as u16, WrapperOperand::Arg, file)),
+    );
+    operands.extend(
+        out.into_iter()
+            .chain(trees)
+            .map(|(at, role, file)| (at, WrapperOperand::Tree(role), file)),
+    );
+    Ok(operands)
+}
+
+#[test]
+fn cargo_links_require_one_full_argument_range_and_the_exact_prefix() {
+    let request = |args, direct, search| FamilyRequest::CargoLinks {
+        args,
+        direct,
+        search,
+    };
+    for (n, direct, search) in [(3, 1, 1), (7, 7, 16), (32, 64, 64)] {
+        let row = request(n, direct, search);
+        assert_eq!(row.link_counts(), Ok(Some([direct.into(), search.into()])));
+        assert_eq!(row.input_visits(), CARGO_INPUT_VISITS);
+        assert_eq!(row.link_visits(), MULTI_EXTERN_VISITS);
+        let n = usize::from(n);
+        let mut words = ["wrapper", "--env-file", "toml", "--env-file", "local.env"]
+            .map(str::to_owned)
+            .to_vec();
+        for i in 0..n {
+            let path = match n - i {
+                1 => "local.linkflags".to_owned(),
+                2 => "local.flags".to_owned(),
+                _ => format!("{i}.linksearchpaths"),
+            };
+            assert!(cargo_link_path(&path, n - i - 1));
+            words.extend(["--arg-file".to_owned(), path]);
+        }
+        let range = 5..words.len();
+        words.extend(WRAPPER_LITERALS.map(str::to_owned));
+        words.extend(["--out-dir", "local"].map(str::to_owned));
+        let out = words.len() - 1;
+        for i in 0..n - 1 {
+            let name = if i == 0 || i == n - 2 {
+                "local".to_owned()
+            } else {
+                i.to_string()
+            };
+            words.extend(["--subst".to_owned(), format!("{name}={name}")]);
+        }
+        let end = words.len();
+        words.push("--".to_owned());
+        assert_eq!(cargo_link_prefix(&words, end, &range, n), Ok(out));
+        assert!(cargo_link_prefix(&words, end, &(3..range.end), n).is_err());
+        assert!(cargo_link_prefix(&words, end, &(5..range.end - 2), n).is_err());
+        assert!(cargo_link_prefix(&words, end - 2, &range, n).is_err());
+        for at in [
+            1,
+            3,
+            5,
+            range.end - 2,
+            range.end + 1,
+            out - 1,
+            out + 1,
+            end - 2,
+            end,
+        ] {
+            let mut wrong = words.clone();
+            wrong[at] = "--wrong".to_owned();
+            assert!(cargo_link_prefix(&wrong, end, &range, n).is_err());
+        }
+    }
+    for bad in [
+        request(2, 1, 1),
+        request(33, 1, 1),
+        request(3, 0, 1),
+        request(3, 2, 1),
+        request(3, 1, 65),
+    ] {
+        assert!(bad.link_counts().is_err());
+    }
+    assert!(!cargo_link_path("local.flags", 0));
+    assert!(!cargo_link_path("local.linkflags", 1));
+    assert!(!cargo_link_path("local.flags", 2));
+    assert!(!cargo_link_path("local\n.linkflags", 0));
+}
+
+#[test]
+fn cargo_links_bind_only_the_repeated_local_primary_and_its_cooutputs() {
+    let root = crate::runtime::configured_output::test_root();
+    let tree = |name| ActionOutput::new(root.clone(), name, ActionOutputKind::Directory);
+    let dirs = ["dep1", "dep2", "local"].map(tree);
+    let same_spelling = tree("local");
+    let file = ActionOutput::new(root, "flag", ActionOutputKind::File);
+    let slot = |producer| ArtifactSlot {
+        producer,
+        output: &file,
+    };
+    let env = [(2, slot(0)), (4, slot(3))];
+    let args = [1, 2, 3, 3, 3].map(slot);
+    let dir = |producer: usize| ArtifactSlot {
+        producer,
+        output: &dirs[producer - 1],
+    };
+    let out = [(22, TreeRole::OutDir, dir(3))];
+    let subst = |ids: [usize; 4]| {
+        [0, 1, 2, 3].map(|i| (24 + 2 * i as u16, TreeRole::SubstDir, dir(ids[i])))
+    };
+    let trees = subst([2, 3, 1, 3]);
+    assert!(cargo_link_producers(&env, &args, &out, &trees, 22));
+    for wrong in [[2, 1, 1, 3], [2, 3, 3, 3], [2, 3, 1, 2]] {
+        assert!(!cargo_link_producers(&env, &args, &out, &subst(wrong), 22));
+    }
+    for wrong in [
+        [2, 2, 3, 3, 3],
+        [1, 3, 3, 3, 3],
+        [1, 2, 1, 3, 3],
+        [1, 2, 3, 1, 3],
+        [1, 2, 3, 3, 2],
+    ] {
+        assert!(!cargo_link_producers(
+            &env,
+            &wrong.map(slot),
+            &out,
+            &trees,
+            22
+        ));
+    }
+    let foreign = [(2, slot(0)), (4, slot(1))];
+    assert!(!cargo_link_producers(&foreign, &args, &out, &trees, 22));
+    for index in [1, 3] {
+        let mut wrong = subst([2, 3, 1, 3]);
+        wrong[index].2.output = &same_spelling;
+        assert!(!cargo_link_producers(&env, &args, &out, &wrong, 22));
     }
 }
 
@@ -1545,20 +1931,12 @@ fn extern_tree_prefix(
     count: usize,
     args: usize,
 ) -> Result<usize, &'static str> {
-    const LITERALS: [&str; 6] = [
-        "--subst",
-        "pwd=${pwd}",
-        "--subst",
-        "exec_root=${exec_root}",
-        "--subst",
-        "output_base=${output_base}",
-    ];
     if args > MAX_FILES || args > count || (args == 1 && !env) {
         return Err(RANGE);
     }
     let argument_start = 1 + 2 * usize::from(env);
     let start = argument_start + 2 * args;
-    let first = start + LITERALS.len() + 1;
+    let first = start + WRAPPER_LITERALS.len() + 1;
     if count > MAX_TREE_ROLES
         || end != first - 1 + 2 * count
         || argv.get(end).is_none_or(|word| word != "--")
@@ -1569,7 +1947,7 @@ fn extern_tree_prefix(
         || argv[start..first - 1]
             .iter()
             .map(String::as_str)
-            .ne(LITERALS)
+            .ne(WRAPPER_LITERALS)
         || (first..end).step_by(2).any(|at| argv[at - 1] != "--subst")
     {
         return Err(RANGE);
@@ -2026,15 +2404,27 @@ struct LinkInputs<'a> {
     include_trees: bool,
 }
 
+enum LinkPrefix<'a> {
+    Transitive(&'a [AnalysisArtifact]),
+    Cargo(&'a [AnalysisArtifact]),
+}
+
 fn require_link_inputs<'a>(
     inputs: &slug_build_api_v2::ArtifactInputs,
     arguments: &'a [AnalysisArtifact],
     contributors: impl ExactSizeIterator<Item = &'a AnalysisArtifact>,
-    prefix: &'a [AnalysisArtifact],
+    prefix: LinkPrefix<'a>,
     remaining: &mut usize,
 ) -> Result<(), &'static str> {
     use slug_build_api_v2::ArtifactInputSource;
     let include_trees = arguments.len() > 2;
+    let (prefix, local) = match prefix {
+        LinkPrefix::Transitive(files) => (files, false),
+        LinkPrefix::Cargo(files) if include_trees && files.len() == arguments.len() => {
+            (files, true)
+        }
+        LinkPrefix::Cargo(_) => return Err(ROLE),
+    };
     if !(1..=MAX_FILES).contains(&arguments.len())
         || !(1..=MAX_LINK_ROLES).contains(&contributors.len())
         || (include_trees && !(arguments.len()..=MAX_TREE_ROLES + 1).contains(&prefix.len()))
@@ -2057,10 +2447,11 @@ fn require_link_inputs<'a>(
         let AnalysisArtifact::Derived { output, .. } = file else {
             return Err(ROLE);
         };
-        // Only the first prefix entry may be an environment File.
+        // Local Cargo has two environment Files followed by its distinct
+        // primary directories. A transitive prefix has zero or one env.
         match output.kind() {
-            ActionOutputKind::File if index <= regular => {}
-            ActionOutputKind::Directory if index >= regular => trees += 1,
+            ActionOutputKind::File if index <= regular + usize::from(local) => {}
+            ActionOutputKind::Directory if index >= regular + 2 * usize::from(local) => trees += 1,
             _ => return Err(ROLE),
         }
         if output.path().len() > MAX_PATH_BYTES {
@@ -2071,7 +2462,8 @@ fn require_link_inputs<'a>(
             return Err(ROLE);
         }
     }
-    if include_trees && !(arguments.len()..=MAX_TREE_ROLES).contains(&trees) {
+    let min_trees = arguments.len() - 2 * usize::from(local);
+    if include_trees && !(min_trees..=MAX_TREE_ROLES).contains(&trees) {
         return Err(ROLE);
     }
     let mut batch = LinkInputs {
@@ -2270,7 +2662,13 @@ fn link_arg_batch_requires_every_typed_input_and_charges_the_walk() {
     let set = ArtifactInputSource::Depset(RetainedArtifactInputs::new(members).unwrap());
     let check = |source, left: &mut usize| {
         let inputs = ArtifactInputs::new(vec![set.clone(), set.clone(), source]);
-        require_link_inputs(&inputs, std::slice::from_ref(&arg), search.iter(), &[], left)
+        require_link_inputs(
+            &inputs,
+            std::slice::from_ref(&arg),
+            search.iter(),
+            LinkPrefix::Transitive(&[]),
+            left,
+        )
     };
     let direct = ArtifactInputSource::Direct(arg.clone());
     let mut left = CARGO_INPUT_VISITS;
@@ -2285,8 +2683,26 @@ fn link_arg_batch_requires_every_typed_input_and_charges_the_walk() {
     assert!(check(ArtifactInputSource::FilesToRun(tool), &mut left).is_err());
     let incomplete = ArtifactInputs::new(vec![direct]);
     let one = std::slice::from_ref(&arg);
-    assert!(require_link_inputs(&incomplete, one, search.iter(), &[], &mut left).is_err());
-    assert!(require_link_inputs(&incomplete, one, one.iter(), &[], &mut left).is_err());
+    assert!(
+        require_link_inputs(
+            &incomplete,
+            one,
+            search.iter(),
+            LinkPrefix::Transitive(&[]),
+            &mut left
+        )
+        .is_err()
+    );
+    assert!(
+        require_link_inputs(
+            &incomplete,
+            one,
+            one.iter(),
+            LinkPrefix::Transitive(&[]),
+            &mut left
+        )
+        .is_err()
+    );
 
     let second = file("@@//:second", "second.linksearchpaths");
     let both = [arg.clone(), second.clone()];
@@ -2296,7 +2712,13 @@ fn link_arg_batch_requires_every_typed_input_and_charges_the_walk() {
             set.clone(),
             ArtifactInputSource::Direct(arg.clone()),
         ]);
-        require_link_inputs(&inputs, files, search.iter(), &[], work)
+        require_link_inputs(
+            &inputs,
+            files,
+            search.iter(),
+            LinkPrefix::Transitive(&[]),
+            work,
+        )
     };
     let mut left = CARGO_INPUT_VISITS;
     assert_eq!(check_both(&both, second.clone(), &mut left), Ok(()));
@@ -2355,7 +2777,7 @@ fn link_arg_many_charges_one_typed_batch_including_env_and_trees() {
                 &ArtifactInputs::new(sources),
                 &args,
                 search.iter(),
-                requested,
+                LinkPrefix::Transitive(requested),
                 left,
             )
         };
@@ -2373,6 +2795,69 @@ fn link_arg_many_charges_one_typed_batch_including_env_and_trees() {
     assert!(check(&prefix, &wrong, &mut left).is_err());
     wrong[3] = file("@@//:c", "env", ActionOutputKind::Directory);
     assert!(check(&wrong, &wrong, &mut left).is_err());
+}
+
+#[test]
+fn cargo_links_batch_requires_both_environment_files_and_each_unique_tree() {
+    use slug_build_api_v2::AnalysisConfiguredTargetKey;
+    use slug_build_api_v2::ArtifactInputSource;
+    use slug_build_api_v2::ArtifactInputs;
+    use slug_build_api_v2::FilesToRunProvider;
+    let root = crate::runtime::configured_output::test_root();
+    let make = |path: &str, kind| AnalysisArtifact::Derived {
+        owner: AnalysisConfiguredTargetKey::new(
+            CanonicalLabel::parse("@@//:script").unwrap(),
+            root.configuration().canonical_bytes(),
+        ),
+        output: ActionOutput::new(root.clone(), path, kind),
+    };
+    let file = |path| make(path, ActionOutputKind::File);
+    let args = [
+        "dep.linksearchpaths",
+        "local.linksearchpaths",
+        "local.flags",
+        "local.linkflags",
+    ]
+    .map(file);
+    let search = [file("crate/lib.rlib")];
+    let prefix = [
+        file("toml"),
+        file("local.env"),
+        make("local", ActionOutputKind::Directory),
+        make("dep", ActionOutputKind::Directory),
+    ];
+    let check = |missing: Option<usize>, expected: &[AnalysisArtifact], work: &mut usize| {
+        let mut sources = args
+            .iter()
+            .chain(&search)
+            .chain(&prefix)
+            .enumerate()
+            .filter(|(i, _)| Some(*i) != missing)
+            .map(|(_, item)| ArtifactInputSource::Direct(item.clone()))
+            .collect::<Vec<_>>();
+        let tool = FilesToRunProvider::single_executable_without_support(prefix[1].clone());
+        sources.push(ArtifactInputSource::FilesToRun(tool));
+        require_link_inputs(
+            &ArtifactInputs::new(sources),
+            &args,
+            search.iter(),
+            LinkPrefix::Cargo(expected),
+            work,
+        )
+    };
+    let mut left = CARGO_INPUT_VISITS;
+    assert_eq!(check(None, &prefix, &mut left), Ok(()));
+    let paid = CARGO_INPUT_VISITS - left;
+    assert!(check(None, &prefix, &mut (paid - 1)).is_err());
+    for i in 0..args.len() + search.len() + prefix.len() {
+        assert!(check(Some(i), &prefix, &mut left).is_err());
+    }
+    let mut wrong = prefix.clone();
+    wrong[3] = prefix[2].clone();
+    assert!(check(None, &wrong, &mut left).is_err());
+    wrong[3] = file("dep");
+    assert!(check(None, &wrong, &mut left).is_err());
+    assert!(check(None, &prefix[1..], &mut left).is_err());
 }
 
 #[test]

@@ -21,6 +21,7 @@ use slug_build_api_v2::RetainedVectorSource;
 use slug_build_api_v2::analysis_value::owner_witness::WitnessBudget;
 use slug_build_api_v2::analysis_value::owner_witness::WitnessError;
 use slug_build_api_v2::analysis_value::owner_witness::WitnessWriter;
+use slug_build_api_v2::published_value::PublishedValueRef;
 
 use super::MAX_PATH_BYTES;
 use super::Producers;
@@ -46,6 +47,7 @@ pub(super) struct SysrootDonor<'a> {
     selected: &'a ConfiguredToolchainSelection,
     anchor: &'a AnalysisArtifact,
     registration: Option<&'a str>,
+    mapper: &'a PublishedValueRef,
     work: usize,
 }
 
@@ -120,23 +122,28 @@ impl<'a> SysrootDonor<'a> {
                     return Err(FIELD);
                 }
                 charge(work, MAX_MAPPER_SOURCE_ROWS)?;
-                if pinned_file_mapper(mapper.published_callable())
-                    != Some(PinnedFileMapper::Dirname)
-                {
+                let mapper = mapper.published_callable();
+                if pinned_file_mapper(mapper) != Some(PinnedFileMapper::Dirname) {
                     return Err(SHAPE);
                 }
-                found = Some(([segment, call], registration_location.as_deref()));
+                found = Some(([segment, call], registration_location.as_deref(), mapper));
             }
         }
-        let (call, registration) = found.ok_or(SHAPE)?;
+        let (call, registration, mapper) = found.ok_or(SHAPE)?;
         Ok(Self {
             call,
             row,
             selected,
             anchor,
             registration,
+            mapper,
             work: *work,
         })
+    }
+
+    /// Only the completed ordered probe can settle this mapper reservation.
+    pub(super) fn ordered_spare_visits(&self) -> usize {
+        super::rust_dirname_owner::ordered_mapper_spare(self.mapper)
     }
 
     /// The pinned toolchain publishes rustc from the same generated sysroot

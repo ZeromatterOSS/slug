@@ -40,16 +40,77 @@ const ROLE: &str = "rustc_family_ordered_role";
 type Hash = [u8; 32];
 type Wire = (u32, String, (usize, u32), Option<Value>);
 
-const CARGO_OPERANDS: [(usize, WrapperOperand); 8] = [
-    (2, WrapperOperand::Env),
-    (4, WrapperOperand::Env),
-    (6, WrapperOperand::Arg),
-    (8, WrapperOperand::Arg),
-    (10, WrapperOperand::Arg),
-    (18, WrapperOperand::Tree(TreeRole::OutDir)),
-    (20, WrapperOperand::Tree(TreeRole::SubstDir)),
-    (22, WrapperOperand::Tree(TreeRole::SubstDir)),
-];
+// Two env Files, the one argument list and the local OUT_DIR. Each
+// search File has one substitution, followed by the local repeat.
+fn cargo_positions(args: usize) -> impl Iterator<Item = (usize, WrapperOperand)> {
+    (0..2 * args + 2).map(move |i| {
+        let kind = match i {
+            0 | 1 => WrapperOperand::Env,
+            _ if i < args + 2 => WrapperOperand::Arg,
+            _ if i == args + 2 => WrapperOperand::Tree(TreeRole::OutDir),
+            _ => WrapperOperand::Tree(TreeRole::SubstDir),
+        };
+        let literals = if i < args + 2 { 0 } else { 6 };
+        (2 * (i + 1) + literals, kind)
+    })
+}
+
+fn cargo_operands(
+    value: Value,
+    launch: usize,
+    hashes: &[Hash],
+    linked: bool,
+) -> Result<Vec<(usize, WrapperOperand, u32)>, &'static str> {
+    let entries = value.as_array().ok_or(INVALID)?;
+    let args = entries.len().checked_sub(2).ok_or(INVALID)? / 2;
+    if !(3..=MAX_FILES).contains(&args)
+        || !linked && args != 3
+        || entries.len() != 2 * args + 2
+        || launch != 12 + 4 * args
+        || !literal_substitutions(hashes, 5 + 2 * args)
+    {
+        return Err(INVALID);
+    }
+    let rows: Vec<(usize, u32)> = serde_json::from_value(value).map_err(|_| INVALID)?;
+    let mut result = Vec::new();
+    result.try_reserve_exact(rows.len()).map_err(|_| LIMIT)?;
+    let out = args + 2;
+    let local = rows[out].1;
+    let mut seen = BTreeSet::new();
+    let mut local_substs = 0;
+    for (i, (&(at, id), (position, kind))) in rows.iter().zip(cargo_positions(args)).enumerate() {
+        if at != position || id == 0 || hashes.get(at - 1) != Some(&hash(kind.flag())) {
+            return Err(INVALID);
+        }
+        if i > out && id == local {
+            local_substs += 1;
+        } else if !seen.insert(id) {
+            return Err(INVALID);
+        }
+        result.push((at, kind, id));
+    }
+    if local_substs != 2 || rows.last().ok_or(INVALID)?.1 != local {
+        return Err(INVALID);
+    }
+    if linked {
+        let forbidden = [
+            "--env-file",
+            "--arg-file",
+            "--out-dir",
+            "--subst",
+            "--extern",
+        ]
+        .map(hash);
+        if hashes
+            .iter()
+            .enumerate()
+            .any(|(i, word)| (i >= launch || i % 2 == 0) && forbidden.contains(word))
+        {
+            return Err(INVALID);
+        }
+    }
+    Ok(result)
+}
 
 // v3 null and singleton env retain their original meaning. The extended
 // form is one complete pinned wrapper prefix. Roles never come from wire.
@@ -76,24 +137,7 @@ fn wrapper_operands(
         }
         return Ok(vec![(at, WrapperOperand::Env, id)]);
     }
-    let entries: [(usize, u32); 8] = serde_json::from_value(value).map_err(|_| INVALID)?;
-    if launch != 24 || !literal_substitutions(hashes, 11) {
-        return Err(INVALID);
-    }
-    let mut result = Vec::new();
-    result.try_reserve_exact(entries.len()).map_err(|_| LIMIT)?;
-    for (i, ((at, id), (position, kind))) in entries.into_iter().zip(CARGO_OPERANDS).enumerate() {
-        if at != position
-            || id == 0
-            || hashes[at - 1] != hash(kind.flag())
-            || (i < 6 && entries[..i].iter().any(|entry| entry.1 == id))
-            || (i >= 6 && entries[5].1 != id)
-        {
-            return Err(INVALID);
-        }
-        result.push((at, kind, id));
-    }
-    Ok(result)
+    cargo_operands(value, launch, hashes, false)
 }
 
 fn literal_substitutions(hashes: &[Hash], start: usize) -> bool {
@@ -119,6 +163,12 @@ fn extern_operands(
     launch: usize,
     hashes: &[Hash],
 ) -> Result<Vec<(usize, WrapperOperand, u32)>, &'static str> {
+    if let Some(cargo) = fields.remove("cargo") {
+        if !fields.is_empty() {
+            return Err(INVALID);
+        }
+        return cargo_operands(cargo, launch, hashes, true);
+    }
     let env = fields.remove("env").ok_or(INVALID)?;
     let trees = fields.remove("trees");
     let mut operands = wrapper_operands((!env.is_null()).then_some(env), launch, hashes)?;
@@ -453,9 +503,14 @@ impl Request {
             operands.push((at, role, input));
         }
         if self.link.is_some() {
-            // Each argument is a regular co-output of a distinct Cargo
-            // action. Match by producer, independently of tree order.
-            let args = link_args(&operands);
+            // Each search File belongs to a distinct Cargo action. Local
+            // flags share the last search producer and have separate slots.
+            let args = if let Some(out) = cargo_directory(&operands) {
+                bind_local_cargo(&operands, out, work)?;
+                &operands[2..out - 2]
+            } else {
+                link_args(&operands)
+            };
             for (i, &(_, _, file)) in args.iter().enumerate() {
                 if !debit_role_quote(work, operands.len() + i) {
                     return Err(LIMIT);
@@ -496,8 +551,54 @@ impl Request {
     }
 }
 
+fn bind_local_cargo(
+    operands: &[(usize, WrapperOperand, PackedInputRef)],
+    out: usize,
+    work: &mut usize,
+) -> Result<(), &'static str> {
+    if !debit_role_quote(work, 2 * operands.len()) {
+        return Err(LIMIT);
+    }
+    let local = operands[out].2;
+    let InputRef::Produced { action, .. } = local.unpack() else {
+        return Err(INVALID);
+    };
+    let mut outputs = BTreeSet::new();
+    let mut local_substs = 0;
+    for (i, &(_, _, file)) in operands.iter().enumerate() {
+        let InputRef::Produced {
+            action: producer,
+            output,
+        } = file.unpack()
+        else {
+            return Err(INVALID);
+        };
+        if i > out {
+            if producer == action {
+                if file != local {
+                    return Err(INVALID);
+                }
+                local_substs += 1;
+            }
+        } else if i == 1 || i >= out - 3 {
+            if producer != action || !outputs.insert(output) {
+                return Err(INVALID);
+            }
+        } else if producer == action {
+            return Err(INVALID);
+        }
+    }
+    if local_substs != 2 || operands.last().ok_or(INVALID)?.2 != local {
+        return Err(INVALID);
+    }
+    Ok(())
+}
+
 fn link_args<T>(operands: &[(usize, WrapperOperand, T)]) -> &[(usize, WrapperOperand, T)] {
-    let start = usize::from(operands.first().is_some_and(|o| o.1 == WrapperOperand::Env));
+    let start = operands
+        .iter()
+        .take_while(|o| o.1 == WrapperOperand::Env)
+        .count();
     let rest = &operands[start..];
     &rest[..rest
         .iter()
@@ -516,7 +617,13 @@ impl Bound {
             let count = u8::try_from(self.operands.len() - usize::from(env) - args).ok()?;
             let direct = u8::try_from(link.direct.len()).ok()?;
             let search = u8::try_from(link.search.len()).ok()?;
-            if args != 0 {
+            if cargo_directory(&self.operands).is_some() {
+                FamilyRequest::CargoLinks {
+                    args: u8::try_from(args).ok()?,
+                    direct,
+                    search,
+                }
+            } else if args != 0 {
                 FamilyRequest::LinkArg {
                     env,
                     args: u8::try_from(args).ok()?,
@@ -572,14 +679,23 @@ impl Bound {
     }
 }
 
-// Counting positions alone would misclassify a transitive prefix with
-// eight operands as a local Cargo wrapper.
-fn cargo_wrapper(operands: &[(usize, WrapperOperand, PackedInputRef)]) -> bool {
-    operands.len() == CARGO_OPERANDS.len()
+// Recognize a local build script by its entire authenticated prefix.
+// A transitive wrapper can have the same number of operands.
+pub(in super::super) fn cargo_directory<T>(
+    operands: &[(usize, WrapperOperand, T)],
+) -> Option<usize> {
+    let args = operands.len().checked_sub(2)? / 2;
+    ((3..=MAX_FILES).contains(&args)
+        && operands.len() == 2 * args + 2
         && operands
             .iter()
-            .zip(CARGO_OPERANDS)
-            .all(|(&(at, kind, _), expected)| (at, kind) == expected)
+            .zip(cargo_positions(args))
+            .all(|(&(at, kind, _), expected)| (at, kind) == expected))
+    .then_some(2 + args)
+}
+
+fn cargo_wrapper(operands: &[(usize, WrapperOperand, PackedInputRef)]) -> bool {
+    cargo_directory(operands).is_some()
 }
 
 fn pair_wrapper(
@@ -761,6 +877,7 @@ pub(super) struct Totals {
     search_files: usize,
     transitive_trees: usize,
     cargo_wrappers: usize,
+    cargo_links: usize,
     wrapper_differences: usize,
     prior_wrapper_complete: usize,
     prior_wrapper_digest: Sha256,
@@ -795,6 +912,7 @@ impl Totals {
             search_files: 0,
             transitive_trees: 0,
             cargo_wrappers: 0,
+            cargo_links: 0,
             wrapper_differences: 0,
             prior_wrapper_complete: 0,
             prior_wrapper_digest: digest.clone(),
@@ -884,7 +1002,11 @@ impl Totals {
                 &actual.hashes,
                 &mut paired,
             )?;
-            let args = link_args(&bound.operands).len();
+            let args = if search == 0 {
+                0
+            } else {
+                link_args(&bound.operands).len()
+            };
             match (&bound.link, paths.link) {
                 (Some(link), Some(observed)) => {
                     // The alias is literal even when it differs from the
@@ -927,13 +1049,17 @@ impl Totals {
             self.plus_primaries += usize::from(paths.primary_has_plus);
             self.members += paths.stdlib.members.len();
             self.cargo_wrappers += usize::from(cargo);
+            self.cargo_links += usize::from(cargo && search != 0);
             self.wrapper_differences += differences;
             if search != 0 {
+                // The last substitution repeats the local OUT_DIR after
+                // the transitive list. Keep it paired, count the list once.
                 self.transitive_trees += bound
                     .operands
                     .iter()
                     .filter(|(_, kind, _)| *kind == WrapperOperand::Tree(TreeRole::SubstDir))
-                    .count();
+                    .count()
+                    - usize::from(cargo);
             }
             self.env_files += bound
                 .operands
@@ -1008,7 +1134,8 @@ impl Totals {
             "direct_files":self.direct_files, "search_files":self.search_files,
             "transitive_trees":self.transitive_trees,"link_args":self.link_args,
             "link_arg_files": self.link_arg_files,
-            "cargo_wrappers":self.cargo_wrappers, "wrapper_differences":self.wrapper_differences,
+            "cargo_wrappers":self.cargo_wrappers, "cargo_links":self.cargo_links,
+            "wrapper_differences":self.wrapper_differences,
             "prior_wrapper_complete":self.prior_wrapper_complete,
             "prior_wrapper_sha256":(self.prior_wrapper_complete>0).then(||hex::encode(self.prior_wrapper_digest.finalize())),
             "prior_alphabet_complete":self.prior_complete,
@@ -1295,18 +1422,28 @@ mod tests {
             operands.push((at, input(7 + i), TreeRole::SubstDir.word_hash(&dir)));
             words.push(format!("{dir}={dir}"));
         }
-        words.push("--".into());
-        let launch = words.len();
-        words
-            .extend(["tc/bin/rustc", "root.rs", "--sysroot=tc", "-L", "tc/lib"].map(str::to_owned));
-        let at = words.len();
-        let mut files = vec![(input(6), "bin/libdep.so".into())];
         let mut bundle = json!({"env":env.then_some([2,12]), "trees":trees});
         match args.as_slice() {
             [] => {}
             [arg] => bundle["arg"] = json!(arg),
             _ => bundle["args"] = json!(args),
         }
+        finish_link_fixture(words, operands, bundle, multi, edit)
+    }
+
+    fn finish_link_fixture(
+        mut words: Vec<String>,
+        operands: Vec<(usize, PackedInputRef, Hash)>,
+        mut bundle: Value,
+        multi: bool,
+        edit: impl FnOnce(&mut Value, &mut Vec<String>),
+    ) -> Result<Bound, &'static str> {
+        words.push("--".into());
+        let launch = words.len();
+        words
+            .extend(["tc/bin/rustc", "root.rs", "--sysroot=tc", "-L", "tc/lib"].map(str::to_owned));
+        let at = words.len();
+        let mut files = vec![(input(6), "bin/libdep.so".into())];
         words.push("--extern=dep=bin/libdep.so".into());
         let opened = if multi {
             words.extend(
@@ -1636,6 +1773,144 @@ mod tests {
         }
     }
 
+    fn local_link_fixture(
+        deps: usize,
+        multi: bool,
+        edit: impl FnOnce(&mut Value, &mut Vec<String>),
+    ) -> Result<Bound, &'static str> {
+        let mut words = vec!["wrapper".to_owned()];
+        let mut rows = Vec::new();
+        let mut operands = Vec::new();
+        let mut push = |flag: &str, path: String, id: u32, action, output| {
+            let at = words.len() + 1;
+            let file = InputRef::Produced { action, output }.pack().unwrap();
+            operands.push((at, file, hash(&path)));
+            rows.push((at, id));
+            words.extend([flag.to_owned(), path]);
+        };
+        push("--env-file", "toml".into(), 20, 3, 0);
+        push("--env-file", "local.env".into(), 21, 4, 1);
+        for i in 0..deps {
+            push(
+                "--arg-file",
+                format!("dep{i}.linksearchpaths"),
+                100 + i as u32,
+                10 + i,
+                1,
+            );
+        }
+        for (i, suffix) in ["linksearchpaths", "flags", "linkflags"]
+            .into_iter()
+            .enumerate()
+        {
+            push(
+                "--arg-file",
+                format!("local.{suffix}"),
+                22 + i as u32,
+                4,
+                2 + i,
+            );
+        }
+        words.extend(
+            [
+                "--subst",
+                "pwd=${pwd}",
+                "--subst",
+                "exec_root=${exec_root}",
+                "--subst",
+                "output_base=${output_base}",
+            ]
+            .map(str::to_owned),
+        );
+        let mut tree = |role: TreeRole, path: &str, id, action| {
+            let at = words.len() + 1;
+            rows.push((at, id));
+            operands.push((at, input(action), role.word_hash(path)));
+            let word = if role == TreeRole::OutDir {
+                path.to_owned()
+            } else {
+                format!("{path}={path}")
+            };
+            words.extend([role.flag().to_owned(), word]);
+        };
+        tree(TreeRole::OutDir, "local", 30, 4);
+        tree(TreeRole::SubstDir, "local", 30, 4);
+        for i in (0..deps).rev() {
+            tree(
+                TreeRole::SubstDir,
+                &format!("dep{i}"),
+                200 + i as u32,
+                10 + i,
+            );
+        }
+        tree(TreeRole::SubstDir, "local", 30, 4);
+        finish_link_fixture(words, operands, json!({"cargo":rows}), multi, edit)
+    }
+
+    #[test]
+    fn local_links_keep_the_complete_cargo_prefix_and_mapper_ranges() {
+        for (multi, direct, search) in [(false, 1, 1), (true, 2, 3)] {
+            for deps in [0, 1, 2, 3, 4, MAX_FILES - 3] {
+                let mut bound = local_link_fixture(deps, multi, |_, _| {}).unwrap();
+                let request = FamilyRequest::CargoLinks {
+                    args: (deps + 3) as u8,
+                    direct,
+                    search,
+                };
+                assert!(bound.reserve(&mut (request.quote() - 1)).is_none());
+                assert_eq!(bound.reserve(&mut request.quote()), Some(request));
+                assert_eq!(cargo_directory(&bound.operands), Some(deps + 5));
+                assert_eq!(link_args(&bound.operands).len(), deps + 3);
+                assert_eq!(
+                    bound
+                        .operands
+                        .iter()
+                        .filter(|(_, _, file)| *file == input(4))
+                        .count(),
+                    3
+                );
+            }
+        }
+        assert!(local_link_fixture(MAX_FILES - 2, true, |_, _| {}).is_err());
+        for change in 0..9 {
+            assert!(
+                local_link_fixture(2, true, |bundle, words| {
+                    match change {
+                        0 => bundle["env"] = Value::Null,
+                        1 => bundle["cargo"][2][0] = json!(8),
+                        2 => bundle["cargo"][3][1] = json!(100),
+                        3 => bundle["cargo"][9][1] = json!(30),
+                        4 => bundle["cargo"][11][1] = json!(201),
+                        5 => words[16] = "pwd=bad".into(),
+                        6 => words.swap(6, 10),
+                        7 => words[21] = "--subst".into(),
+                        _ => words.push("--arg-file".into()),
+                    }
+                })
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn local_links_reject_misbound_script_slots_and_missing_trees() {
+        let valid = local_link_fixture(2, true, |_, _| {}).unwrap().operands;
+        let out = cargo_directory(&valid).unwrap();
+        // Only the two substitutions may reuse the OUT_DIR slot.
+        for i in [1, 4, 5, 6, 7, 8, 11] {
+            let mut rows = valid.clone();
+            rows[i].2 = input(90);
+            assert!(bind_local_cargo(&rows, out, &mut 100).is_err());
+        }
+        let mut rows = valid.clone();
+        rows[5].2 = rows[6].2;
+        assert!(bind_local_cargo(&rows, out, &mut 100).is_err());
+        let mut work = 2 * valid.len();
+        assert!(bind_local_cargo(&valid, out, &mut (work - 1)).is_err());
+        bind_local_cargo(&valid, out, &mut work).unwrap();
+        assert_eq!(work, 0);
+    }
+
     #[test]
     fn cargo_wrapper_requires_the_entire_ordered_prefix() {
         let words = [
@@ -1731,8 +2006,7 @@ mod tests {
             (1, 0),
             (1, 0),
         ];
-        let expected = CARGO_OPERANDS
-            .into_iter()
+        let expected = cargo_positions(3)
             .zip(coords)
             .map(|((at, kind), (action, output))| {
                 (
@@ -1773,8 +2047,7 @@ mod tests {
         };
         let full = graph(inputs.clone());
         let observed = || {
-            CARGO_OPERANDS
-                .into_iter()
+            cargo_positions(3)
                 .zip(coords)
                 .map(|((at, kind), (producer, slot))| {
                     (
