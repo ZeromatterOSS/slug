@@ -1685,21 +1685,8 @@ fn bind_ordered_files(
     use sha2::Sha256;
     const OPEN: &str = "rustc_family_declaration";
     use crate::runtime::aquery_receipt::rustc_wrapper::WrapperOperand;
-    // A transitive link-search File has no local OUT_DIR. Resolve
-    // its own primary here. Request::bind requires the corresponding
-    // producer among the independently checked substitutions.
-    let directory = if let Some((4, WrapperOperand::Arg, artifact)) = request.operands.get(1) {
-        debit(work, 2, OPEN).map_err(|_| OPEN)?;
-        let &(producer, _) = producers.get(artifact).ok_or(OPEN)?;
-        let primary = id(&originals[producer]["primaryOutputId"]).map_err(|_| OPEN)?;
-        if primary == *artifact {
-            return Err(OPEN);
-        }
-        Some(primary)
-    } else {
-        request.operands.get(5).map(|entry| entry.2)
-    };
-    let mut file = |artifact: u32, family: &str, input: bool, script: Option<u32>| {
+    let directory = request.operands.get(5).map(|entry| entry.2);
+    let file = |artifact: u32, family: &str, input: bool, script: Option<u32>, work: &mut usize| {
         let &(action, output) = producers.get(&artifact).ok_or(OPEN)?;
         let raw = originals[action];
         let node = index.artifacts.get(&artifact).ok_or(OPEN)?;
@@ -1758,8 +1745,9 @@ fn bind_ordered_files(
             raw,
         ))
     };
-    let (_, compiler_path, compiler) = file(request.compiler, "ExecutableSymlink", true, None)?;
-    let (anchor, marker_path, marker) = file(request.marker, "FileWrite", false, None)?;
+    let (_, compiler_path, compiler) =
+        file(request.compiler, "ExecutableSymlink", true, None, work)?;
+    let (anchor, marker_path, marker) = file(request.marker, "FileWrite", false, None, work)?;
     let root = marker_path
         .strip_suffix("/rust.sysroot")
         .filter(|p| !p.is_empty())
@@ -1778,19 +1766,32 @@ fn bind_ordered_files(
         .try_reserve_exact(request.operands.len())
         .map_err(|_| OPEN)?;
     for (i, &(at, kind, artifact)) in request.operands.iter().enumerate() {
-        let (input, path, _) = if request.link.is_some() && matches!(kind, WrapperOperand::Tree(_)) {
+        let (input, path, _) = if request.link.is_some() && matches!(kind, WrapperOperand::Tree(_))
+        {
             // Each transitive substitution names its own script's primary
             // directory. Do not borrow another operand's producer.
-            file(artifact, "CargoBuildScriptRun", true, Some(artifact))?
+            file(artifact, "CargoBuildScriptRun", true, Some(artifact), work)?
+        } else if request.link.is_some() && kind == WrapperOperand::Arg {
+            // The registered argument Files may start at operand zero and
+            // come from different scripts. Resolve each one's actual primary.
+            // Request::bind also requires that producer among the trees.
+            debit(work, 2, OPEN).map_err(|_| OPEN)?;
+            let &(producer, _) = producers.get(&artifact).ok_or(OPEN)?;
+            let primary = id(&originals[producer]["primaryOutputId"]).map_err(|_| OPEN)?;
+            if primary == artifact {
+                return Err(OPEN);
+            }
+            file(artifact, "CargoBuildScriptRun", true, Some(primary), work)?
         } else if i == 0 {
-            file(artifact, "ExtractCargoTomlEnvVars", true, None)?
+            file(artifact, "ExtractCargoTomlEnvVars", true, None, work)?
         } else {
-            file(artifact, "CargoBuildScriptRun", true, directory)?
+            file(artifact, "CargoBuildScriptRun", true, directory, work)?
         };
         let digest = match kind {
             WrapperOperand::Arg
                 if request.link.is_some()
-                    && (!path.ends_with(".linksearchpaths") || path.contains(['\\', '\r', '\n'])) =>
+                    && (!path.ends_with(".linksearchpaths")
+                        || path.contains(['\\', '\r', '\n'])) =>
             {
                 return Err(OPEN);
             }
@@ -1811,9 +1812,11 @@ fn bind_ordered_files(
     // aliases select their own subset of these regular Rustc primaries.
     let mut files = Vec::new();
     if let Some(link) = &request.link {
-        files.try_reserve_exact(link.search.len()).map_err(|_| OPEN)?;
+        files
+            .try_reserve_exact(link.search.len())
+            .map_err(|_| OPEN)?;
         for &(_, artifact) in &link.search {
-            let (input, path, _) = file(artifact, "Rustc", true, None)?;
+            let (input, path, _) = file(artifact, "Rustc", true, None, work)?;
             files.push((input, path));
         }
     }

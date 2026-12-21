@@ -1080,7 +1080,25 @@ pub(super) fn compare_stdlib_search_metered(
                     && anchor.config_id == action.config_id
             })
     };
+    // A bucket only selects candidates. Keep every bound row, including
+    // duplicate keys, so a second exact match still refuses the group.
+    const EMPTY: u8 = u8::MAX;
+    const _: () = assert!(MAX_STDLIB_FILES <= u8::MAX as usize);
+    let bucket = |at: usize, producer: usize| (at ^ producer) % MAX_STDLIB_FILES;
+    stdlib_debit(work, 3 * MAX_STDLIB_FILES.div_ceil(64))?;
+    let mut heads = [EMPTY; MAX_STDLIB_FILES];
+    let mut next = [EMPTY; MAX_STDLIB_FILES];
     let mut covered = [false; MAX_STDLIB_FILES];
+    for (index, &(at, input)) in bound.members.iter().enumerate() {
+        // Pay for the member, producer translation and bucket insertion.
+        stdlib_debit(work, 3)?;
+        let InputRef::Produced { action, .. } = input.unpack() else {
+            return Err(STDLIB_SEARCH);
+        };
+        let producer = *counterparts.get(action).ok_or(STDLIB_SEARCH)?;
+        let head = &mut heads[bucket(at, producer)];
+        next[index] = std::mem::replace(head, index as u8);
+    }
     let mut digest = Sha256::new();
     digest.update(b"slug.stage103.rustc-stdlib-observable-group-pair\0v1");
     digest.update(local.digest);
@@ -1105,8 +1123,13 @@ pub(super) fn compare_stdlib_search_metered(
         }
         let position = local.range[0] + 2 * group + 1;
         let mut found = None;
-        for (index, &(at, input)) in bound.members.iter().enumerate() {
+        stdlib_debit(work, 1)?;
+        let mut cursor = heads[bucket(position, member.file.producer)];
+        while cursor != EMPTY {
             stdlib_debit(work, 1)?;
+            let index = usize::from(cursor);
+            cursor = next[index];
+            let (at, input) = bound.members[index];
             if at != position {
                 continue;
             }
@@ -1152,6 +1175,7 @@ pub(super) fn compare_stdlib_search_metered(
         digest.update((output as u32).to_be_bytes());
         digest.update(member.group.to_be_bytes());
     }
+    stdlib_debit(work, bound.members.len())?;
     if seen_groups != groups || covered[..bound.members.len()].contains(&false) {
         return Err(STDLIB_SEARCH);
     }
@@ -1203,6 +1227,60 @@ fn check_paired_stdlib_search_groups() {
     assert!(compare(&graph(),&foreign,&candidate,&local).is_err());
     let mut absent=graph();absent.actions[0].inputs=Some(vec![input(2),input(4)].into_boxed_slice());
     assert!(compare(&absent,&graph(),&candidate,&local).is_err());
+    assert!(compare(&graph(),&absent,&candidate,&local).is_err());
+    let mut duplicate = BoundStdlibSearch { range: candidate.range, members: candidate.members.clone() };
+    duplicate.members.push(candidate.members[0]);
+    assert!(compare(&graph(), &graph(), &duplicate, &local).is_err());
+
+    // Even two individually pairable outputs are ambiguous at the same
+    // position when they have one producer.
+    let second = InputRef::Produced { action: 2, output: 1 }.pack().unwrap();
+    let mut multiple = graph();
+    multiple.actions[2].outputs.push(OutputPath::Bin(outputs[4].root_relative_path().into()));
+    multiple.actions[0].inputs = Some(vec![input(2), second, input(3)].into_boxed_slice());
+    let ambiguous = BoundStdlibSearch {
+        range: candidate.range,
+        members: vec![(3, input(2)), (3, second), (5, input(3))],
+    };
+    let mut replay = StdlibSearchObservation {
+        range: local.range,
+        members: vec![member(2, 0), member(3, 1), member(4, 0)],
+        digest: local.digest,
+    };
+    replay.members[2].file.producer = 2;
+    assert!(compare(&multiple, &multiple, &ambiguous, &replay).is_err());
+
+    // Swapping the two graphs' producer ordinals collides (3, 4) and
+    // (5, 2). A repeated local member must still contribute to the digest.
+    let translated = [0, 1, 3, 2, 4];
+    let bazel = graph();
+    let mut slug = graph();
+    slug.actions.swap(2, 3);
+    replay.members = vec![member(2, 0), member(3, 1), member(4, 0), member(2, 0)];
+    for row in &mut replay.members {
+        row.file.producer = translated[row.file.producer];
+    }
+    let metered = |work: &mut usize| compare_stdlib_search_metered(
+        work, &bazel, &slug, &translated, 0, 0, (input(1), input(1)), &candidate, &replay,
+    );
+    let mut expected = Sha256::new();
+    expected.update(b"slug.stage103.rustc-stdlib-observable-group-pair\0v1");
+    expected.update(local.digest);
+    for value in [1u32, 1, 2, 6, 4, 2] {
+        expected.update(value.to_be_bytes());
+    }
+    for (producer, group) in [(3u32, 0u16), (2, 1), (4, 0), (3, 0)] {
+        expected.update(producer.to_be_bytes());
+        expected.update(0u32.to_be_bytes());
+        expected.update(group.to_be_bytes());
+    }
+    // Scratch, three insertions, four buckets, six probes, four paired
+    // membership checks, then the three coverage checks.
+    let paid = 6 + 3 * 3 + 4 + 6 + 4 * 7 + 3;
+    let mut work = paid;
+    assert_eq!(metered(&mut work), Ok((expected.finalize().into(), 2)));
+    assert_eq!(work, 0);
+    assert_eq!(metered(&mut (paid - 1)), Err(STDLIB_SEARCH));
     let mut repeated=argv.to_vec();repeated.extend(["-L",argv[3]]);
     assert!(bound(&repeated,&[(2,0),(3,1),(4,0)]).is_err());
     assert!(bound(&argv,&[(2,0),(2,0),(3,1)]).is_err());
