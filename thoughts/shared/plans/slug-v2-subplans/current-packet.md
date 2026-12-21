@@ -6,10 +6,10 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 
 ## Next check
 
-Establish the clean Cquery baseline for `//app/slug_cli_v2:slug` before
-changing DepInfo admission. The retained overlay below lacks the compact
-Source coordinates and deferred sibling confirmation in `49eb389a7` and
-`208262151`. Keep those changes and the ordinary limits.
+Identify the first refused Source and tag 26 coordinates on clean main.
+Keep compact coordinates and deferred sibling confirmation together, with
+the ordinary limits. Count committed rows separately from preparation.
+Fail the selector after printing the evidence if either comparison fails.
 
 1. Use a clean export of main, Linux x86-64 O3, the pinned nightly and the
    reviewed absolute `SLUG_AQUERY_EDGE_FIXTURE` for `installed_bootstrap`.
@@ -24,18 +24,27 @@ Source coordinates and deferred sibling confirmation in `49eb389a7` and
 2. Read all three `SLUG_INSTALLED_CLEAN_*` records from the same evaluation.
    Require both comparisons to pass. Preserve at least 171 SourceTargets,
    12 tag 26 pairs, seven unchanged sections and the exact ordered provider
-   prefix. The test can exit successfully with a failed comparison. Record
-   the image digest, Source stop, visits and preparation counts.
-3. If a floor slips, isolate the first differing coordinate before any
-   optimization. Otherwise test whether the sealed DepInfo owner can avoid
-   discovery for a proved full-table miss. Use the overlay's paired
-   `SLUG_CQUERY_LEGACY_FULL_ROOT_CUTOFF` and `_SEMANTIC` controls on a
-   candidate with both clean changes. Preserve earlier shape refusals,
-   BuildInfo rows and the full prefix before spending saved visits. Keep the
-   [provider totals](../../../../tools/v2_oracle/typed_graph_capture.py)
+   prefix. Record the image digest, Source stop, visits and preparation counts.
+3. Compare a change against the previous path on the same evaluation. Check
+   each committed coordinate and digest before accepting any additional rows.
+   Keep [provider totals](../../../../tools/v2_oracle/typed_graph_capture.py)
    separate from CrateInfo-only counts and expanded-work diagnostics.
 
 ## Current result and next checks
+
+Clean `adc820b91` (O3 `97a95fad…`, 984 s) exited successfully despite a
+failed comparison. Bitmap and compact Source stopped at 165 and 168 after
+354 and 121 provider visits. Both exhausted 43,616 frozen work units.
+The compact lane preserved the reference Source prefix. Legacy preparation
+committed all seven pairs. Deferred preparation spent 36,872 of 36,874
+visits and committed only eight of 23 prepared pairs. Seven sections, tag
+24 and the seven-row prefix (`d8f5b8c2…`) matched. The 171/12 gate remains open.
+
+A full 2,048-entry table with a missing DepInfo root cannot justify skipping
+discovery. Schema, definition capacity and either derived File configuration
+can refuse first. The sealed owner now reuses admitted shape during File
+configuration checks. This preserves refusal order and the existing charges.
+The overlay's broad root cutoff is excluded.
 
 The retained Cquery → Aquery probe on `e10a8285a` plus the 72-file working
 overlay (`54e748d1…`, O3 image `f0ec7824…`) passed in 2,622 s. All three

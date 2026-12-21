@@ -1912,7 +1912,18 @@ impl CcInfos {
         };
         match node {
             Node::Sealed(original) => {
-                if let Some(Form::Plain(Scalar::File(file))) = form(original.value())? {
+                // Shape admission already validated the immutable row. Only
+                // these two variants can be plain Files. Native collections
+                // and headers have their own definitions below.
+                let original = original.value();
+                let value = match original.node() {
+                    PublishedNode::Native(atom) => atom.value(),
+                    PublishedNode::SourceArtifact(file) => {
+                        original.arena().source_artifact(file).map_err(|_| INVALID)?
+                    }
+                    _ => return Ok(()),
+                };
+                if let Some(Scalar::File(file)) = plain(value) {
                     check(file)?;
                 }
             }
@@ -3449,7 +3460,38 @@ fn late_dep_info_reverse_bfs_preserves_exact_shared_definitions_under_pressure()
         &[PublishedDepsetInput::direct(PublishedEdge::Local(variant))],
     );
     let terminal = rust(&mut builder, with_build, empty);
-    let original_count = terminal.index() + 1;
+    // A direct missing depset cannot establish the first refusal. Its
+    // descendants may fail shape or configuration before ordinal resolution.
+    let output_root = crate::runtime::configured_output::test_root();
+    let output_cfg = output_root
+        .configuration()
+        .canonical_bytes_backing()
+        .clone();
+    let owner_cfg: Arc<[u8]> = Arc::from(&b"other-owner"[..]);
+    let derived = builder.reserve().unwrap();
+    let atom = builder
+        .native_atom(AnalysisValue::artifact(AnalysisArtifact::Derived {
+            owner: slug_build_api_v2::AnalysisConfiguredTargetKey::new(
+                CanonicalLabel::parse("@@//:owner").unwrap(),
+                owner_cfg.clone(),
+            ),
+            output: slug_build_api_v2::ActionOutput::new(
+                output_root,
+                "configured".to_owned(),
+                ActionOutputKind::File,
+            ),
+        }))
+        .unwrap();
+    builder
+        .set_node(derived, PublishedNode::Native(atom))
+        .unwrap();
+    let configured_files = depset(
+        &mut builder,
+        AnalysisValueType::Artifact,
+        &[PublishedDepsetInput::direct(PublishedEdge::Local(derived))],
+    );
+    let configured = rust(&mut builder, configured_files, empty);
+    let original_count = configured.index() + 1;
     for index in 0..original_count {
         builder
             .set_original_slot(
@@ -3461,6 +3503,123 @@ fn late_dep_info_reverse_bfs_preserves_exact_shared_definitions_under_pressure()
     let arena = builder
         .seal(Arc::new(SyntheticOriginals(original_count)))
         .unwrap();
+
+    {
+        let mut joint = CcInfos::with_reserved_rust_definitions().unwrap();
+        joint.open_rust_definition_suffix().unwrap();
+        let mut originals = Originals::new().unwrap();
+        let mut writer = GraphReceiptWriter::new(
+            GraphReceiptVerb::Cquery,
+            "dep_info_refusal_order",
+            GraphReceiptLimits::new(8, 8192, 65536, 12),
+        )
+        .unwrap();
+        let mut budget = (8192, 65536);
+        let mut write = |joint: &mut CcInfos,
+                         originals: &mut Originals,
+                         writer: &mut GraphReceiptWriter,
+                         configuration: &Arc<[u8]>,
+                         node| {
+            let mut configs = ReceiptConfigurations::default();
+            configs.register(configuration).unwrap();
+            joint
+                .write_selected(
+                    originals,
+                    writer,
+                    &mut configs,
+                    &mut budget,
+                    (1, 0),
+                    &arena.value(node).unwrap(),
+                )
+                .unwrap()
+        };
+        assert_eq!(
+            write(&mut joint, &mut originals, &mut writer, &output_cfg, small),
+            Ok(())
+        );
+        for index in originals.depsets.len()..MAX_DEPSET_OCCURRENCES {
+            assert_eq!(
+                originals.depset_ordinal(&AnalysisDepsetOccurrence::new()),
+                Some(index as u32)
+            );
+        }
+        for id in [shared, configured_files] {
+            let value = arena.value(id).unwrap();
+            let PublishedNode::Depset(set) = value.node() else {
+                unreachable!()
+            };
+            assert_eq!(originals.existing_depset_ordinal(&set.occurrence), None);
+        }
+        let prefix = writer.current_digest().unwrap();
+        let committed = joint.definition_count();
+        let checkpoint = originals.ordinal_checkpoint();
+        let remaining = originals.resolver.remaining_work();
+        let previous = joint.begin_terminal_shape_work(MAX_WORK);
+        let capacity = joint.definition_limit;
+        for (node, limit, configuration, reason) in [
+            (failed, capacity, &output_cfg, DEP_INFO_SCHEMA),
+            (parent, committed + 2, &output_cfg, DEFINITION_LIMIT),
+            (
+                configured,
+                capacity,
+                &owner_cfg,
+                CC_INFO_CONFIGURATION_UNAVAILABLE,
+            ),
+            (
+                configured,
+                capacity,
+                &output_cfg,
+                CC_INFO_CONFIGURATION_UNAVAILABLE,
+            ),
+        ] {
+            joint.definition_limit = limit;
+            assert_eq!(
+                write(&mut joint, &mut originals, &mut writer, configuration, node),
+                Err(reason)
+            );
+            assert_eq!(writer.current_digest().unwrap(), prefix);
+            assert_eq!(joint.definition_count(), committed);
+            assert_eq!(originals.ordinal_checkpoint(), checkpoint);
+            assert_eq!(originals.resolver.remaining_work(), remaining);
+        }
+        joint.finish_terminal_shape_work(MAX_WORK, previous);
+        let mut configs = ReceiptConfigurations::default();
+        configs.register(&owner_cfg).unwrap();
+        configs.register(&output_cfg).unwrap();
+        let configured = arena.value(configured).unwrap();
+        assert_eq!(
+            joint
+                .write_selected(
+                    &mut originals,
+                    &mut writer,
+                    &mut configs,
+                    &mut budget,
+                    (2, 0),
+                    &configured
+                )
+                .unwrap(),
+            Err("cc_info_depset_occurrence_limit")
+        );
+        assert!(originals.resolver.remaining_work() < remaining);
+        assert_eq!(writer.current_digest().unwrap(), prefix);
+        assert_eq!(joint.definition_count(), committed);
+        assert_eq!(originals.ordinal_checkpoint(), checkpoint);
+        originals.allow_terminal_depsets();
+        assert_eq!(
+            joint
+                .write_selected(
+                    &mut originals,
+                    &mut writer,
+                    &mut configs,
+                    &mut budget,
+                    (2, 0),
+                    &configured
+                )
+                .unwrap(),
+            Ok(())
+        );
+        assert_eq!(writer.current_digest().unwrap().rows, prefix.rows + 1);
+    }
 
     let prove = |order: &[(u32, PublishedNodeId)], allowance, late, staged| {
         let mut joint = CcInfos::with_reserved_rust_definitions().unwrap();
