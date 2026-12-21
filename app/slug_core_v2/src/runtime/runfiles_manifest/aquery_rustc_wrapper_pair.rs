@@ -1228,7 +1228,7 @@ pub(super) enum WordIdentity<'a> {
 pub(super) struct WordRole<'a> {
     pub(super) position: usize,
     pub(super) identity: WordIdentity<'a>,
-    pub(super) affix: &'static str,
+    pub(super) affix: &'a str,
 }
 
 fn compare_logical_words(

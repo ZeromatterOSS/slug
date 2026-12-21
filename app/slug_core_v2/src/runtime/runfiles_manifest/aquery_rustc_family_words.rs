@@ -108,6 +108,7 @@ pub(in super::super) struct Request {
     pub(in super::super) compiler: u32,
     pub(in super::super) marker: u32,
     pub(in super::super) operands: Vec<(usize, WrapperOperand, u32)>,
+    pub(in super::super) link: Option<(usize, u32, String)>,
     source: usize,
     position: usize,
     words: LogicalWords,
@@ -119,6 +120,7 @@ pub(in super::super) struct Bound {
     position: usize,
     donor: PackedInputRef,
     operands: Vec<(usize, WrapperOperand, PackedInputRef)>,
+    link: Option<(usize, PackedInputRef, String)>,
     stdlib: pair::BoundStdlibSearch,
     reserved: Option<FamilyRequest>,
 }
@@ -143,7 +145,6 @@ pub(super) fn read(
         if primary <= previous
             || row.1 != "Rustc"
             || marker == 0
-            || opened[..2] != [0, 0]
             || packed.len() != count * 64
             || !packed.is_ascii()
         {
@@ -166,7 +167,41 @@ pub(super) fn read(
         {
             return Err(INVALID);
         }
+        // A linked pair augments only the singleton env form. Its second
+        // position is implicit and cannot be selected independently.
+        let (wrapper, link) = match wrapper {
+            Some(Value::Object(mut fields)) if fields.len() == 2 && opened[..2] == [1, 1] => {
+                let (at, id, name): (usize, u32, String) =
+                    serde_json::from_value(fields.remove("extern").ok_or(INVALID)?)
+                        .map_err(|_| INVALID)?;
+                let arg_file = hash("--arg-file");
+                if id == 0
+                    || id == primary
+                    || at <= source
+                    || at >= *count - 1
+                    || (at..=at + 1).contains(&position)
+                    || name.is_empty()
+                    || name.len() > 256
+                    || !name.bytes().enumerate().all(|(i, b)| {
+                        b == b'_' || b.is_ascii_alphabetic() || i > 0 && b.is_ascii_digit()
+                    })
+                    || row
+                        .7
+                        .iter()
+                        .any(|(pos, _, raw, _)| *raw == id || (at..=at + 1).contains(pos))
+                    || hashes.contains(&arg_file)
+                {
+                    return Err(INVALID);
+                }
+                (fields.remove("env"), Some((at, id, name)))
+            }
+            other if opened[..2] == [0, 0] => (other, None),
+            _ => return Err(INVALID),
+        };
         let operands = wrapper_operands(wrapper, *launch, &hashes)?;
+        if link.is_some() && !matches!(operands.as_slice(), [(_, WrapperOperand::Env, _)]) {
+            return Err(INVALID);
+        }
         for (at, _, _, digest) in &row.7 {
             if *at == source
                 || *at == position
@@ -192,6 +227,7 @@ pub(super) fn read(
                 source,
                 words,
                 operands,
+                link,
             },
         );
     }
@@ -217,6 +253,7 @@ impl Request {
         donor: PackedInputRef,
         root: &str,
         inputs: Vec<(usize, PackedInputRef, Hash)>,
+        extern_file: Option<(PackedInputRef, String)>,
         work: &mut usize,
         visit: impl FnOnce(
             &mut usize,
@@ -238,6 +275,22 @@ impl Request {
             }
             operands.push((at, role, input));
         }
+        let link = match (self.link, extern_file) {
+            (Some((at, _, name)), Some((input, path))) => {
+                let (dir, _) = path.rsplit_once('/').ok_or(INVALID)?;
+                if dir.is_empty()
+                    || path.contains(['=', '\\', '\r', '\n'])
+                    || !(path.ends_with(".rlib") || path.ends_with(".so"))
+                    || self.words.hashes[at] != hash(&format!("--extern={name}={path}"))
+                    || self.words.hashes[at + 1] != hash(&format!("-Ldependency={dir}"))
+                {
+                    return Err(INVALID);
+                }
+                Some((at, input, name))
+            }
+            (None, None) => None,
+            _ => return Err(INVALID),
+        };
         let stdlib = window(work, |budget| {
             pair::bind_stdlib_search_words_metered(budget, &self.words, self.source, visit)
         })?;
@@ -247,6 +300,7 @@ impl Request {
             position: self.position,
             donor,
             operands,
+            link,
             stdlib,
             reserved: None,
         })
@@ -257,6 +311,7 @@ impl Bound {
     pub(super) fn reserve(&mut self, work: &mut usize) -> Option<FamilyRequest> {
         let request = match self.operands.len() {
             0 => FamilyRequest::Raw,
+            1 if self.link.is_some() => FamilyRequest::SingleExtern,
             1 => FamilyRequest::Env,
             8 => FamilyRequest::Cargo,
             _ => return None,
@@ -270,7 +325,7 @@ impl Bound {
 
     // An absent or failed probe never returns credit. A successful one
     // settles once, even if a subsequent paired comparison refuses.
-    fn settle(&mut self, remaining: [usize; 2], work: &mut usize) -> Result<(), &'static str> {
+    fn settle(&mut self, remaining: [usize; 4], work: &mut usize) -> Result<(), &'static str> {
         let unused = self
             .reserved
             .take()
@@ -345,6 +400,7 @@ pub(super) struct Totals {
     compared: usize,
     complete: usize,
     env_files: usize,
+    single_externs: usize,
     cargo_wrappers: usize,
     wrapper_differences: usize,
     prior_wrapper_complete: usize,
@@ -372,6 +428,7 @@ impl Totals {
             compared: 0,
             complete: 0,
             env_files: 0,
+            single_externs: 0,
             cargo_wrappers: 0,
             wrapper_differences: 0,
             prior_wrapper_complete: 0,
@@ -424,9 +481,16 @@ impl Totals {
                 )
             })?;
             let actual = LogicalWords::capture(argv, Vec::new())?;
+            let extern_affix;
             let mut paired = Vec::new();
             paired
-                .try_reserve_exact(roles.len() + 1 + groups + bound.operands.len())
+                .try_reserve_exact(
+                    roles.len()
+                        + 1
+                        + groups
+                        + bound.operands.len()
+                        + 2 * usize::from(bound.link.is_some()),
+                )
                 .map_err(|_| LIMIT)?;
             for role in roles {
                 let output = InputRef::Produced {
@@ -455,6 +519,36 @@ impl Totals {
                 &actual.hashes,
                 &mut paired,
             )?;
+            let single = bound.link.is_some();
+            match (bound.link, paths.link) {
+                (Some((at, input, alias)), Some((position, name, file))) => {
+                    let translated = pair::pair_output(bazel, slug, counterparts, input, &file)?;
+                    if at != position
+                        || alias != name
+                        || file.producer == right
+                        || !pair::has_input(bazel, left, input)
+                        || !pair::has_input(slug, right, translated)
+                    {
+                        return Err(ROLE);
+                    }
+                    let identity = pair::logical_artifact(input)?;
+                    // The alias is literal even when it differs from the
+                    // crate's filename. Include it in the ordered commitment.
+                    extern_affix = format!("--extern={alias}=");
+                    paired.push(WordRole {
+                        position: at,
+                        identity,
+                        affix: &extern_affix,
+                    });
+                    paired.push(WordRole {
+                        position: at + 1,
+                        identity,
+                        affix: "-Ldependency=dirname",
+                    });
+                }
+                (None, None) => {}
+                _ => return Err(ROLE),
+            }
             for group in 0..groups {
                 paired.push(WordRole {
                     position: paths.stdlib.range[0] + 2 * group + 1,
@@ -513,7 +607,8 @@ impl Totals {
             commit(&mut self.digest);
             // These two controls project the previous rule sets across
             // the current roster. Exact historical ID sets use the frames.
-            if !cargo {
+            self.single_externs += usize::from(single);
+            if !cargo && !single {
                 self.prior_wrapper_complete += 1;
                 commit(&mut self.prior_wrapper_digest);
                 if !paths.primary_has_plus {
@@ -538,6 +633,7 @@ impl Totals {
             "first_open_by_grammar":self.open_kinds,"refusals":self.refusals,
             "env_files":self.env_files,"stdlib_members":self.members,"work_left":self.work,
             "plus_primaries":self.plus_primaries,
+            "single_externs":self.single_externs,
             "cargo_wrappers":self.cargo_wrappers, "wrapper_differences":self.wrapper_differences,
             "prior_wrapper_complete":self.prior_wrapper_complete,
             "prior_wrapper_sha256":(self.prior_wrapper_complete>0).then(||hex::encode(self.prior_wrapper_digest.finalize())),
@@ -576,7 +672,15 @@ mod tests {
     ];
 
     fn request(change: impl FnOnce(&mut Value)) -> Result<Request, &'static str> {
-        let packed = WORDS
+        request_with(WORDS, [0, 0, 8], change)
+    }
+
+    fn request_with(
+        words: [&str; 11],
+        opened: [usize; 3],
+        change: impl FnOnce(&mut Value),
+    ) -> Result<Request, &'static str> {
+        let packed = words
             .iter()
             .map(|word| hex::encode(hash(word)))
             .collect::<String>();
@@ -592,7 +696,7 @@ mod tests {
                 digest.clone(),
                 digest.clone(),
                 false,
-                (WORDS.len(), digest, 1, hex::encode(hash("--")), [0, 0, 8]),
+                (words.len(), digest, 1, hex::encode(hash("--")), opened),
                 vec![
                     (0, "wrapper".into(), 13, hex::encode(hash(WORDS[0]))),
                     (4, "compiler".into(), 14, hex::encode(hash(WORDS[4]))),
@@ -612,9 +716,76 @@ mod tests {
             input(1),
             root,
             vec![(2, input(3), hash(env))],
+            None,
             &mut work,
             |work, record| record(input(2), hash(WORDS[8]), work),
         )
+    }
+
+    #[test]
+    fn single_extern_requires_a_disjoint_adjacent_pair_and_literal_alias() {
+        let mut words = WORDS;
+        words[9] = "--extern=_alias9=dir/libother.rlib";
+        words[10] = "-Ldependency=dir";
+        let read = |opened, binding| request_with(words, opened, |w| w[0][3] = binding);
+        let wire = json!({"env":[2,12], "extern":[9,15,"_alias9"]});
+        let opened = [1, 1, 6];
+        let bind = |name, path: &str| {
+            read(opened, json!({"env":[2,12], "extern":[9,15,name]}))?.bind(
+                input(1),
+                "tc",
+                vec![(2, input(3), hash("env"))],
+                Some((input(6), path.to_owned())),
+                &mut 20_000,
+                |work, record| record(input(2), hash(WORDS[8]), work),
+            )
+        };
+        let mut bound = bind("_alias9", "dir/libother.rlib").unwrap();
+        let mut work = FamilyRequest::SingleExtern.quote();
+        assert_eq!(bound.reserve(&mut work), Some(FamilyRequest::SingleExtern));
+        assert_eq!(work, 0);
+        assert_eq!(bound.settle([0, 0, 0, 8193], &mut work), Err(LIMIT));
+        assert!(bind("other", "dir/libother.rlib").is_err());
+        assert!(bind("_alias9", "dir/libalias.rlib").is_err());
+        assert!(read([0, 0, 8], wire.clone()).is_err());
+        assert!(read([1, 2, 5], wire.clone()).is_err());
+        for entry in [
+            json!([6, 15, "a"]),
+            json!([5, 15, "a"]),
+            json!([10, 15, "a"]),
+            json!([usize::MAX, 15, "a"]),
+            json!([9, 50, "a"]),
+            json!([9, 13, "a"]),
+            json!([9, 0, "a"]),
+            json!([9, 15, ""]),
+            json!([9, 15, "9foo"]),
+            json!([9, 15, "a-b"]),
+            json!([9, 15, "x".repeat(257)]),
+        ] {
+            assert!(read(opened, json!({"env":[2,12],"extern":entry})).is_err());
+        }
+        for bad in [
+            json!(null),
+            json!([2, 12]),
+            json!({"extern":[9,15,"a"],"env":null}),
+            json!({"env":[2,12],"extern":[9,15,"a"],"extra":0}),
+        ] {
+            assert!(read(opened, bad).is_err());
+        }
+        words[10] = "-Ldependency=other";
+        assert!(
+            request_with(words, opened, |w| w[0][3] = wire)
+                .unwrap()
+                .bind(
+                    input(1),
+                    "tc",
+                    vec![(2, input(3), hash("env"))],
+                    Some((input(6), "dir/libother.rlib".into())),
+                    &mut 20_000,
+                    |work, record| record(input(2), hash(WORDS[8]), work),
+                )
+                .is_err()
+        );
     }
 
     #[test]
@@ -658,24 +829,30 @@ mod tests {
     fn ordered_reservations_settle_each_window_only_once() {
         let mut bound = bind("tc", "env").unwrap();
         let mut work = FamilyRequest::Env.quote();
-        assert_eq!(bound.settle([1, 1], &mut work), Err(ROLE));
+        assert_eq!(bound.settle([1, 1, 0, 0], &mut work), Err(ROLE));
         assert_eq!(bound.reserve(&mut work), Some(FamilyRequest::Env));
         assert_eq!(work, 0);
-        bound.settle([3700, 2038], &mut work).unwrap();
-        assert_eq!(work, 5738);
-        assert_eq!(bound.settle([1, 1], &mut work), Err(ROLE));
-        assert_eq!(work, 5738);
-        for bad in [[4097, 0], [0, 2049], [usize::MAX, usize::MAX]] {
+        bound.settle([3700, 2038, 17, 0], &mut work).unwrap();
+        assert_eq!(work, 5755);
+        assert_eq!(bound.settle([1, 1, 0, 0], &mut work), Err(ROLE));
+        assert_eq!(work, 5755);
+        for bad in [
+            [4097, 0, 0, 0],
+            [0, 2049, 0, 0],
+            [0, 0, 8193, 0],
+            [0, 0, 0, 1],
+            [usize::MAX; 4],
+        ] {
             let mut bound = bind("tc", "env").unwrap();
             let mut work = FamilyRequest::Env.quote();
             bound.reserve(&mut work).unwrap();
             assert_eq!(bound.settle(bad, &mut work), Err(LIMIT));
             assert_eq!(work, 0);
         }
-        assert_eq!(FamilyRequest::Raw.unused([4096, 0]), Some(4096));
-        assert_eq!(FamilyRequest::Raw.unused([0, 1]), None);
-        assert_eq!(FamilyRequest::Cargo.unused([0, 16384]), Some(16384));
-        assert_eq!(FamilyRequest::Cargo.unused([0, 16385]), None);
+        assert_eq!(FamilyRequest::Raw.unused([4096, 0, 0, 0]), Some(4096));
+        assert_eq!(FamilyRequest::Raw.unused([0, 1, 0, 0]), None);
+        assert_eq!(FamilyRequest::Cargo.unused([0, 16384, 0, 0]), Some(16384));
+        assert_eq!(FamilyRequest::Cargo.unused([0, 16385, 0, 0]), None);
     }
 
     #[test]
@@ -883,6 +1060,7 @@ mod tests {
             "env",
             "wrapper",
             "tc/bin/rustc",
+            "bin/libdep.rlib",
         ]
         .map(|p| ActionOutput::new(root.clone(), p, ActionOutputKind::File));
         let names = [
@@ -892,6 +1070,7 @@ mod tests {
             "ExtractCargoTomlEnvVars",
             "Rustc",
             "ExecutableSymlink",
+            "Rustc",
         ];
         let graph = EdgeGraph {
             actions: outputs
@@ -906,7 +1085,7 @@ mod tests {
                     outputs: vec![OutputPath::Bin(o.root_relative_path().into())],
                     solib_portable_output: None,
                     inputs: Some(if i == 0 {
-                        vec![input(2), input(3), input(4), input(5)].into_boxed_slice()
+                        vec![input(2), input(3), input(4), input(5), input(6)].into_boxed_slice()
                     } else {
                         Box::default()
                     }),
@@ -922,10 +1101,21 @@ mod tests {
         for at in [0, 2, 4, 6, 8] {
             argv[at] = format!("slug/{}", argv[at]);
         }
-        let compare = |argv: &[String], anchor, env, stdlib, equal, primary_has_plus| {
+        let observe = |argv: &[String],
+                       anchor,
+                       env,
+                       stdlib,
+                       equal,
+                       primary_has_plus,
+                       link: Option<(&str, usize, usize, &str)>| {
             let mut totals = Totals::new(1);
             totals.work = 100_000;
             let mut bound = bind("tc", "env").unwrap();
+            if let Some((name, _, _, _)) = link {
+                bound.link = Some((9, input(6), name.to_owned()));
+                bound.words.hashes[9] = hash(&format!("--extern={name}=bin/libdep.rlib"));
+                bound.words.hashes[10] = hash("-Ldependency=bin");
+            }
             bound.reserve(&mut totals.work).unwrap();
             let file = |i: usize| ArtifactSlot {
                 producer: i,
@@ -933,7 +1123,8 @@ mod tests {
             };
             let paths = FamilyPaths {
                 primary_has_plus,
-                unused_visits: [500, 1200],
+                unused_visits: [500, 1200, 0, 0],
+                link: link.map(|(_, pos, producer, alias)| (pos, alias.to_owned(), file(producer))),
                 donor: file(anchor),
                 position: 6,
                 operands: vec![(2, WrapperOperand::Env, file(env))],
@@ -961,7 +1152,7 @@ mod tests {
                 },
             ];
             let complete = totals.observe(
-                (&graph, &graph, &[0, 1, 2, 3, 4, 5]),
+                (&graph, &graph, &[0, 1, 2, 3, 4, 5, 6]),
                 [0, 0],
                 Ok(bound),
                 Some(Ok(paths)),
@@ -971,6 +1162,34 @@ mod tests {
             );
             (complete, totals.finish())
         };
+        let compare = |argv: &[String], anchor, env, stdlib, equal, plus| {
+            observe(argv, anchor, env, stdlib, equal, plus, None)
+        };
+        let linked = |name: &str, at, producer, alias: &str| {
+            let mut args = argv.clone();
+            args[9] = format!("--extern={alias}=slug/bin/libdep.rlib");
+            args[10] = "-Ldependency=slug/bin".into();
+            observe(
+                &args,
+                1,
+                3,
+                2,
+                true,
+                true,
+                Some((name, at, producer, alias)),
+            )
+        };
+        let (complete, first) = linked("alias", 9, 6, "alias");
+        assert!(complete);
+        assert_eq!(first["word_counts"], json!([4, 7, 0]));
+        assert_eq!(first["single_externs"], 1);
+        assert_eq!(first["prior_wrapper_complete"], 0);
+        let (complete, renamed) = linked("renamed", 9, 6, "renamed");
+        assert!(complete);
+        assert_ne!(first["complete_sha256"], renamed["complete_sha256"]);
+        assert!(!linked("alias", 9, 6, "other").0);
+        assert!(!linked("alias", 9, 4, "alias").0);
+        assert!(!linked("alias", 8, 6, "alias").0);
         let (complete, report) = compare(&argv, 1, 3, 2, true, false);
         assert!(complete);
         assert_eq!(report["word_counts"], json!([6, 5, 0]));

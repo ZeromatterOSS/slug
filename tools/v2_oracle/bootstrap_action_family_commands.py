@@ -509,7 +509,31 @@ def rustc_roles(words, primary, primary_path, available, producer, broad_tables,
     return result
 
 
-def _ordered_word_row(offer, primary, words, roles, available, producer, tables, position):
+def _extern_operand(words, at, available, producer, primary, roles):
+    # The charged word walk found one adjacent pair. Bound the split before
+    # allocating substrings, then join the exact path to a regular input.
+    word = words[at]
+    if len(word) > len("--extern=") + 256 + 1 + graph.PATH_LIMIT:
+        return None
+    alias, separator, path = word[len("--extern="):].partition("=")
+    if (not separator or not 0 < len(alias) <= 256 or not alias.isascii() or not alias.isidentifier()
+            or not path.endswith((".rlib", ".so")) or any(c in path for c in ("=", "\\", "\r", "\n"))):
+        return None
+    artifact = available.get((path, False))
+    directory = path.rpartition("/")[0]
+    if (artifact is None or artifact == primary or not directory or words[at + 1] != "-Ldependency=" + directory
+            or any(role[0] in (at, at + 1) or role[2] == artifact for role in roles)):
+        return None
+    # Every Rustc primary was checked against its output roster before the
+    # unique producer index was built. Other outputs may accompany this File.
+    action = producer.get(artifact)
+    if (action is None or action["mnemonic"] != "Rustc" or action["primaryOutputId"] != artifact
+            or action.get("aspectDescriptorIds", []) != [] or "unresolvedSymlinkTarget" in action):
+        return None
+    return [at, artifact, alias]
+
+
+def _ordered_word_row(offer, primary, words, roles, available, producer, tables, position, extern_at=None):
     delimiter, sysroot, marker, hashes = offer
     source = delimiter + 2
     if source >= sysroot or any(role[0] in (source, sysroot) for role in roles):
@@ -528,6 +552,13 @@ def _ordered_word_row(offer, primary, words, roles, available, producer, tables,
             pass
         else:
             env = [position, artifact]
+    if extern_at is not None:
+        if env is None or extern_at <= source or sysroot in (extern_at, extern_at + 1):
+            return None
+        operand = _extern_operand(words, extern_at, available, producer, primary, roles)
+        if operand is None:
+            return None
+        env = {"env": env, "extern": operand}
     return [primary, hashes, [sysroot, marker], env]
 
 
@@ -704,6 +735,8 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
     ordered_active = ordered_words
     ordered_wire = 0
     wrapper_offers = []
+    extern_rows = [] if ordered_words else None
+    extern_wire = 0
     def encode(value):
         return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
     # Bound aggregate materialized compact wire before appending each cohort.
@@ -718,6 +751,10 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
         # the existing cohort or prior-prefix admission rules.
         base = wire - bool(report["actions"]) - bool(report["cohorts"])
         return base + ordered_wire + extra <= max_wire
+
+    def extern_quote(pending=0, extra=0):
+        # Each extern row carries a separator unless it starts the list.
+        return max(0, extern_wire + extra - int(not (ordered_wire or pending)))
 
     phase("cohorts")
     stop, queries, refusal_stage = "cohorts_complete", 0, None
@@ -768,6 +805,8 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
             ordered_rows = [] if ordered_active else None
             cohort_wrappers = []
             cohort_wire = 0
+            cohort_externs = [] if extern_rows is not None else None
+            cohort_extern_wire = 0
             narrow_actions = graph.rows(narrow, "actions")
             if len(narrow_actions) != len(expected):
                 raise ValueError("Rustc family cohort roster")
@@ -792,20 +831,34 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
                 eligible = ordered_rows is not None and key[0] == "Rustc"
                 prefix = True
                 env_position = None
+                extern_at = None
+                allow_extern = cohort_externs is not None
                 for i, word in enumerate(words):
                     if type(word) is not str:
                         raise ValueError("Rustc family word type")
                     join.debit("word", 1 + len(word.encode("utf-8"))//256)
                     if not eligible:
                         continue
-                    if (word == "--extern" or word.startswith(("--extern=", "-Ldependency=", "-L=dependency="))
+                    if (word == "--extern" or word.startswith("-L=dependency=")
                             or i and words[i - 1] == "-L" and word.startswith("dependency=")):
                         eligible = False
+                    elif word.startswith("--extern="):
+                        if prefix or extern_at is not None:
+                            eligible = False
+                        extern_at = i
+                    elif word.startswith("-Ldependency="):
+                        if extern_at != i - 1:
+                            eligible = False
+                    elif (word == "--arg-file" or word.startswith(("--arg-file=", "--env-file="))
+                            or word == "--env-file" and not (prefix and i % 2 == 1)):
+                        allow_extern = False
                     elif prefix and i % 2 == 1:
                         if word == "--":
                             prefix = False
                         elif word == "--env-file":
                             env_position = i + 1 if env_position is None else 0
+                if extern_at is not None and not (allow_extern and env_position):
+                    eligible = False
                 primary = graph.graph_id(previous["primaryOutputId"])
                 join.debit("sysroot_pair", 2)
                 offer = None
@@ -817,15 +870,30 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
                                         observe_ordered=offer.append)
                 summary = rustc_word_summary(words, roles)
                 rows.append([primary, key[0], key[2], key[3], key[6], key[9], summary, roles])
-                if offer and not any(summary[4][:2]):
+                if offer and summary[4][:2] == ([1, 1] if extern_at is not None else [0, 0]):
                     ordered = _ordered_word_row(offer[0], primary, words, roles, available, producer, tables,
-                                                env_position)
+                                                env_position, extern_at)
                     if ordered is not None:
                         # The hexadecimal payload is already materialized for
                         # primary roles. Quote it without a second large encode.
-                        cohort_wire += bool(ordered_wire or cohort_wire)
-                        cohort_wire += len(ordered[1]) + len(encode([primary, "", ordered[2], ordered[3]]))
-                        if ordered_fits(cohort_wire):
+                        quote = len(ordered[1]) + len(encode([primary, "", ordered[2], ordered[3]]))
+                        if extern_at is not None:
+                            cohort_extern_wire += quote + 1
+                        else:
+                            cohort_wire += quote + bool(ordered_wire or cohort_wire)
+                        # Bound retained offers together, yielding to every
+                        # old row even when that row appears later in a cohort.
+                        if cohort_externs is not None and not ordered_fits(
+                                cohort_wire + extern_quote(cohort_wire, cohort_extern_wire)):
+                            cohort_externs = None
+                        if extern_at is not None:
+                            if cohort_externs is not None:
+                                cohort_externs.append(ordered)
+                        elif ordered_fits(cohort_wire):
+                            # Previous extern offers can survive a refused
+                            # cohort only while the packed scratch still fits.
+                            if extern_rows and ordered_wire + cohort_wire + extern_wire > max_wire:
+                                extern_rows = None
                             ordered_rows.append(ordered)
                             if env_position == 0:
                                 ids = _cargo_wrapper_ids(words, available, producer, tables)
@@ -833,6 +901,7 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
                                     cohort_wrappers.append((ordered, ids))
                         else:
                             ordered_rows = None
+                            cohort_wrappers.clear()
                     ordered = None
                 offer = None
             if expected:
@@ -858,10 +927,16 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
                     report["ordered"].clear()
                     wrapper_offers.clear()
                     ordered_wire = 0
+                    extern_rows = None
                 else:
                     report["ordered"].extend(ordered_rows)
                     wrapper_offers.extend(cohort_wrappers)
                     ordered_wire += cohort_wire
+                    if cohort_externs is None:
+                        extern_rows = None
+                    else:
+                        extern_rows.extend(cohort_externs)
+                        extern_wire += cohort_extern_wire
         except DiskGrowthExceeded:
             raise
         except (ValueError, KeyError, TypeError, RecursionError, RuntimeError, subprocess.TimeoutExpired, subprocess.CalledProcessError):
@@ -881,7 +956,7 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
         finally:
             # No raw narrow capture, word array or graph-local table survives to the next cohort.
             selected = narrow = nt = narrow_actions = rows = available = words = action = roles = memo = None
-            ordered_rows = cohort_wrappers = offer = ordered = None
+            ordered_rows = cohort_wrappers = cohort_externs = offer = ordered = None
     phase("serialize")
     report["actions"].sort(key=lambda row: row[0])
     if prefix_ids is not None and len(prefix_ids) == prior_prefix_count:
@@ -896,7 +971,6 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
             report["ordered"].clear()
             wrapper_offers.clear()
         else:
-            report["ordered"].sort(key=lambda row: row[0])
             # Replace nulls together, only after pricing every old row, the
             # prefix and any refusal markers. A short wire keeps v3 intact.
             extra = sum(len(encode(_cargo_wrapper_pairs(ids))) - len(b"null") for _, ids in wrapper_offers)
@@ -904,6 +978,11 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
                 for row, ids in wrapper_offers:
                     row[3] = _cargo_wrapper_pairs(ids)
                 wire += extra
+            extra = extern_quote()
+            if extern_rows and ordered_fits(extra):
+                report["ordered"].extend(extern_rows)
+                wire += extra
+            report["ordered"].sort(key=lambda row: row[0])
             wire += ordered_wire
     result = encode(report)
     if len(result) > max_wire or len(result) > wire:

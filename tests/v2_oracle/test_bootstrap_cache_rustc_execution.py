@@ -508,20 +508,28 @@ class BootstrapFamilyCommandCaptureTest(unittest.TestCase):
                  "--out-dir=bazel-out/target/bin", "--edition=2024"]
         return broad, words
 
-    def _family_capture(self, broad, words, *, extra_words=None, narrow_source=5, narrow_ids=None, **options):
+    def _family_capture(self, broad, words, *, extra_words=None, narrow_source=5, narrow_ids=None,
+                        narrow_inputs=None, **options):
         from tools.v2_oracle import bootstrap_action_family_commands as family
         narrow = copy.deepcopy(broad)
         narrow["actions"] = [a for a in narrow["actions"] if a["mnemonic"] in ("Rustc", "RustcMetadata")]
         narrow["actions"][0]["arguments"] = ["rustc"]
         for action in narrow["actions"][1:]:
-            action["arguments"] = words if action["primaryOutputId"] == 6 else extra_words
+            primary = action["primaryOutputId"]
+            peer = extra_words.get(primary) if isinstance(extra_words, dict) else extra_words
+            action["arguments"] = words if primary == 6 else peer
         # The narrow graph can assign different IDs to the same inputs.
         remap = {3: 30, **(narrow_ids or {})}
         for artifact in narrow["artifacts"]:
             artifact["id"] = remap.get(artifact["id"], artifact["id"])
-        inputs = narrow["depSetOfFiles"][0]["directArtifactIds"]
+        for action in narrow["actions"]:
+            action["primaryOutputId"] = remap.get(action["primaryOutputId"], action["primaryOutputId"])
+            action["outputIds"] = [remap.get(i, i) for i in action["outputIds"]]
+        if narrow_inputs is not None:
+            narrow["depSetOfFiles"][0]["directArtifactIds"] = narrow_inputs
         remap[5] = narrow_source
-        inputs[:] = [remap.get(i, i) for i in inputs]
+        for depset in narrow["depSetOfFiles"]:
+            depset["directArtifactIds"] = [remap.get(i, i) for i in depset["directArtifactIds"]]
         root = Path("/virtual-held-release")
         base = root / "bazel"
         raw = _encode(broad)
@@ -709,6 +717,153 @@ class BootstrapFamilyCommandCaptureTest(unittest.TestCase):
         candidate = copy.deepcopy(broad)
         candidate["depSetOfFiles"][0]["directArtifactIds"].remove(2)
         check(candidate, words)
+
+    def _extern_fixture(self):
+        broad, argv = self._compiler_fixture()
+        broad["actions"][1]["mnemonic"] = "ExtractCargoTomlEnvVars"
+        fragments = broad["pathFragments"]
+        lib = fragments[broad["artifacts"][6]["pathFragmentId"] - 1]
+        lib["label"] = "liboriginal.rlib"
+        fragments.append({**lib, "id": len(fragments) + 1, "label": "liboriginal.rmeta"})
+        broad["artifacts"].append({"id": 8, "pathFragmentId": len(fragments)})
+        sets = broad["depSetOfFiles"]
+        sets.append({"id": 2, "directArtifactIds": list(sets[0]["directArtifactIds"])})
+        sets[0]["directArtifactIds"].append(7)
+        dep = {**broad["actions"][-1], "primaryOutputId": 7, "outputIds": [8, 7],
+               "inputDepSetIds": [2], "actionKey": "d" * 64}
+        broad["actions"][4:6] = [dep]
+        peer = [argv[0], "--env-file", "bazel-out/target/bin/args", *argv[3:7], *argv[8:]]
+        return broad, peer + ["--extern=_alias9=bazel-out/target/bin/liboriginal.rlib",
+                              "-Ldependency=bazel-out/target/bin"], peer
+
+    def test_family_single_extern_binds_primary_and_preserves_prior_rows_at_the_limits(self):
+        broad, words, peer = self._extern_fixture()
+        # The new offer precedes the old ordered row in the narrow graph.
+        broad["actions"][4:] = reversed(broad["actions"][4:])
+
+        def capture(extra=peer, **options):
+            return self._family_capture(broad, words, extra_words=extra, prior_prefix_count=3,
+                                        narrow_ids={2: 20, 7: 70, 8: 80}, **options)
+
+        prior, previous = capture()
+        report, stats = capture(ordered_words=True)
+        old = [7, self._word_hashes(peer), [6, 4], [2, 2]]
+        binding = {"env": [2, 2], "extern": [9, 7, "_alias9"]}
+        self.assertEqual(prior["prior_prefix"], [1, 6, 7])
+        self.assertEqual(stats["work"], previous["work"])
+        self.assertEqual(report, {**prior, "version": 3, "ordered": [
+            [6, self._word_hashes(words), [6, 4], binding], old]})
+        size = len(_encode(report))
+        offered, left, _, _ = previous["work"]
+        with patch.object(graph, "RUST_WORK_LIMIT", offered - left):
+            self.assertEqual(capture(ordered_words=True, max_wire=size)[0], report)
+            self.assertEqual(capture(ordered_words=True, max_wire=size - 1)[0], {**report, "ordered": [old]})
+        # An extern-only list needs no leading comma. A later malformed
+        # command instead rolls the whole cohort back, including the offer.
+        single = capture(["rustc"], ordered_words=True)[0]
+        self.assertEqual(single["ordered"], report["ordered"][:1])
+        self.assertEqual(capture(["rustc"], ordered_words=True, max_wire=len(_encode(single)))[0], single)
+        refused = capture([None], ordered_words=True)[0]
+        self.assertEqual(refused["cohorts"], [[3, 0, "cohort_refused"]])
+        self.assertEqual(refused["ordered"], [])
+
+    def test_family_single_extern_offers_are_atomic_after_cargo_expansion(self):
+        broad, cargo = self._cargo_wrapper_fixture()
+        fragments = broad["pathFragments"]
+        leaf = fragments[broad["artifacts"][6]["pathFragmentId"] - 1]
+        leaf["label"] = "libderive.so"
+        fragments.append({**leaf, "id": len(fragments) + 1, "label": "other.rlib"})
+        broad["artifacts"].append({"id": 13, "pathFragmentId": len(fragments)})
+        broad["depSetOfFiles"].append({"id": 2, "directArtifactIds": [1, 2, 3, 5, 7]})
+        first = broad["actions"][-1]
+        first["inputDepSetIds"] = [2]
+        broad["actions"].extend([
+            {**first, "primaryOutputId": 13, "outputIds": [13], "actionKey": "e" * 64},
+            {**first, "primaryOutputId": 7, "outputIds": [7], "inputDepSetIds": [1], "actionKey": "f" * 64},
+        ])
+        cargo[27] = "--emit=link=bazel-out/target/bin/libderive.so"
+        argv = cargo[:3] + cargo[23:27] + ["--extern=derive=bazel-out/target/bin/libderive.so",
+                                         "-Ldependency=bazel-out/target/bin"]
+
+        def capture(**options):
+            return self._family_capture(broad, argv, extra_words={7: cargo, 13: argv},
+                                        prior_prefix_count=4, ordered_words=True, **options)[0]
+
+        report = capture()
+        self.assertEqual([row[0] for row in report["ordered"]], [6, 7, 13])
+        for row in report["ordered"][::2]:
+            self.assertEqual(row[3], {"env": [2, 2], "extern": [7, 7, "derive"]})
+        old = report["ordered"][1]
+        self.assertEqual(len(old[3]), 8)
+        size = len(_encode(report))
+        self.assertEqual(capture(max_wire=size), report)
+        self.assertEqual(capture(max_wire=size - 1), {**report, "ordered": [old]})
+
+    def test_family_single_extern_requires_exact_alias_adjacency_and_wrapper(self):
+        broad, words, peer = self._extern_fixture()
+        extern, directory = words[-2:]
+
+        def capture(argv):
+            report, _ = self._family_capture(broad, argv, extra_words=peer, prior_prefix_count=3, ordered_words=True)
+            self.assertEqual(report["prior_prefix"], [1, 6, 7])
+            return [row[3] for row in report["ordered"] if row[0] == 6]
+
+        alias = "a" * 256
+        self.assertEqual(capture(peer + [extern.replace("_alias9", alias), directory]),
+                         [{"env": [2, 2], "extern": [9, 7, alias]}])
+        for name in ("", "2bad", "bad-name", "é", alias + "x"):
+            with self.subTest(name=name):
+                self.assertEqual(capture(peer + [extern.replace("_alias9", name), directory]), [])
+        for tail in ([directory, extern], [extern, "--test", directory], [extern, directory + "/other"],
+                     [extern, directory, extern], [extern, directory, directory],
+                     ["--extern", extern[9:], directory], [extern, "-L", directory[2:]],
+                     [extern, "-L=" + directory[2:]], [extern, directory, "--extern", extern[9:]],
+                     [extern, directory, "--arg-file", words[2]], [extern, directory, "--env-file=" + words[2]],
+                     [extern, directory, "-L", directory[2:]]):
+            with self.subTest(tail=tail):
+                self.assertEqual(capture(peer + tail), [])
+        for prefix in ([], words[1:3] * 2, [*words[1:3], "--arg-file", words[2]]):
+            with self.subTest(prefix=prefix):
+                self.assertEqual(capture([words[0], *prefix, *words[3:]]), [])
+        self.assertEqual(capture(peer[:5] + [extern, directory] + peer[5:]), [])
+        broad["depSetOfFiles"][0]["directArtifactIds"].append(6)
+        self.assertEqual(capture(peer + [extern.replace("liboriginal.rlib", "cache.rlib"), directory]), [])
+
+    def test_family_single_extern_requires_a_joined_regular_rustc_primary(self):
+        broad, words, peer = self._extern_fixture()
+
+        def capture(candidate, **options):
+            return self._family_capture(candidate, words, extra_words=peer, ordered_words=True,
+                                        prior_prefix_count=3, **options)
+
+        for change in ("tree", "missing", "unowned", "cooutput", "RustcMetadata", "Symlink", "env"):
+            with self.subTest(change=change):
+                candidate = copy.deepcopy(broad)
+                if change == "tree":
+                    candidate["artifacts"][6]["isTreeArtifact"] = True
+                elif change == "missing":
+                    candidate["depSetOfFiles"][0]["directArtifactIds"].remove(7)
+                elif change == "unowned":
+                    del candidate["actions"][4]
+                elif change == "cooutput":
+                    candidate["actions"][4]["primaryOutputId"] = 8
+                elif change == "env":
+                    candidate["actions"][1]["mnemonic"] = "FileWrite"
+                else:
+                    candidate["actions"][4]["mnemonic"] = change
+                report, _ = capture(candidate)
+                self.assertIn(6, [row[0] for row in report["actions"]])
+                self.assertNotIn(6, [row[0] for row in report["ordered"]])
+        for narrow in ([1, 2, 3, 5], [1, 2, 3, 5, 8], [1, 2, 3, 5, 7.0]):
+            with self.subTest(narrow=narrow):
+                report, stats = capture(broad, narrow_inputs=narrow)
+                self.assertEqual(stats["last_refusal_stage"], "membership")
+                self.assertEqual(report["actions"], [])
+                self.assertEqual(report["ordered"], [])
+        broad["actions"][4]["primaryOutputId"] = 8
+        broad["depSetOfFiles"][0]["directArtifactIds"][-1] = 8
+        words[-2] = words[-2].replace(".rlib", ".rmeta")
+        self.assertEqual([row[0] for row in capture(broad)[0]["ordered"]], [8])
 
     def _cargo_wrapper_fixture(self):
         broad, argv = self._compiler_fixture()

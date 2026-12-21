@@ -21,6 +21,7 @@ use slug_build_api_v2::analysis_value::owner_witness::WitnessBudget;
 use slug_build_api_v2::analysis_value::owner_witness::WitnessError;
 use slug_build_api_v2::analysis_value::owner_witness::WitnessWriter;
 use slug_build_api_v2::published_value::FunctionOwnerDomain;
+use slug_build_api_v2::published_value::PublishedDepset;
 use slug_build_api_v2::published_value::PublishedNode;
 use slug_build_api_v2::published_value::PublishedParameter;
 use slug_build_api_v2::published_value::PublishedScalar;
@@ -242,11 +243,23 @@ fn operand_route(inputs: &RetainedArgsInputs, fields: [&AnalysisValue; 2]) -> Re
     Ok(route)
 }
 
-pub(super) fn bind(
-    spawn: &SpawnSpec,
+struct Registration<'a> {
+    call: [usize; 2],
+    branch: Branch,
+    route: [u8; 3],
+    callable: &'a PublishedValueRef,
+    sealed: &'a PublishedDepset,
+    raw_arity: usize,
+    native_arity: usize,
+    registration_location: Option<&'a str>,
+}
+
+fn registration<'a>(
+    spawn: &'a SpawnSpec,
     providers: &ProviderCollection,
     dirname: &CrateDirnameBinding<'_>,
-) -> Result<Binding> {
+    work: &mut usize,
+) -> Result<Registration<'a>> {
     let [segment, after] = dirname.call;
     let call = after
         .checked_sub(1)
@@ -280,8 +293,7 @@ pub(super) fn bind(
     {
         return Err("rustc_extern_registration_options");
     }
-    let mut work = 65_536;
-    let fields = rustc_mapper::pinned_dep_crates(providers, &mut work)
+    let fields = rustc_mapper::pinned_dep_crates(providers, work)
         .map_err(|_| "rustc_extern_dep_info_fields")?;
     let route = operand_route(inputs, fields)?;
     let RetainedArgsInputs::PublishedDepset(operand) = inputs else {
@@ -297,7 +309,56 @@ pub(super) fn bind(
         .map_err(|_| "rustc_extern_operand_route")?
         .len();
     let callable = mapper.published_callable();
-    let branch = checked_mapper(callable, &mut work)?;
+    let branch = checked_mapper(callable, work)?;
+    Ok(Registration {
+        call: [segment, call],
+        branch,
+        route,
+        callable,
+        sealed,
+        raw_arity,
+        native_arity: operand.depset().successors().len(),
+        registration_location: registration_location.as_deref(),
+    })
+}
+
+// The ordered family comparison only observes this render. Require the
+// original direct_crates operand and leave the two-set force-all route open.
+pub(super) fn bind_single(
+    spawn: &SpawnSpec,
+    providers: &ProviderCollection,
+    dirname: &CrateDirnameBinding<'_>,
+    work: &mut usize,
+) -> Result<([usize; 2], Branch)> {
+    // Prepay the preceding call and the two retained operand checks.
+    rustc_contributors::debit(work, 1 + 2)?;
+    let bound = registration(spawn, providers, dirname, work)?;
+    if bound.route[0] != 0 {
+        return Err("rustc_extern_operand_route");
+    }
+    if bound.registration_location.is_some_and(|text| text.len() > MAX_PATH_BYTES) {
+        return Err("rustc_extern_registration_limit");
+    }
+    Ok((bound.call, bound.branch))
+}
+
+pub(super) fn bind(
+    spawn: &SpawnSpec,
+    providers: &ProviderCollection,
+    dirname: &CrateDirnameBinding<'_>,
+) -> Result<Binding> {
+    let mut work = 65_536;
+    let Registration {
+        call: [segment, call],
+        branch,
+        route,
+        callable,
+        sealed,
+        raw_arity,
+        native_arity,
+        registration_location,
+    } = registration(spawn, providers, dirname, &mut work)?;
+    let after = dirname.call[1];
     let mut budget = WitnessBudget::new(work, 16 << 20);
     let graph = closed_original_graph_with_bzl_callables(
         &[callable],
@@ -326,7 +387,7 @@ pub(super) fn bind(
         wire.text(sealed.element_type.as_str())?;
         wire.count(sealed.depth)?;
         wire.count(raw_arity)?;
-        wire.count(operand.depset().successors().len())?;
+        wire.count(native_arity)?;
         wire.bytes(&graph)?;
         wire.tag(u8::from(registration_location.is_some()))?;
         if let Some(registration) = registration_location {
@@ -431,6 +492,42 @@ fn exact_word(word: &str, name: &str, path: &str) -> bool {
             .and_then(|rest| rest.split_once('='))
             == Some((name, path))
         && !word.bytes().any(|byte| matches!(byte, 0 | b'\r' | b'\n'))
+}
+
+// Inspect the batch before Args uniquification. The caller binds the returned
+// File to the directory mapper, producing action and declared Spawn input.
+pub(super) fn single_file<'a>(
+    branch: Branch,
+    inputs: &'a [AnalysisValue],
+    words: &[CompactString],
+    work: &mut usize,
+) -> Result<(&'a AnalysisArtifact, &'a str)> {
+    let ([input], [word]) = (inputs, words) else {
+        return Err("rustc_extern_batch_shape");
+    };
+    if word.len() > PREFIX.len() + MAX_PATH_BYTES + 1 + MAX_PATH_BYTES {
+        return Err("rustc_extern_word_bound");
+    }
+    rustc_contributors::debit(work, 1 + word.len())?;
+    let member = member(input)?;
+    let Some(AnalysisValueKind::Artifact(file)) = member.info.field("output").map(|v| v.kind())
+    else {
+        return Err("rustc_extern_crate_output");
+    };
+    let AnalysisArtifact::Derived { output, .. } = file else {
+        return Err("rustc_extern_crate_output");
+    };
+    if output.kind() != ActionOutputKind::File || output.path().len() > MAX_PATH_BYTES {
+        return Err("rustc_extern_crate_output_path");
+    }
+    rustc_contributors::debit(work, 1 + output.path().len())?;
+    if select_metadata(branch, member.info)? {
+        return Err("rustc_extern_single_metadata");
+    }
+    if !exact_word(word, member.name, output.path()) {
+        return Err("rustc_extern_rendered_member");
+    }
+    Ok((file, member.name))
 }
 
 pub(super) struct Projection {

@@ -185,6 +185,8 @@ pub(super) fn render_aquery_text_with_fields(
     visit_owners(evaluation, scope, |owner| {
         append_actions(
             &mut output,
+            #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+            owner.providers(),
             owner.actions().iter().filter(&selected),
             evaluation.workspace(),
             args_context,
@@ -291,6 +293,8 @@ fn validation_refusals_keep_first_distinct_reasons_within_the_cap() {
 
 fn append_actions<'a>(
     output: &mut String,
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    providers: &slug_build_api_v2::ProviderCollection,
     actions: impl Iterator<Item = &'a ConfiguredAction>,
     workspace: &NormalizedAbsolutePath,
     args_context: &dyn slug_build_api_v2::ArgsDirectoryContext,
@@ -349,6 +353,9 @@ fn append_actions<'a>(
                 output,
                 ConfiguredSpawnActionView::from_configured_action(action)?,
                 args_context,
+                #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+                fields.as_deref_mut().map(|fields| (fields, providers)),
+                #[cfg(not(all(test, feature = "installed-cquery-diagnostic")))]
                 fields.as_deref_mut(),
             )?;
         }
@@ -360,8 +367,13 @@ fn append_spawn(
     output: &mut String,
     view: ConfiguredSpawnActionView<'_>,
     args_context: &dyn slug_build_api_v2::ArgsDirectoryContext,
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    fields: Option<(&mut ActionFields<'_>, &slug_build_api_v2::ProviderCollection)>,
+    #[cfg(not(all(test, feature = "installed-cquery-diagnostic")))]
     fields: Option<&mut ActionFields<'_>>,
 ) -> Result<(), String> {
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    let (fields, providers) = fields.unzip();
     if cfg!(windows) {
         return Err("Spawn aquery Windows command text is not admitted".into());
     }
@@ -455,7 +467,7 @@ fn append_spawn(
         let mut family_probe = fields
             .as_ref()
             .filter(|_| selected_calls.is_none() && wrapper_calls.is_none())
-            .and_then(|fields| fields.prepare_family_rustc(action));
+            .and_then(|fields| fields.prepare_family_rustc(action, providers?));
         let offset_storage = fields.as_ref().and_then(|fields| {
             #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
             let ends = fields.spawn_segment_ends(
@@ -507,7 +519,8 @@ fn append_spawn(
                         );
                     }
                     return spawn.observe_unspilled_argv_mapped_calls(
-                        args_context, ends, calls, &mut call_ranges[..calls.len()], |_, _, _| {},
+                        args_context, ends, calls, &mut call_ranges[..calls.len()],
+                        |slot, inputs, outputs| probe.mapped(calls[slot], inputs, outputs),
                     );
                 }
                 spawn.observe_unspilled_argv(args_context, ends)

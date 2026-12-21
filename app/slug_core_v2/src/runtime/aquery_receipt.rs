@@ -2277,7 +2277,7 @@ impl<'a> PreparedRustcFileRoles<'a> {
             &mut RustcFileRoleProofPhase::Initial,
             None,
         )
-        .map(|(report, _)| report)
+        .map(|(report, _, _)| report)
     }
 
     fn prove_with_members<'p>(
@@ -2288,7 +2288,7 @@ impl<'a> PreparedRustcFileRoles<'a> {
         producers: &Producers<'p>,
         phase: &mut RustcFileRoleProofPhase,
         mut members: Option<&mut rustc_wrapper::PendingStdlibMembers<'p>>,
-    ) -> Result<(serde_json::Value, [u8; 32]), GraphReceiptError> {
+    ) -> Result<(serde_json::Value, [u8; 32], usize), GraphReceiptError> {
         use rust_dirname_owner::RenderedRustcFileRole;
         const SHAPE: GraphReceiptError = GraphReceiptError::Unsupported("rustc_file_role_shape");
         let Self {
@@ -2387,6 +2387,7 @@ impl<'a> PreparedRustcFileRoles<'a> {
                 "sha256": hex::encode(digest.sha256),
             }),
             digest.sha256,
+            RUSTC_FILE_ROLE_VISITS - digest.visits,
         ))
     }
 }
@@ -3755,13 +3756,14 @@ impl ActionFields<'_> {
     pub(super) fn prepare_family_rustc<'a>(
         &self,
         action: &'a ConfiguredAction,
+        providers: &slug_build_api_v2::ProviderCollection,
     ) -> Option<Result<rustc_wrapper::FamilyProbe<'a>, &'static str>> {
         let request = self
             .family_command
             .as_ref()?
             .borrow_mut()
             .reserve_ordered_rustc(self.ordinal)?;
-        Some(rustc_wrapper::FamilyProbe::prepare(action, request))
+        Some(rustc_wrapper::FamilyProbe::prepare(action, providers, request))
     }
 
     #[cfg(all(test, feature = "installed-cquery-diagnostic"))]

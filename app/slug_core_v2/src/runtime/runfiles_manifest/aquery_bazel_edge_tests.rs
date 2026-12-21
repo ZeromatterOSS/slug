@@ -1696,7 +1696,7 @@ fn bind_ordered_files(
             if producers.get(&primary).ok_or(OPEN)?.0 != action {
                 return Err(OPEN);
             }
-        } else {
+        } else if family != "Rustc" {
             let [only] = rows(raw, "outputIds").map_err(|_| OPEN)? else {
                 return Err(OPEN);
             };
@@ -1725,7 +1725,7 @@ fn bind_ordered_files(
         .map_err(|_| OPEN)?;
         // For trees also cover the two reserved-character checks and
         // the second path in a directory substitution.
-        let passes = if script == Some(artifact) { 4 } else { 1 };
+        let passes = if script == Some(artifact) || family == "Rustc" { 4 } else { 1 };
         debit(
             work,
             4 + passes * component_bytes(&parts).div_ceil(64),
@@ -1776,7 +1776,15 @@ fn bind_ordered_files(
         operands.push((at, input, digest));
     }
     let marker_id = request.marker;
-    request.bind(anchor, root, operands, work, |remaining, record| {
+    // A Rustc action may have other outputs. Only its regular primary
+    // may supply both the extern path and the dependency directory.
+    let link = if let Some((_, artifact, _)) = &request.link {
+        let (input, path, _) = file(*artifact, "Rustc", true, None)?;
+        Some((input, path))
+    } else {
+        None
+    };
+    request.bind(anchor, root, operands, link, work, |remaining, record| {
         visit_stdlib_inputs(
             marker_id, index, inputs, originals, producers, remaining, record,
         )
