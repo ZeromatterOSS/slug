@@ -14,6 +14,8 @@ use slug_build_api_v2::actions::{ForcedMultilineParamCommitment, ObservedSpawnAr
 use super::rustc_contributors::{InputRoles, select_wrapper_arg_files};
 use slug_build_api_v2::ProviderCollection;
 use slug_identity_v2::CanonicalLabel;
+use slug_query_v2::receipt::GraphReceiptError;
+use slug_query_v2::receipt::GraphReceiptLimit;
 
 use super::rustc_sysroot::SysrootDonor;
 use super::{
@@ -645,45 +647,130 @@ impl<'a> Probe<'a> {
     }
 }
 
-fn prove_stdlib_search<'a>(
-    prepared:super::PreparedRustcFileRoles<'a>, rendered:&RustcRenderedCalls<'_>, calls:RustcObservedCalls,
-    ranges:&RustcObservedCallRanges, producers:&Producers<'a>, donor:&ArtifactSlot<'a>,
-) -> Result<StdlibSearchObservation<'a>, &'static str> {
-    use slug_query_v2::receipt::{GraphReceiptError,GraphReceiptLimit};
-    const SHAPE:GraphReceiptError=GraphReceiptError::Unsupported("rustc_stdlib_search_member");
-    let count=prepared.owner.stdlib_file_count();
-    if !(1..=MAX_STDLIB_FILES).contains(&count) {return Err("rustc_stdlib_search_bound");}
-    let range=calls.range(ranges,prepared.stdlib).ok_or("rustc_stdlib_search_range")?;
-    let root=donor.output.path().rsplit_once('/').ok_or("rustc_stdlib_path_donor")?.0;
-    // Selected-only diagnostic scratch, one bounded borrowed File row per
-    // authentic direct member. The existing 8192-visit receipt budget pays
-    // the actual member joins, and no vector grows after this admission.
-    let mut members=Vec::new();
-    members.try_reserve_exact(count).map_err(|_|"rustc_stdlib_search_bound")?;
-    if members.capacity()!=count {return Err("rustc_stdlib_search_bound");}
-    let mut phase = super::RustcFileRoleProofPhase::Initial;
-    let (_,digest)=prepared.prove_with_members(rendered,calls,ranges,producers,true,&mut phase,|file,group,work| {
-        let AnalysisArtifact::Derived { owner,output }=file else {return Err(SHAPE);};
-        if members.len()==count {return Err(SHAPE);}
-        // The declared File producer lookup is separately paid here. Its
-        // configuration is already hashed, but conservatively quote exact
-        // comparison bytes. Exact producer kind/owner/config are rechecked
-        // against the paired graph; never infer them from this root path.
-        let label=owner.label();
-        let bytes=owner.configuration().len()+label.package().repo().as_str().len()
-            +label.package().package().as_str().len()+label.target().as_str().len()+output.path().len();
-        *work=work.checked_sub(2+bytes.div_ceil(64))
+const STDLIB_MEMBER: GraphReceiptError =
+    GraphReceiptError::Unsupported("rustc_stdlib_search_member");
+
+/// A single bounded set of borrowed slots. Bind them while writing the
+/// direct File body, then fill groups in that node's immutable slot order.
+pub(super) struct PendingStdlibMembers<'a> {
+    members: Vec<StdlibSearchMember<'a>>,
+    grouped: usize,
+    root: &'a str,
+}
+
+impl<'a> PendingStdlibMembers<'a> {
+    fn new(count: usize, root: &'a str) -> Result<Self, &'static str> {
+        if !(1..=MAX_STDLIB_FILES).contains(&count) {
+            return Err("rustc_stdlib_search_bound");
+        }
+        let mut members = Vec::new();
+        members
+            .try_reserve_exact(count)
+            .map_err(|_| "rustc_stdlib_search_bound")?;
+        if members.capacity() != count {
+            return Err("rustc_stdlib_search_bound");
+        }
+        Ok(Self {
+            members,
+            grouped: 0,
+            root,
+        })
+    }
+
+    pub(super) fn bind(
+        &mut self,
+        producers: &Producers<'a>,
+        file: &AnalysisArtifact,
+    ) -> Result<(u32, u32), GraphReceiptError> {
+        if self.members.len() == self.members.capacity() || self.grouped != 0 {
+            return Err(STDLIB_MEMBER);
+        }
+        // The exact coordinate is written by the compact direct owner body.
+        // The borrowed producer result remains provisional until it finishes.
+        let (file, [producer, slot]) =
+            ArtifactSlot::resolve(producers, file).map_err(|_| STDLIB_MEMBER)?;
+        self.members.push(StdlibSearchMember {
+            group: u16::MAX,
+            file,
+        });
+        Ok((u32::from(producer), u32::from(slot)))
+    }
+
+    pub(super) fn group(&mut self, group: u16, work: &mut usize) -> Result<(), GraphReceiptError> {
+        if self.members.len() != self.members.capacity() || usize::from(group) >= self.members.len()
+        {
+            return Err(STDLIB_MEMBER);
+        }
+        let member = self.members.get_mut(self.grouped).ok_or(STDLIB_MEMBER)?;
+        if member.group != u16::MAX {
+            return Err(STDLIB_MEMBER);
+        }
+        // The owner writer verified exact native slot identity and order. The
+        // ordinary mapped range walks those same immutable direct slots.
+        // Pay only the remaining actual root comparison and group binding.
+        let path = member.file.output.path();
+        *work = work
+            .checked_sub(2 + self.root.len().min(path.len()).div_ceil(64))
             .ok_or(GraphReceiptError::Limit(GraphReceiptLimit::Visits))?;
-        let (file,_)=ArtifactSlot::resolve(producers,file).map_err(|_|SHAPE)?;
-        if !file.output.path().strip_prefix(root).is_some_and(|tail|tail.starts_with('/') && tail.len()>1)
-        {return Err(SHAPE);}
-        members.push(StdlibSearchMember {group,file});
+        if !path
+            .strip_prefix(self.root)
+            .is_some_and(|tail| tail.starts_with('/') && tail.len() > 1)
+        {
+            return Err(STDLIB_MEMBER);
+        }
+        member.group = group;
+        self.grouped += 1;
         Ok(())
-    }).map_err(|error|match error {
-        GraphReceiptError::Limit(limit)=>phase.limit_reason(limit), _=>"rustc_stdlib_search_member",
-    })?;
-    if members.len()!=count {return Err("rustc_stdlib_search_member");}
-    Ok(StdlibSearchObservation {range:[range.start,range.end],members,digest})
+    }
+
+    fn finish(self) -> Result<Vec<StdlibSearchMember<'a>>, &'static str> {
+        if self.grouped != self.members.capacity() || self.members.len() != self.grouped {
+            return Err("rustc_stdlib_search_member");
+        }
+        Ok(self.members)
+    }
+}
+
+fn prove_stdlib_search<'a>(
+    prepared: super::PreparedRustcFileRoles<'a>,
+    rendered: &RustcRenderedCalls<'_>,
+    calls: RustcObservedCalls,
+    ranges: &RustcObservedCallRanges,
+    producers: &Producers<'a>,
+    donor: &ArtifactSlot<'a>,
+) -> Result<StdlibSearchObservation<'a>, &'static str> {
+    let count = prepared.owner.stdlib_file_count();
+    let range = calls
+        .range(ranges, prepared.stdlib)
+        .ok_or("rustc_stdlib_search_range")?;
+    let root = donor
+        .output
+        .path()
+        .rsplit_once('/')
+        .ok_or("rustc_stdlib_path_donor")?
+        .0;
+    let mut members = PendingStdlibMembers::new(count, root)?;
+    let mut phase = super::RustcFileRoleProofPhase::Initial;
+    let (_, digest) = prepared
+        .prove_with_members(
+            rendered,
+            calls,
+            ranges,
+            producers,
+            &mut phase,
+            Some(&mut members),
+        )
+        .map_err(|error| match error {
+            GraphReceiptError::Limit(limit) => phase.limit_reason(limit),
+            _ => "rustc_stdlib_search_member",
+        })?;
+    // No partial rows are visible before the entire owner/range/parameter receipt finishes.
+    let members = members.finish()?;
+    Ok(StdlibSearchObservation {
+        range: [range.start, range.end],
+        members,
+        digest,
+    })
 }
 
 fn verify_wrapper_words(
@@ -719,4 +806,265 @@ fn verify_wrapper_words(
         }
     }
     (expected == range.end).then_some(()).ok_or(RANGE)
+}
+
+#[test]
+fn stdlib_members_share_one_exact_producer_lookup_per_file() {
+    use std::cell::Cell;
+    use std::sync::Arc;
+
+    use slug_analysis_v2::ConfigurationKey;
+    use slug_analysis_v2::ConfiguredActionOwnerContext;
+    use slug_analysis_v2::ConfiguredNodeResult;
+    use slug_analysis_v2::ConfiguredTargetKey;
+    use slug_build_api_v2::ActionKind;
+    use slug_build_api_v2::ActionSpec;
+    use slug_build_api_v2::AnalysisConfiguredTargetKey;
+    use slug_build_api_v2::AnalysisDepset;
+    use slug_build_api_v2::AnalysisValue;
+    use slug_build_api_v2::DepsetOrder;
+    use slug_build_api_v2::RunfilesPackageDepset;
+    use slug_query_v2::receipt::GraphReceiptLimits;
+    use slug_query_v2::receipt::GraphReceiptVerb;
+    use slug_query_v2::receipt::GraphReceiptWriter;
+
+    use super::plain_file_owner::FileOwnerFrame;
+    use super::rust_dirname_owner::verify_stdlib_words_with_members;
+    use super::rust_dirname_owner::write_eager_file_frame;
+    let output_root = crate::runtime::configured_output::test_root();
+    let key = ConfiguredTargetKey::new(
+        CanonicalLabel::parse("@@//:stdlib").unwrap(),
+        ConfigurationKey::from_slug(output_root.configuration().clone()),
+    );
+    let owner = key.artifact_owner();
+    let outputs = (0..36)
+        .map(|n| {
+            ActionOutput::new(
+                output_root.clone(),
+                format!("stdlib/group{}/lib{n}", n % 2),
+                ActionOutputKind::File,
+            )
+        })
+        .collect::<Vec<_>>();
+    let context = Arc::new(ConfiguredActionOwnerContext::unresolved_default(key.clone()).unwrap());
+    let specs = outputs
+        .iter()
+        .map(|output| {
+            ActionSpec::new(
+                ActionKind::Write {
+                    content: "x".into(),
+                    is_executable: false,
+                },
+                "FileWrite",
+                vec![output.clone()],
+            )
+        })
+        .collect::<Vec<_>>();
+    let node = ConfiguredNodeResult::new_rule(
+        key,
+        ProviderCollection::from_values(Vec::new(), false).unwrap(),
+        None,
+        RunfilesPackageDepset::empty(),
+    )
+    .with_action_specs(specs, vec![context])
+    .unwrap();
+    let mut producers = Producers::new();
+    for (n, action) in node.actions().iter().enumerate() {
+        super::register_producer(
+            &mut producers,
+            &owner,
+            &action.outputs()[0],
+            super::Producer {
+                declaration: action,
+                ordinal: n as u32,
+                slot: 0,
+            },
+        )
+        .unwrap();
+    }
+    let artifacts = outputs
+        .iter()
+        .map(|output| AnalysisArtifact::Derived {
+            owner: owner.clone(),
+            output: output.clone(),
+        })
+        .collect::<Vec<_>>();
+    let root = outputs[0]
+        .path()
+        .rsplit_once('/')
+        .unwrap()
+        .0
+        .rsplit_once('/')
+        .unwrap()
+        .0;
+    let mapped = AnalysisDepset::new(
+        DepsetOrder::Default,
+        artifacts
+            .iter()
+            .cloned()
+            .map(AnalysisValue::artifact)
+            .collect::<Vec<_>>(),
+        vec![],
+    )
+    .unwrap();
+    let words = [
+        "-L".to_owned(),
+        artifacts[0].dirname(),
+        "-L".to_owned(),
+        artifacts[1].dirname(),
+    ];
+    let frame = || FileOwnerFrame::new(2, 3, mapped.node_identity());
+    let writer = |visits| {
+        GraphReceiptWriter::new(
+            GraphReceiptVerb::Aquery,
+            "stdlib_member_groups",
+            GraphReceiptLimits::new(1, visits, 128 << 10, 16),
+        )
+        .unwrap()
+    };
+    // Reproduce the former preflight, body and range lookups on the same
+    // immutable members. The new frame must commit identical wire bytes.
+    let lookups = Cell::new(0);
+    let legacy_lookup = |file: &AnalysisArtifact| {
+        lookups.set(lookups.get() + 1);
+        super::declared_artifact_coordinate(&producers, file)
+    };
+    let legacy_member_limit = Cell::new(false);
+    let previous = |visits| -> Result<_, GraphReceiptError> {
+        let mut legacy = writer(visits);
+        legacy.record(3, |row| {
+            write_eager_file_frame(frame(), &mapped, row, 7, &legacy_lookup)?;
+            let offered = row.remaining_visits();
+            let mut remaining = offered;
+            verify_stdlib_words_with_members(&mapped, &words, &mut remaining, |file, _, work| {
+                let AnalysisArtifact::Derived { owner, output } = file else {
+                    return Err(STDLIB_MEMBER);
+                };
+                let label = owner.label();
+                let bytes = owner.configuration().len()
+                    + label.package().repo().as_str().len()
+                    + label.package().package().as_str().len()
+                    + label.target().as_str().len()
+                    + output.path().len();
+                *work = work.checked_sub(2 + bytes.div_ceil(64)).ok_or_else(|| {
+                    legacy_member_limit.set(true);
+                    GraphReceiptError::Limit(GraphReceiptLimit::Visits)
+                })?;
+                lookups.set(lookups.get() + 1);
+                ArtifactSlot::resolve(&producers, file).map_err(|_| STDLIB_MEMBER)?;
+                Ok(())
+            })?;
+            row.charge_shape_visits(offered - remaining)
+        })?;
+        legacy.finish()
+    };
+    let ordinary = super::RUSTC_FILE_ROLE_VISITS;
+    assert_eq!(
+        previous(ordinary),
+        Err(GraphReceiptError::Limit(GraphReceiptLimit::Visits))
+    );
+    // Only the reference needs extra headroom to finish counting its
+    // redundant lookups and provide a complete wire digest for comparison.
+    lookups.set(0);
+    let legacy = previous(ordinary + 36 * (3 + owner.configuration().len().div_ceil(64))).unwrap();
+    legacy_member_limit.set(false);
+    assert_eq!(lookups.get(), 108);
+    let prove = |visits| -> Result<_, GraphReceiptError> {
+        lookups.set(0);
+        let mut rows = PendingStdlibMembers::new(36, root).unwrap();
+        let mut writer = writer(visits);
+        writer.record(3, |row| {
+            frame().write_direct_coordinates(row, 7, &mapped, |file| {
+                lookups.set(lookups.get() + 1);
+                rows.bind(&producers, file)
+            })?;
+            let offered = row.remaining_visits();
+            let mut remaining = offered;
+            verify_stdlib_words_with_members(&mapped, &words, &mut remaining, |_, group, work| {
+                rows.group(group, work)
+            })?;
+            row.charge_shape_visits(offered - remaining)
+        })?;
+        let digest = writer.finish()?;
+        Ok((rows.finish().map_err(|_| STDLIB_MEMBER)?, digest))
+    };
+    let (finished, full) = prove(ordinary).unwrap();
+    assert_eq!(lookups.get(), 36);
+    assert_eq!(
+        (full.sha256, full.encoded_bytes),
+        (legacy.sha256, legacy.encoded_bytes)
+    );
+    assert!(full.visits < legacy.visits);
+    assert_eq!(
+        previous(legacy.visits - 1),
+        Err(GraphReceiptError::Limit(GraphReceiptLimit::Visits))
+    );
+    assert!(legacy_member_limit.get());
+    assert_eq!(prove(legacy.visits - 1).unwrap().1, full);
+    assert_eq!(finished.len(), 36);
+    assert!(
+        finished
+            .iter()
+            .enumerate()
+            .all(|(n, row)| row.file.producer == n && usize::from(row.group) == n % 2)
+    );
+    assert_eq!(prove(full.visits).unwrap().1, full);
+    assert!(matches!(
+        prove(full.visits - 1),
+        Err(GraphReceiptError::Limit(GraphReceiptLimit::Visits))
+    ));
+    // Even identical values in a new node cannot supply the range roles.
+    let separate = AnalysisDepset::new(
+        DepsetOrder::Default,
+        artifacts
+            .iter()
+            .cloned()
+            .map(AnalysisValue::artifact)
+            .collect::<Vec<_>>(),
+        vec![],
+    )
+    .unwrap();
+    let mut foreign = writer(8192);
+    assert!(
+        foreign
+            .record(3, |row| frame().write_direct_coordinates(
+                row,
+                7,
+                &separate,
+                |_| panic!("foreign member visited")
+            ))
+            .is_err()
+    );
+    assert!(foreign.finish().is_err());
+    let mut wrong_root = PendingStdlibMembers::new(36, "foreign/root").unwrap();
+    for file in &artifacts {
+        wrong_root.bind(&producers, file).unwrap();
+    }
+    assert_eq!(wrong_root.group(0, &mut 8192), Err(STDLIB_MEMBER));
+    assert!(wrong_root.finish().is_err());
+    let mut partial = PendingStdlibMembers::new(36, root).unwrap();
+    assert_eq!(partial.bind(&producers, &artifacts[0]), Ok((0, 0)));
+    let foreign = AnalysisArtifact::Derived {
+        owner: AnalysisConfiguredTargetKey::new(
+            CanonicalLabel::parse("@@//:foreign").unwrap(),
+            output_root.configuration().canonical_bytes(),
+        ),
+        output: outputs[1].clone(),
+    };
+    assert_eq!(foreign.path(), artifacts[1].path());
+    assert_eq!(partial.bind(&producers, &foreign), Err(STDLIB_MEMBER));
+    assert!(partial.group(0, &mut 8192).is_err());
+    assert!(partial.finish().is_err());
+    let mut wrong = Producers::new();
+    wrong.insert(
+        (owner.clone(), &node.actions()[1].outputs()[0]),
+        super::Producer {
+            declaration: &node.actions()[1],
+            ordinal: 1,
+            slot: 1,
+        },
+    );
+    let mut partial = PendingStdlibMembers::new(36, root).unwrap();
+    assert_eq!(partial.bind(&wrong, &artifacts[1]), Err(STDLIB_MEMBER));
+    assert!(partial.finish().is_err());
 }

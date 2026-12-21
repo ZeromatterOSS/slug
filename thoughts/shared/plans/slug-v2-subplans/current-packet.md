@@ -6,57 +6,54 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 
 ## Next check
 
-Measure **retained Cquery followed by Aquery on the same runtime** for
-`//app/slug_cli_v2:slug`. Find the first missing provider or Rustc operand
-under the ordinary limits before changing a producer or scheduling another
-full build. This is a protected Linux x86-64 O3 diagnostic. Production
-repository Execute stays Disabled.
+Establish the clean Cquery baseline for `//app/slug_cli_v2:slug` before
+changing DepInfo admission. The retained overlay below lacks the compact
+Source coordinates and deferred sibling confirmation in `49eb389a7` and
+`208262151`. Keep those changes and the ordinary limits.
 
-1. Identify the candidate against `eb3923f79` (comparison image
-   `225586d2…`). Inspect `git diff --cached`, `git diff` and untracked modules
-   separately. At handoff, the index has a `PendingStdlibMembers` experiment
-   and Loading compact-log changes absent from the files on disk. The working
-   tree has the combined probe and new owner diagnostics. Preserve both.
-   Record the actual source set, feature flags and executable digest.
-2. Use the [combined probe](../../../../app/slug_core_v2/src/runtime/runfiles_manifest/aquery_cargo_build_script_qualification.rs)
-   in the candidate. Select exactly one ignored test in the
-   `slug_core_v2` library harness with `installed-cquery-diagnostic`.
-   Use the reviewed absolute `SLUG_AQUERY_EDGE_FIXTURE` manifest with
-   `production_edge_profile="installed_bootstrap"`,
-   `require_aquery_terminal_proof=true` and `require_rustc_dirname_binding=true`.
-   Check the harness with `--list --ignored` before the supervised invocation
-   with `--ignored --exact` and `--nocapture`. The full selector is
+1. Use a clean export of main, Linux x86-64 O3, the pinned nightly and the
+   reviewed absolute `SLUG_AQUERY_EDGE_FIXTURE` for `installed_bootstrap`.
+   Check the ignored selector in the `slug_core_v2` library harness with
+   `installed-cquery-diagnostic`. Run it once with `--ignored --exact`,
+   `--nocapture` and one test thread.
 
    ```text
-   runtime::dice::runfiles_manifest::aquery::qualification_tests::cargo_build_script_qualification::installed_bootstrap_retained_cquery_then_aquery
+   runtime::dice::runfiles_manifest::aquery::qualification_tests::fixture::installed_bootstrap_clean_compile_data_pair_preparation
    ```
 
-   On clean `eb3923f79` the combined probe is absent. Recover the candidate
-   before attempting this check. Separate Cquery and Aquery tests cannot
-   establish retention across commands.
-3. Compare the ordinary provider prefix, Source cutoff and rollback credit,
-   tag 26 pairs and DepInfo refusals. Inspect `SLUG_CARGO_MAPPED_OPERAND`
-   for the Cargo callback, prerequisite membership, Rustc dirname binding,
-   recipe work and refusals. The completion marker only counts commands.
-   `SLUG_CQUERY_INHERITED_CRATE` counts CrateInfo omissions. Use the
-   [typed graph records](../../../../tools/v2_oracle/typed_graph_capture.py)
-   for whole-family omissions and the pinned paired graph for whole-command
-   verdicts. Compare like profiles and retain the floors below.
-4. For a missing observation, fix the receipt at its owner. For a visit or
-   writer refusal, isolate the first exhausted budget and measure duplicate
-   work before optimizing. Keep limits fixed. For an unequal value, add the
-   smallest pinned Bazel 9.2 discriminator and correct its producer. If the
-   combined result holds, close the next whole provider or action family
-   through the ordinary receipt path. Record the delta and replace this check.
+2. Read all three `SLUG_INSTALLED_CLEAN_*` records from the same evaluation.
+   Require both comparisons to pass. Preserve at least 171 SourceTargets,
+   12 tag 26 pairs, seven unchanged sections and the exact ordered provider
+   prefix. The test can exit successfully with a failed comparison. Record
+   the image digest, Source stop, visits and preparation counts.
+3. If a floor slips, isolate the first differing coordinate before any
+   optimization. Otherwise test whether the sealed DepInfo owner can avoid
+   discovery for a proved full-table miss. Use the overlay's paired
+   `SLUG_CQUERY_LEGACY_FULL_ROOT_CUTOFF` and `_SEMANTIC` controls on a
+   candidate with both clean changes. Preserve earlier shape refusals,
+   BuildInfo rows and the full prefix before spending saved visits. Keep the
+   [provider totals](../../../../tools/v2_oracle/typed_graph_capture.py)
+   separate from CrateInfo-only counts and expanded-work diagnostics.
 
 ## Current result and next checks
+
+The retained Cquery → Aquery probe on `e10a8285a` plus the 72-file working
+overlay (`54e748d1…`, O3 image `f0ec7824…`) passed in 2,622 s. All three
+Source lanes stopped at 165 on legacy node 3,633, slot 2, before the native
+retry. Frozen work was exhausted. Eleven tag 26 pairs preserved the reference
+prefix (`5b2f8e26…` to `31571b98…`). All 139 DepInfo occurrence refusals
+started with 2,048 entries and failed at a sealed root after 547,040 total
+tail visits. Aquery confirmed Cargo callback 519, all 2,571 Build prerequisites
+and the Rustc dirname binding. Cargo left nine bytes in the overlay's
+ordinary work allowance. The receipt writer still had room.
 
 | Evidence | Proved | Still open |
 |---|---|---|
 | Protected graph, `bb7ee5406` | 20,808 Query nodes and 50,334 edges, 18,041 configured nodes and 68,964 edges, 4,027 paired actions in four configurations | Field completeness and ordinary command substitution |
 | Retained Cquery, `2b307907…` | 165 SourceTargets, 11 tag 26 pairs, exact prefix `cd342531…` and 2,692 provider omissions | Preserve the retained result while measuring new coverage. At the cache target 46/48 CcInfo, 24/25 CrateInfo and 7/10 DepInfo fields matched |
 | Clean Cquery, distinct O3 candidates | `8eb8451e…` reached 171 SourceTargets and 12 tag 26 pairs. `2c1d069a…` preserved seven sections and the exact prefix, with 2,695 provider omissions, but only 167 SourceTargets | Preserve 171 and 12 together with the prefix. Account for 139 DepInfo occurrence refusals |
-| Aquery, `eb3923f79` | All 126 Cargo commands, fixed maps and orders and eight C++ commands matched. All 947 Rustc actions rendered. Preserve 191 literal projections, 184/24/184 wrapper/link/output roles and the first 127 membership with 120/14/120 roles | Zero whole Rustc commands proved. The selected command matched 208/209 words, with a member-visit refusal at word 92. Track 1,073 recipe omissions and eight other fields separately. C++ executable File identity and a Rustc fixed map remain open |
+| Aquery, `eb3923f79` | All 126 Cargo commands, fixed maps and orders and eight C++ commands matched. All 947 Rustc actions rendered. Preserve 191 literal projections, 184/24/184 wrapper/link/output roles and the first 127 membership with 120/14/120 roles | Zero whole Rustc commands proved. Track 1,073 recipe omissions and eight other fields separately. C++ executable File identity and a Rustc fixed map remain open |
+| Clean Aquery, `e10a8285a` + four-file tree `3fc2c57f7`, O3 image `97a95fad…` | Pinned Bazel 9.2 graph `085f9080…` paired 4,027 actions, 80,160 generated and 305,846 Source memberships. Cache Rustc 254 ↔ 274 matched 209/209 logical words (57 raw, 152 typed, `5bcd94cb…`). Word 92 used all 36 standard-library Files in one directory within 8,192 visits | Selected diagnostic only. The provider body, executed cache-target parameter bytes and whole Rustc family remain open |
 | Installed O3, `7e4edac6e`, 39-file overlay `b4226769…` | NativeLink cold build 2,571 misses in 3,864.70 s, cleared-output replay 2,571 hits in 1,988.25 s, zero direct-local actions. Both produced `18d64474…/98650808`. The witness verified all Action blobs and the selected 46,015-byte parameter file | This single-stage result cannot qualify another revision, the separate 19,302-byte parameter projection, ordinary production execution or the stage1/stage2 fixed point |
 
 [Full receipts, profile distinctions and rejected trials](https://github.com/ZeromatterOSS/slug/blob/eb3923f79385bd684ac8436e1e48449eec9395a8/thoughts/shared/plans/slug-v2-subplans/current-packet.md#L7-L121)

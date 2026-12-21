@@ -352,6 +352,22 @@ pub(super) fn admit<'a>(
     })
 }
 
+pub(super) fn write_eager_file_frame(
+    files: FileOwnerFrame,
+    mapped: &AnalysisDepset,
+    row: &mut GraphReceiptRecord<'_>,
+    action: u32,
+    coordinate: &impl Fn(&AnalysisArtifact) -> Option<(u32, u32)>,
+) -> Result<(), GraphReceiptError> {
+    if mapped.successors().any(|slot| {
+        matches!(native_file_slot(slot, "Rust stdlib File"),
+            Ok(NativeFileSlot::Direct(file @ AnalysisArtifact::Derived { .. })) if coordinate(file).is_none())
+    }) {
+        return Err(BINDING);
+    }
+    files.write(row, action, coordinate)
+}
+
 impl RustFileMapperOwner<'_> {
     pub(super) fn write(
         self,
@@ -360,7 +376,14 @@ impl RustFileMapperOwner<'_> {
         coordinate: &impl Fn(&AnalysisArtifact) -> Option<(u32, u32)>,
         out_dir_work: &mut usize,
     ) -> Result<Option<[u32; 2]>, GraphReceiptError> {
-        self.write_with_bounds(row, action, coordinate, out_dir_work, false, MAX_DESCRIPTORS)
+        self.write_with_bounds(
+            row,
+            action,
+            coordinate,
+            out_dir_work,
+            MAX_DESCRIPTORS,
+            |files, mapped, row| write_eager_file_frame(files, mapped, row, action, coordinate),
+        )
     }
 
     fn write_with_bounds(
@@ -369,20 +392,14 @@ impl RustFileMapperOwner<'_> {
         action: u32,
         coordinate: &impl Fn(&AnalysisArtifact) -> Option<(u32, u32)>,
         out_dir_work: &mut usize,
-        direct: bool,
         descriptor_capacity: usize,
+        write_files: impl FnOnce(
+            FileOwnerFrame,
+            &AnalysisDepset,
+            &mut GraphReceiptRecord<'_>,
+        ) -> Result<(), GraphReceiptError>,
     ) -> Result<Option<[u32; 2]>, GraphReceiptError> {
-        if self.mapped.successors().any(|slot| {
-            matches!(native_file_slot(slot, "Rust stdlib File"),
-                Ok(NativeFileSlot::Direct(file @ AnalysisArtifact::Derived { .. })) if coordinate(file).is_none())
-        }) {
-            return Err(BINDING);
-        }
-        if direct {
-            self.files.write_direct(row, action, coordinate)?;
-        } else {
-            self.files.write(row, action, coordinate)?;
-        }
+        write_files(self.files, self.mapped, row)?;
         row.field(4, |value| {
             value.record(1, |row| {
                 row.field(1, |value| value.u32(self.route.source))?;
@@ -465,10 +482,17 @@ impl RustFileMapperOwner<'_> {
 impl<'a> RustFileMapperOwner<'a> {
     /// The out-dir call is only a candidate until the body writer binds its
     /// pinned mapper and exact primary producer.
-    pub(super) fn stdlib_file_count(&self) -> usize { self.mapped.successors().len() }
+    pub(super) fn stdlib_file_count(&self) -> usize {
+        self.mapped.successors().len()
+    }
 
     pub(super) fn range_coordinates(&self) -> ([usize; 2], Option<[usize; 2]>) {
-        (self.files.coordinate(), self.out_dir.as_ref().map(|out| out.position.map(|i| i as usize)))
+        (
+            self.files.coordinate(),
+            self.out_dir
+                .as_ref()
+                .map(|out| out.position.map(|i| i as usize)),
+        )
     }
 
     /// Write the shared File body once. The caller binds the action/declaration
@@ -480,30 +504,57 @@ impl<'a> RustFileMapperOwner<'a> {
         action: u32,
         coordinate: &impl Fn(&AnalysisArtifact) -> Option<(u32, u32)>,
         out_dir_work: &mut usize,
-        compact: bool,
+        member: Option<impl FnMut(&AnalysisArtifact) -> Result<(u32, u32), GraphReceiptError>>,
         phase: &mut super::RustcFileRoleProofPhase,
     ) -> Result<BoundRustcFileRoles<'a>, GraphReceiptError> {
         let spawn = self.spawn;
         let stdlib = (self.files.coordinate(), self.mapped);
-        let out_dir = self.out_dir.as_ref().map(|out| (out.position, out.artifact));
+        let out_dir = self
+            .out_dir
+            .as_ref()
+            .map(|out| (out.position, out.artifact));
         *phase = super::RustcFileRoleProofPhase::Scratch;
+        let compact = member.is_some();
         // admit proved the exact Args / provider / input occurrence, a single
         // native node of direct Files. Descriptor roots may still differ and
         // aliases may span them; reserve every possible distinct descriptor.
         let descriptor_capacity = if compact {
-            direct_descriptor_capacity(self.mapped.successors().len(), self.provider_original.is_some(), self.out_dir.is_some())?
-        } else { MAX_DESCRIPTORS };
+            direct_descriptor_capacity(
+                self.mapped.successors().len(),
+                self.provider_original.is_some(),
+                self.out_dir.is_some(),
+            )?
+        } else {
+            MAX_DESCRIPTORS
+        };
         let (file_setup, _) = if compact {
             super::plain_file_owner::direct_definition_scratch()
-        } else { super::plain_file_owner::definition_scratch() }?;
+        } else {
+            super::plain_file_owner::definition_scratch()
+        }?;
         let (descriptor_setup, _) = FileDescriptors::fresh_reservation_quote(descriptor_capacity)
             .ok_or(GraphReceiptError::Limit(GraphReceiptLimit::Bytes))?;
         row.charge_shape_visits(file_setup + descriptor_setup)?;
         *phase = super::RustcFileRoleProofPhase::OwnerBody;
-        let written = self.write_with_bounds(row, action, coordinate, out_dir_work, compact, descriptor_capacity)?;
-        let out_dir = out_dir.filter(|(position, _)| Some(*position) == written)
+        let written = self.write_with_bounds(
+            row,
+            action,
+            coordinate,
+            out_dir_work,
+            descriptor_capacity,
+            |files, mapped, row| match member {
+                Some(member) => files.write_direct_coordinates(row, action, mapped, member),
+                None => write_eager_file_frame(files, mapped, row, action, coordinate),
+            },
+        )?;
+        let out_dir = out_dir
+            .filter(|(position, _)| Some(*position) == written)
             .map(|(position, artifact)| (position.map(|i| i as usize), artifact));
-        Ok(BoundRustcFileRoles { spawn, stdlib, out_dir })
+        Ok(BoundRustcFileRoles {
+            spawn,
+            stdlib,
+            out_dir,
+        })
     }
 }
 
@@ -645,7 +696,7 @@ fn verify_stdlib_words(
 }
 
 #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
-fn verify_stdlib_words_with_members(
+pub(super) fn verify_stdlib_words_with_members(
     files: &AnalysisDepset, words: &[String], work: &mut usize,
     mut visit: impl FnMut(&AnalysisArtifact,u16,&mut usize)->Result<(),GraphReceiptError>,
 ) -> Result<RenderedRustcFileRole, GraphReceiptError> {

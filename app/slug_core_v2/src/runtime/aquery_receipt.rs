@@ -2214,18 +2214,34 @@ impl<'a> PreparedRustcFileRoles<'a> {
         ranges: &RustcObservedCallRanges,
         producers: &Producers<'_>,
     ) -> Result<serde_json::Value, GraphReceiptError> {
-        self.prove_with_members(captured, calls, ranges, producers, false, &mut RustcFileRoleProofPhase::Initial, |_,_,_|Ok(())).map(|(report,_)|report)
+        self.prove_with_members(
+            captured,
+            calls,
+            ranges,
+            producers,
+            &mut RustcFileRoleProofPhase::Initial,
+            None,
+        )
+        .map(|(report, _)| report)
     }
 
-    fn prove_with_members(
-        self, captured: &RustcRenderedCalls<'_>, calls: RustcObservedCalls,
-        ranges: &RustcObservedCallRanges, producers: &Producers<'_>,
-        compact: bool, phase: &mut RustcFileRoleProofPhase,
-        mut visit: impl FnMut(&AnalysisArtifact,u16,&mut usize)->Result<(),GraphReceiptError>,
-    ) -> Result<(serde_json::Value,[u8;32]), GraphReceiptError> {
+    fn prove_with_members<'p>(
+        self,
+        captured: &RustcRenderedCalls<'_>,
+        calls: RustcObservedCalls,
+        ranges: &RustcObservedCallRanges,
+        producers: &Producers<'p>,
+        phase: &mut RustcFileRoleProofPhase,
+        mut members: Option<&mut rustc_wrapper::PendingStdlibMembers<'p>>,
+    ) -> Result<(serde_json::Value, [u8; 32]), GraphReceiptError> {
         use rust_dirname_owner::RenderedRustcFileRole;
         const SHAPE: GraphReceiptError = GraphReceiptError::Unsupported("rustc_file_role_shape");
-        let Self { owner, stdlib, out_dir, work_left } = self;
+        let Self {
+            owner,
+            stdlib,
+            out_dir,
+            work_left,
+        } = self;
         let mut writer = GraphReceiptWriter::new(
             GraphReceiptVerb::Aquery,
             "rustc_file_role_ranges_v1",
@@ -2239,23 +2255,38 @@ impl<'a> PreparedRustcFileRoles<'a> {
                 row,
                 captured.ordinal,
                 &|artifact| declared_artifact_coordinate(producers, artifact),
-                &mut out_dir_work, compact, phase,
+                &mut out_dir_work,
+                members
+                    .as_deref_mut()
+                    .map(|rows| move |file: &AnalysisArtifact| rows.bind(producers, file)),
+                phase,
             )?;
             row.charge_shape_visits(out_dir_work)?;
             let offered = row.remaining_visits();
             let mut remaining = offered;
             *phase = RustcFileRoleProofPhase::StdlibRange;
             let (stdlib_span, stdlib_role) = RustcFileRoleRange::bind_with_members(
-                captured, &bindings, stdlib, calls.range(ranges, stdlib), &mut remaining, |file, group, work| {
+                captured,
+                &bindings,
+                stdlib,
+                calls.range(ranges, stdlib),
+                &mut remaining,
+                |_, group, work| {
                     *phase = RustcFileRoleProofPhase::MemberCoordinate;
-                    visit(file, group, work)?;
+                    if let Some(members) = members.as_deref_mut() {
+                        members.group(group, work)?;
+                    }
                     *phase = RustcFileRoleProofPhase::StdlibRange;
                     Ok(())
                 },
             )?;
             *phase = RustcFileRoleProofPhase::OutDirRange;
             let (out_dir_span, out_dir_role) = RustcFileRoleRange::bind(
-                captured, &bindings, out_dir, calls.range(ranges, out_dir), &mut remaining,
+                captured,
+                &bindings,
+                out_dir,
+                calls.range(ranges, out_dir),
+                &mut remaining,
             )?;
             row.charge_shape_visits(offered - remaining)?;
             *phase = RustcFileRoleProofPhase::FinalFields;
@@ -2265,30 +2296,43 @@ impl<'a> PreparedRustcFileRoles<'a> {
             if out_dir_role != RenderedRustcFileRole::PrimaryOutDir {
                 return Err(SHAPE);
             }
-            row.field(10, |value| value.record(1, |row| {
-                row.field(1, |value| value.bytes(captured.declarations))?;
-                row.field(2, |value| value.text(&captured.parameter.path))?;
-                row.field(3, |value| value.text(&captured.parameter.digest))?;
-                row.field(4, |value| value.text(&captured.parameter.argv_sha256))
-            }))?;
+            row.field(10, |value| {
+                value.record(1, |row| {
+                    row.field(1, |value| value.bytes(captured.declarations))?;
+                    row.field(2, |value| value.text(&captured.parameter.path))?;
+                    row.field(3, |value| value.text(&captured.parameter.digest))?;
+                    row.field(4, |value| value.text(&captured.parameter.argv_sha256))
+                })
+            })?;
             row.field(11, |value| stdlib_span.write(value))?;
             row.field(12, |value| out_dir_span.write(value))?;
             row.field(13, |value| {
-                value.bytes_parts([&(files as u32).to_be_bytes(), &(directories as u32).to_be_bytes()])
+                value.bytes_parts([
+                    &(files as u32).to_be_bytes(),
+                    &(directories as u32).to_be_bytes(),
+                ])
             })?;
-            summary = Some((stdlib_span.positions, out_dir_span.positions, files, directories));
+            summary = Some((
+                stdlib_span.positions,
+                out_dir_span.positions,
+                files,
+                directories,
+            ));
             Ok(())
         })?;
         *phase = RustcFileRoleProofPhase::Finish;
         let digest = writer.finish()?;
         let (stdlib, out_dir, files, directories) = summary.ok_or(SHAPE)?;
-        Ok((serde_json::json!({
-            "status": "proved",
-            "mask": 3,
-            "stdlib": [stdlib, [files, directories]],
-            "out_dir": out_dir,
-            "sha256": hex::encode(digest.sha256),
-        }),digest.sha256))
+        Ok((
+            serde_json::json!({
+                "status": "proved",
+                "mask": 3,
+                "stdlib": [stdlib, [files, directories]],
+                "out_dir": out_dir,
+                "sha256": hex::encode(digest.sha256),
+            }),
+            digest.sha256,
+        ))
     }
 }
 

@@ -176,33 +176,55 @@ impl FileOwnerFrame {
         action_ordinal: u32,
         coordinate: &impl Fn(&AnalysisArtifact) -> Option<(u32, u32)>,
     ) -> Result<(), GraphReceiptError> {
-        self.write_with_node_bound(row, action_ordinal, coordinate, MAX_NODES)
+        self.write_with_node_bound(row, action_ordinal, MAX_NODES, |value, file| {
+            write_field_artifact_reference(value, file, coordinate)
+        })
     }
 
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
     pub(super) fn write_direct(
         self,
         row: &mut GraphReceiptRecord<'_>,
         action_ordinal: u32,
         coordinate: &impl Fn(&AnalysisArtifact) -> Option<(u32, u32)>,
     ) -> Result<(), GraphReceiptError> {
-        self.write_with_node_bound(row, action_ordinal, coordinate, 1)
+        self.write_with_node_bound(row, action_ordinal, 1, |value, file| {
+            write_field_artifact_reference(value, file, coordinate)
+        })
+    }
+
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    pub(super) fn write_direct_coordinates(
+        self,
+        row: &mut GraphReceiptRecord<'_>,
+        action_ordinal: u32,
+        mapped: &AnalysisDepset,
+        mut coordinate: impl FnMut(&AnalysisArtifact) -> Result<(u32, u32), GraphReceiptError>,
+    ) -> Result<(), GraphReceiptError> {
+        // The range pass must see these very slots in this order. Equal
+        // paths, values or occurrence IDs do not establish node identity.
+        if self.binding != mapped.node_identity() {
+            return Err(ALIAS);
+        }
+        self.write_with_node_bound(row, action_ordinal, 1, |value, file| {
+            let (producer, slot) = coordinate(file)?;
+            value.bytes_parts([&producer.to_be_bytes(), &slot.to_be_bytes()])
+        })
     }
 
     fn write_with_node_bound(
         self,
         row: &mut GraphReceiptRecord<'_>,
         action_ordinal: u32,
-        coordinate: &impl Fn(&AnalysisArtifact) -> Option<(u32, u32)>,
         node_bound: usize,
+        write_file: impl FnMut(GraphReceiptValue<'_>, &AnalysisArtifact) -> Written,
     ) -> Result<(), GraphReceiptError> {
         row.field(1, |value| value.u32(action_ordinal))?;
         row.field(2, |value| {
             value.bytes_parts([&self.segment.to_be_bytes(), &self.call.to_be_bytes()])
         })?;
         row.field(3, |value| {
-            write_definitions_with_bound(value, self.binding, node_bound, |value, file| {
-                write_field_artifact_reference(value, file, coordinate)
-            })
+            write_definitions_with_bound(value, self.binding, node_bound, write_file)
         })
     }
 }
