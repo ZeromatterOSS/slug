@@ -38,7 +38,7 @@ const FIELD: &str = "rustc_sysroot_selected_anchor";
 const PRODUCER: &str = "rustc_sysroot_producer_missing";
 const RANGE: &str = "rustc_sysroot_rendered_word";
 const LIMIT: &str = "rustc_sysroot_limit";
-const VISITS: usize = 4096;
+pub(super) const VISITS: usize = 4096;
 
 pub(super) struct SysrootDonor<'a> {
     pub(super) call: [usize; 2],
@@ -59,24 +59,31 @@ pub(super) struct ProvedSysrootDonor<'a> {
 
 impl<'a> SysrootDonor<'a> {
     pub(super) fn admit(action: &'a ConfiguredAction) -> Result<Self, &'static str> {
+        let mut work = VISITS;
+        Self::admit_with_work(action, &mut work)
+    }
+
+    pub(super) fn admit_with_work(
+        action: &'a ConfiguredAction,
+        work: &mut usize,
+    ) -> Result<Self, &'static str> {
         let spawn = action.spawn_spec().ok_or(SHAPE)?;
         let context = action.context().toolchain().ok_or(FIELD)?;
-        let mut work = VISITS;
         let (row, toolchain) =
-            selected_rust_toolchain(context.rows(), &mut work).map_err(|_| FIELD)?;
+            selected_rust_toolchain(context.rows(), work).map_err(|_| FIELD)?;
         let selected = toolchain.selected().ok_or(FIELD)?;
-        let anchor = selected_anchor(selected, &mut work)?;
+        let anchor = selected_anchor(selected, work)?;
         let AnalysisArtifact::Derived { output, .. } = anchor else {
             return Err(FIELD);
         };
         let mut found = None;
         for (segment, args) in spawn.command_line().segments().iter().enumerate() {
-            charge(&mut work, 1)?;
+            charge(work, 1)?;
             let RetainedCommandLineSegment::ArgsSnapshot(args) = args else {
                 continue;
             };
             for (call, operation) in args.recipe().calls().iter().enumerate() {
-                charge(&mut work, 1)?;
+                charge(work, 1)?;
                 let RetainedArgCall::AddAll(vector) = operation else {
                     continue;
                 };
@@ -107,11 +114,11 @@ impl<'a> SysrootDonor<'a> {
                     return Err(SHAPE);
                 };
                 if !retained.shares_backing_with(output)
-                    || !owner_matches(owner, selected.actual_implementation(), &mut work)?
+                    || !owner_matches(owner, selected.actual_implementation(), work)?
                 {
                     return Err(FIELD);
                 }
-                charge(&mut work, MAX_MAPPER_SOURCE_ROWS)?;
+                charge(work, MAX_MAPPER_SOURCE_ROWS)?;
                 if pinned_file_mapper(mapper.published_callable())
                     != Some(PinnedFileMapper::Dirname)
                 {
@@ -127,7 +134,7 @@ impl<'a> SysrootDonor<'a> {
             selected,
             anchor,
             registration,
-            work,
+            work: *work,
         })
     }
 
@@ -139,12 +146,23 @@ impl<'a> SysrootDonor<'a> {
         producers: &Producers<'_>, source_position: usize,
     ) -> Result<([u16; 2], u16, &'a ActionOutput), &'static str> {
         let mut work = VISITS;
-        let (owner, output) = selected_compiler(self.selected, self.anchor, &mut work)?;
+        self.compiler_word_with_work(action, observed, producers, source_position, &mut work)
+    }
+
+    pub(super) fn compiler_word_with_work(
+        &self,
+        action: &ConfiguredAction,
+        observed: &ObservedSpawnArguments<'_>,
+        producers: &Producers<'_>,
+        source_position: usize,
+        work: &mut usize,
+    ) -> Result<([u16; 2], u16, &'a ActionOutput), &'static str> {
+        let (owner, output) = selected_compiler(self.selected, self.anchor, work)?;
         let spawn = action.spawn_spec().ok_or(SHAPE)?;
         let Some(RetainedCommandLineSegment::ArgsSnapshot(launch)) = spawn.command_line().segments().get(1) else { return Err(SHAPE) };
         if launch.param_file().is_some() || !observed.execution_directories_for(spawn) { return Err(SHAPE); }
         let position = compiler_launch_word(launch.recipe().calls(), observed.argv(), observed.segment_ends(), source_position, owner, output)?;
-        let coordinate = compiler_coordinate(owner, output, producers, &mut work)?;
+        let coordinate = compiler_coordinate(owner, output, producers, work)?;
         Ok((coordinate, position, output))
     }
 

@@ -43,16 +43,36 @@ class FamilyGraphJoin:
         t["path_leaf_left"] = 128 << 10
 
     @staticmethod
-    def reserve_path(t, fragment, size, *, parent):
-        cache = t["path_cache"]
+    def reserve_path(t, fragment, size, *, parent, declarations=False):
+        cache = t["sysroot_outputs"] if declarations else t["path_cache"]
         quote = size + 128
-        if (fragment in cache or len(cache) >= 4096 or quote > t["path_cache_left"]
+        if (fragment in cache or len(t["path_cache"]) + len(t.get("sysroot_outputs", ())) >= 4096
+                or quote > t["path_cache_left"]
                 or not parent and quote > t["path_leaf_left"]):
             return False
         t["path_cache_left"] -= quote
         if not parent:
             t["path_leaf_left"] -= quote
         return True
+
+    def index_sysroot_output(self, t, artifact):
+        # Check every declaration, including other producer kinds. A second
+        # artifact at a physical coordinate invalidates even a valid first one.
+        self.debit("sysroot_output", 1)
+        output = t["artifacts"][artifact]
+        fragments = t["pathFragments"]
+        leaf = fragments[graph.graph_id(output["pathFragmentId"])]
+        if leaf["label"] not in (graph.SYSROOT_ANCHOR, "rustc"):
+            return
+        pieces, size = graph.artifact_components(output, fragments, self.debit, "path")
+        name = "/".join(pieces)
+        index = t["sysroot_outputs"]
+        if name in index:
+            index[name] = None
+        elif self.reserve_path(t, name, size, parent=False, declarations=True):
+            index[name] = artifact
+        # If the quote fails, this name is absent. No space is ever released
+        # during the walk, so a later declaration cannot make it unique.
 
     def path(self, t, artifact):
         raw = t["artifacts"][artifact]
@@ -342,6 +362,58 @@ def rustc_cohort_query(keys, target):
     return f'mnemonic("^(Rustc|RustcMetadata)$", filter("{pattern}", deps({target})))'
 
 
+def _rustc_compiler(words, delimiter, available, producer, tables):
+    compiler = words[delimiter + 1]
+    compiler_id = available.get((compiler, False))
+    outputs = tables["sysroot_outputs"]
+    if compiler_id is None or outputs.get(compiler) != compiler_id:
+        return None
+    anchor = None
+    for position in range(delimiter + 2, len(words)):
+        word = words[position]
+        if word in ("--sysroot", "--"):
+            return None
+        if word.startswith("--sysroot="):
+            if anchor is not None or len(word) > len("--sysroot=") + graph.PATH_LIMIT:
+                return None
+            directory = word.removeprefix("--sysroot=")
+            # The joined File path already has bounded, normalized components.
+            if compiler != directory + "/bin/rustc" or "\r" in directory or "\n" in directory:
+                return None
+            anchor = directory + "/" + graph.SYSROOT_ANCHOR
+    marker_id = outputs.get(anchor)
+    if marker_id is None:
+        return None
+
+    # Mirror the cache Rustc donor proof. The marker is a declaration from
+    # the held graph, whereas the executable must also be a joined input.
+    def sole_output(artifact, family):
+        action = producer[artifact]
+        if (action["mnemonic"] != family or graph.rows(action, "outputIds") != [artifact]
+                or graph.graph_id(action["primaryOutputId"]) != artifact
+                or graph.rows(action, "aspectDescriptorIds") or "unresolvedSymlinkTarget" in action
+                or graph.flag(tables["artifacts"][artifact], "isTreeArtifact")):
+            raise ValueError("Rustc family sysroot producer")
+        return action
+
+    try:
+        link = sole_output(compiler_id, "ExecutableSymlink")
+        marker = sole_output(marker_id, "FileWrite")
+        owner = graph.graph_id(marker["targetId"])
+        config = graph.graph_id(marker["configurationId"])
+        if (graph.flag(marker, "isExecutable") or owner != graph.graph_id(link["targetId"])
+                or config != graph.graph_id(link["configurationId"])):
+            return None
+        graph._label(tables["targets"][owner]["label"], graph.PATH_LIMIT)
+        configuration = tables["configuration"][config]
+        graph.flag(configuration, "isTool")
+        if not graph.SHA256.fullmatch(configuration["checksum"]):
+            return None
+        return compiler_id
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
 def rustc_roles(words, primary, primary_path, available, producer, broad_tables):
     # Pin the existing process-wrapper CLI, exact broad File IDs, and actual
     # producer family. Unknown launch forms still contribute raw/literal evidence.
@@ -360,13 +432,9 @@ def rustc_roles(words, primary, primary_path, available, producer, broad_tables)
         configuration = broad_tables["configuration"][graph.graph_id(wrapper_action["configurationId"])]
         if graph._label(owner, graph.PATH_LIMIT) == graph.WRAPPER_OWNER and wrapper_action["mnemonic"] == "Rustc" and graph.flag(configuration, "isTool"):
             add(0, "wrapper", wrapper_id)
-    compiler = words[delimiter + 1]
-    compiler_id = available.get((compiler, False))
-    compiler_action = producer.get(compiler_id)
-    if compiler_action is not None and compiler_action["mnemonic"] == "ExecutableSymlink":
-        roots = [word[len("--sysroot="):] for word in words[delimiter + 2:] if word.startswith("--sysroot=")]
-        if len(roots) == 1 and compiler == roots[0] + "/bin/rustc" and (roots[0] + "/rust.sysroot", False) in available:
-            add(delimiter + 1, "compiler", compiler_id)
+    compiler_id = _rustc_compiler(words, delimiter, available, producer, broad_tables)
+    if compiler_id is not None:
+        add(delimiter + 1, "compiler", compiler_id)
     summary = graph.logical_word_row(words, primary, primary_path, delimiter, "0" * 64)
     for position, role in summary["primary_roles"]:
         add(position, role, primary)
@@ -462,11 +530,13 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
     phase("tables")
     tables = join.tables(broad)
     join.enable_path_cache(tables)
+    tables["sysroot_outputs"] = {}
     phase("producer_index")
     for action in actions:
         for raw in graph.rows(action, "outputIds"):
             join.debit("producer", 1)
             raw = graph.graph_id(raw)
+            join.index_sysroot_output(tables, raw)
             if raw in producer:
                 # Preserve the broad edge collector's only admitted duplicate:
                 # identical repeated singleton Symlink, never a Rustc action.
@@ -478,8 +548,11 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
             if len(producer) == graph.OUTPUT_LIMIT:
                 raise RustcFamilyCaptureRefusal("producer_bound")
             producer[raw] = action
-        if action["mnemonic"] not in RUSTC_FAMILIES:
-            continue
+    # Quote declarations before optional candidate path caching. Reuse the
+    # complete primary roster in its original order, without a second graph scan.
+    join.debit("candidate", len(all_rows))
+    for primary, _ in all_rows:
+        action = producer[primary]
         try:
             key = join.identity(tables, action, RUSTC_FAMILIES)
         except ValueError:
@@ -573,6 +646,7 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
                         raise ValueError("Rustc family word type")
                     join.debit("word", 1 + len(word.encode("utf-8"))//256)
                 primary = graph.graph_id(previous["primaryOutputId"])
+                join.debit("sysroot_pair", 2)
                 roles = rustc_roles(words, primary, key[7][0], available, producer, tables)
                 rows.append([primary, key[0], key[2], key[3], key[6], key[9], rustc_word_summary(words, roles), roles])
             if expected:

@@ -2074,22 +2074,21 @@ impl FamilyCommandObserver for FamilyComparison<'_> {
         if prior_summary && let Some(prefix)=capture.prior_prefix.as_mut() {
             plan.prior_roles = debit_role_quote(&mut prefix.work,4096+2*256+2*4096+16+7*scan);
         }
-        // Keep the actual launch/File checks independent. A donor whose
-        // compiler has no authenticated Bazel counterpart cannot consume
-        // another two full 4096-visit windows ahead of later primary roles.
+        // Only attempt the independent donor proof for an offered compiler.
         plan.wrapper=debit_role_quote(&mut capture.work,16+scan);
         if let Some(retained)=primary_retained_quote(action,&mut capture.work) {
             plan.primary=debit_role_quote(&mut capture.work,retained+2*256+7*scan);
         }
         if expected.roles.iter().any(|role|role.role==1) {
-            plan.compiler=debit_role_quote(&mut capture.work,2*4096);
+            plan.reserve_compiler(&mut capture.work);
         }
         plan
     }
-    fn rustc_family(&mut self, ordinal:u32, argv:&[String], observed:&[crate::runtime::aquery_receipt::FamilyRustcRole<'_>], plan:FamilyRustcRolePlan) {
+    fn rustc_family(&mut self, ordinal:u32, argv:&[String], observed:&[crate::runtime::aquery_receipt::FamilyRustcRole<'_>], mut plan: FamilyRustcRolePlan) {
         let Some(Ok(capture))=self.rustc.as_mut() else { return; };
         let ordinal=ordinal as usize;
         let Some((left,family,expected))=capture.pending.remove(&ordinal) else { capture.invalid=true; return; };
+        plan.settle_compiler(&mut capture.work);
         let total=&mut capture.totals[family];
         total.rendered+=1;
         let Some(expected)=expected else {total.first_open.get_or_insert(([left,ordinal],"rustc_family_not_captured"));return;};
@@ -2102,7 +2101,9 @@ impl FamilyCommandObserver for FamilyComparison<'_> {
             prefix.rows+=1;
             prefix.prior_summary+=usize::from(plan.prior_summary);
             prefix.prior_roles+=usize::from(plan.prior_roles);
-            if !plan.summary || plan.prior_roles && expected.roles.iter().any(|r|!plan.evaluated(r.role)) {prefix.incomplete+=1;}
+            if !plan.summary || plan.prior_roles && expected.roles.iter().any(|r| r.role != 1 && !plan.evaluated(r.role)) {
+                prefix.incomplete += 1;
+            }
         }
         if !plan.summary {total.first_open.get_or_insert(([left,ordinal],"rustc_family_work_bound"));return;}
         let mut roles=Vec::new();
@@ -2141,7 +2142,7 @@ impl FamilyCommandObserver for FamilyComparison<'_> {
                 if let Some(prefix)=prefix.as_deref_mut() {prefix.matched(left,ordinal,role,plan.prior_roles);}
             }
         }
-        let complete_scope=expected.roles.is_empty() || plan.wrapper && plan.primary && plan.compiler;
+        let complete_scope=expected.roles.is_empty() || plan.wrapper && plan.primary && plan.compiler.is_some();
         if complete_scope && literals && role_equal==roles.len() && role_equal==expected.roles.len() && actual.words==expected.summary.words
             && actual.opened==[0;3] && expected.summary.opened==[0;3] { total.complete+=1; }
         else {total.first_open.get_or_insert(([left,ordinal],"rustc_family_roles_or_words_open"));}
@@ -2450,6 +2451,11 @@ impl RustcPriorPrefix {
     }
     fn matched(&mut self,left:usize,right:usize,role:&RustcRole,old:bool) {
         use sha2::Digest;
+        // The original 127-action projection had no compiler offers. Keep
+        // both membership streams in that domain. Family totals include them.
+        if role.role == 1 {
+            return;
+        }
         self.new[role.role]+=1;
         if old {self.old[role.role]+=1;}
         let mut key=[0;24];
@@ -2583,6 +2589,31 @@ fn rustc_summary(argv: &[String], roles: &[RustcRole]) -> Result<RustcSummary, &
 }
 
 #[test]
+fn rustc_family_compiler_reserves_two_windows_and_charges_partial_attempts() {
+    let mut short = 2 * 4096 - 1;
+    let mut plan = FamilyRustcRolePlan::default();
+    plan.reserve_compiler(&mut short);
+    assert!(!plan.evaluated(1));
+    assert_eq!(short, 8191);
+
+    let mut work = 2 * 4096;
+    plan.reserve_compiler(&mut work);
+    assert_eq!(plan.compiler, Some([4096; 2]));
+    assert_eq!(work, 0);
+    // A failed admission never enters launch. A later attempt may use the
+    // remaining visits, but cannot borrow across the two local limits.
+    let [admit, launch] = plan.compiler.as_mut().unwrap();
+    assert!(debit_role_quote(admit, 300));
+    assert!(!debit_role_quote(admit, 3797));
+    assert_eq!((*admit, *launch), (3796, 4096));
+    plan.settle_compiler(&mut work);
+    assert_eq!(work, 8192 - 300);
+    plan.settle_compiler(&mut work);
+    assert_eq!(work, 8192 - 300);
+    assert!(plan.evaluated(1));
+}
+
+#[test]
 fn rustc_family_compact_literal_and_exact_role_controls() {
     use sha2::{Digest, Sha256};
     let words = ["wrapper", "--edition=2024", "--extern=x=foreign/obj", "-Ldependency=foreign/lib", "unknown/path"]
@@ -2607,8 +2638,8 @@ fn rustc_family_compact_literal_and_exact_role_controls() {
     assert_eq!(rustc_family_word_quote_with_prefix(&words,&mut exact,Some(&mut prior)),Some((scan,false)));
     assert!(prior<used-1);
     // The old blanket donor quote starves late role rows when the capture
-    // grows. The real role scopes never need a compiler donor on this offered
-    // wrapper/primary-only shape, and their bounded new quote pays all rows.
+    // grows. Returning unused donor visits keeps later roles affordable
+    // even when every row offers the compiler.
     let argv=vec!["--extern=crate=some/actual/path".to_owned();128];
     let mut old_work=super::edges::MAX_INPUT_WORK;let mut new_work=old_work;
     let mut old_rows=0;let mut new_rows=0;
@@ -2619,6 +2650,12 @@ fn rustc_family_compact_literal_and_exact_role_controls() {
         let scan=rustc_family_word_quote(&argv,&mut new_work).unwrap();
         assert!(debit_role_quote(&mut new_work,16+scan));
         assert!(debit_role_quote(&mut new_work,128+512+7*scan));
+        let mut plan = FamilyRustcRolePlan::default();
+        plan.reserve_compiler(&mut new_work);
+        let [admit, launch] = plan.compiler.as_mut().unwrap();
+        assert!(debit_role_quote(admit, 512));
+        assert!(debit_role_quote(launch, 128));
+        plan.settle_compiler(&mut new_work);
         new_rows+=1;
     }
     assert!(old_rows<191);assert_eq!(new_rows,191);
@@ -2626,6 +2663,10 @@ fn rustc_family_compact_literal_and_exact_role_controls() {
     assert!(plan.evaluated(0)&&plan.evaluated(3)&&plan.evaluated(6));assert!(!plan.evaluated(1));
     let mut prefix=RustcPriorPrefix::new(&[1]);prefix.rows=1;prefix.prior_roles=1;prefix.prior_summary=1;
     prefix.matched(2,3,&roles[0],true);
+    let compiler = RustcRole { position: 4, role: 1, producer: 7, slot: 0 };
+    prefix.matched(2, 3, &compiler, true);
+    assert_eq!(prefix.old, [1, 0, 0, 0, 0, 0, 0, 0]);
+    assert_eq!(prefix.new, prefix.old);
     let result=prefix.finish();assert_eq!(result["preserved"],true);
     assert_eq!(result["membership_sha256"][0],result["membership_sha256"][1]);
     let mut incomplete=RustcPriorPrefix::new(&[1]);incomplete.rows=1;incomplete.incomplete=1;

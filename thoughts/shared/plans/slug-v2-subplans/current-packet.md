@@ -6,22 +6,20 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 
 ## Next check
 
-Recover the compiler role for the Rustc family. A Bazel-only census
-on tree `d1a440e80` (graph `28f33e3d…`, 52 s) captured 191 of 947
-actions before the two-million-visit limit stopped the fourth cohort.
-All 184 wrapped commands had a declared compiler input. Their four
-`rust.sysroot` FileWrites were absent from those inputs. Index the
-unique declarations during the producer walk in
-`bootstrap_action_family_commands.py`. Follow the cache comparator's
-same-owner, same-configuration FileWrite and ExecutableSymlink checks.
-Keep Slug's typed `SysrootDonor` check and exact producer coordinates.
+Compare ordered Rustc arguments on the 77 captured wrappers without
+extern or dependency-search options. Reuse the per-word hashes from
+`logical_word_row` and `LogicalWords::capture`. Start with the three
+rows without environment files, argument files or linker paths. Each
+has a source, an inline `--sysroot` and a directory after `-L`. Register
+the mapper calls before the same render. Check `SysrootDonor::prove_typed`
+and the standard-library search proof against the paired FileWrite and
+all contributing Symlinks. Require identical remaining words in order
+and exact paired coordinates for substitutions. Keep unknowns open.
 
-Count offered and matched compiler roles separately. Keep 191 literal
-matches, 184 wrappers, 24 emit paths, 184 output directories and the
-original 127 IDs under the shared 4 MiB and existing work limits. For
-whole commands, start with the 77 wrapped rows without extern or
-dependency-search arguments. Require exact ordered remaining words
-and typed proof for every substituted path. Keep unresolved rows open.
+Next, 49 rows add one `ExtractCargoTomlEnvVars` input. The other 25
+have linker options or Cargo build-script files. Keep the complete
+roster, whole cohorts, 127-ID control, shared 4 MiB and existing work
+limits. The fourth cohort still stops during input membership.
 
 Preserve the installed Cquery comparison on changes to this path. Use the
 Linux x86-64 O3 `slug_core_v2` library harness, pinned nightly, feature
@@ -39,6 +37,21 @@ account for every changed omission and resolve shifted references by exact
 identity before comparing the old rows. Coverage can vary between runs.
 
 ## Current result and next checks
+
+Clean `8bbd73fa3` plus tree `a48db2e36` passed the installed family
+comparison (Linux O3 image `3a5b867f…`, 1,409 s). Bazel 9.2 graph
+`38091563…` paired 4,027 actions, 80,160 generated and 305,848 Source
+memberships. All 126 Cargo and eight C++ commands matched. Slug rendered
+947 Rustc actions. The 191 captures matched 2,207 literal words and
+every offered role, including 184 compilers, 184 wrappers, 24 link paths
+and 184 output directories. No whole Rustc command is proved yet.
+
+The four `rust.sysroot` declarations share their compiler's owner and
+configuration but are absent from the spawn inputs. Only the compiler
+must be a declared input. Replaying the prior capture on the same bytes
+preserved all 191 IDs and earlier offers. With `prior_prefix_count=127`,
+IDs `e6ad05e8…` retained the 120/14/120 roles and paired digest
+`2b659187…` on both schedules. The two sidecars used 1,876,304 bytes.
 
 Clean `40373365a` plus tree `d1a440e80` (Linux O3 image `534aa2a6…`,
 2,556 s) passed `installed_production_generated_edges`. Bazel 9.2 graph
@@ -138,7 +151,7 @@ ordinary work allowance. The receipt writer still had room.
 | Retained Cquery, `2b307907…` | 165 SourceTargets, 11 tag 26 pairs, exact prefix `cd342531…` and 2,692 provider omissions | Preserve retained coverage separately |
 | Clean comparison, `58540faa…` | Cache target matched 46/48 CcInfo, 24/25 CrateInfo and 7/10 DepInfo fields. Only 1/16 nested BuildInfo identities was observed on Bazel | Superseded for DepInfo by v5 above |
 | Clean Cquery, `afd6a75c6` | 186 SourceTargets, 13 committed pairs, both ordered prefixes and seven sections preserved. The earlier `2c1d069a…` recorded 2,695 provider omissions on a different candidate | Keep separate from the traced evaluation above |
-| Aquery, `eb3923f79` | All 126 Cargo commands, fixed maps and orders and eight C++ commands matched. All 947 Rustc actions rendered. Preserve 191 literal projections, 184/24/184 wrapper/link/output roles and the first 127 membership with 120/14/120 roles | Zero whole Rustc commands proved. Track 1,073 recipe omissions and eight other fields separately. C++ executable File identity and a Rustc fixed map remain open |
+| Aquery, `eb3923f79` | All 126 Cargo commands, fixed maps and orders and eight C++ commands matched. The compiler comparison above preserves the original Rustc roles | Zero whole Rustc commands proved. Track 1,073 recipe omissions and eight other fields separately. C++ executable File identity and a Rustc fixed map remain open |
 | Clean Aquery, `e10a8285a` + four-file tree `3fc2c57f7`, O3 image `97a95fad…` | Pinned Bazel 9.2 graph `085f9080…` paired 4,027 actions, 80,160 generated and 305,846 Source memberships. Cache Rustc 254 ↔ 274 matched 209/209 logical words (57 raw, 152 typed, `5bcd94cb…`). Word 92 used all 36 standard-library Files in one directory within 8,192 visits | Selected diagnostic only. The provider body, executed cache-target parameter bytes and whole Rustc family remain open |
 | Installed O3, `7e4edac6e`, 39-file overlay `b4226769…` | NativeLink cold build 2,571 misses in 3,864.70 s, cleared-output replay 2,571 hits in 1,988.25 s, zero direct-local actions. Both produced `18d64474…/98650808`. The witness verified all Action blobs and the selected 46,015-byte parameter file | This single-stage result cannot qualify another revision, the separate 19,302-byte parameter projection, ordinary production execution or the stage1/stage2 fixed point |
 

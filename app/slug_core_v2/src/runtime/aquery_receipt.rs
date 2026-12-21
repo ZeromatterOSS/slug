@@ -1728,20 +1728,43 @@ pub(in crate::runtime) trait FamilyCommandObserver {
 }
 
 #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
-#[derive(Clone, Copy, Default)]
+#[derive(Default)]
 pub(in crate::runtime) struct FamilyRustcRolePlan {
     pub(in crate::runtime) summary: bool,
     pub(in crate::runtime) wrapper: bool,
     pub(in crate::runtime) primary: bool,
-    pub(in crate::runtime) compiler: bool,
+    pub(in crate::runtime) compiler: Option<[usize; 2]>,
     pub(in crate::runtime) prior_summary: bool,
     pub(in crate::runtime) prior_roles: bool,
 }
 
 #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
 impl FamilyRustcRolePlan {
-    pub(in crate::runtime) fn evaluated(self, role: usize) -> bool {
-        match role { 0 => self.wrapper, 1 => self.compiler, 2..=7 => self.primary, _ => false }
+    /// Reserve both independent limits before walking the donor. The observer
+    /// settles the unspent balance once, when it removes this pending action.
+    pub(in crate::runtime) fn reserve_compiler(&mut self, work: &mut usize) {
+        let Some(left) = work.checked_sub(2 * rustc_sysroot::VISITS) else {
+            return;
+        };
+        *work = left;
+        self.compiler = Some([rustc_sysroot::VISITS; 2]);
+    }
+
+    pub(in crate::runtime) fn settle_compiler(&mut self, work: &mut usize) {
+        if let Some(remaining) = &mut self.compiler {
+            // Leave the admission bit intact for the coverage report.
+            let [admit, launch] = std::mem::take(remaining);
+            *work += admit + launch;
+        }
+    }
+
+    pub(in crate::runtime) fn evaluated(&self, role: usize) -> bool {
+        match role {
+            0 => self.wrapper,
+            1 => self.compiler.is_some(),
+            2..=7 => self.primary,
+            _ => false,
+        }
     }
 }
 
@@ -3701,9 +3724,9 @@ impl ActionFields<'_> {
         if let Some(observer) = self.family_command.as_ref() {
             let mut rustc = observer.borrow_mut();
             if rustc.wants_rustc_family(self.ordinal) {
-                let plan=rustc.admit_rustc_roles(self.ordinal, action, argv);
-                let roles = if plan.wrapper || plan.primary || plan.compiler {
-                    self.family_rustc_roles(action, observed, plan)
+                let mut plan = rustc.admit_rustc_roles(self.ordinal, action, argv);
+                let roles = if plan.wrapper || plan.primary || plan.compiler.is_some() {
+                    self.family_rustc_roles(action, observed, &mut plan)
                 } else { Vec::new() };
                 rustc.rustc_family(self.ordinal, argv, &roles, plan);
                 return;
@@ -3716,7 +3739,12 @@ impl ActionFields<'_> {
     }
 
     #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
-    fn family_rustc_roles<'a>(&'a self, action:&'a ConfiguredAction, observed:Option<&ObservedSpawnArguments<'_>>, plan:FamilyRustcRolePlan) -> Vec<FamilyRustcRole<'a>> {
+    fn family_rustc_roles<'a>(
+        &'a self,
+        action: &'a ConfiguredAction,
+        observed: Option<&ObservedSpawnArguments<'_>>,
+        plan: &mut FamilyRustcRolePlan,
+    ) -> Vec<FamilyRustcRole<'a>> {
         use slug_build_api_v2::{RetainedSpawnInvocation, SpawnExecutable};
         let Some(spawn)=action.spawn_spec() else {return Vec::new()};
         let Some(observed)=observed.filter(|row|row.execution_directories_for(spawn)) else {return Vec::new()};
@@ -3734,8 +3762,12 @@ impl ActionFields<'_> {
             && observed.argv().first().map(String::as_str)==Some(slot.output.path()) {
             rows.push(FamilyRustcRole{position:0,role:"wrapper",producer:slot.producer as u32,output:slot.output});
         }
-        if plan.compiler && let Some(&end)=observed.segment_ends().get(2) && let Ok(donor)=rustc_sysroot::SysrootDonor::admit(action)
-            && let Ok((coordinate,position,output))=donor.compiler_word(action,observed,&self.producers,end) {
+        if let Some([admit, launch]) = &mut plan.compiler
+            && let Some(&end) = observed.segment_ends().get(2)
+            && let Ok(donor) = rustc_sysroot::SysrootDonor::admit_with_work(action, admit)
+            && let Ok((coordinate, position, output)) =
+                donor.compiler_word_with_work(action, observed, &self.producers, end, launch)
+        {
             rows.push(FamilyRustcRole{position,role:"compiler",producer:u32::from(coordinate[0]),output});
         }
         if plan.primary && let Ok(primary_roles)=rustc_wrapper::primary_output_words(action,observed,primary) {

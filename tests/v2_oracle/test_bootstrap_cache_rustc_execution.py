@@ -382,6 +382,158 @@ class BootstrapCacheRustcContributorTest(unittest.TestCase):
 
 
 class BootstrapFamilyCommandCaptureTest(unittest.TestCase):
+    @staticmethod
+    def _compiler_fixture():
+        broad, _, paths = _fixture()
+        for target in broad["targets"]:
+            target["ruleClassId"] = 1
+        broad["ruleClasses"] = [{"id": 1, "name": "rust_library"}]
+        words = [paths[0], "--output-file", paths[5], "--", paths[2], paths[4],
+                 "--sysroot=bazel-out/tool/bin/sysroot", "--emit=link=" + paths[5],
+                 "--out-dir=bazel-out/target/bin", "--edition=2024"]
+        return broad, words
+
+    def _compiler_capture(self, broad, words):
+        from tools.v2_oracle import bootstrap_action_family_commands as family
+        narrow = copy.deepcopy(broad)
+        narrow["actions"] = [a for a in narrow["actions"] if a["mnemonic"] == "Rustc"]
+        narrow["actions"][0]["arguments"] = ["rustc"]
+        narrow["actions"][1]["arguments"] = words
+        # A narrow graph can assign a different ID to the same compiler File.
+        narrow["artifacts"][2]["id"] = 30
+        inputs = narrow["depSetOfFiles"][0]["directArtifactIds"]
+        inputs[:] = [30 if i == 3 else i for i in inputs]
+        root = Path("/virtual-held-release")
+        base = root / "bazel"
+        raw = _encode(broad)
+        api = {"read_file": lambda path, cap: raw, "EDGE_CONFIGURATION_FLAGS": ["--keep_going"],
+               "MAX_EDGE_GRAPH_BYTES": graph.CAPTURE_BYTES, "TARGET": "//pkg:root"}
+        stats = []
+        report = json.loads(family.capture_rustc(
+            root, base, lambda *args, **kw: _encode(narrow), [f"--output_base={base}"],
+            ["--keep_going"], root / "release-edges.json", hashlib.sha256(raw).hexdigest(),
+            api, max_wire=family.MAX_SIDECAR, observe_capture=stats.append))
+        self.assertEqual(report["all"], [[1, "Rustc"], [6, "Rustc"]])
+        self.assertEqual([row[0] for row in report["actions"]], [1, 6])
+        return report["actions"][1], stats[0]
+
+    def test_family_compiler_uses_declared_root_outside_spawn_inputs(self):
+        broad, words = self._compiler_fixture()
+        self.assertNotIn(4, broad["depSetOfFiles"][0]["directArtifactIds"])
+        row, stats = self._compiler_capture(broad, words)
+        self.assertEqual(row[7], [
+            [i, role, artifact, hashlib.sha256(words[i].encode()).hexdigest()]
+            for i, role, artifact in ((0, "wrapper", 1), (2, "wrapper_output", 6), (4, "compiler", 3),
+                                      (7, "emit_link", 6), (8, "primary_out_dir", 6))])
+        self.assertEqual(row[6][2], 2)
+        self.assertEqual(row[6][4], [0, 0, 3])
+        offered, left, spent, failed = stats["work"]
+        self.assertEqual(offered, 2_000_000)
+        self.assertEqual(sum(spent.values()), offered - left)
+        self.assertIsNone(failed)
+        self.assertEqual(spent["sysroot_output"], spent["producer"])
+        self.assertEqual(spent["sysroot_pair"], 2 * stats["captured"])
+        # Explicitly declaring the marker as an input cannot change the proof.
+        broad["depSetOfFiles"][0]["directArtifactIds"].append(4)
+        self.assertEqual(self._compiler_capture(broad, words)[0], row)
+
+    def test_family_sysroot_declarations_share_the_path_cache(self):
+        from tools.v2_oracle import bootstrap_action_family_commands as family
+        broad, words = self._compiler_fixture()
+        join = family.FamilyGraphJoin()
+        tables = join.tables(broad)
+        join.enable_path_cache(tables)
+        tables["sysroot_outputs"] = {}
+        compiler = words[4]
+        marker = words[6].removeprefix("--sysroot=") + "/" + graph.SYSROOT_ANCHOR
+        quote = len(compiler.encode()) + 128
+        tables["path_leaf_left"] = quote
+        join.index_sysroot_output(tables, 3)
+        self.assertEqual(tables["path_leaf_left"], 0)
+        self.assertEqual(tables["path_cache_left"], (256 << 10) - quote)
+        join.index_sysroot_output(tables, 4)
+        self.assertNotIn(marker, tables["sysroot_outputs"])
+        self.assertEqual(tables["sysroot_outputs"], {compiler: 3})
+        # A duplicate must still invalidate the original when no space remains.
+        tables["artifacts"][8] = {**tables["artifacts"][3], "id": 8}
+        join.index_sysroot_output(tables, 8)
+        self.assertEqual(tables["sysroot_outputs"], {compiler: None})
+        self.assertEqual(tables["path_cache_left"], (256 << 10) - quote)
+
+    def test_family_compiler_requires_exact_generated_pair(self):
+        broad, words = self._compiler_fixture()
+        # Equal labels and checksums do not authenticate different graph IDs.
+        broad["targets"].append({**broad["targets"][2], "id": 4})
+        broad["configuration"].append({**broad["configuration"][0], "id": 3})
+        broad["depSetOfFiles"][0]["directArtifactIds"].append(4)
+        expected, _ = self._compiler_capture(broad, words)
+        expected[7].remove([4, "compiler", 3, hashlib.sha256(words[4].encode()).hexdigest()])
+        expected[6][4][2] += 1
+
+        def check(candidate):
+            self.assertEqual(self._compiler_capture(candidate, words)[0], expected)
+
+        for artifact, kind in ((3, "Symlink"), (4, "ExecutableSymlink")):
+            for change in ({"mnemonic": kind}, {"aspectDescriptorIds": [1]},
+                           {"unresolvedSymlinkTarget": ""}, {"primaryOutputId": 5},
+                           {"primaryOutputId": float(artifact)}, {"outputIds": [artifact, 5]},
+                           {"targetId": 4}, {"configurationId": 3}, {"configurationId": True}):
+                with self.subTest(artifact=artifact, change=change):
+                    candidate = copy.deepcopy(broad)
+                    candidate["actions"][artifact - 1].update(change)
+                    check(candidate)
+            with self.subTest(tree=artifact):
+                candidate = copy.deepcopy(broad)
+                candidate["artifacts"][artifact - 1]["isTreeArtifact"] = True
+                check(candidate)
+            with self.subTest(omitted_producer=artifact):
+                candidate = copy.deepcopy(broad)
+                del candidate["actions"][artifact - 1]
+                check(candidate)
+        for invalid in ("executable", "wrong_root", "no_input", "foreign_input", "missing_owner", "missing_config",
+                        "ambiguous_path", "ambiguous_kind", "ambiguous_owner", "ambiguous_compiler"):
+            with self.subTest(invalid=invalid):
+                candidate = copy.deepcopy(broad)
+                compiler, marker = candidate["actions"][2:4]
+                inputs = candidate["depSetOfFiles"][0]["directArtifactIds"]
+                if invalid == "executable":
+                    marker["isExecutable"] = True
+                elif invalid == "wrong_root":
+                    leaf = candidate["artifacts"][3]["pathFragmentId"]
+                    candidate["pathFragments"][leaf - 1]["parentId"] = 1  # same basename, different root
+                elif invalid in ("no_input", "foreign_input"):
+                    inputs.remove(3)
+                    if invalid == "foreign_input":
+                        candidate["artifacts"].append({**candidate["artifacts"][2], "id": 8})
+                        inputs.append(8)
+                elif invalid in ("missing_owner", "missing_config"):
+                    field = "targetId" if invalid == "missing_owner" else "configurationId"
+                    compiler[field] = marker[field] = 99
+                else:
+                    duplicate = compiler if invalid == "ambiguous_compiler" else marker
+                    original = candidate["artifacts"][duplicate["primaryOutputId"] - 1]
+                    candidate["artifacts"].append({**original, "id": 8,
+                                                   "isTreeArtifact": invalid == "ambiguous_kind"})
+                    candidate["actions"].append({**duplicate, "primaryOutputId": 8, "outputIds": [8],
+                                                 "targetId": 2 if invalid == "ambiguous_owner" else 3})
+                check(candidate)
+        broad["actions"].append(copy.deepcopy(broad["actions"][3]))
+        with self.assertRaisesRegex(ValueError, "producer_ambiguity"):
+            self._compiler_capture(broad, words)
+
+    def test_family_compiler_requires_exact_wrapper_operand_and_one_inline_sysroot(self):
+        broad, words = self._compiler_fixture()
+        for replacement in ([], [words[6], words[6]], ["--sysroot=other"], ["--", words[6]],
+                            ["--sysroot", "bazel-out/tool/bin/sysroot"], [words[6], "--sysroot", "other"]):
+            with self.subTest(replacement=replacement):
+                changed = words[:6] + replacement + words[7:]
+                row, _ = self._compiler_capture(broad, changed)
+                self.assertEqual([role[1] for role in row[7]],
+                                 ["wrapper", "wrapper_output", "emit_link", "primary_out_dir"])
+        words[4], words[5] = words[5], words[4]
+        row, _ = self._compiler_capture(broad, words)
+        self.assertNotIn("compiler", [role[1] for role in row[7]])
+
     def test_family_capture_requires_full_paired_roster_and_inputs(self):
         from tools.v2_oracle import bootstrap_action_family_commands as family
         broad, narrow, _ = _fixture()
