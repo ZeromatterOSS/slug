@@ -1150,6 +1150,10 @@ fn collect_bazel_projection(
     let mut status_ids = [None; 2];
     let mut build_info_templates = [None; 2];
     let mut work_left = MAX_INPUT_WORK;
+    let mut family_paths = StdlibPaths {
+        index: &index,
+        parents: Some(HashMap::new()),
+    };
     let mut membership_storage = MembershipStorage::default();
     let mut capture = None;
     let mut file_write_bytes_left = 1 << 20;
@@ -1437,7 +1441,19 @@ fn collect_bazel_projection(
                 });
                 request.bind_stdlib_search(&mut bound, |work, record| {
                     let donor = request.paths.as_ref().ok_or("rustc_stdlib_bazel_member")?.donor;
-                    visit_stdlib_inputs(donor, &index, &raw_inputs, &originals, &producers, work, record)
+                    let mut paths = StdlibPaths {
+                        index: &index,
+                        parents: None,
+                    };
+                    visit_stdlib_inputs(
+                        donor,
+                        &mut paths,
+                        &raw_inputs,
+                        &originals,
+                        &producers,
+                        work,
+                        record,
+                    )
                 });
                 request.bind_contributors(&mut bound, |id, required| {
                     let &(producer, output) = producers.get(&id).ok_or(ROLE)?;
@@ -1523,7 +1539,7 @@ fn collect_bazel_projection(
                 });
                 capture.bind_ordered(primary, ordinal, &mut rustc_family_work, |request, work| {
                     bind_ordered_files(
-                        request, &index, &raw_inputs, &originals, &producers, work,
+                        request, &mut family_paths, &raw_inputs, &originals, &producers, work,
                     )
                 });
                 Ok(())
@@ -1584,9 +1600,74 @@ fn collect_bazel_projection(
 }
 
 #[cfg(feature = "installed-cquery-diagnostic")]
+struct StdlibPaths<'a> {
+    index: &'a BazelGraph<'a>,
+    // Only valid for this immutable graph. A value records the length and
+    // digest of an ancestor path already checked against this exact donor.
+    parents: Option<HashMap<(u32, u32), (usize, [u8; 32])>>,
+}
+
+#[cfg(feature = "installed-cquery-diagnostic")]
+impl StdlibPaths<'_> {
+    fn directory(
+        &mut self,
+        donor: u32,
+        root: &[&str],
+        fragment: u32,
+        work: &mut usize,
+    ) -> Result<Option<[u8; 32]>, &'static str> {
+        use sha2::Digest;
+
+        use crate::runtime::aquery_receipt::rustc_wrapper::MAX_STDLIB_FILES;
+        const OPEN: &str = "rustc_stdlib_bazel_member";
+        let charge = |left: &mut usize, n| debit(left, n, "Bazel Rustc stdlib work limit");
+        charge(work, 1).map_err(|_| OPEN)?;
+        let leaf = self.index.fragments.get(&fragment).ok_or(OPEN)?;
+        let remaining = inventory::MAX_PATH_BYTES
+            .checked_sub(text(leaf, "label").map_err(|_| OPEN)?.len())
+            .ok_or(OPEN)?;
+        let Some(parent) = parent(leaf).map_err(|_| OPEN)? else {
+            return Ok(None);
+        };
+        // A shorter sibling may have populated the entry. Always pay for
+        // this leaf and check the entire path, including its separator.
+        let limit = remaining.checked_sub(1).ok_or(OPEN)?;
+        if let Some(entries) = &self.parents {
+            charge(work, 1).map_err(|_| OPEN)?;
+            if let Some(&(bytes, digest)) = entries.get(&(donor, parent)) {
+                return (bytes <= limit).then_some(Some(digest)).ok_or(OPEN);
+            }
+        }
+        let parts =
+            metered_artifact_components(&self.index.fragments, parent, limit, || charge(work, 1))
+                .map_err(|_| OPEN)?;
+        if !parts.starts_with(root) {
+            return Ok(None);
+        }
+        let bytes = component_bytes(&parts);
+        charge(work, 1 + bytes.div_ceil(64)).map_err(|_| OPEN)?;
+        let digest = sha2::Sha256::digest(parts.join("/").as_bytes()).into();
+        if let Some(entries) = &mut self.parents
+            && entries.len() < MAX_STDLIB_FILES
+        {
+            let moves = if entries.len() == entries.capacity() {
+                entries.len()
+            } else {
+                0
+            };
+            charge(work, 2 + moves).map_err(|_| OPEN)?;
+            if entries.try_reserve(1).is_ok() {
+                entries.insert((donor, parent), (bytes, digest));
+            }
+        }
+        Ok(Some(digest))
+    }
+}
+
+#[cfg(feature = "installed-cquery-diagnostic")]
 fn visit_stdlib_inputs(
     donor_id: u32,
-    index: &BazelGraph<'_>,
+    paths: &mut StdlibPaths<'_>,
     raw_inputs: &HashSet<u32>,
     originals: &[&Value],
     producers: &HashMap<u32, (usize, usize)>,
@@ -1597,7 +1678,7 @@ fn visit_stdlib_inputs(
         &mut usize,
     ) -> Result<(), &'static str>,
 ) -> Result<(), &'static str> {
-    use sha2::Digest;
+    let index = paths.index;
     const STDLIB: &str = "rustc_stdlib_bazel_member";
     let &(anchor, _) = producers.get(&donor_id).ok_or(STDLIB)?;
     let donor = originals[anchor];
@@ -1641,24 +1722,10 @@ fn visit_stdlib_inputs(
         {
             return Err(STDLIB);
         }
-        let path = metered_artifact_components(
-            &index.fragments,
-            id(&member["pathFragmentId"]).map_err(|_| STDLIB)?,
-            inventory::MAX_PATH_BYTES,
-            || debit(work, 1, "Bazel Rustc stdlib work limit"),
-        )
-        .map_err(|_| STDLIB)?;
-        let (_, parent) = path.split_last().ok_or(STDLIB)?;
-        if !parent.starts_with(root) {
+        let fragment = id(&member["pathFragmentId"]).map_err(|_| STDLIB)?;
+        let Some(hash) = paths.directory(donor_id, root, fragment, work)? else {
             continue;
-        }
-        debit(
-            work,
-            1 + component_bytes(parent).div_ceil(64),
-            "Bazel Rustc stdlib work limit",
-        )
-        .map_err(|_| STDLIB)?;
-        let hash = sha2::Sha256::digest(parent.join("/").as_bytes()).into();
+        };
         record(
             InputRef::Produced {
                 action: producer,
@@ -1675,7 +1742,7 @@ fn visit_stdlib_inputs(
 #[cfg(feature = "installed-cquery-diagnostic")]
 fn bind_ordered_files(
     request: cargo_fields::ordered::Request,
-    index: &BazelGraph<'_>,
+    paths: &mut StdlibPaths<'_>,
     inputs: &HashSet<u32>,
     originals: &[&Value],
     producers: &HashMap<u32, (usize, usize)>,
@@ -1685,6 +1752,7 @@ fn bind_ordered_files(
     use sha2::Sha256;
     const OPEN: &str = "rustc_family_declaration";
     use crate::runtime::aquery_receipt::rustc_wrapper::WrapperOperand;
+    let index = paths.index;
     let directory = request.operands.get(5).map(|entry| entry.2);
     let file = |artifact: u32, family: &str, input: bool, script: Option<u32>, work: &mut usize| {
         let &(action, output) = producers.get(&artifact).ok_or(OPEN)?;
@@ -1822,7 +1890,7 @@ fn bind_ordered_files(
     }
     request.bind(anchor, root, operands, &files, work, |remaining, record| {
         visit_stdlib_inputs(
-            marker_id, index, inputs, originals, producers, remaining, record,
+            marker_id, paths, inputs, originals, producers, remaining, record,
         )
     })
 }
@@ -2544,6 +2612,78 @@ fn bazel_environment_defaults_only_omitted_values_to_empty() {
     ] {
         assert!(environment_pair(&pair).is_err());
     }
+}
+
+#[cfg(feature = "installed-cquery-diagnostic")]
+#[test]
+fn bazel_rustc_stdlib_parents_recheck_leaves_and_action_membership() {
+    use sha2::Digest;
+
+    use crate::runtime::aquery_receipt::rustc_wrapper::MAX_STDLIB_FILES;
+    let limit = inventory::MAX_PATH_BYTES - "tc/lib/".len();
+    let raw = serde_json::json!({
+        "pathFragments": [
+            {"id":1,"label":"tc"}, {"id":2,"parentId":1,"label":"rust.sysroot"},
+            {"id":3,"parentId":1,"label":"lib"}, {"id":4,"parentId":3,"label":"a"},
+            {"id":5,"parentId":3,"label":"b".repeat(limit)},
+            {"id":6,"parentId":3,"label":"c".repeat(limit+1)}
+        ],
+        "artifacts": [
+            {"id":10,"pathFragmentId":2}, {"id":11,"pathFragmentId":4},
+            {"id":12,"pathFragmentId":5}
+        ],
+        "actions": [
+            {"targetId":1,"configurationId":1},
+            {"targetId":1,"configurationId":1,"mnemonic":"Symlink","outputIds":[11],"primaryOutputId":11},
+            {"targetId":1,"configurationId":1,"mnemonic":"Symlink","outputIds":[12],"primaryOutputId":12}
+        ]
+    });
+    let graph = BazelGraph::new(&raw).unwrap();
+    let mut paths = StdlibPaths {
+        index: &graph,
+        parents: Some(HashMap::new()),
+    };
+    let originals = rows(&raw, "actions").unwrap().iter().collect::<Vec<_>>();
+    let producers = HashMap::from([(10, (0, 0)), (11, (1, 0)), (12, (2, 0))]);
+    let expected: [u8; 32] = sha2::Sha256::digest(b"tc/lib").into();
+    for (input, action) in [(11, 1), (12, 2)] {
+        let mut seen = Vec::new();
+        visit_stdlib_inputs(
+            10,
+            &mut paths,
+            &HashSet::from([input]),
+            &originals,
+            &producers,
+            &mut 100,
+            &mut |member, hash, _| {
+                seen.push((member, hash));
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            seen,
+            [(
+                InputRef::Produced { action, output: 0 }.pack().unwrap(),
+                expected
+            )]
+        );
+    }
+    let root = &["tc"];
+    assert_eq!(paths.directory(10, root, 5, &mut 2), Ok(Some(expected)));
+    assert!(paths.directory(10, root, 5, &mut 1).is_err());
+    assert!(paths.directory(10, root, 6, &mut 100).is_err());
+    assert_eq!(paths.directory(10, root, 1, &mut 100), Ok(None));
+    assert_eq!(paths.directory(20, &["other"], 4, &mut 100), Ok(None));
+    let entries = paths.parents.as_mut().unwrap();
+    assert_eq!(entries.len(), 1);
+    entries.extend((1..MAX_STDLIB_FILES as u32).map(|i| ((i, 1), (2, expected))));
+    assert_eq!(paths.directory(30, root, 4, &mut 100), Ok(Some(expected)));
+    assert_eq!(paths.parents.as_ref().unwrap().len(), MAX_STDLIB_FILES);
+    assert!(paths.directory(30, root, 4, &mut 2).is_err());
+    paths.parents = None;
+    assert_eq!(paths.directory(10, root, 4, &mut 5), Ok(Some(expected)));
+    assert!(paths.directory(10, root, 4, &mut 4).is_err());
 }
 
 #[cfg(feature = "installed-cquery-diagnostic")]

@@ -852,7 +852,9 @@ impl FamilyRequest {
                 Ok(Some([1, 1]))
             }
             Self::ExternTrees { .. } => Err("rustc_family_tree_count"),
-            Self::LinkArg { env, args, .. } if !matches!((env, args), (true, 1) | (_, 2)) => {
+            Self::LinkArg { env, args, .. }
+                if !(1..=MAX_FILES).contains(&usize::from(args)) || (args == 1 && !env) =>
+            {
                 Err("rustc_family_arg_count")
             }
             Self::MultiExtern {
@@ -913,11 +915,53 @@ struct ExternProbe {
     branch: super::rustc_extern::Branch,
     expected: [usize; 2],
     files: Vec<(AnalysisArtifact, String)>,
-    contributors: Vec<AnalysisArtifact>,
+    contributors: Vec<SearchContributor>,
     work: usize,
 }
 
 const LINK: &str = "rustc_family_single_extern";
+
+// Keep the final slash offset with the exact immutable File verified by
+// the mapper. The rendered comparison needs no second path scan.
+struct SearchContributor {
+    file: AnalysisArtifact,
+    parent_bytes: u16,
+}
+
+impl SearchContributor {
+    fn observe(
+        file: &AnalysisArtifact,
+        word: &str,
+        work: &mut usize,
+    ) -> Result<Self, &'static str> {
+        let AnalysisArtifact::Derived { output, .. } = file else {
+            return Err(LINK);
+        };
+        let path = output.path();
+        if output.kind() != ActionOutputKind::File || path.len() > MAX_PATH_BYTES {
+            return Err(LINK);
+        }
+        super::rustc_contributors::debit(work, 2 + path.len())?;
+        let (parent, _) = path.rsplit_once('/').ok_or(LINK)?;
+        if parent.is_empty() || word != parent {
+            return Err(LINK);
+        }
+        Ok(Self {
+            file: file.clone(),
+            parent_bytes: u16::try_from(parent.len()).map_err(|_| LINK)?,
+        })
+    }
+
+    fn parent(&self) -> Result<&str, &'static str> {
+        let AnalysisArtifact::Derived { output, .. } = &self.file else {
+            return Err(LINK);
+        };
+        output
+            .path()
+            .get(..usize::from(self.parent_bytes))
+            .ok_or(LINK)
+    }
+}
 
 impl ExternProbe {
     fn prepare(
@@ -968,20 +1012,13 @@ impl ExternProbe {
             self.contributors.try_reserve_exact(inputs.len()).map_err(|_| LINK)?;
             for (input, word) in inputs.iter().zip(words) {
                 let info = super::rustc_contributors::crate_info(input).ok_or(LINK)?;
-                let Some(AnalysisValueKind::Artifact(file @ AnalysisArtifact::Derived { output, .. })) =
+                let Some(AnalysisValueKind::Artifact(file)) =
                     info.field("output").map(|value| value.kind())
                 else {
                     return Err(LINK);
                 };
-                if output.kind() != ActionOutputKind::File || output.path().len() > MAX_PATH_BYTES {
-                    return Err(LINK);
-                }
-                super::rustc_contributors::debit(&mut self.work, 1 + output.path().len())?;
-                let (parent, _) = output.path().rsplit_once('/').ok_or(LINK)?;
-                if parent.is_empty() || word.as_str() != parent {
-                    return Err(LINK);
-                }
-                self.contributors.push(file.clone());
+                self.contributors
+                    .push(SearchContributor::observe(file, word, &mut self.work)?);
             }
         }
         Ok(())
@@ -994,7 +1031,7 @@ impl ExternProbe {
         calls: RustcObservedCalls,
         ranges: &RustcObservedCallRanges,
         producers: &Producers<'p>,
-        arguments: Option<(&[AnalysisArtifact], &mut usize)>,
+        arguments: Option<(&[AnalysisArtifact], &[AnalysisArtifact], &mut usize)>,
     ) -> Result<(FamilyLinks<'p>, usize), &'static str> {
         let direct = calls.range(ranges, self.direct).ok_or(RANGE)?;
         let search = calls.range(ranges, self.search).ok_or(RANGE)?;
@@ -1019,17 +1056,20 @@ impl ExternProbe {
         // The singleton resolves the direct File as before. Its contributor
         // is checked for exact equality below, independently of allocation.
         for (i, contributor) in self.contributors.iter().enumerate() {
-            let file = if multi { contributor } else { &self.files[0].0 };
+            let file = if multi { &contributor.file } else { &self.files[0].0 };
             let AnalysisArtifact::Derived { owner, output } = file else {
                 return Err(LINK);
             };
-            let path = output.path();
+            let parent = contributor.parent()?;
             let at = search.start + i;
-            // Pay for the producer lookups and each previous directory
-            // compared. Position equality alone cannot exclude uniquification.
+            // Pay for both producer lookups and the exact directory bytes,
+            // including each prior word checked for uniquification. The
+            // singleton's direct File is still joined by typed equality below.
+            let path_blocks = output.path().len().div_ceil(64);
+            let word_blocks = ("-Ldependency=".len() + parent.len()).div_ceil(64);
             super::rustc_contributors::debit(
                 &mut self.work,
-                3 + path.len() + i * (1 + path.len().div_ceil(64)),
+                4 + 2 * path_blocks + word_blocks + i * (1 + word_blocks),
             )?;
             let (slot, [_, raw_slot]) = ArtifactSlot::resolve(producers, file)?;
             let producer = producers.get(&(owner.clone(), output)).ok_or(LINK)?;
@@ -1037,7 +1077,7 @@ impl ExternProbe {
                 || !slot.output.shares_backing_with(output)
                 || !producer.declaration.spawn_spec().is_some_and(|s| s.mnemonic() == "Rustc")
                 || links.search.iter().any(|(_, prior)| prior.producer == slot.producer)
-                || !matches_search(argv, search.start, at, path)
+                || !matches_search(argv, search.start, at, parent)
             {
                 return Err("rustc_family_search_member");
             }
@@ -1046,8 +1086,14 @@ impl ExternProbe {
             }
             links.search.push((at, slot));
         }
-        if let Some((args, remaining)) = arguments {
-            require_link_inputs(spawn.inputs(), args, &self.contributors, remaining)?;
+        if let Some((args, prefix, remaining)) = arguments {
+            require_link_inputs(
+                spawn.inputs(),
+                args,
+                self.contributors.iter().map(|entry| &entry.file),
+                prefix,
+                remaining,
+            )?;
         }
 
         // Join by the exact declared output, never by index or basename.
@@ -1066,7 +1112,7 @@ impl ExternProbe {
                 .position(|(_, slot)| slot.output.shares_backing_with(output))
                 .ok_or("rustc_family_direct_search")?;
             let slot = &links.search[index].1;
-            let contributor = &self.contributors[index];
+            let contributor = &self.contributors[index].file;
             let AnalysisArtifact::Derived { owner: other, .. } = contributor else {
                 return Err(LINK);
             };
@@ -1119,10 +1165,7 @@ fn matches_direct(word: &str, alias: &str, path: &str) -> bool {
     word.strip_prefix("--extern=").and_then(|pair| pair.split_once('=')) == Some((alias, path))
 }
 
-fn matches_search(argv: &[String], start: usize, at: usize, path: &str) -> bool {
-    let Some((parent, _)) = path.rsplit_once('/') else {
-        return false;
-    };
+fn matches_search(argv: &[String], start: usize, at: usize, parent: &str) -> bool {
     argv[at].strip_prefix("-Ldependency=") == Some(parent)
         && !argv[start..at].contains(&argv[at])
 }
@@ -1137,9 +1180,42 @@ fn single_extern_ranges_bind_alias_and_directory_to_one_file() {
     assert!(!matches_direct(&argv[0], "alias", "bin/libalias.rlib"));
     assert!(check_link_ranges(&argv, &(0..2), &(1..2), [1, 1]).is_err());
     assert!(check_link_ranges(&argv, &(0..1), &(2..3), [1, 1]).is_err());
-    assert!(matches_search(&argv, 1, 1, path));
+    assert!(matches_search(&argv, 1, 1, "bin"));
     let wrong = [argv[0].clone(), "-Ldependency=other".to_owned()];
-    assert!(!matches_search(&wrong, 1, 1, path));
+    assert!(!matches_search(&wrong, 1, 1, "bin"));
+}
+
+#[test]
+fn verified_search_directory_retains_the_exact_mapper_boundary() {
+    use slug_build_api_v2::AnalysisConfiguredTargetKey;
+
+    let root = crate::runtime::configured_output::test_root();
+    let file = AnalysisArtifact::Derived {
+        owner: AnalysisConfiguredTargetKey::new(
+            CanonicalLabel::parse("@@//:dep").unwrap(),
+            root.configuration().canonical_bytes(),
+        ),
+        output: ActionOutput::new(root, "a/λ/lib.rlib", ActionOutputKind::File),
+    };
+    let path = file.path();
+    let parent = path.strip_suffix("/lib.rlib").unwrap();
+    let cost = 2 + path.len();
+    let mut work = cost;
+    let entry = SearchContributor::observe(&file, parent, &mut work).unwrap();
+    assert_eq!(work, 0);
+    assert!(SearchContributor::observe(&file, parent, &mut (cost - 1)).is_err());
+    let mut work = cost;
+    let ancestor = parent.strip_suffix("/λ").unwrap();
+    assert!(SearchContributor::observe(&file, ancestor, &mut work).is_err());
+    assert_eq!(entry.parent(), Ok(parent));
+    let argv = [
+        format!("-Ldependency={parent}"),
+        format!("-Ldependency={parent}/extra"),
+        format!("-Ldependency={parent}"),
+    ];
+    assert!(matches_search(&argv, 0, 0, entry.parent().unwrap()));
+    assert!(!matches_search(&argv, 0, 1, entry.parent().unwrap()));
+    assert!(!matches_search(&argv, 0, 2, entry.parent().unwrap()));
 }
 
 #[test]
@@ -1156,11 +1232,11 @@ fn multi_extern_batches_and_ranges_keep_independent_orders_and_counts() {
     assert!(check_link_ranges(&argv, &(0..1), &(1..3), [2, 1]).is_err());
     assert!(check_link_ranges(&argv, &(0..1), &(1..4), [1, 3]).is_err());
     assert!(matches_direct(&argv[0], "alias", "a/libx.rlib"));
-    assert!(matches_search(&argv, 1, 1, "b/liby.rlib"));
-    assert!(matches_search(&argv, 1, 2, "a/libx.rlib"));
-    assert!(!matches_search(&argv, 1, 2, "b/liby.rlib"));
+    assert!(matches_search(&argv, 1, 1, "b"));
+    assert!(matches_search(&argv, 1, 2, "a"));
+    assert!(!matches_search(&argv, 1, 2, "b"));
     argv[2] = argv[1].clone();
-    assert!(!matches_search(&argv, 1, 2, "b/other.rlib"));
+    assert!(!matches_search(&argv, 1, 2, "b"));
 }
 
 pub(in crate::runtime) struct FamilyProbe<'a> {
@@ -1363,6 +1439,7 @@ impl<'a> FamilyProbe<'a> {
         } else {
             None
         };
+        let mut prefix_inputs = Vec::new();
         let tree_prefix = match self.request {
             FamilyRequest::ExternTrees { env, count }
             | FamilyRequest::MultiExtern { env, count, .. }
@@ -1377,6 +1454,7 @@ impl<'a> FamilyProbe<'a> {
                 env,
                 count,
                 arguments.as_ref(),
+                &mut prefix_inputs,
                 &mut remaining,
             )?;
         } else if self.request != FamilyRequest::Raw {
@@ -1439,7 +1517,7 @@ impl<'a> FamilyProbe<'a> {
             Some(probe) => {
                 let (link, unused) = probe?.finish(
                     spawn, &rendered, self.calls, ranges, producers,
-                    arguments.map(|(_, files)| (files, &mut remaining)),
+                    arguments.map(|(_, files)| (files, prefix_inputs.as_slice(), &mut remaining)),
                 )?;
                 (Some(link), unused)
             }
@@ -1475,7 +1553,7 @@ fn extern_tree_prefix(
         "--subst",
         "output_base=${output_base}",
     ];
-    if args > 2 || args > count || (args == 1 && !env) {
+    if args > MAX_FILES || args > count || (args == 1 && !env) {
         return Err(RANGE);
     }
     let argument_start = 1 + 2 * usize::from(env);
@@ -1506,6 +1584,7 @@ fn extern_tree_operands<'p>(
     env: bool,
     count: u8,
     arguments: Option<&(Range<usize>, &[AnalysisArtifact])>,
+    prefix_inputs: &mut Vec<AnalysisArtifact>,
     remaining: &mut usize,
 ) -> Result<Vec<(u16, WrapperOperand, ArtifactSlot<'p>)>, &'static str> {
     let spawn = action.spawn_spec().ok_or(SCOPE)?;
@@ -1531,9 +1610,10 @@ fn extern_tree_operands<'p>(
     let first = extern_tree_prefix(argv, end, env, count, args)?;
     let mut slots = Vec::new();
     if let Some((range, files)) = arguments {
-        // One range scan. A second File adds another producer search and
-        // one comparison against the first argument's producer.
-        let extra = if args == 2 { count + 1 } else { 0 };
+        // One range scan. Pay for each additional producer search and
+        // comparisons against all earlier argument producers.
+        let additional = args.checked_sub(1).ok_or(ROLE)?;
+        let extra = additional * count + args * additional / 2;
         super::rustc_contributors::debit(remaining, end + extra)?;
         slots.try_reserve_exact(args).map_err(|_| ROLE)?;
         for file in *files {
@@ -1555,6 +1635,16 @@ fn extern_tree_operands<'p>(
         }
         verify_wrapper_words(observed, range, &slots)?;
     }
+    // Larger wrappers can repeat the same input traversal once per tree.
+    // Hold the exact File handles until the one charged search/argument walk.
+    let batch = args > 2;
+    let prefix_count = usize::from(env) + count;
+    if batch {
+        super::rustc_contributors::debit(remaining, 2 * prefix_count)?;
+        prefix_inputs
+            .try_reserve_exact(prefix_count)
+            .map_err(|_| ROLE)?;
+    }
     let mut require = |file: &AnalysisArtifact, family: &str| {
         let AnalysisArtifact::Derived { owner, output } = file else {
             return Err(ROLE);
@@ -1569,7 +1659,15 @@ fn extern_tree_operands<'p>(
         {
             return Err(ROLE);
         }
-        family_env_input(spawn.inputs(), file, remaining)
+        if batch {
+            if prefix_inputs.len() == prefix_count {
+                return Err(ROLE);
+            }
+            prefix_inputs.push(file.clone());
+            Ok(())
+        } else {
+            family_env_input(spawn.inputs(), file, remaining)
+        }
     };
     let mut operands = Vec::new();
     operands
@@ -1593,7 +1691,7 @@ fn extern_tree_operands<'p>(
         producers,
         &mut |file| require(file, "CargoBuildScriptRun"),
     )?;
-    if trees.len() != count {
+    if trees.len() != count || (batch && prefix_inputs.len() != prefix_count) {
         return Err("rustc_family_tree_count");
     }
     // Every directory was checked as the primary of its producer, so an
@@ -1703,7 +1801,7 @@ fn link_arg_double_prefix_with_and_without_env() {
             assert_eq!(double.link_counts(), Ok(Some([1, 1])));
             assert_eq!(double.quote(), single.quote());
         }
-        for (args, count) in [(0, 2), (2, 1), (2, 65), (3, 3)] {
+        for (args, count) in [(0, 2), (2, 1), (2, 65), (3, 2), (33, 64)] {
             assert!(request(env, args, count).link_counts().is_err());
         }
         let mut argv = vec!["wrapper".to_owned()];
@@ -1785,6 +1883,62 @@ fn link_arg_double_binds_distinct_nonadjacent_tree_producers() {
     assert!(!link_arg_producers(&[arg(1), arg(1)], &dirs));
     assert!(!link_arg_producers(&[arg(1), arg(5)], &dirs));
     assert!(!link_arg_producers(&[arg(5), arg(2)], &dirs));
+    assert!(link_arg_producers(&[arg(4), arg(2), arg(3)], &dirs));
+    assert!(!link_arg_producers(&[arg(4), arg(2), arg(4)], &dirs));
+    assert!(!link_arg_producers(&[arg(4), arg(2), arg(5)], &dirs));
+}
+
+#[test]
+fn link_arg_many_preserves_file_and_tree_limits_and_prefix() {
+    for env in [false, true] {
+        for (args, trees) in [(3, 3), (7, 11), (32, 64), (33, 64), (32, 31), (32, 65)] {
+            let request = FamilyRequest::LinkArg {
+                env,
+                args,
+                count: trees,
+                direct: 19,
+                search: 30,
+            };
+            let allowed = matches!((args, trees), (3, 3) | (7, 11) | (32, 64));
+            assert_eq!(request.link_counts().is_ok(), allowed);
+            assert_eq!(request.input_visits(), CARGO_INPUT_VISITS);
+            assert_eq!(request.link_visits(), MULTI_EXTERN_VISITS);
+            let mut words = vec!["wrapper".to_owned()];
+            if env {
+                words.extend(["--env-file", "env"].map(str::to_owned));
+            }
+            for i in 0..args {
+                words.extend(["--arg-file".to_owned(), format!("{i}.linksearchpaths")]);
+            }
+            let last_flag = words.len() - 2;
+            words.extend(
+                [
+                    "--subst",
+                    "pwd=${pwd}",
+                    "--subst",
+                    "exec_root=${exec_root}",
+                    "--subst",
+                    "output_base=${output_base}",
+                ]
+                .map(str::to_owned),
+            );
+            let first = words.len() + 1;
+            for i in 0..trees {
+                words.extend(["--subst".to_owned(), format!("{i}={i}")]);
+            }
+            let end = words.len();
+            words.push("--".to_owned());
+            let check =
+                |argv: &[String]| extern_tree_prefix(argv, end, env, trees.into(), args.into());
+            let result = check(&words);
+            assert_eq!(result.is_ok(), allowed);
+            if allowed {
+                assert_eq!(result, Ok(first));
+                words[last_flag] = "--env-file".to_owned();
+                assert!(check(&words).is_err());
+            }
+        }
+    }
 }
 
 #[test]
@@ -1863,33 +2017,53 @@ fn extern_tree_windows_preserve_plain_extern_and_cap_shared_input_work() {
     assert_eq!(two.unused([0, 0, 0, EXTERN_VISITS + 1]), None);
 }
 
-// Check all search contributors and argument Files in one input walk.
-// A path only indexes the small pending set. Identity still includes the
-// exact configured owner, root, path, kind and metadata of the typed File.
+// Check the requested inputs in one walk. Reject ambiguous pending paths,
+// then check the exact configured owner, root, path, kind and metadata of
+// each typed File before accepting a match.
 struct LinkInputs<'a> {
     pending: std::collections::HashMap<&'a str, &'a AnalysisArtifact>,
     seen: std::collections::HashSet<slug_build_api_v2::AnalysisDepsetNodeIdentity>,
+    include_trees: bool,
 }
 
-fn require_link_inputs(
+fn require_link_inputs<'a>(
     inputs: &slug_build_api_v2::ArtifactInputs,
-    arguments: &[AnalysisArtifact],
-    contributors: &[AnalysisArtifact],
+    arguments: &'a [AnalysisArtifact],
+    contributors: impl ExactSizeIterator<Item = &'a AnalysisArtifact>,
+    prefix: &'a [AnalysisArtifact],
     remaining: &mut usize,
 ) -> Result<(), &'static str> {
     use slug_build_api_v2::ArtifactInputSource;
-    if !(1..=2).contains(&arguments.len()) || !(1..=MAX_LINK_ROLES).contains(&contributors.len()) {
+    let include_trees = arguments.len() > 2;
+    if !(1..=MAX_FILES).contains(&arguments.len())
+        || !(1..=MAX_LINK_ROLES).contains(&contributors.len())
+        || (include_trees && !(arguments.len()..=MAX_TREE_ROLES + 1).contains(&prefix.len()))
+        || (!include_trees && !prefix.is_empty())
+    {
         return Err(ROLE);
     }
     let mut pending = std::collections::HashMap::new();
-    let total = contributors.len() + arguments.len();
+    let regular = contributors.len() + arguments.len();
+    let total = regular + prefix.len();
     super::rustc_contributors::debit(remaining, 2 * total)?;
     pending.try_reserve(total).map_err(|_| ROLE)?;
-    for file in arguments.iter().chain(contributors) {
+    let mut trees = 0;
+    for (index, file) in arguments
+        .iter()
+        .chain(contributors)
+        .chain(prefix)
+        .enumerate()
+    {
         let AnalysisArtifact::Derived { output, .. } = file else {
             return Err(ROLE);
         };
-        if output.kind() != ActionOutputKind::File || output.path().len() > MAX_PATH_BYTES {
+        // Only the first prefix entry may be an environment File.
+        match output.kind() {
+            ActionOutputKind::File if index <= regular => {}
+            ActionOutputKind::Directory if index >= regular => trees += 1,
+            _ => return Err(ROLE),
+        }
+        if output.path().len() > MAX_PATH_BYTES {
             return Err(ROLE);
         }
         super::rustc_contributors::debit(remaining, 1 + output.path().len().div_ceil(64))?;
@@ -1897,7 +2071,14 @@ fn require_link_inputs(
             return Err(ROLE);
         }
     }
-    let mut batch = LinkInputs { pending, seen: Default::default() };
+    if include_trees && !(arguments.len()..=MAX_TREE_ROLES).contains(&trees) {
+        return Err(ROLE);
+    }
+    let mut batch = LinkInputs {
+        pending,
+        seen: Default::default(),
+        include_trees,
+    };
     for source in inputs.sources() {
         super::rustc_contributors::debit(remaining, 1)?;
         match source {
@@ -1917,7 +2098,10 @@ impl LinkInputs<'_> {
         let AnalysisArtifact::Derived { owner, output } = file else {
             return Ok(());
         };
-        if output.kind() != ActionOutputKind::File || output.path().len() > MAX_PATH_BYTES {
+        if (output.kind() != ActionOutputKind::File
+            && !(self.include_trees && output.kind() == ActionOutputKind::Directory))
+            || output.path().len() > MAX_PATH_BYTES
+        {
             return Ok(());
         }
         super::rustc_contributors::debit(remaining, 1 + output.path().len().div_ceil(64))?;
@@ -2086,7 +2270,7 @@ fn link_arg_batch_requires_every_typed_input_and_charges_the_walk() {
     let set = ArtifactInputSource::Depset(RetainedArtifactInputs::new(members).unwrap());
     let check = |source, left: &mut usize| {
         let inputs = ArtifactInputs::new(vec![set.clone(), set.clone(), source]);
-        require_link_inputs(&inputs, std::slice::from_ref(&arg), &search, left)
+        require_link_inputs(&inputs, std::slice::from_ref(&arg), search.iter(), &[], left)
     };
     let direct = ArtifactInputSource::Direct(arg.clone());
     let mut left = CARGO_INPUT_VISITS;
@@ -2101,8 +2285,8 @@ fn link_arg_batch_requires_every_typed_input_and_charges_the_walk() {
     assert!(check(ArtifactInputSource::FilesToRun(tool), &mut left).is_err());
     let incomplete = ArtifactInputs::new(vec![direct]);
     let one = std::slice::from_ref(&arg);
-    assert!(require_link_inputs(&incomplete, one, &search, &mut left).is_err());
-    assert!(require_link_inputs(&incomplete, one, one, &mut left).is_err());
+    assert!(require_link_inputs(&incomplete, one, search.iter(), &[], &mut left).is_err());
+    assert!(require_link_inputs(&incomplete, one, one.iter(), &[], &mut left).is_err());
 
     let second = file("@@//:second", "second.linksearchpaths");
     let both = [arg.clone(), second.clone()];
@@ -2112,7 +2296,7 @@ fn link_arg_batch_requires_every_typed_input_and_charges_the_walk() {
             set.clone(),
             ArtifactInputSource::Direct(arg.clone()),
         ]);
-        require_link_inputs(&inputs, files, &search, work)
+        require_link_inputs(&inputs, files, search.iter(), &[], work)
     };
     let mut left = CARGO_INPUT_VISITS;
     assert_eq!(check_both(&both, second.clone(), &mut left), Ok(()));
@@ -2122,6 +2306,73 @@ fn link_arg_batch_requires_every_typed_input_and_charges_the_walk() {
     assert!(check_both(&both, wrong_owner, &mut left).is_err());
     assert!(check_both(&both, arg.clone(), &mut left).is_err());
     assert!(check_both(&[arg.clone(), arg.clone()], second, &mut left).is_err());
+}
+
+#[test]
+fn link_arg_many_charges_one_typed_batch_including_env_and_trees() {
+    use slug_build_api_v2::AnalysisConfiguredTargetKey;
+    use slug_build_api_v2::ArtifactInputSource;
+    use slug_build_api_v2::ArtifactInputs;
+    use slug_build_api_v2::FilesToRunProvider;
+    let root = crate::runtime::configured_output::test_root();
+    let file = |owner: &str, path: &str, kind| AnalysisArtifact::Derived {
+        owner: AnalysisConfiguredTargetKey::new(
+            CanonicalLabel::parse(owner).unwrap(),
+            root.configuration().canonical_bytes(),
+        ),
+        output: ActionOutput::new(root.clone(), path, kind),
+    };
+    let args = ["a", "b", "c"].map(|id| {
+        file(
+            &format!("@@//:{id}"),
+            &format!("{id}.linksearchpaths"),
+            ActionOutputKind::File,
+        )
+    });
+    let search = [file("@@//:crate", "crate/lib.rlib", ActionOutputKind::File)];
+    let env = file("@@//:env", "env", ActionOutputKind::File);
+    let trees =
+        ["b", "a", "c"].map(|id| file(&format!("@@//:{id}"), id, ActionOutputKind::Directory));
+    let prefix = [
+        env.clone(),
+        trees[0].clone(),
+        trees[1].clone(),
+        trees[2].clone(),
+    ];
+    let check =
+        |requested: &[AnalysisArtifact], supplied: &[AnalysisArtifact], left: &mut usize| {
+            let mut sources = args
+                .iter()
+                .chain(&search)
+                .chain(supplied)
+                .rev()
+                .cloned()
+                .map(ArtifactInputSource::Direct)
+                .collect::<Vec<_>>();
+            let tool = FilesToRunProvider::single_executable_without_support(env.clone());
+            sources.push(ArtifactInputSource::FilesToRun(tool));
+            require_link_inputs(
+                &ArtifactInputs::new(sources),
+                &args,
+                search.iter(),
+                requested,
+                left,
+            )
+        };
+    let mut left = CARGO_INPUT_VISITS;
+    assert_eq!(check(&prefix, &prefix, &mut left), Ok(()));
+    let paid = CARGO_INPUT_VISITS - left;
+    assert!(check(&prefix, &prefix, &mut (paid - 1)).is_err());
+    assert_eq!(check(&trees, &trees, &mut left), Ok(()));
+    assert!(check(&prefix, &trees, &mut left).is_err());
+    assert!(check(&prefix, &prefix[..3], &mut left).is_err());
+    let mut wrong = prefix.clone();
+    wrong[3] = file("@@//:c", "c", ActionOutputKind::File);
+    assert!(check(&prefix, &wrong, &mut left).is_err());
+    wrong[3] = file("@@//:other", "c", ActionOutputKind::Directory);
+    assert!(check(&prefix, &wrong, &mut left).is_err());
+    wrong[3] = file("@@//:c", "env", ActionOutputKind::Directory);
+    assert!(check(&wrong, &wrong, &mut left).is_err());
 }
 
 #[test]

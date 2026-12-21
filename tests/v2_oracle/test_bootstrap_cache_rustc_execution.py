@@ -1271,27 +1271,33 @@ class BootstrapFamilyCommandCaptureTest(unittest.TestCase):
                 self.assertEqual(report["ordered"][0][3]["trees"][-1], [10 + 2 * count, 101])
                 self.assertEqual(capture(candidate, argv, max_wire=len(_encode(report))), report)
 
-    def _two_arg_fixture(self, trees=4, extra=0):
+    def _link_args_fixture(self, trees=4, extra=0, args=2):
         broad, _, peers, multi, single = self._arg_file_fixture(trees, extra)
-        # Files 100 and 99 belong to trees 101 and 103 (102 with two
-        # trees). Their order is independent of the substitution order.
-        tree = 103 if trees >= 3 else 102
-        script = next(a for a in broad["actions"] if a["primaryOutputId"] == tree)
-        script["outputIds"] = [tree, 99]
+        # The File order starts with odd-numbered producers, independently
+        # of the descending substitution order. File 100 already uses 101.
+        self.assertTrue(2 <= args <= trees)
+        scripts = {a["primaryOutputId"]: a for a in broad["actions"]}
+        order = [*range(103, 101 + trees, 2), *range(102, 101 + trees, 2)]
         leaf = next(a["pathFragmentId"] for a in broad["artifacts"] if a["id"] == 100)
         fragments = broad["pathFragments"]
-        name = f"dep+{tree}.linksearchpaths"
-        fragments.append({**fragments[leaf - 1], "id": len(fragments) + 1, "label": name})
-        broad["artifacts"].append({"id": 99, "pathFragmentId": len(fragments)})
-        for root in (0, 2):
-            broad["depSetOfFiles"][root]["directArtifactIds"].append(99)
-        arg = ["--arg-file", "bazel-out/target/bin/" + name]
-        return broad, multi, peers, multi[:5] + arg + multi[5:], single[:1] + single[3:5] + arg + single[5:]
+        flags = []
+        for i, tree in enumerate(order[:args - 1]):
+            artifact = 99 - i
+            scripts[tree]["outputIds"] = [tree, artifact]
+            name = f"dep+{tree}.linksearchpaths"
+            fragments.append({**fragments[leaf - 1], "id": len(fragments) + 1, "label": name})
+            broad["artifacts"].append({"id": artifact, "pathFragmentId": len(fragments)})
+            for root in (0, 2):
+                broad["depSetOfFiles"][root]["directArtifactIds"].append(artifact)
+            flags.extend(["--arg-file", "bazel-out/target/bin/" + name])
+        return broad, multi, peers, multi[:5] + flags + multi[5:], single[:1] + single[3:5] + flags + single[5:]
 
-    def test_family_two_arg_files_are_ordered_and_atomic_after_one_arg(self):
+    def _check_next_arg_tier(self, trees, args):
         from tools.v2_oracle import bootstrap_action_family_commands as family
 
-        broad, prior_multi, peers, multi, single = self._two_arg_fixture(extra=2)
+        broad, _, peers, multi, single = self._link_args_fixture(trees=trees, extra=2, args=args)
+        last_flag = 3 + 2 * (args - 1)
+        prior_multi = multi[:last_flag] + multi[last_flag + 2:]
         for action, root in zip(broad["actions"][-2:], (1, 3)):
             broad["depSetOfFiles"][0]["directArtifactIds"].remove(action["primaryOutputId"])
             action["inputDepSetIds"] = [root]
@@ -1299,22 +1305,13 @@ class BootstrapFamilyCommandCaptureTest(unittest.TestCase):
 
         def capture(**options):
             return self._family_capture(broad, prior_multi, extra_words=peers, split_after=5, prior_prefix_count=5,
-                                        narrow_ids={2: 20, 99: 800, 100: 700, 101: 901, 103: 903}, **options)
+                                        narrow_ids={2: 20, 98: 600, 99: 800, 100: 700, 101: 901, 103: 903, 105: 905}, **options)
 
         with patch.object(family, "MAX_RUSTC_COHORT_ROWS", 5):
             prior, previous = capture()
             full, stats = capture(ordered_words=True)
             self.assertEqual(stats["work"], previous["work"])
             self.assertEqual([r[0] for r in full["ordered"]], [6, 7, 9, 201, 202])
-            self.assertEqual(full["ordered"][0][3]["arg"], [4, 100])
-            self.assertEqual(full["ordered"][2:4], [
-                [9, self._word_hashes(single), [22, 4], {
-                    "env": None, "args": [[2, 100], [4, 99]], "trees": [[12, 104], [14, 103], [16, 102], [18, 101]],
-                    "extern": [25, 7, "derive"]}],
-                [201, self._word_hashes(multi), [24, 4], {
-                    "env": [2, 2], "args": [[4, 100], [6, 99]], "trees": [[14, 104], [16, 103], [18, 102], [20, 101]],
-                    "externs": [[27, 10, "alias"], [28, 7, "derive"]], "search": [[29, 7], [30, 9], [31, 10]]}],
-            ])
             old = {**prior, "version": 3, "ordered": full["ordered"][:2] + full["ordered"][4:]}
             offered, left, _, _ = previous["work"]
             size = len(_encode(full))
@@ -1326,9 +1323,22 @@ class BootstrapFamilyCommandCaptureTest(unittest.TestCase):
             refused = capture(ordered_words=True)[0]
             self.assertEqual(refused["cohorts"][-1], [2, 0, "cohort_refused"])
             self.assertEqual(refused["ordered"], full["ordered"][:3])
+            return full["ordered"], single, multi
+
+    def test_family_two_arg_files_are_ordered_and_atomic_after_one_arg(self):
+        ordered, single, multi = self._check_next_arg_tier(trees=4, args=2)
+        self.assertEqual(ordered[0][3]["arg"], [4, 100])
+        self.assertEqual(ordered[2:4], [
+            [9, self._word_hashes(single), [22, 4], {
+                "env": None, "args": [[2, 100], [4, 99]], "trees": [[12, 104], [14, 103], [16, 102], [18, 101]],
+                "extern": [25, 7, "derive"]}],
+            [201, self._word_hashes(multi), [24, 4], {
+                "env": [2, 2], "args": [[4, 100], [6, 99]], "trees": [[14, 104], [16, 103], [18, 102], [20, 101]],
+                "externs": [[27, 10, "alias"], [28, 7, "derive"]], "search": [[29, 7], [30, 9], [31, 10]]}],
+        ])
 
     def test_family_two_arg_proc_macro_extern_is_an_exact_pair_after_search(self):
-        broad, _, _, multi, single = self._two_arg_fixture(trees=2)
+        broad, _, _, multi, single = self._link_args_fixture(trees=2)
         literal = ["--extern", "proc_macro"]
         kind = "--crate-type=proc-macro"
 
@@ -1366,7 +1376,7 @@ class BootstrapFamilyCommandCaptureTest(unittest.TestCase):
             self.assertEqual(len(report["actions"]), 5)
             return report["ordered"]
 
-        broad, _, _, multi, words = self._two_arg_fixture()
+        broad, _, _, multi, words = self._link_args_fixture()
         for invalid in (words[:3] + words[1:3] + words[5:], words[:3] + words[5:7] + words[3:5] + words[7:],
                         words[:3] + words[5:] + words[3:5], words[:5] + words[3:], words[:13] + words[15:],
                         words[:11] + words[17:], words[:13] + words[11:13] + words[15:],
@@ -1397,7 +1407,7 @@ class BootstrapFamilyCommandCaptureTest(unittest.TestCase):
             with self.subTest(change=change):
                 self.assertEqual(capture(candidate, argv), [])
         for count in (2, 64, 65):
-            candidate, _, _, _, argv = self._two_arg_fixture(count)
+            candidate, _, _, _, argv = self._link_args_fixture(count)
             ordered = capture(candidate, argv[:1] + argv[3:5] + argv[1:3] + argv[5:])
             if count == 65:
                 self.assertEqual(ordered, [])
@@ -1405,6 +1415,48 @@ class BootstrapFamilyCommandCaptureTest(unittest.TestCase):
                 self.assertEqual(len(ordered), 1)
                 self.assertEqual(ordered[0][3]["args"], [[2, 99], [4, 100]])
                 self.assertEqual(len(ordered[0][3]["trees"]), count)
+
+    def test_family_many_args_preserve_two_arg_rows_and_roll_back_whole_tier(self):
+        ordered, single, multi = self._check_next_arg_tier(trees=5, args=3)
+        self.assertEqual(ordered[0][3]["args"], [[4, 100], [6, 99]])
+        for row, words, first in zip(ordered[2:4], (single, multi), (2, 4)):
+            self.assertEqual(row[1], self._word_hashes(words))
+            self.assertEqual(row[3]["env"], None if first == 2 else [2, 2])
+            self.assertEqual(row[3]["args"], [[first, 100], [first + 2, 99], [first + 4, 98]])
+            self.assertEqual(row[3]["trees"], [[first + 12 + 2 * i, 105 - i] for i in range(5)])
+
+    def test_family_many_args_bound_scripts_and_require_the_exact_proc_macro_pair(self):
+        def capture(broad, words):
+            report, _ = self._family_capture(broad, ["rustc"], extra_words={7: ["rustc"], 9: words, 10: ["rustc"]},
+                                             prior_prefix_count=5, ordered_words=True)
+            self.assertEqual(len(report["actions"]), 5)
+            return report["ordered"]
+
+        for count in (4, 5, 7, 32, 33):
+            broad, _, _, _, words = self._link_args_fixture(trees=count, args=count)
+            ordered = capture(broad, words)
+            if count == 33:
+                self.assertEqual(ordered, [])
+            else:
+                self.assertEqual(len(ordered), 1)
+                self.assertEqual(ordered[0][3]["args"], [[2 + 2 * i, 100 - i] for i in range(count)])
+        broad, _, _, _, words = self._link_args_fixture(trees=5, args=3)
+        at = words.index("--edition=2024")
+        literal = ["--extern", "proc_macro"]
+        proc = words[:at] + ["--crate-type=proc-macro"] + words[at:]
+        row, = capture(broad, proc + literal)
+        self.assertEqual(row[1], self._word_hashes(proc + literal))
+        self.assertEqual(row[3], capture(broad, proc)[0][3])
+        for invalid in (words + literal, proc + literal * 2, proc + ["--cfg=late"] + literal,
+                        proc + ["--extern", "other"], words[:5] + words[1:3] + words[7:],
+                        words[:13] + words[15:], words[:7] + ["--out-dir", "local"] + words[7:]):
+            with self.subTest(argv=invalid):
+                self.assertEqual(capture(broad, invalid), [])
+        # A different co-output from the first script cannot recur at the end.
+        scripts = {a["primaryOutputId"]: a for a in broad["actions"]}
+        scripts[105]["outputIds"].remove(98)
+        scripts[101]["outputIds"].append(98)
+        self.assertEqual(capture(broad, words), [])
 
     def _cargo_wrapper_fixture(self):
         broad, argv = self._compiler_fixture()

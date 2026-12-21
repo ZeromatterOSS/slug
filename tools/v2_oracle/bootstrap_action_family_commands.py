@@ -611,18 +611,19 @@ def _extern_blocks(ordered, words, roles, available, producer, roster, trees, st
         # The argument order and the tree substitution order are independent.
         # Each File must belong to a distinct, already proved primary tree.
         args = []
-        previous = None
+        scripts = {tree: producer[tree] for _, tree in trees}
         first = 2 if ordered[3] is None else 4
         for at in range(first, first + 2 * arg_count, 2):
             path = words[at]
             artifact = available.get((path, False))
             script = producer.get(artifact)
-            if (script is None or script is previous or not path.endswith(".linksearchpaths")
-                    or any(c in path for c in ("\\", "\r", "\n"))
-                    or sum(producer[tree] is script for _, tree in trees) != 1):
+            if (script is None or not path.endswith(".linksearchpaths")
+                    or any(c in path for c in ("\\", "\r", "\n"))):
+                return None
+            primary = script.get("primaryOutputId")
+            if type(primary) is not int or scripts.pop(primary, None) is not script:
                 return None
             args.append([at, artifact])
-            previous = script
         if arg_count == 1:
             fields["arg"] = args[0]
         else:
@@ -743,10 +744,10 @@ def _cargo_wrapper_pairs(ids):
 class _LinkedRows:
     """Atomic ordered projections in admission order, after the plain and Cargo rows."""
 
-    SINGLE, TREES, MULTI, ARG, TWO_ARGS = range(5)
+    SINGLE, TREES, MULTI, ARG, TWO_ARGS, MANY_ARGS = range(6)
 
     def __init__(self, enabled):
-        self.rows = [[] for _ in range(self.TWO_ARGS + 1)] if enabled else []
+        self.rows = [[] for _ in range(self.MANY_ARGS + 1)] if enabled else []
         self.wire = [0] * len(self.rows)
         self.discard()
 
@@ -760,6 +761,10 @@ class _LinkedRows:
 
     def accepts(self, tier):
         return tier < len(self.pending)
+
+    @classmethod
+    def block_tier(cls, arg_count):
+        return (cls.MULTI, cls.ARG, cls.TWO_ARGS)[arg_count] if arg_count < 3 else cls.MANY_ARGS
 
     def stage(self, offers, ordered_bytes, room, limit):
         # An unretainable base row never consumes earlier cohorts' scratch.
@@ -1061,7 +1066,7 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
                     # after the mapper batches for a non-2015 proc macro.
                     # Neither word is a File role. Keep both hashes exact.
                     if word == "--extern":
-                        if (arg_count != 2 or search_at is None or i != after
+                        if (arg_count < 2 or search_at is None or i != after
                                 or i + 1 >= len(words) or words[i + 1] != "proc_macro"):
                             eligible = False
                         else:
@@ -1088,8 +1093,8 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
                             search_at = i
                         after = i + 1
                     elif word == "--arg-file":
-                        if (prefix and arg_count < 2 and i == 1 + (env_position or 0) + 2 * arg_count
-                                and linked.accepts(linked.ARG if arg_count == 0 else linked.TWO_ARGS)):
+                        if (prefix and arg_count < graph.MAX_OPERANDS and i == 1 + (env_position or 0) + 2 * arg_count
+                                and linked.accepts(linked.block_tier(arg_count + 1))):
                             arg_count += 1
                         else:
                             allow_extern = False
@@ -1149,7 +1154,7 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
                         quote = len(ordered[1]) + len(encode([primary, "", ordered[2], ordered[3]]))
                         additions = []
                         if blocks:
-                            tier = (linked.MULTI, linked.ARG, linked.TWO_ARGS)[arg_count]
+                            tier = linked.block_tier(arg_count)
                             additions.append((tier, quote + 1, ordered))
                         elif extern_at is not None:
                             # A tree upgrade shares the original singleton row.

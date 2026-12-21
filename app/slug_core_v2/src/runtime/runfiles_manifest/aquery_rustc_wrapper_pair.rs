@@ -74,14 +74,47 @@ const STDLIB_SEARCH: &str="rustc_stdlib_search_pair";
 
 pub(super) struct BoundStdlibSearch {
     range:[usize;2],
-    // Actual same-donor generated inputs under each observed directory,
-    // ordered by operand position and exact packed producer coordinate.
+    // Unordered same-donor inputs. Both consumers pair by operand position
+    // and translated producer, then digest in the observed local order.
     members:Vec<(usize,PackedInputRef)>,
 }
 
 fn stdlib_debit(work:&mut usize,amount:usize)->Result<(),&'static str> {
     *work=work.checked_sub(amount).ok_or(STDLIB_SEARCH)?;
     Ok(())
+}
+
+// A bucket only selects candidates. Binding checks the full packed input;
+// pairing checks the translated producer and the exact declared output.
+struct StdlibBuckets {
+    heads: [u8; MAX_STDLIB_FILES],
+    next: [u8; MAX_STDLIB_FILES],
+}
+
+impl StdlibBuckets {
+    fn new(work: &mut usize) -> Result<Self, &'static str> {
+        const _: () = assert!(MAX_STDLIB_FILES <= u8::MAX as usize);
+        stdlib_debit(work, 2 * MAX_STDLIB_FILES.div_ceil(64))?;
+        Ok(Self { heads: [u8::MAX; MAX_STDLIB_FILES], next: [u8::MAX; MAX_STDLIB_FILES] })
+    }
+
+    fn bucket(at: usize, coordinate: usize) -> usize {
+        (at ^ coordinate) % MAX_STDLIB_FILES
+    }
+
+    fn insert(&mut self, bucket: usize, index: usize) {
+        self.next[index] = std::mem::replace(&mut self.heads[bucket], index as u8);
+    }
+
+    fn probe(&self, cursor: &mut u8, work: &mut usize) -> Result<Option<usize>, &'static str> {
+        if *cursor == u8::MAX {
+            return Ok(None);
+        }
+        stdlib_debit(work, 1)?;
+        let index = usize::from(*cursor);
+        *cursor = self.next[index];
+        Ok(Some(index))
+    }
 }
 
 fn bind_stdlib_search_words(
@@ -129,48 +162,50 @@ pub(super) fn bind_stdlib_search_words_metered(
     if members.capacity() != MAX_STDLIB_FILES {
         return Err(STDLIB_SEARCH);
     }
+    let mut buckets = StdlibBuckets::new(work)?;
+    stdlib_debit(work, MAX_STDLIB_FILES.div_ceil(64))?;
+    let mut matched = [false; MAX_STDLIB_FILES];
     visit(work, &mut |input, hash, work| {
         stdlib_debit(work, positions.len())?;
-        let mut matching = positions.iter().filter(|(_, expected)| *expected == hash);
-        let Some(&(position, _)) = matching.next() else {
+        let mut matching = positions.iter().enumerate().filter(|(_, row)| row.1 == hash);
+        let Some((slot, &(position, _))) = matching.next() else {
             return Ok(());
         };
         if matching.next().is_some() || members.len() == members.capacity() {
             return Err(STDLIB_SEARCH);
         }
         let member = (position, input);
-        // Pay each actual comparison and shifted row in the tiny bounded
-        // ordered set. No unaccounted sort or duplicate admission.
-        let mut lower = 0;
-        let mut upper = members.len();
-        while lower < upper {
-            let middle = lower + (upper - lower) / 2;
-            stdlib_debit(work, 1)?;
-            match members[middle].cmp(&member) {
-                std::cmp::Ordering::Less => lower = middle + 1,
-                std::cmp::Ordering::Greater => upper = middle,
-                std::cmp::Ordering::Equal => return Err(STDLIB_SEARCH),
-            }
-        }
-        stdlib_debit(work, 1 + members.len() - lower)?;
-        members.insert(lower, member);
-        Ok(())
-    })?;
-    if members.is_empty() {
-        return Err(STDLIB_SEARCH);
-    }
-    let first = members[0].0;
-    let mut position = first;
-    for rows in members.windows(2) {
-        if rows[0] == rows[1] {
-            return Err(STDLIB_SEARCH);
-        }
-        if rows[1].0 != position {
-            if rows[1].0 != position + 2 {
+        // Pay the bucket lookup, insertion and append. Every collision
+        // pays its own probe, including an exact duplicate.
+        stdlib_debit(work, 1)?;
+        let key = match input.unpack() {
+            InputRef::Produced { action, output } => action ^ output,
+            _ => 0,
+        };
+        let bucket = StdlibBuckets::bucket(position, key);
+        let mut cursor = buckets.heads[bucket];
+        while let Some(index) = buckets.probe(&mut cursor, work)? {
+            if members[index] == member {
                 return Err(STDLIB_SEARCH);
             }
-            position = rows[1].0;
         }
+        stdlib_debit(work, 2)?;
+        buckets.insert(bucket, members.len());
+        members.push(member);
+        matched[slot] = true;
+        Ok(())
+    })?;
+    // Only matched directories determine the span. Other -L operands
+    // may flank it, but no intervening word or unmatched group may split it.
+    stdlib_debit(work, positions.len())?;
+    let mut ordered = positions.iter().zip(&matched).filter_map(|(&(at, _), &hit)| hit.then_some(at));
+    let first = ordered.next().ok_or(STDLIB_SEARCH)?;
+    let mut position = first;
+    for at in ordered {
+        if at != position + 2 {
+            return Err(STDLIB_SEARCH);
+        }
+        position = at;
     }
     Ok(BoundStdlibSearch {
         range: [first - 1, position + 1],
@@ -1082,12 +1117,8 @@ pub(super) fn compare_stdlib_search_metered(
     };
     // A bucket only selects candidates. Keep every bound row, including
     // duplicate keys, so a second exact match still refuses the group.
-    const EMPTY: u8 = u8::MAX;
-    const _: () = assert!(MAX_STDLIB_FILES <= u8::MAX as usize);
-    let bucket = |at: usize, producer: usize| (at ^ producer) % MAX_STDLIB_FILES;
-    stdlib_debit(work, 3 * MAX_STDLIB_FILES.div_ceil(64))?;
-    let mut heads = [EMPTY; MAX_STDLIB_FILES];
-    let mut next = [EMPTY; MAX_STDLIB_FILES];
+    let mut buckets = StdlibBuckets::new(work)?;
+    stdlib_debit(work, MAX_STDLIB_FILES.div_ceil(64))?;
     let mut covered = [false; MAX_STDLIB_FILES];
     for (index, &(at, input)) in bound.members.iter().enumerate() {
         // Pay for the member, producer translation and bucket insertion.
@@ -1096,8 +1127,7 @@ pub(super) fn compare_stdlib_search_metered(
             return Err(STDLIB_SEARCH);
         };
         let producer = *counterparts.get(action).ok_or(STDLIB_SEARCH)?;
-        let head = &mut heads[bucket(at, producer)];
-        next[index] = std::mem::replace(head, index as u8);
+        buckets.insert(StdlibBuckets::bucket(at, producer), index);
     }
     let mut digest = Sha256::new();
     digest.update(b"slug.stage103.rustc-stdlib-observable-group-pair\0v1");
@@ -1124,11 +1154,8 @@ pub(super) fn compare_stdlib_search_metered(
         let position = local.range[0] + 2 * group + 1;
         let mut found = None;
         stdlib_debit(work, 1)?;
-        let mut cursor = heads[bucket(position, member.file.producer)];
-        while cursor != EMPTY {
-            stdlib_debit(work, 1)?;
-            let index = usize::from(cursor);
-            cursor = next[index];
+        let mut cursor = buckets.heads[StdlibBuckets::bucket(position, member.file.producer)];
+        while let Some(index) = buckets.probe(&mut cursor, work)? {
             let (at, input) = bound.members[index];
             if at != position {
                 continue;
@@ -1215,8 +1242,39 @@ fn check_paired_stdlib_search_groups() {
         compare_stdlib_search(bazel,slug,&[0,1,2,3,4],0,0,(input(1),input(1)),bound,local);
     let exact=compare(&graph(),&graph(),&candidate,&local).unwrap();
     assert_eq!(exact.1,2);
-    let alternate=bound(&argv,&[(2,0),(3,1),(4,0)]).unwrap();
+    let alternate=bound(&argv,&[(3,1),(2,0),(4,0)]).unwrap();
     assert_eq!(compare(&graph(),&graph(),&alternate,&local),Ok(exact));
+    // Visit the last directory first. Producers 130 and 2 collide, but
+    // only another occurrence of the same full coordinate is a duplicate.
+    let bind = |work: &mut usize| bind_stdlib_search_words_metered(
+        work, &words(&argv), 1, |work, record| {
+            for (action, group) in [(3, 1), (130, 0), (2, 0)] {
+                record(input(action), hashes[group], work)?;
+            }
+            Ok(())
+        },
+    );
+    // Word scan, scratch, three position scans and insertions, one
+    // collision and two positions checked for contiguous coverage.
+    let cost = 6 + 6 + 3 * (2 + 3) + 1 + 2;
+    let mut left = cost;
+    let indexed = bind(&mut left).unwrap();
+    assert_eq!((indexed.range, indexed.members.len(), left), ([2, 6], 3, 0));
+    assert!(bind(&mut (cost - 1)).is_err());
+    assert!(bound(&argv, &[(130, 0), (2, 0), (130, 0)]).is_err());
+    // A 36-member directory fits the same linear budget in reverse order.
+    let mut left = 4 + 6 + 36 * (1 + 3) + 1;
+    let dense = bind_stdlib_search_words_metered(&mut left, &words(&argv[..4]), 1, |work, record| {
+        for action in (2..38).rev() {
+            record(input(action), hashes[0], work)?;
+        }
+        Ok(())
+    }).unwrap();
+    assert_eq!((dense.range, dense.members.len(), left), ([2, 4], 36, 0));
+    let hole = ["rustc", "root.rs", "-L", argv[3], "-L", "unrelated", "-L", argv[5]];
+    assert!(bound(&hole, &[(3, 1), (2, 0)]).is_err());
+    let flank = ["rustc", "root.rs", "-L", "other", "-L", argv[3], "-L", argv[5], "-L", "other"];
+    assert_eq!(bound(&flank, &[(3, 1), (2, 0)]).unwrap().range, [4, 8]);
     let missing=bound(&argv,&[(2,0),(3,1)]).unwrap();
     assert!(compare(&graph(),&graph(),&missing,&local).is_err());
     let extra_local=StdlibSearchObservation {range:[2,6],members:vec![member(2,0),member(3,1)],digest:[1;32]};

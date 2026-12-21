@@ -27,6 +27,7 @@ use crate::runtime::aquery_receipt::rustc_wrapper::FamilyLinks;
 use crate::runtime::aquery_receipt::rustc_wrapper::FamilyPaths;
 use crate::runtime::aquery_receipt::rustc_wrapper::FamilyRequest;
 use crate::runtime::aquery_receipt::rustc_wrapper::LogicalWords;
+use crate::runtime::aquery_receipt::rustc_wrapper::MAX_FILES;
 use crate::runtime::aquery_receipt::rustc_wrapper::MAX_LINK_ROLES;
 use crate::runtime::aquery_receipt::rustc_wrapper::MAX_TREE_ROLES;
 use crate::runtime::aquery_receipt::rustc_wrapper::TreeRole;
@@ -129,32 +130,29 @@ fn extern_operands(
     // One registered AddAll follows the optional environment File. Keep
     // the singleton representation unambiguous and require all flags in
     // the original command, even if a sidecar leaves a pair out.
-    let args: [Option<(usize, u32)>; 2] = match (fields.remove("arg"), fields.remove("args")) {
-        (None, None) => [None; 2],
-        (Some(arg), None) if has_env => [
-            Some(serde_json::from_value(arg).map_err(|_| INVALID)?),
-            None,
-        ],
-        (None, Some(args)) => serde_json::from_value::<[_; 2]>(args)
-            .map_err(|_| INVALID)?
-            .map(Some),
+    let args = match (fields.remove("arg"), fields.remove("args")) {
+        (None, None) => Vec::new(),
+        (Some(arg), None) if has_env => vec![arg],
+        (None, Some(Value::Array(rows))) if (2..=MAX_FILES).contains(&rows.len()) => rows,
         _ => return Err(INVALID),
     };
     let start = operands.len();
-    for (at, id) in args.into_iter().flatten() {
+    let arg_count = args.len();
+    operands.try_reserve_exact(arg_count).map_err(|_| LIMIT)?;
+    for value in args {
+        let (at, id): (usize, u32) = serde_json::from_value(value).map_err(|_| INVALID)?;
         if at != 2 * (operands.len() + 1) || id == 0 || operands.iter().any(|op| op.2 == id) {
             return Err(INVALID);
         }
         operands.push((at, WrapperOperand::Arg, id));
     }
-    let arg_count = operands.len() - start;
     let flag = hash("--arg-file");
     let env_flag = hash("--env-file");
     if !fields.is_empty()
         || (multi || arg_count != 0) && trees.is_none()
         || hashes.iter().enumerate().any(|(i, h)| {
             let argument = i % 2 == 1 && (start..operands.len()).contains(&(i / 2));
-            (*h == flag) != argument || arg_count == 2 && (*h == env_flag) != (has_env && i == 1)
+            (*h == flag) != argument || arg_count >= 2 && (*h == env_flag) != (has_env && i == 1)
         })
     {
         return Err(INVALID);
@@ -457,19 +455,20 @@ impl Request {
         if self.link.is_some() {
             // Each argument is a regular co-output of a distinct Cargo
             // action. Match by producer, independently of tree order.
-            let mut previous = None;
-            for &(_, _, file) in link_args(&operands) {
-                if !debit_role_quote(work, operands.len()) {
+            let args = link_args(&operands);
+            for (i, &(_, _, file)) in args.iter().enumerate() {
+                if !debit_role_quote(work, operands.len() + i) {
                     return Err(LIMIT);
                 }
                 let InputRef::Produced { action, .. } = file.unpack() else {
                     return Err(INVALID);
                 };
-                if previous.replace(action) == Some(action)
+                let same_script = |other: PackedInputRef| matches!(other.unpack(), InputRef::Produced { action: producer, .. } if producer == action);
+                if args[..i].iter().any(|&(_, _, other)| same_script(other))
                     || !operands.iter().any(|&(_, kind, tree)| {
                         matches!(kind, WrapperOperand::Tree(TreeRole::SubstDir))
                             && tree != file
-                            && matches!(tree.unpack(), InputRef::Produced {action: producer, ..} if producer == action)
+                            && same_script(tree)
                     })
                 {
                     return Err(INVALID);
@@ -1273,7 +1272,7 @@ mod tests {
                 .pack()?,
                 hash(&path),
             ));
-            args.push([at, 90 + i]);
+            args.push([at, if i < 2 { 90 + i } else { 200 + i }]);
             words.extend(["--arg-file".into(), path]);
         }
         words.extend(
@@ -1473,6 +1472,65 @@ mod tests {
                 assert!(
                     link_fixture(env, 2, true, &[7, 8], |_, w| w[pos] = "--env-file".into())
                         .is_err()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn link_arg_series_checks_all_producers_and_keeps_the_wrapper_limit() {
+        for env in [false, true] {
+            for size in [3, 4, 5, 7, MAX_FILES, MAX_FILES + 1] {
+                let scripts = (7..7 + size).rev().collect::<Vec<_>>();
+                let result = link_fixture(env, size, true, &scripts, |_, _| {});
+                if size > MAX_FILES {
+                    assert!(result.is_err());
+                    continue;
+                }
+                let mut bound = result.unwrap();
+                let expected = FamilyRequest::LinkArg {
+                    env,
+                    args: size as u8,
+                    count: size as u8,
+                    direct: 2,
+                    search: 3,
+                };
+                assert_eq!(bound.reserve(&mut expected.quote()), Some(expected));
+                let files = link_args(&bound.operands);
+                assert_eq!(files.len(), size);
+                for (i, &action) in scripts.iter().enumerate() {
+                    assert_eq!(files[i].0, 2 * (i + 1 + usize::from(env)));
+                    assert_eq!(
+                        files[i].2,
+                        InputRef::Produced {
+                            action,
+                            output: i + 1
+                        }
+                        .pack()
+                        .unwrap()
+                    );
+                }
+                let mut repeated = scripts;
+                repeated[size - 1] = repeated[0];
+                assert!(link_fixture(env, size, true, &repeated, |_, _| {}).is_err());
+            }
+            let scripts = [11, 7, 10];
+            assert!(link_fixture(env, 5, true, &scripts, |_, _| {}).is_ok());
+            for edit in 0..5 {
+                assert!(
+                    link_fixture(env, 5, true, &scripts, |b, w| {
+                        let first = if env { 4 } else { 2 };
+                        match edit {
+                            0 => b["args"][2][1] = json!(90),
+                            1 => b["args"][2][0] = json!(first + 6),
+                            2 => w.swap(first, first + 4),
+                            3 => w[first + 3] = "--subst".into(),
+                            _ => {
+                                b["args"].as_array_mut().unwrap().pop();
+                            }
+                        }
+                    })
+                    .is_err()
                 );
             }
         }
