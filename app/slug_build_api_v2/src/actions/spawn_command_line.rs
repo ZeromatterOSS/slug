@@ -455,24 +455,22 @@ impl SpawnSpec {
         }
         let (recipe, argument, end) = spill?;
         let primary = self.outputs().first()?;
+        // Canonical Bzlmod repository names use literal '+' separators.
+        // Keep the receipt JSON-safe and let execution validate the path.
         if primary.kind() != ActionOutputKind::File
             || primary.path().len() > 1024
             || !primary
                 .path()
                 .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || b"_./-".contains(&byte))
-            || validate_output(primary).is_err()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"_./-+".contains(&byte))
         {
             return None;
         }
-        let path = virtual_param_path(primary.path(), 0);
-        if self
-            .outputs()
-            .iter()
-            .any(|output| paths_conflict(&path, output.path()))
-        {
-            return None;
-        }
+        // Multiline retains every word. Execution also charges the @flag
+        // and checks the destination against every declared output.
+        let mut budget = ExpansionBudget::default();
+        budget.charge(argv.len(), 0).ok()?;
+        let (path, _) = self.prepare_param_destination("@%s", 0, &mut budget).ok()?;
         let lines = &argv[argument..end];
         if lines.is_empty() || lines.len() > ForcedMultilineParamCommitment::MAX_WORDS {
             return None;

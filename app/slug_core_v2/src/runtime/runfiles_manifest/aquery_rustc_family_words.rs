@@ -208,6 +208,9 @@ pub(super) struct Totals {
     members: usize,
     counts: [usize; 3],
     digest: Sha256,
+    plus_primaries: usize,
+    prior_complete: usize,
+    prior_digest: Sha256,
     open_kinds: BTreeMap<&'static str, usize>,
     refusals: BTreeMap<&'static str, usize>,
     first_open: Option<Value>,
@@ -226,7 +229,10 @@ impl Totals {
             env_files: 0,
             members: 0,
             counts: [0; 3],
+            prior_digest: digest.clone(),
             digest,
+            plus_primaries: 0,
+            prior_complete: 0,
             open_kinds: BTreeMap::new(),
             refusals: BTreeMap::new(),
             first_open: None,
@@ -322,6 +328,7 @@ impl Totals {
             paired.sort_unstable_by_key(|role| role.position);
             let comparison = pair::compare_ordered_words(&bound.words, &actual, &paired, &paired)?;
             self.compared += 1;
+            self.plus_primaries += usize::from(paths.primary_has_plus);
             self.members += paths.stdlib.members.len();
             self.env_files += usize::from(bound.env.is_some());
             for (count, n) in self.counts.iter_mut().zip(comparison.counts) {
@@ -340,10 +347,19 @@ impl Totals {
                 return Ok(false);
             }
             self.complete += 1;
-            for value in [left, right, actual.hashes.len()] {
-                self.digest.update((value as u32).to_be_bytes());
+            let commit = |digest: &mut Sha256| {
+                for value in [left, right, actual.hashes.len()] {
+                    digest.update((value as u32).to_be_bytes());
+                }
+                digest.update(comparison.digest);
+            };
+            commit(&mut self.digest);
+            // Replay the prior primary alphabet on these exact successful
+            // comparisons, preserving the original order and digest domain.
+            if !paths.primary_has_plus {
+                self.prior_complete += 1;
+                commit(&mut self.prior_digest);
             }
-            self.digest.update(comparison.digest);
             Ok(true)
         })();
         result.unwrap_or_else(|reason| {
@@ -360,6 +376,9 @@ impl Totals {
             "word_counts":self.counts,"first_open":self.first_open,
             "first_open_by_grammar":self.open_kinds,"refusals":self.refusals,
             "env_files":self.env_files,"stdlib_members":self.members,"work_left":self.work,
+            "plus_primaries":self.plus_primaries,
+            "prior_alphabet_complete":self.prior_complete,
+            "prior_alphabet_sha256":(self.prior_complete>0).then(||hex::encode(self.prior_digest.finalize())),
             "complete_sha256":(self.complete>0).then(||hex::encode(self.digest.finalize())),
         })
     }
@@ -520,7 +539,7 @@ mod tests {
         for at in [0, 2, 4, 6, 8] {
             argv[at] = format!("slug/{}", argv[at]);
         }
-        let compare = |argv: &[String], anchor, env, stdlib, equal| {
+        let compare = |argv: &[String], anchor, env, stdlib, equal, primary_has_plus| {
             let mut totals = Totals::new(1);
             totals.work = 100_000;
             let mut bound = bind("tc", "env").unwrap();
@@ -530,6 +549,7 @@ mod tests {
                 output: &outputs[i],
             };
             let paths = FamilyPaths {
+                primary_has_plus,
                 donor: file(anchor),
                 position: 6,
                 env: Some((2, file(env))),
@@ -567,23 +587,31 @@ mod tests {
             );
             (complete, totals.finish())
         };
-        let (complete, report) = compare(&argv, 1, 3, 2, true);
+        let (complete, report) = compare(&argv, 1, 3, 2, true, false);
         assert!(complete);
         assert_eq!(report["word_counts"], json!([6, 5, 0]));
         assert_eq!(report["complete"], 1);
+        assert_eq!(report["prior_alphabet_complete"], 1);
+        assert_eq!(report["prior_alphabet_sha256"], report["complete_sha256"]);
+        let (complete, external) = compare(&argv, 1, 3, 2, true, true);
+        assert!(complete);
+        assert_eq!(external["plus_primaries"], 1);
+        assert_eq!(external["complete_sha256"], report["complete_sha256"]);
+        assert_eq!(external["prior_alphabet_complete"], 0);
+        assert!(external["prior_alphabet_sha256"].is_null());
         for (anchor, env, stdlib, equal) in [
             (2, 3, 2, true),
             (1, 2, 2, true),
             (1, 3, 3, true),
             (1, 3, 2, false),
         ] {
-            let (complete, report) = compare(&argv, anchor, env, stdlib, equal);
+            let (complete, report) = compare(&argv, anchor, env, stdlib, equal, false);
             assert!(!complete);
             assert_eq!(report["refused"], 1);
         }
-        assert!(!compare(&argv[..10], 1, 3, 2, true).0);
+        assert!(!compare(&argv[..10], 1, 3, 2, true, false).0);
         argv.swap(9, 10);
-        let (complete, report) = compare(&argv, 1, 3, 2, true);
+        let (complete, report) = compare(&argv, 1, 3, 2, true, false);
         assert!(!complete);
         assert_eq!(report["word_counts"], json!([4, 5, 2]));
         assert!(report["complete_sha256"].is_null());

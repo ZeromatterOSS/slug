@@ -1905,6 +1905,122 @@ fn conditional_param_file_accounts_for_prior_spills_and_never_looks_ahead() {
 }
 
 #[test]
+fn external_multiline_observation_matches_execution_and_keeps_path_guards() {
+    use sha2::Digest;
+    use sha2::Sha256;
+    use slug_build_api_v2::UnsupportedTreeArgsDirectoryContext;
+    use slug_build_api_v2::actions::ForcedMultilineParamCommitment;
+
+    // The library output in wp906-compression-leaf-build-2026-10-06.json.
+    // Use the ordinary Slug configuration root with the exact Bazel suffix.
+    const OUTPUT: &str =
+        "external/rules_rust++crate+slug_crates__lzma-sys-0.1.20/liblzma_sys-2633182171.rlib";
+    let spawn = |outputs: &[&str], tail: &str| {
+        param_spawn(
+            vec![
+                RetainedCommandLineSegment::LiteralRun(vec!["--".into(), "rustc".into()].into()),
+                param_args(
+                    RetainedParamFileFormat::Multiline,
+                    &[
+                        (None, "src/lib.rs"),
+                        (None, "--cfg=one"),
+                        (None, "--cfg=one"),
+                    ],
+                    Some(("@%s", true)),
+                ),
+                RetainedCommandLineSegment::LiteralRun(vec![tail.into()].into()),
+            ],
+            outputs,
+        )
+    };
+    let observe = |spec: &SpawnSpec| {
+        let render = spec
+            .observe_unspilled_argv(&UnsupportedTreeArgsDirectoryContext, Vec::with_capacity(4))
+            .unwrap();
+        spec.observe_forced_multiline_param(render.argv(), render.segment_ends())
+    };
+    let spec = spawn(&[OUTPUT], "--test");
+    let expanded = spec
+        .expand_param_files_with_context(&UnsupportedTreeArgsDirectoryContext, 0)
+        .unwrap();
+    let [file] = expanded.param_files() else {
+        panic!("expected one forced spill")
+    };
+    let path = root_support::exec_path(&format!("{OUTPUT}-0.params"));
+    let flag = format!("@{path}");
+    assert_eq!(file.path(), path);
+    assert_eq!(file.bytes(), b"src/lib.rs\n--cfg=one\n--cfg=one\n");
+    assert_eq!(
+        expanded.argv(),
+        ["tools/runner", "--", "rustc", &flag, "--test"]
+    );
+    let proof = observe(&spec).expect("external primary has an observable forced spill");
+    assert_eq!(proof.primary, root_support::exec_path(OUTPUT));
+    assert_eq!(proof.path, file.path());
+    assert_eq!((proof.argument, proof.lines), (3, 3));
+    assert_eq!(
+        proof.digest,
+        format!("{:x}/{}", Sha256::digest(file.bytes()), file.bytes().len())
+    );
+    assert_eq!(
+        Some(proof.argv_sha256),
+        ForcedMultilineParamCommitment::argv_sha256(expanded.argv().iter().map(String::as_str))
+    );
+    assert!(observe(&spawn(&[OUTPUT], &flag)).is_none());
+    for conflict in [
+        format!("{OUTPUT}-0.params"),
+        format!("{OUTPUT}-0.params/child"),
+        "external".to_owned(),
+    ] {
+        let spec = spawn(&[OUTPUT, &conflict], "--test");
+        assert!(spec.expand_forced_param_files().is_err());
+        assert!(observe(&spec).is_none());
+    }
+    for path in [
+        "repo+/../out",
+        "repo+//out",
+        "repo+/out name",
+        "repo+/out\"",
+        "repo+/%2f",
+    ] {
+        assert!(observe(&spawn(&[path], "--test")).is_none());
+    }
+}
+
+#[test]
+fn forced_param_observation_counts_the_spill_flag_against_the_output_limit() {
+    use slug_build_api_v2::UnsupportedTreeArgsDirectoryContext;
+    use slug_build_api_v2::callable_graph::CALLABLE_GRAPH_NODE_LIMIT;
+
+    // The executable, one line and the flag each take a slot in the
+    // execution budget. Only the first two occur in the unspilled render.
+    for (extra, fits) in [(0, true), (1, false)] {
+        let spec = param_spawn(
+            vec![
+                RetainedCommandLineSegment::LiteralRun(
+                    vec!["x".into(); CALLABLE_GRAPH_NODE_LIMIT - 3 + extra].into(),
+                ),
+                param_args(
+                    RetainedParamFileFormat::Multiline,
+                    &[(None, "line")],
+                    Some(("@%s", true)),
+                ),
+            ],
+            &["pkg/out"],
+        );
+        let render = spec
+            .observe_unspilled_argv(&UnsupportedTreeArgsDirectoryContext, Vec::with_capacity(3))
+            .unwrap();
+        assert_eq!(spec.expand_forced_param_files().is_ok(), fits);
+        assert_eq!(
+            spec.observe_forced_multiline_param(render.argv(), render.segment_ends())
+                .is_some(),
+            fits
+        );
+    }
+}
+
+#[test]
 fn forced_param_files_reject_unowned_limits_invalid_paths_and_output_collisions() {
     use slug_build_api_v2::SpawnCommandLineError;
     let forced = || param_args(RetainedParamFileFormat::Multiline, &[], Some(("@%s", true)));

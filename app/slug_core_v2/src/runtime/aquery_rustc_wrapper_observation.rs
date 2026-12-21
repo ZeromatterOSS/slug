@@ -798,6 +798,8 @@ pub(in crate::runtime) struct FamilyProbe<'a> {
 }
 
 pub(in crate::runtime) struct FamilyPaths<'a> {
+    // Diagnostic only. No File identity is inferred from the spelling.
+    pub(in crate::runtime) primary_has_plus: bool,
     pub(in crate::runtime) donor: ArtifactSlot<'a>,
     pub(in crate::runtime) position: usize,
     pub(in crate::runtime) stdlib: StdlibSearchObservation<'a>,
@@ -842,12 +844,13 @@ impl<'a> FamilyProbe<'a> {
             return Err(SCOPE);
         }
         let spawn = action.spawn_spec().ok_or(SCOPE)?;
-        let observed = observed
-            .filter(|o| o.execution_directories_for(spawn))
-            .ok_or(RANGE)?;
+        let observed = observed.ok_or("rustc_family_render_unavailable")?;
+        if !observed.execution_directories_for(spawn) {
+            return Err("rustc_family_render_context");
+        }
         let parameter = spawn
             .observe_forced_multiline_param(observed.argv(), observed.segment_ends())
-            .ok_or(RANGE)?;
+            .ok_or("rustc_family_forced_multiline")?;
         let rendered = RustcRenderedCalls {
             observed,
             parameter: &parameter,
@@ -875,6 +878,7 @@ impl<'a> FamilyProbe<'a> {
             None
         };
         Ok(FamilyPaths {
+            primary_has_plus: parameter.primary.contains('+'),
             donor,
             position: proof.positions[2],
             stdlib,
@@ -890,21 +894,51 @@ fn family_env_input(
     file: &AnalysisArtifact,
     remaining: &mut usize,
 ) -> Result<(), &'static str> {
+    use slug_build_api_v2::AnalysisDepsetSuccessor;
     use slug_build_api_v2::ArtifactInputSource;
+    use slug_build_api_v2::depset::DepsetTraversalError;
     const OPEN: &str = "rustc_family_env_input";
     let mut charge = |visits: usize, bytes: usize| {
         *remaining = remaining
             .checked_sub(visits + bytes.div_ceil(64))
-            .ok_or(OPEN)?;
+            .ok_or("rustc_family_env_work")?;
         Ok::<_, &'static str>(())
     };
     for input in inputs.sources() {
         charge(1, 0)?;
         let found = match input {
             ArtifactInputSource::Direct(value) => value == file,
-            ArtifactInputSource::Depset(set) => set
-                .contains_charged(file, &mut charge, || OPEN)
-                .map_err(|_| OPEN)?,
+            ArtifactInputSource::Depset(set) => {
+                // rustc.bzl collect_inputs puts build_env_files directly on
+                // the compile_inputs root, alongside transitive toolchains.
+                // An exact direct match proves membership without walking
+                // those children. The paired graph still checks all edges.
+                charge(1, 0)?;
+                let slots = set.retained_depset().successors();
+                charge(slots.len(), 0)?;
+                let mut transitive = false;
+                for slot in slots {
+                    match slot {
+                        AnalysisDepsetSuccessor::Direct(value) => {
+                            charge(1, 0)?;
+                            let AnalysisValueKind::Artifact(actual) = value.kind() else {
+                                return Err(OPEN);
+                            };
+                            if actual == file {
+                                return Ok(());
+                            }
+                        }
+                        AnalysisDepsetSuccessor::Transitive(_) => transitive = true,
+                    }
+                }
+                transitive
+                    && set.contains_charged(file, &mut charge, || OPEN).map_err(
+                        |err| match err {
+                            DepsetTraversalError::Operation(reason) => reason,
+                            _ => OPEN,
+                        },
+                    )?
+            }
             ArtifactInputSource::FilesToRun(_) => false,
         };
         if found {
@@ -912,6 +946,74 @@ fn family_env_input(
         }
     }
     Err(OPEN)
+}
+
+#[test]
+fn family_env_file_requires_the_exact_input_within_the_shared_visit_limit() {
+    use slug_build_api_v2::AnalysisConfiguredTargetKey;
+    use slug_build_api_v2::AnalysisDepset;
+    use slug_build_api_v2::AnalysisValue;
+    use slug_build_api_v2::ArtifactInputSource;
+    use slug_build_api_v2::ArtifactInputs;
+    use slug_build_api_v2::DepsetOrder;
+    use slug_build_api_v2::FilesToRunProvider;
+    use slug_build_api_v2::RetainedArtifactInputs;
+    let root = crate::runtime::configured_output::test_root();
+    let file = |owner| AnalysisArtifact::Derived {
+        owner: AnalysisConfiguredTargetKey::new(
+            CanonicalLabel::parse(owner).unwrap(),
+            root.configuration().canonical_bytes(),
+        ),
+        output: ActionOutput::new(root.clone(), "cargo.env", ActionOutputKind::File),
+    };
+    let env = file("@@//:env");
+    let other = file("@@//:foreign");
+    assert_eq!(env.path(), other.path());
+    let row = |file: &AnalysisArtifact, children| {
+        AnalysisDepset::new(
+            DepsetOrder::Default,
+            vec![AnalysisValue::artifact(file.clone())],
+            children,
+        )
+        .unwrap()
+    };
+    let input = |set| {
+        ArtifactInputs::new(vec![ArtifactInputSource::Depset(
+            RetainedArtifactInputs::new(set).unwrap(),
+        )])
+    };
+    // A singleton child would be inlined into the root as a direct leaf.
+    let child = |member: &AnalysisArtifact| row(member, vec![row(&file("@@//:second"), vec![])]);
+    let direct_root = row(&env, vec![child(&other)]);
+    assert!(direct_root.successors().any(|slot| matches!(
+        slot,
+        slug_build_api_v2::AnalysisDepsetSuccessor::Transitive(_)
+    )));
+    let direct = input(direct_root);
+    // Source, root, two slots and one exact comparison. No child scratch fits.
+    let mut exact = 5;
+    assert_eq!(family_env_input(&direct, &env, &mut exact), Ok(()));
+    assert_eq!(exact, 0);
+    assert_eq!(
+        family_env_input(&direct, &env, &mut 4),
+        Err("rustc_family_env_work")
+    );
+    let nested = input(row(&other, vec![child(&env)]));
+    assert_eq!(
+        family_env_input(&nested, &env, &mut 5),
+        Err("rustc_family_env_work")
+    );
+    assert_eq!(family_env_input(&nested, &env, &mut 2048), Ok(()));
+    let executable = FilesToRunProvider::single_executable_without_support(env.clone());
+    for wrong in [
+        input(row(&other, vec![])),
+        ArtifactInputs::new(vec![ArtifactInputSource::FilesToRun(executable)]),
+    ] {
+        assert_eq!(
+            family_env_input(&wrong, &env, &mut 2048),
+            Err("rustc_family_env_input")
+        );
+    }
 }
 
 fn verify_wrapper_words(
