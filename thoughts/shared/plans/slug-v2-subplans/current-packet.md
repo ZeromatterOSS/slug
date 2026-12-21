@@ -6,19 +6,20 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 
 ## Next check
 
-Recover the sixth Rustc cohort. Keep the one-time broad candidate
-scan out of the input path cache. Preserve the sysroot declaration
-index, exact input membership, whole owners and the 256 KiB cache.
-On six saved queries this reduced path visits from 823,428 to 614,659
-and left 201,725 of 2,000,000 capture visits. The replay preserved all
-prior rows and projected 381 literal rows and 334 ordered commands.
-The new rows still need installed verification.
+Recover the seventh whole Rustc cohort. In a replay of seven held
+queries, discarding the previous membership map when it exceeded three
+times the new input count preserved all prior rows. Rebuilding from
+exact graph IDs left 69,430 of 2,000,000 visits and projected 445 literal
+rows and 398 ordered commands. Two more `indoc` commands use the literal
+`--extern proc_macro` without a File. Check the pinned edition, crate type
+and position before admitting them. These projections need installed proof.
 
-Use `capture_rustc(..., prior_prefix_count=127, ordered_words=True)`.
-Keep the shared 4 MiB wire limit and the 16 KiB replay buffer. Verify
-all 318 prior literal rows and replay the 273 complete primary IDs with
-`ordered_subset_sha256`. Measure Slug's separate work allowance before
-admitting 61 more commands. Preserve prior coverage on refusal.
+Keep `capture_rustc(..., prior_prefix_count=127, ordered_words=True)`,
+the 4 MiB wire limit and separate Slug work allowances. The 16 KiB
+replay buffer holds only 341 current frames. Use a lossless encoding
+that preserves the digest input and refuses overflow. Replay all 334
+prior primary IDs with `ordered_subset_sha256` in the same render.
+Preserve earlier evidence on refusal.
 
 Preserve the installed Cquery comparison on changes to this path. Use the
 Linux x86-64 O3 `slug_core_v2` library harness, pinned nightly, feature
@@ -37,27 +38,26 @@ identity before comparing the old rows. Coverage can vary between runs.
 
 ## Current result and next checks
 
-Clean `78650fe97` plus tree `52b727196` passed
-`installed_production_generated_edges` in 1,411 s (Linux O3 image
-`33c40d74…`). Bazel 9.2 graph `b219b28b…` paired 4,027 actions, 80,160
+Clean `79d9f2df3` plus tree `432e28ff4` passed
+`installed_production_generated_edges` in 1,409 s (Linux O3 image
+`5a23ccf6…`). Bazel 9.2 graph `7f18f1fa…` paired 4,027 actions, 80,160
 generated and 305,850 Source memberships. All 126 Cargo and eight C++
-commands matched. Of 947 Rustc actions, 273 matched every logical
-argument in order (`1965136c…`) and 674 remain open. Execution bytes
+commands matched. Of 947 Rustc actions, 334 matched every logical
+argument in order (`cfa79d46…`) and 613 remain open. Execution bytes
 and ActionKeys remain deferred.
 
-The 15 new commands combined local Cargo OUT_DIR with externs and
-search paths. They matched 30 environment Files, 70 argument Files,
-43 direct aliases, 63 search directories and 40 transitive trees.
-Across 13,084 words, 9,596 matched exactly and 3,488 by paired roles.
-No requested command was refused. Ordered checks left 203,887 visits.
-Replay reproduced all 258 prior commands (`2be0f5f9…`) and the 240,
-215, 184, 159, 151, 125, 117 and ten command subsets.
+The 61 new commands added 594 search directories, 177 direct aliases,
+82 transitive trees, 68 environment Files and 42 argument Files. Across
+16,509 words, 11,708 matched exactly and 4,801 by paired roles. No
+requested command was refused. Ordered checks left 161,989 visits.
+Replay reproduced all 273 prior commands (`1965136c…`) and the 258,
+240, 215, 184, 159, 151, 125, 117 and ten command subsets.
 
-All 318 literal projections matched across five cohorts.
-The sixth stopped during input membership. Both sidecars used 2,826,308
-bytes. All 3,867 literals, 311 compilers, 311 wrappers, 30 link paths
-and 311 output directories matched. The 127-ID prefix retained its
-paired digest `2b659187…`. Role checks left 996,413 visits.
+All 381 literal projections matched across six cohorts. The seventh
+stopped during input membership. Both sidecars used 3,098,381 bytes.
+All 4,648 literals, 374 compilers, 374 wrappers, 37 link paths and 374
+output directories matched. The 127-ID prefix retained its paired
+digest `2b659187…`. Role checks left 838,505 visits.
 
 Clean `40373365a` plus tree `d1a440e80` (Linux O3 image `534aa2a6…`,
 2,556 s) passed `installed_production_generated_edges`. Bazel 9.2 graph

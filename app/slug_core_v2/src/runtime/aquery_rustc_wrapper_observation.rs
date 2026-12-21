@@ -17,6 +17,7 @@ use slug_identity_v2::CanonicalLabel;
 use slug_query_v2::receipt::GraphReceiptError;
 use slug_query_v2::receipt::GraphReceiptLimit;
 
+use super::rustc_extern::matches_direct;
 use super::rustc_sysroot::SysrootDonor;
 use super::{
     MAX_PATH_BYTES, Producers, RustcObservedCallRanges, RustcObservedCalls, RustcRenderedCalls,
@@ -45,26 +46,52 @@ impl LogicalWords {
     pub(in crate::runtime) fn capture(
         argv: &[String], primary_roles: Vec<(u16, &'static str)>,
     ) -> Result<Self, &'static str> {
-        let mut hashes = Vec::new();
+        let (_, words) = Self::summarize(argv, true, |_, _| {})?;
+        let mut words = words.ok_or(LOGICAL)?;
+        words.primary_roles = primary_roles;
+        Ok(words)
+    }
+
+    /// Validate and frame the render once for both the literal and ordered
+    /// comparisons. Failure to reserve optional word hashes must leave the
+    /// independent raw and literal summaries available.
+    pub(in crate::runtime) fn summarize(
+        argv: &[String],
+        ordered: bool,
+        mut visit: impl FnMut(usize, &str),
+    ) -> Result<([u8; 32], Option<Self>), &'static str> {
         if argv.is_empty() || argv.len() > MAX_WORDS {
             return Err(LOGICAL);
         }
-        hashes.try_reserve_exact(argv.len()).map_err(|_| LOGICAL)?;
-        // Keep only one closed grammar byte per actual word. The optional
-        // diagnosis has no effect on either raw or normalized authority.
+        let mut hashes = Vec::new();
+        let ordered = ordered && hashes.try_reserve_exact(argv.len()).is_ok();
         let mut grammar = Vec::new();
-        let mut grammar = grammar.try_reserve_exact(argv.len()).ok().map(|_| grammar);
+        let mut grammar =
+            (ordered && grammar.try_reserve_exact(argv.len()).is_ok()).then_some(grammar);
         let mut search_operand = false;
+        let mut position = 0;
         let raw_sha256 = Self::digest(argv, |word| {
-            hashes.push(Sha256::digest(word.as_bytes()).into());
+            visit(position, word);
+            position += 1;
+            if ordered {
+                hashes.push(Sha256::digest(word.as_bytes()).into());
+            }
             if let Some(grammar) = grammar.as_mut() {
                 grammar.push(if search_operand && word.contains('/') && !word.starts_with('-') {
                     16
-                } else { word_grammar(word) });
+                } else {
+                    word_grammar(word)
+                });
+                search_operand = word == "-L";
             }
-            search_operand = word == "-L";
         })?;
-        Ok(Self { raw_sha256, hashes, primary_roles, grammar })
+        let words = ordered.then_some(Self {
+            raw_sha256,
+            hashes,
+            primary_roles: Vec::new(),
+            grammar,
+        });
+        Ok((raw_sha256, words))
     }
 
     pub(super) fn digest(argv: &[String], mut visit: impl FnMut(&str)) -> Result<[u8; 32], &'static str> {
@@ -941,6 +968,16 @@ struct ExternProbe {
 
 const LINK: &str = "rustc_family_single_extern";
 
+// A successful direct member paid for the path byte by byte twice:
+// direct_file checked the mapper word and finish checked the render.
+// Keep the full control-byte and alias scans, both sets of slice checks,
+// and one more path comparison for the typed direct/search File join.
+fn direct_spare_visits(alias: &str, path: &str) -> usize {
+    let path_blocks = path.len().div_ceil(64);
+    let slices = 2 + alias.len().div_ceil(64) + path_blocks;
+    path.len().saturating_sub(slices) + path.len().saturating_sub(slices + path_blocks)
+}
+
 // Keep the final slash offset with the exact immutable File verified by
 // the mapper. The rendered comparison needs no second path scan.
 struct SearchContributor {
@@ -949,6 +986,13 @@ struct SearchContributor {
 }
 
 impl SearchContributor {
+    // observe compared the directory as a single slice, then inspected
+    // every remaining byte for another slash.
+    fn spare_visits(&self) -> usize {
+        let bytes = usize::from(self.parent_bytes);
+        bytes - bytes.div_ceil(64)
+    }
+
     fn observe(
         file: &AnalysisArtifact,
         word: &str,
@@ -962,13 +1006,16 @@ impl SearchContributor {
             return Err(LINK);
         }
         super::rustc_contributors::debit(work, 2 + path.len())?;
-        let (parent, _) = path.rsplit_once('/').ok_or(LINK)?;
-        if parent.is_empty() || word != parent {
+        let leaf = path
+            .strip_prefix(word)
+            .and_then(|tail| tail.strip_prefix('/'))
+            .ok_or(LINK)?;
+        if word.is_empty() || leaf.contains('/') {
             return Err(LINK);
         }
         Ok(Self {
             file: file.clone(),
-            parent_bytes: u16::try_from(parent.len()).map_err(|_| LINK)?,
+            parent_bytes: u16::try_from(word.len()).map_err(|_| LINK)?,
         })
     }
 
@@ -1072,6 +1119,9 @@ impl ExternProbe {
         links.search.try_reserve_exact(search.len()).map_err(|_| LINK)?;
         links.direct.try_reserve_exact(direct.len()).map_err(|_| LINK)?;
 
+        // Keep every original local debit, even on a mismatch. Only a
+        // completed probe can return unused visits to the shared budget.
+        let mut spare = 0usize;
         // Prove every search member, including those with no direct alias.
         // The singleton resolves the direct File as before. Its contributor
         // is checked for exact equality below, independently of allocation.
@@ -1104,6 +1154,7 @@ impl ExternProbe {
             if arguments.is_none() {
                 family_input(spawn.inputs(), file, &mut self.work, if multi { 5 } else { 3 })?;
             }
+            spare += contributor.spare_visits();
             links.search.push((at, slot));
         }
         if let Some((args, prefix, remaining)) = arguments {
@@ -1148,12 +1199,13 @@ impl ExternProbe {
             {
                 return Err("rustc_family_direct_member");
             }
+            spare += direct_spare_visits(&alias, path);
             links.direct.push((at, alias, ArtifactSlot {
                 producer: slot.producer,
                 output: slot.output,
             }));
         }
-        Ok((links, self.work))
+        Ok((links, self.work.checked_add(spare).ok_or(LINK)?))
     }
 }
 
@@ -1181,10 +1233,6 @@ fn check_link_ranges(
     Ok(())
 }
 
-fn matches_direct(word: &str, alias: &str, path: &str) -> bool {
-    word.strip_prefix("--extern=").and_then(|pair| pair.split_once('=')) == Some((alias, path))
-}
-
 fn matches_search(argv: &[String], start: usize, at: usize, parent: &str) -> bool {
     argv[at].strip_prefix("-Ldependency=") == Some(parent)
         && !argv[start..at].contains(&argv[at])
@@ -1198,11 +1246,23 @@ fn single_extern_ranges_bind_alias_and_directory_to_one_file() {
     assert!(matches_direct(&argv[0], "alias", path));
     assert!(!matches_direct(&argv[0], "other", path));
     assert!(!matches_direct(&argv[0], "alias", "bin/libalias.rlib"));
+    assert!(!matches_direct("--extern=alias=x=y", "alias=x", "y"));
+    assert!(matches_direct("--extern=alias=x=y", "alias", "x=y"));
     assert!(check_link_ranges(&argv, &(0..2), &(1..2), [1, 1]).is_err());
     assert!(check_link_ranges(&argv, &(0..1), &(2..3), [1, 1]).is_err());
     assert!(matches_search(&argv, 1, 1, "bin"));
     let wrong = [argv[0].clone(), "-Ldependency=other".to_owned()];
     assert!(!matches_search(&wrong, 1, 1, "bin"));
+}
+
+#[test]
+fn direct_slice_settlement_retains_alias_path_and_typed_comparisons() {
+    let path = "x".repeat(128);
+    assert_eq!(direct_spare_visits("alias", "x"), 0);
+    assert_eq!(direct_spare_visits(&"x".repeat(64), &path), 256 - 2 * 5 - 2);
+    assert_eq!(direct_spare_visits(&"x".repeat(65), &path), 256 - 2 * 6 - 2);
+    let longer = format!("{path}x");
+    assert_eq!(direct_spare_visits("alias", &longer), 258 - 2 * 6 - 3);
 }
 
 #[test]
@@ -1223,10 +1283,20 @@ fn verified_search_directory_retains_the_exact_mapper_boundary() {
     let mut work = cost;
     let entry = SearchContributor::observe(&file, parent, &mut work).unwrap();
     assert_eq!(work, 0);
+    assert_eq!(
+        cost - entry.spare_visits(),
+        2 + parent.len().div_ceil(64) + "/lib.rlib".len()
+    );
     assert!(SearchContributor::observe(&file, parent, &mut (cost - 1)).is_err());
     let mut work = cost;
     let ancestor = parent.strip_suffix("/λ").unwrap();
     assert!(SearchContributor::observe(&file, ancestor, &mut work).is_err());
+    assert_eq!(work, 0);
+    for wrong in ["", &format!("{parent}/"), &format!("{parent}/lib"), &path] {
+        let mut work = cost;
+        assert!(SearchContributor::observe(&file, wrong, &mut work).is_err());
+        assert_eq!(work, 0);
+    }
     assert_eq!(entry.parent(), Ok(parent));
     let argv = [
         format!("-Ldependency={parent}"),

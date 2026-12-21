@@ -1721,6 +1721,50 @@ class BootstrapFamilyCommandCaptureTest(unittest.TestCase):
         broad["depSetOfFiles"][0]["directArtifactIds"].append(4)
         self.assertEqual(self._compiler_capture(broad, words)[0], row)
 
+    def test_family_broad_candidates_leave_cache_for_declared_inputs(self):
+        from tools.v2_oracle import bootstrap_action_family_commands as family
+
+        broad, words = self._compiler_fixture()
+        fragments = broad["pathFragments"]
+        compiler = words[4]
+        marker = words[6].removeprefix("--sysroot=") + "/" + graph.SYSROOT_ANCHOR
+        parent = fragments[broad["artifacts"][2]["pathFragmentId"] - 1]["parentId"]
+        prefix = compiler.rsplit("/", 1)[0]
+        siblings = range(8, 16)
+        for artifact in siblings:
+            fragments.append({"id": len(fragments) + 1, "label": f"tool{artifact}", "parentId": parent})
+            broad["artifacts"].append({"id": artifact, "pathFragmentId": len(fragments)})
+        broad["depSetOfFiles"][0]["directArtifactIds"] = [3, *siblings]
+        # After the declarations there is room for exactly the shared input
+        # parent. A single candidate output ancestor would displace it.
+        room = sum(len(path.encode()) + 128 for path in (compiler, marker, prefix))
+        enable = family.FamilyGraphJoin.enable_path_cache
+
+        def capture(short=0, *, foreign=False):
+            def limited(tables):
+                enable(tables)
+                if 3 in tables["artifacts"]:  # narrow compiler ID is 30
+                    tables["path_cache_left"] = room - short
+                elif foreign:
+                    # Same fragment number in the other decoded graph.
+                    tables["pathFragments"][parent]["label"] = "other"
+
+            with patch.object(family.FamilyGraphJoin, "enable_path_cache", staticmethod(limited)):
+                return self._family_capture(broad, words)
+
+        full, stats = capture()
+        cold, misses = capture(short=1)
+        self.assertEqual(full, cold)
+        self.assertIn("compiler", [role[1] for role in full["actions"][1][7]])
+        offered, left, spent, _ = stats["work"]
+        self.assertEqual(misses["work"][2]["path"] - spent["path"], len(siblings) * prefix.count("/"))
+        with patch.object(graph, "RUST_WORK_LIMIT", offered - left):
+            self.assertEqual(capture()[0], full)
+            self.assertEqual(capture(short=1)[0]["cohorts"], [[2, 0, "work_bound"]])
+        refused, failed = capture(foreign=True)
+        self.assertEqual(failed["last_refusal_stage"], "membership")
+        self.assertEqual(refused["actions"], [])
+
     def test_family_sysroot_declarations_share_the_path_cache(self):
         from tools.v2_oracle import bootstrap_action_family_commands as family
         broad, words = self._compiler_fixture()

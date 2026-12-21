@@ -966,6 +966,9 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
         all_rows.append([primary, family])
     phase("tables")
     tables = join.tables(broad)
+    # Share the six immutable indexes. One-time output identities must not
+    # fill the path cache needed by inputs across narrow query cohorts.
+    candidate_tables = tables.copy()
     join.enable_path_cache(tables)
     tables["sysroot_outputs"] = {}
     phase("producer_index")
@@ -985,13 +988,13 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
             if len(producer) == graph.OUTPUT_LIMIT:
                 raise RustcFamilyCaptureRefusal("producer_bound")
             producer[raw] = action
-    # Quote declarations before optional candidate path caching. Reuse the
-    # complete primary roster in its original order, without a second graph scan.
+    # Quote declarations first. Walk the primary roster in original order,
+    # charging the complete path for every candidate output.
     join.debit("candidate", len(all_rows))
     for primary, _ in all_rows:
         action = producer[primary]
         try:
-            key = join.identity(tables, action, RUSTC_FAMILIES)
+            key = join.identity(candidate_tables, action, RUSTC_FAMILIES)
         except ValueError:
             if join.work == 0:
                 raise
@@ -999,6 +1002,7 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
         if key in candidates:
             raise RustcFamilyCaptureRefusal("action_identity_ambiguity")
         candidates[key] = action
+    del candidate_tables
     report = {"version":1, "scope":"bazel_rustc_family_logical_words", "release_graph_sha256":release_sha256,
               "roster":roster, "all":sorted(all_rows), "actions":[], "cohorts":[]}
     # Reserve the optional first-whole-cohort prefix from the existing wire.

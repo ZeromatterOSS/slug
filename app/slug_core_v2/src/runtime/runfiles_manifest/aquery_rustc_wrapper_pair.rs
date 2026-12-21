@@ -1066,6 +1066,54 @@ fn compare_stdlib_search(
     )
 }
 
+// Symlink producers commonly occupy a dense run in one consumer's sorted
+// generated inputs, even when the observed File order is different.
+struct StdlibMembership<'a> {
+    inputs: &'a [PackedInputRef],
+    last: Option<(usize, usize)>,
+}
+
+impl<'a> StdlibMembership<'a> {
+    fn new(inputs: &'a [PackedInputRef]) -> Self {
+        Self { inputs, last: None }
+    }
+
+    fn require(&mut self, input: PackedInputRef, work: &mut usize) -> Result<(), &'static str> {
+        use std::cmp::Ordering;
+
+        let InputRef::Produced { action, .. } = input.unpack() else {
+            return Err(STDLIB_SEARCH);
+        };
+        let mut hint = self
+            .last
+            .and_then(|(previous, index)| {
+                if action >= previous {
+                    index.checked_add(action - previous)
+                } else {
+                    index.checked_sub(previous - action)
+                }
+            })
+            .filter(|&index| index < self.inputs.len());
+        let mut low = 0;
+        let mut high = self.inputs.len();
+        while low < high {
+            // Treat the hint as the first binary-search pivot only. A miss
+            // still narrows the range by the full producer/output coordinate.
+            let index = hint.take().unwrap_or_else(|| low + (high - low) / 2);
+            stdlib_debit(work, 1)?;
+            match self.inputs[index].cmp(&input) {
+                Ordering::Less => low = index + 1,
+                Ordering::Greater => high = index,
+                Ordering::Equal => {
+                    self.last = Some((action, index));
+                    return Ok(());
+                }
+            }
+        }
+        Err(STDLIB_SEARCH)
+    }
+}
+
 pub(super) fn compare_stdlib_search_metered(
     work: &mut usize,
     bazel: &EdgeGraph,
@@ -1142,6 +1190,19 @@ pub(super) fn compare_stdlib_search_metered(
     ] {
         digest.update((value as u32).to_be_bytes());
     }
+    let mut left_inputs = StdlibMembership::new(
+        bazel
+            .actions
+            .get(bazel_action)
+            .and_then(|row| row.inputs.as_deref())
+            .ok_or(STDLIB_SEARCH)?,
+    );
+    let mut right_inputs = StdlibMembership::new(
+        slug.actions
+            .get(slug_action)
+            .and_then(|row| row.inputs.as_deref())
+            .ok_or(STDLIB_SEARCH)?,
+    );
     let mut seen_groups = 0usize;
     for member in &local.members {
         let group = usize::from(member.group);
@@ -1166,30 +1227,22 @@ pub(super) fn compare_stdlib_search_metered(
             if counterparts.get(action).copied() != Some(member.file.producer) {
                 continue;
             }
-            let left_inputs = bazel
-                .actions
-                .get(bazel_action)
-                .and_then(|row| row.inputs.as_ref())
-                .ok_or(STDLIB_SEARCH)?;
-            let right_inputs = slug
-                .actions
-                .get(slug_action)
-                .and_then(|row| row.inputs.as_ref())
-                .ok_or(STDLIB_SEARCH)?;
+            // Keep the fixed pair and toolchain checks. Each membership
+            // search below pays its first comparison and all later probes.
             stdlib_debit(
                 work,
-                4 + left_inputs.len().max(1).ilog2() as usize
-                    + right_inputs.len().max(1).ilog2() as usize
-                    + member.file.output.root_relative_path().len().div_ceil(64),
+                2 + member.file.output.root_relative_path().len().div_ceil(64),
             )?;
             let paired = pair_output(bazel, slug, counterparts, input, &member.file)
                 .map_err(|_| STDLIB_SEARCH)?;
             if !same_toolchain(bazel, left_anchor, action)
                 || !same_toolchain(slug, right_anchor, member.file.producer)
-                || !has_input(bazel, bazel_action, input)
-                || !has_input(slug, slug_action, paired)
-                || found.replace((index, paired)).is_some()
             {
+                return Err(STDLIB_SEARCH);
+            }
+            left_inputs.require(input, work)?;
+            right_inputs.require(paired, work)?;
+            if found.replace((index, paired)).is_some() {
                 return Err(STDLIB_SEARCH);
             }
         }
@@ -1207,6 +1260,65 @@ pub(super) fn compare_stdlib_search_metered(
         return Err(STDLIB_SEARCH);
     }
     Ok((digest.finalize().into(), groups))
+}
+
+#[test]
+fn stdlib_membership_pays_each_exact_probe_in_observed_order() {
+    let input = |action, output| InputRef::Produced { action, output }.pack().unwrap();
+    let dense: Vec<_> = (100..136).map(|action| input(action, 0)).collect();
+    // The first pivot hits the middle. Each later jump in either direction,
+    // including a repeat, still has to pay for its exact comparison.
+    let visit = |mut work: usize| {
+        let mut membership = StdlibMembership::new(&dense);
+        membership.require(dense[18], &mut work)?;
+        for i in 0..18 {
+            membership.require(dense[i], &mut work)?;
+            membership.require(dense[35 - i], &mut work)?;
+        }
+        membership.require(dense[18], &mut work)?;
+        Ok::<_, &'static str>(work)
+    };
+    assert_eq!(visit(38), Ok(0));
+    assert_eq!(visit(37), Err(STDLIB_SEARCH));
+
+    let sparse = [
+        input(2, 0),
+        input(2, 1),
+        input(5, 0),
+        input(8, 0),
+        input(9, 0),
+        input(15, 0),
+        input(16, 1),
+    ];
+    // From producer 8 the hint for 5 lands on producer 2. The fallback
+    // visits 9 and then 5, without probing 2 twice.
+    let visit = |mut work: usize| {
+        let mut membership = StdlibMembership::new(&sparse);
+        membership.require(input(8, 0), &mut work)?;
+        membership.require(input(5, 0), &mut work)?;
+        Ok::<_, &'static str>(work)
+    };
+    assert_eq!(visit(4), Ok(0));
+    assert_eq!(visit(3), Err(STDLIB_SEARCH));
+
+    let mut membership = StdlibMembership::new(&sparse);
+    for action in [16, 2, 8, 2, 1, 17, 15, 9, 3, 5] {
+        for slot in [1, 0, 0, 2] {
+            let file = input(action, slot);
+            assert_eq!(
+                membership.require(file, &mut 4).is_ok(),
+                sparse.contains(&file)
+            );
+        }
+    }
+    assert_eq!(
+        membership.require(InputRef::StableStatus.pack().unwrap(), &mut 4),
+        Err(STDLIB_SEARCH)
+    );
+    assert_eq!(
+        StdlibMembership::new(&[]).require(input(2, 0), &mut 1),
+        Err(STDLIB_SEARCH)
+    );
 }
 
 #[cfg(test)]
@@ -1332,9 +1444,10 @@ fn check_paired_stdlib_search_groups() {
         expected.update(0u32.to_be_bytes());
         expected.update(group.to_be_bytes());
     }
-    // Scratch, three insertions, four buckets, six probes, four paired
-    // membership checks, then the three coverage checks.
-    let paid = 6 + 3 * 3 + 4 + 6 + 4 * 7 + 3;
+    // Scratch, three insertions, four buckets, six probes, four pairs.
+    // The two initial membership searches take two and one comparisons,
+    // then all six hints hit. Finish with three coverage checks.
+    let paid = 6 + 3 * 3 + 4 + 6 + 4 * 3 + (2 + 1 + 6) + 3;
     let mut work = paid;
     assert_eq!(metered(&mut work), Ok((expected.finalize().into(), 2)));
     assert_eq!(work, 0);

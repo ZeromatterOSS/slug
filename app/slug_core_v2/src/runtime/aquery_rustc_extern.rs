@@ -483,15 +483,26 @@ fn select_metadata(branch: Branch, crate_info: &ProviderOccurrence) -> Result<bo
     }
 }
 
-fn exact_word(word: &str, name: &str, path: &str) -> bool {
+// The alias and path already have independent typed bounds. Check the
+// separator at that exact byte boundary. Only the alias forbids '='.
+pub(super) fn matches_direct(word: &str, name: &str, path: &str) -> bool {
     !name.is_empty()
         && name.len() <= MAX_PATH_BYTES
         && path.len() <= MAX_PATH_BYTES
         && word
             .strip_prefix(PREFIX)
-            .and_then(|rest| rest.split_once('='))
-            == Some((name, path))
-        && !word.bytes().any(|byte| matches!(byte, 0 | b'\r' | b'\n'))
+            .and_then(|rest| rest.strip_prefix(name))
+            .and_then(|rest| rest.strip_prefix('='))
+            == Some(path)
+        && !name
+            .bytes()
+            .any(|byte| matches!(byte, b'=' | 0 | b'\r' | b'\n'))
+}
+
+fn exact_word(word: &str, name: &str, path: &str) -> bool {
+    // The mapper checks the File bytes once. The later render compares
+    // against this same immutable path, including any embedded '='.
+    matches_direct(word, name, path) && !path.bytes().any(|byte| matches!(byte, 0 | b'\r' | b'\n'))
 }
 
 // The caller checks the complete pre-uniquification batch and binds every
@@ -734,6 +745,25 @@ fn extern_words_require_exact_name_path_and_first_occurrence_order() {
     assert!(!exact_word(a, "other", "bazel-out/k/bin/liba.rmeta"));
     assert!(!exact_word(a, "alias", "bazel-out/k/bin/liba.rlib"));
     assert!(!exact_word(a, "alias", "bazel-out/foreign/bin/liba.rmeta"));
+    assert!(exact_word("--extern=λ=bin/a=b", "λ", "bin/a=b"));
+    assert!(!exact_word("--extern=λ=bin/a=b", "λ=bin/a", "b"));
+    assert!(!exact_word("--extern==bin/lib", "", "bin/lib"));
+    assert!(!exact_word("--extern=alias_more=x", "alias", "more=x"));
+    for bad in ['\0', '\r', '\n'] {
+        assert!(!exact_word(
+            &format!("--extern=a{bad}=p"),
+            &format!("a{bad}"),
+            "p"
+        ));
+        assert!(!exact_word(
+            &format!("--extern=a=p{bad}"),
+            "a",
+            &format!("p{bad}")
+        ));
+    }
+    let long = "x".repeat(MAX_PATH_BYTES + 1);
+    assert!(!exact_word(&format!("--extern={long}=p"), &long, "p"));
+    assert!(!exact_word(&format!("--extern=a={long}"), "a", &long));
     let mut groups = Vec::with_capacity(3);
     let mut work = 1024;
     assert_eq!(

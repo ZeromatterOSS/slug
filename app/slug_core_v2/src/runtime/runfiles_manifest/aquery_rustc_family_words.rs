@@ -671,11 +671,12 @@ impl Bound {
         Ok(())
     }
 
-    /// Pay the selected action's additional word hashes, ordered comparison,
-    /// bounded scalar registration scan, and generated File lookups.
+    /// The summary pays for NUL validation and the raw argv digest once.
+    /// Keep the remaining scans for per-word hashes, grammar, ordered
+    /// comparison and operand checks, plus registration and File lookups.
     pub(super) fn admit(&self, work: &mut usize, scan: usize, retained: usize) -> bool {
         self.reserved.is_some()
-            && debit_role_quote(work, 260 + retained + 6 * scan + self.words.hashes.len())
+            && debit_role_quote(work, 260 + retained + 4 * scan + self.words.hashes.len())
     }
 }
 
@@ -936,7 +937,7 @@ impl Totals {
         actions: [usize; 2],
         expected: Result<Bound, &'static str>,
         paths: Option<Result<FamilyPaths<'_>, &'static str>>,
-        argv: &[String],
+        words: Option<LogicalWords>,
         roles: &[RustcRole],
         roles_equal: bool,
     ) -> bool {
@@ -963,7 +964,7 @@ impl Totals {
                     &paths.stdlib,
                 )
             })?;
-            let actual = LogicalWords::capture(argv, Vec::new())?;
+            let actual = words.ok_or(LIMIT)?;
             let (direct, search) = bound
                 .link
                 .as_ref()
@@ -2225,7 +2226,7 @@ mod tests {
                 [0, 0],
                 Ok(bound),
                 Some(Ok(paths)),
-                argv,
+                LogicalWords::capture(argv, Vec::new()).ok(),
                 &roles,
                 equal,
             );

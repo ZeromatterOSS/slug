@@ -946,6 +946,7 @@ fn collect_bazel_projection(
     }
     let mut originals = Vec::with_capacity(raw_actions.len());
     let mut actions = Vec::<EdgeAction>::with_capacity(raw_actions.len());
+    let mut max_output_depth = 0;
     let mut producers = HashMap::<u32, (usize, usize)>::new();
     let mut owners = HashMap::new();
     let mut bytes_left = inventory::MAX_INVENTORY_BYTES;
@@ -1013,6 +1014,9 @@ fn collect_bazel_projection(
                 id(&artifact["pathFragmentId"])?,
                 inventory::MAX_PATH_BYTES.min(bytes_left),
             )?;
+            // Every successful family role resolves through this producer
+            // index and walks this same immutable, unshortened fragment chain.
+            max_output_depth = max_output_depth.max(components.len());
             debit(
                 &mut bytes_left,
                 component_bytes(&components),
@@ -1537,11 +1541,22 @@ fn collect_bazel_projection(
                         ||debit(&mut rustc_family_work,1,"Rustc family role path work")).ok()?;
                     Some((producer,slot,parts.join("/")))
                 });
-                capture.bind_ordered(primary, ordinal, &mut rustc_family_work, |request, work| {
-                    bind_ordered_files(
-                        request, &mut family_paths, &raw_inputs, &originals, &producers, work,
-                    )
-                });
+                capture.bind_ordered(
+                    primary,
+                    ordinal,
+                    max_output_depth,
+                    &mut rustc_family_work,
+                    |request, work| {
+                        bind_ordered_files(
+                            request,
+                            &mut family_paths,
+                            &raw_inputs,
+                            &originals,
+                            &producers,
+                            work,
+                        )
+                    },
+                );
                 Ok(())
             })();
             if captured.is_err(){capture.refuse_rustc();}

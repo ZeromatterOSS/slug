@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::runtime::aquery_receipt::rustc_wrapper::{FamilyPaths, FamilyRequest};
+use crate::runtime::aquery_receipt::rustc_wrapper::{FamilyPaths, FamilyRequest, LogicalWords};
 
 #[path = "aquery_rustc_family_words.rs"]
 pub(super) mod ordered;
@@ -1722,6 +1722,12 @@ pub(super) struct BazelFamilyCommands {
     invalid: bool,
 }
 
+// Reserve a complete path walk for every outstanding role, even repeated
+// ones. Only a declared output can reach the metered path walk in bind_rustc.
+fn ordered_allowance(work: usize, remaining_roles: usize, max_output_depth: usize) -> usize {
+    work.saturating_sub(remaining_roles.saturating_mul(max_output_depth))
+}
+
 impl BazelFamilyCommands {
     pub(super) fn read(bytes: &[u8], graph_sha256: &str) -> Result<Self,&'static str> {
         use sha2::{Digest,Sha256};
@@ -1782,6 +1788,7 @@ impl BazelFamilyCommands {
         &mut self,
         primary: u32,
         ordinal: usize,
+        max_output_depth: usize,
         work: &mut usize,
         bind: impl FnOnce(ordered::Request, &mut usize) -> Result<ordered::Bound, &'static str>,
     ) {
@@ -1795,10 +1802,7 @@ impl BazelFamilyCommands {
             capture.invalid = true;
             return;
         };
-        // Every nonempty path component after the first also costs a slash.
-        // Protect the worst-case walk for every remaining legacy declaration.
-        let protected = capture.remaining_roles * super::inventory::MAX_PATH_BYTES.div_ceil(2);
-        let offered = work.saturating_sub(protected);
+        let offered = ordered_allowance(*work, capture.remaining_roles, max_output_depth);
         let mut left = offered;
         row.ordered = Some(bind(request, &mut left));
         *work -= offered - left;
@@ -2179,7 +2183,11 @@ impl FamilyCommandObserver for FamilyComparison<'_> {
         }
         roles.sort_unstable_by_key(|role|role.position);
         if roles.windows(2).any(|rows|rows[0].position==rows[1].position) {roles.clear();}
-        let Ok(actual)=rustc_summary(argv,&roles) else {total.first_open.get_or_insert(([left,ordinal],"rustc_family_word_bound"));return;};
+        let ordered = plan.ordered && matches!(paths, Some(Ok(_)));
+        let Ok((actual, words)) = rustc_summary(argv, &roles, ordered) else {
+            total.first_open.get_or_insert(([left, ordinal], "rustc_family_word_bound"));
+            return;
+        };
         if actual.words==expected.summary.words && actual.raw==expected.summary.raw {total.raw+=1;}
         let literals=actual.literal_count==expected.summary.literal_count && actual.literal==expected.summary.literal;
         if literals {
@@ -2204,7 +2212,7 @@ impl FamilyCommandObserver for FamilyComparison<'_> {
         let roles_equal = complete_scope && role_equal == roles.len() && role_equal == expected.roles.len();
         let complete = match (expected.ordered, &mut capture.ordered) {
             (Some(bound), Some(state)) => state.observe(
-                (self.bazel, self.slug, self.counterparts), [left, ordinal], bound, paths, argv, &roles,
+                (self.bazel, self.slug, self.counterparts), [left, ordinal], bound, paths, words, &roles,
                 roles_equal && literals,
             ),
             (None, _) => roles_equal && literals && actual.words == expected.summary.words
@@ -2661,25 +2669,56 @@ fn rustc_family_word_quote_with_prefix(argv: &[String], work: &mut usize, mut sh
     }
     Some((scan,prior_paid))
 }
-fn rustc_summary(argv: &[String], roles: &[RustcRole]) -> Result<RustcSummary, &'static str> {
-    use sha2::{Digest, Sha256};
-    if argv.is_empty() || argv.len() > 4096 { return Err(RUSTC_FAMILY_REFUSAL); }
-    let mut raw = Sha256::new(); raw.update(b"slug.stage103.logical-argv\0v1");
-    let mut literal = Sha256::new(); literal.update(b"slug.stage103.rustc-family-literals\0v1");
+fn rustc_summary(
+    argv: &[String],
+    roles: &[RustcRole],
+    ordered: bool,
+) -> Result<(RustcSummary, Option<LogicalWords>), &'static str> {
+    use sha2::Digest;
+    use sha2::Sha256;
+
+    let mut literal = Sha256::new();
+    literal.update(b"slug.stage103.rustc-family-literals\0v1");
     let mut literal_count = 0;
     let mut opened = [0; 3];
-    let mut size = 0usize;
-    for (position, word) in argv.iter().enumerate() {
-        size = size.checked_add(word.len() + 4).ok_or(RUSTC_FAMILY_REFUSAL)?;
-        if size > 4 << 20 || word.contains('\0') { return Err(RUSTC_FAMILY_REFUSAL); }
-        let len = (word.len() as u32).to_be_bytes();
-        raw.update(len); raw.update(word.as_bytes());
-        if roles.iter().any(|row| row.position == position) { continue; }
+    let (raw, words) = LogicalWords::summarize(argv, ordered, |position, word| {
+        if roles.iter().any(|row| row.position == position) {
+            return;
+        }
         if rustc_literal(word) {
-            literal.update((position as u32).to_be_bytes()); literal.update(len); literal.update(word.as_bytes()); literal_count += 1;
-        } else { opened[if word.starts_with("--extern=") { 0 } else if word.starts_with("-Ldependency=") { 1 } else { 2 }] += 1; }
-    }
-    Ok(RustcSummary { words: argv.len(), raw: raw.finalize().into(), literal_count, literal: literal.finalize().into(), opened })
+            literal.update((position as u32).to_be_bytes());
+            literal.update((word.len() as u32).to_be_bytes());
+            literal.update(word.as_bytes());
+            literal_count += 1;
+        } else if word.starts_with("--extern=") {
+            opened[0] += 1;
+        } else if word.starts_with("-Ldependency=") {
+            opened[1] += 1;
+        } else {
+            opened[2] += 1;
+        }
+    })?;
+    let summary = RustcSummary {
+        words: argv.len(),
+        raw,
+        literal_count,
+        literal: literal.finalize().into(),
+        opened,
+    };
+    Ok((summary, words))
+}
+
+#[test]
+fn rustc_family_protects_declared_path_depth_before_ordered_work() {
+    let roles = 1159;
+    let work = super::edges::MAX_INPUT_WORK;
+    assert!(roles * super::inventory::MAX_PATH_BYTES.div_ceil(2) > work);
+    assert_eq!(ordered_allowance(work, roles, 12), work - roles * 12);
+    assert_eq!(ordered_allowance(roles * 12 + 1, roles, 12), 1);
+    assert_eq!(ordered_allowance(roles * 12, roles, 12), 0);
+    assert_eq!(ordered_allowance(roles * 12 - 1, roles, 12), 0);
+    assert_eq!(ordered_allowance(work, 0, 12), work);
+    assert_eq!(ordered_allowance(work, usize::MAX, 12), 0);
 }
 
 #[test]
@@ -2713,7 +2752,24 @@ fn rustc_family_compact_literal_and_exact_role_controls() {
     let words = ["wrapper", "--edition=2024", "--extern=x=foreign/obj", "-Ldependency=foreign/lib", "unknown/path"]
         .into_iter().map(str::to_owned).collect::<Vec<_>>();
     let roles = [RustcRole{position:0,role:0,producer:2,slot:0}];
-    let actual = rustc_summary(&words,&roles).unwrap();
+    let (actual, plain) = rustc_summary(&words, &roles, false).unwrap();
+    assert!(plain.is_none());
+    let (both, ordered) = rustc_summary(&words, &roles, true).unwrap();
+    let ordered = ordered.unwrap();
+    assert_eq!(both.raw, actual.raw);
+    assert_eq!(both.literal, actual.literal);
+    assert_eq!(both.opened, actual.opened);
+    assert_eq!(ordered.raw_sha256, actual.raw);
+    assert_eq!(ordered.grammar.unwrap(), [0, 14, 8, 9, 15]);
+    let hashes: Vec<[u8; 32]> = words
+        .iter()
+        .map(|word| Sha256::digest(word.as_bytes()).into())
+        .collect();
+    assert_eq!(ordered.hashes, hashes);
+    for enabled in [false, true] {
+        assert!(rustc_summary(&["bad\0word".into()], &[], enabled).is_err());
+        assert!(rustc_summary(&[], &[], enabled).is_err());
+    }
     let mut work=1024;
     let scan=rustc_family_word_quote(&words,&mut work).unwrap();
     let used=1024-work;
