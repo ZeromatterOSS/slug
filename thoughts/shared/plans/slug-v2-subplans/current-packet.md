@@ -6,13 +6,12 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 
 ## Next check
 
-Account for the terminal DepInfo traversal budget before the cache
-rule's turn. Split committed work from failed trials, including the 140
-depset occurrence refusals. Measure repeat visits by exact published
-identity, not reused ordinal numbers. Try reusing proved links within
-the existing budget only if the same work recurs. Preserve first refusals,
-rollback, provider order and [coverage](../../../../tools/v2_oracle/typed_graph_capture.py).
-Keep the field comparison separate from whole-provider admission.
+Join the cache target's seven direct aliases to the selected Rustc
+`--extern` inputs. Use one release graph, the v4 DepInfo capture and
+the Rustc wrapper, logical words and contributors from that graph. Require
+the same configured owner, ordered names, object or metadata choices and
+producer/output slots. Reject swapped rows, changed slots or missing
+evidence. Keep both nested crate fields open until their bodies are proved.
 
 Preserve the installed Cquery comparison on changes to this path. Use the
 Linux x86-64 O3 `slug_core_v2` library harness, pinned nightly, feature
@@ -24,27 +23,34 @@ runtime::dice::runfiles_manifest::aquery::qualification_tests::fixture::installe
 ```
 
 Require all three records, both comparisons, ≥171 SourceTargets, ≥12
-committed tag 26 pairs, unchanged provider totals and seven sections.
-Compare ordered digests and work at the same committed boundaries within
-one evaluation. Different runs can start with different work allowances.
+committed tag 26 pairs and seven unchanged sections. Compare ordered
+digests and work at equal coverage in one evaluation. For added providers,
+account for every changed omission and resolve shifted references by exact
+identity before comparing the old rows. Coverage can vary between runs.
 
 ## Current result and next checks
 
-Clean `427473217` plus `41bbac292`, traced in `951c1c5ab` (O3 image
-`fd79de56…`, 981 s). All five lanes agreed on the cache DepInfo in CLI
-configuration `slugcfg-v2:74bdf58f…`, node 655, slot 3. The sealed root
-had ten fields. The 4,096-definition pass stopped adding field 3
-(`transitive_build_infos`), the 6,144 pass at field 0 (`dep_env`).
-Both later passes reached this root with zero shape work. The final
-omission was traversal exhaustion, before any occurrence lookup.
+Clean `e719f42af` plus tree `729301c05`, traced in `b1c30b4c5` (O3
+image `e25b6645…`, 984 s). Terminal DepInfo retries now reuse repeated
+child positions on the same published C++ parent. Rollback retains no
+trial ordinals. The first 226 decisions saved 54,023 visits (738,210 →
+684,187). Stopping there reproduced the complete old receipt byte for
+byte. Both full runs spent 742,971 visits over the same 885 candidates
+with 14,425 definition slots. Successful retries rose from 76 to 78,
+reducing omissions from 2,706 to 2,704 with no losses. The earlier
+prototype admitted seven extra rows in a different evaluation.
 
-Terminal DepInfo spent all 742,971 visits, admitting 76 of 885 retries.
-Of 2,706 provider omissions, 965 were CrateInfo and 811 DepInfo (658 work,
-11 definitions, 142 other). All lanes preserved those totals. Old and
-new checks agreed on all 425,057 Rust edges per lane. Only 55,917 needed
-a type check and 7,560 a provider lookup. Charges are unchanged.
-Source reached 185 and tag 26 committed 14 pairs, with 31,672 versus
-37,302 visits through pair 11. These counts describe this evaluation.
+All 22,996 prior frozen identities survived and 8,817 changed ordinal.
+Mapping just those references back reproduced all 300 earlier optional
+rows in order within each tag. Both controls reached 185 SourceTargets
+and 13 tag 26 pairs. The cache rule still arrived at retry 833 without
+work. The 143 depset occurrence refusals spent 527,804 visits and 14
+definition refusals spent 212,298. Keep the refusal order intact.
+
+In `951c1c5ab`, all 425,057 Rust role decisions agreed per lane. The
+cache DepInfo at node 655, slot 3 stopped at field 3 in the 4,096-row
+pass and field 0 at 6,144. Both later turns exhausted traversal work
+before the root. The selected field comparison below remains separate.
 
 Clean `06a470223` plus tree `bd79fb19c` (O3 image `32e76e7f…`, 2,099 s)
 passed `installed_production_generated_edges` with the v4 DepInfo capture

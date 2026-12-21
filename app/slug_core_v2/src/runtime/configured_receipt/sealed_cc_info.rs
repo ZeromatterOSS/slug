@@ -741,6 +741,51 @@ const _: () = assert!(
 );
 type PrefixLinkMemo = [Option<PrefixLinkProof>; PREFIX_LINK_ENTRIES];
 
+const WIDE_BUCKETS: usize = 2048;
+type WideMemo = [Option<RepeatedFields>; WIDE_BUCKETS];
+
+// Only repeated positions survive a rollback. Each points to the same
+// immutable child as an earlier position of this exact published parent.
+// The first encounter is always resolved anew in the current trial.
+struct RepeatedFields {
+    parent: PublishedValueIdentity,
+    repeats: u32,
+}
+
+#[derive(Default)]
+struct FieldCapture {
+    seen: [u16; 32],
+    repeats: u32,
+}
+
+impl FieldCapture {
+    fn observe(&mut self, slot: usize, child: u32) {
+        // IDs are exact within this row. A collision may lose a hit but
+        // cannot equate two definitions. Never retain this table.
+        let cell = &mut self.seen[child as usize & 31];
+        let id = (child + 1) as u16;
+        if *cell == id {
+            self.repeats |= 1 << slot;
+        }
+        *cell = id;
+    }
+}
+
+impl RepeatedFields {
+    fn bucket(key: &PublishedValueIdentity) -> usize {
+        Hashed::new(key).hash().promote() as usize & (WIDE_BUCKETS - 1)
+    }
+
+    fn remaining(&self, count: usize) -> u32 {
+        // Visit the first duplicate normally to pay for reuse at its
+        // original position. Only subsequent duplicates can be skipped.
+        let skip = self.repeats & (self.repeats - 1);
+        (u32::MAX >> (32 - count)) & !skip
+    }
+}
+
+const _: () = assert!(WIDE_BUCKETS.is_power_of_two() && MAX_DEFINITION_ROWS < u16::MAX as usize);
+
 #[derive(Clone, Copy, Eq, PartialEq)]
 struct LinkLane {
     rust: bool,
@@ -791,7 +836,7 @@ impl PrefixLinkCapture {
 /// Keep the ordinary ordered iterator. A memo hit only accesses its unchecked
 /// coordinates, in that same order.
 fn unproved_links<T>(
-    mut remaining: Option<u16>,
+    mut remaining: Option<u32>,
     mut all: impl Iterator<Item = (usize, T)>,
     mut get: impl FnMut(usize) -> Option<T>,
 ) -> impl Iterator<Item = Result<(usize, T), GraphReceiptError>> {
@@ -1001,6 +1046,7 @@ pub(super) struct CcInfos {
     writer_refusal: Option<WriterRefusal>,
     definition_fits: Option<Box<DefinitionFits>>,
     prefix_links: Option<Box<PrefixLinkMemo>>,
+    wide_memo: Option<Box<WideMemo>>,
     prefix_link_reuse: [u32; 2],
     terminal_shape_work: bool,
 }
@@ -1038,7 +1084,9 @@ fn phase_scratch(
     let late = LateDefinitions::storage_bytes(primary)?
         .checked_add(LateDefinitions::storage_bytes(final_rows)?)?;
     Definitions::storage_bytes_for_capacity(initial)
-        .zip(GroupSets::storage_bytes(capacity))
+        // The row-local duplicate check can coexist with pending groups,
+        // even when the optional table could not be allocated.
+        .zip(GroupSets::storage_bytes(capacity)?.checked_add(size_of::<Option<FieldCapture>>()))
         .zip(AdmittedBuildInfoBody::extra_scratch_bytes())
         .and_then(|((definitions, groups), files)| {
             // Group validation ends before a BuildInfo body is written.
@@ -1050,6 +1098,7 @@ fn phase_scratch(
                 + 2 * size_of::<FailedFrameWork>()
                 + 2 * size_of::<BuildInfoHeads>()
                 + size_of::<Option<Box<PrefixLinkMemo>>>()
+                + size_of::<Option<Box<WideMemo>>>()
                 + 2 * size_of::<[u32; 2]>();
             definitions
                 .checked_add(ordinals)?
@@ -1133,6 +1182,7 @@ impl CcInfos {
             let final_late = (extra != 0).then(|| LateDefinitions::new(extra)).transpose()?;
             self.late = Some(late);
             self.final_late = final_late;
+            self.reserve_wide_memo(primary, extra);
             self.definition_limit = capacity.min(PRIMARY_LATE_DEFINITIONS);
         }
         Ok(())
@@ -1264,6 +1314,7 @@ impl CcInfos {
             writer_refusal: None,
             definition_fits: None,
             prefix_links: None,
+            wide_memo: None,
             prefix_link_reuse: [0; 2],
             terminal_shape_work: false,
         };
@@ -1309,6 +1360,36 @@ impl CcInfos {
                 proofs.resize_with(PREFIX_LINK_ENTRIES, || None);
                 self.prefix_links = proofs.into_boxed_slice().try_into().ok();
             }
+        }
+    }
+
+    fn reserve_wide_memo(&mut self, primary: usize, extra: usize) {
+        // Use only the slack released by a populated frozen index.
+        // The ordinary prefix and capacity proofs keep priority.
+        let fits = phase_scratch(
+            self.nodes.capacity(),
+            self.ordinals.capacity(),
+            primary,
+            extra,
+        )
+        .and_then(|bytes| {
+            bytes
+                .checked_add(size_of::<DefinitionFits>())?
+                .checked_add(size_of::<PrefixLinkMemo>())?
+                .checked_add(size_of::<Option<PrefixLinkProof>>())?
+                .checked_add(size_of::<Option<PrefixLinkCapture>>())?
+                .checked_add(size_of::<WideMemo>())?
+                .checked_add(size_of::<Vec<Option<RepeatedFields>>>())?
+                .checked_add(size_of::<Option<RepeatedFields>>())
+        })
+        .is_some_and(|bytes| bytes <= MAX_SCRATCH);
+        if !fits {
+            return;
+        }
+        let mut memo = Vec::new();
+        if memo.try_reserve_exact(WIDE_BUCKETS).is_ok() && memo.capacity() == WIDE_BUCKETS {
+            memo.resize_with(WIDE_BUCKETS, || None);
+            self.wide_memo = memo.into_boxed_slice().try_into().ok();
         }
     }
 
@@ -2031,7 +2112,23 @@ impl CcInfos {
                                 continue;
                             }
                             let edges = arena.edges(range).map_err(|_| INVALID)?;
-                            let unknown = prior.map(|links| links.unknown);
+                            // Wide C++ rows have no group, fit or slot-specific effects.
+                            // They never overlap the short committed-prefix memo.
+                            let mut capture = None;
+                            let mut unknown = prior.map(|links| u32::from(links.unknown));
+                            if dep_info
+                                && self.terminal_shape_work
+                                && matches!(tag, 33 | 36)
+                                && (PREFIX_LINK_SLOTS + 1..=32).contains(&edges.len())
+                                && let Some(memo) = &self.wide_memo
+                            {
+                                let entry = &memo[RepeatedFields::bucket(key)];
+                                if let Some(proof) = entry.as_ref().filter(|proof| proof.parent == *key) {
+                                    unknown = Some(proof.remaining(edges.len()));
+                                } else {
+                                    capture = Some(FieldCapture::default());
+                                }
+                            }
                             let mut prefix_links = if cacheable {
                                 prior.or_else(|| self.start_link_capture(edges.len()))
                             } else {
@@ -2086,6 +2183,9 @@ impl CcInfos {
                                 PrefixLinkCapture::remember(
                                     &mut prefix_links, slot, start, child, false,
                                 );
+                                if let Some(row) = &mut capture {
+                                    row.observe(slot, child);
+                                }
                                 if tag == RUST_CRATE_GROUP
                                     && !self.ordinals[child as usize].group_members_proved()
                                 {
@@ -2098,6 +2198,15 @@ impl CcInfos {
                                         .insert(child as usize);
                                 }
                             }
+                            if let Some(row) = &capture
+                                && row.repeats.count_ones() >= 2
+                                && let Some(memo) = &mut self.wide_memo
+                            {
+                                memo[RepeatedFields::bucket(key)] = Some(RepeatedFields {
+                                    parent: key.clone(),
+                                    repeats: row.repeats,
+                                });
+                            }
                             self.remember_prefix_links(key, link_lane, tag, prefix_links);
                         }
                         Form::Set(set) => {
@@ -2109,7 +2218,7 @@ impl CcInfos {
                                 continue;
                             }
                             let inputs = arena.depset_inputs(set).map_err(|_| INVALID)?;
-                            let unknown = prior.map(|links| links.unknown);
+                            let unknown = prior.map(|links| u32::from(links.unknown));
                             let mut prefix_links =
                                 prior.or_else(|| self.start_link_capture(inputs.len()));
                             for edge in unproved_links(unknown, inputs.iter().enumerate(), |slot| {
@@ -4752,6 +4861,203 @@ fn terminal_cc_only_loan_keeps_the_original_definition_frontier() {
     assert_eq!(joint.definition_limit, MAX_NODES);
     assert!(joint.late.is_none());
     assert_eq!(joint.proof_work(), [0, 0]);
+}
+
+#[cfg(test)]
+#[test]
+fn terminal_wide_fields_keep_only_same_parent_equality_across_rollback() {
+    use std::sync::Arc;
+
+    use slug_build_api_v2::AnalysisDepsetOccurrence;
+    use slug_build_api_v2::ProviderId;
+    use slug_build_api_v2::published_value::PublishedDepsetInput;
+    use slug_build_api_v2::published_value::PublishedEdge;
+    use slug_build_api_v2::published_value::PublishedNodeId;
+    use slug_build_api_v2::published_value::PublishedProvider;
+    use slug_build_api_v2::published_value::PublishedValueArenaBuilder;
+    use slug_query_v2::receipt::GraphReceiptLimits;
+    use slug_query_v2::receipt::GraphReceiptVerb;
+
+    let mut collision = FieldCapture::default();
+    for (slot, id) in [0, 32, 0, 0, 32].into_iter().enumerate() {
+        collision.observe(slot, id);
+    }
+    assert_eq!(collision.repeats, 1 << 3);
+
+    for (source, name) in [
+        (
+            "@@rules_cc+//cc/private:cc_info.bzl",
+            "CcCompilationContextInfo",
+        ),
+        (
+            "@@rules_cc+//cc/private/link:create_library_to_link.bzl",
+            "LibraryToLinkInfo",
+        ),
+    ] {
+        let mut draft = PublishedValueArenaBuilder::new();
+        let none = draft.reserve().unwrap();
+        let leaf = draft.none_leaf().unwrap();
+        draft.set_node(none, leaf).unwrap();
+        let mut string = |text| {
+            let id = draft.reserve().unwrap();
+            let leaf = draft.string_leaf(text).unwrap();
+            draft.set_node(id, leaf).unwrap();
+            id
+        };
+        let a = string("a");
+        let b = string("b");
+        let c = string("c");
+        let provider = |draft: &mut PublishedValueArenaBuilder,
+                        id: ProviderIdentity,
+                        children: &[PublishedNodeId]| {
+            let fields = schema(&id).unwrap().1;
+            let values = draft
+                .append_edges(
+                    &children
+                        .iter()
+                        .copied()
+                        .map(PublishedEdge::Local)
+                        .collect::<Vec<_>>(),
+                )
+                .unwrap();
+            let node = draft.reserve().unwrap();
+            draft
+                .set_node(
+                    node,
+                    PublishedNode::Provider(PublishedProvider {
+                        identity: id.into(),
+                        has_schema: true,
+                        values,
+                        names: fields
+                            .iter()
+                            .map(|&s| compact_str::CompactString::from(s))
+                            .collect::<Arc<[_]>>()
+                            .into(),
+                        files_to_run: None,
+                    }),
+                )
+                .unwrap();
+            node
+        };
+        let wide = ProviderIdentity::user(ProviderId::new(source, name).unwrap());
+        let count = schema(&wide).unwrap().1.len();
+        let mut slots = vec![a; count];
+        slots[1] = b;
+        slots[count - 1] = c;
+        let repeated = provider(&mut draft, wide.clone(), &slots);
+        let foreign = provider(&mut draft, wide, &slots);
+        let root = |draft: &mut PublishedValueArenaBuilder, child: Option<PublishedNodeId>| {
+            let set = draft.reserve().unwrap();
+            let inputs = child.map(|id| PublishedDepsetInput::direct(PublishedEdge::Local(id)));
+            let element = if child.is_some() {
+                AnalysisValueType::Struct
+            } else {
+                AnalysisValueType::Empty
+            };
+            draft
+                .set_depset(
+                    set,
+                    DepsetOrder::Default,
+                    element,
+                    usize::from(child.is_some()),
+                    AnalysisDepsetOccurrence::new(),
+                    inputs.as_slice(),
+                )
+                .unwrap();
+            let mut fields = [set; 10];
+            fields[0] = none;
+            provider(
+                draft,
+                ProviderIdentity::user(ProviderId::new(PROVIDERS_SOURCE, "DepInfo").unwrap()),
+                &fields,
+            )
+        };
+        let seed = root(&mut draft, None);
+        let selected = root(&mut draft, Some(repeated));
+        let other = root(&mut draft, Some(foreign));
+        let arena = seal_test_rows(draft, other);
+        let run = |memo: bool, target, allowance: usize, limit: usize| {
+            let mut joint = CcInfos::new().unwrap();
+            if memo {
+                joint.reserve_wide_memo(0, 0);
+                assert!(joint.wide_memo.is_some());
+            }
+            joint.begin_terminal_shape_work(MAX_WORK);
+            let mut originals = Originals::new().unwrap();
+            let mut configs = ReceiptConfigurations::default();
+            let mut writer = GraphReceiptWriter::new(
+                GraphReceiptVerb::Cquery,
+                "wide_retry",
+                GraphReceiptLimits::new(4, 8192, 65536, 12),
+            )
+            .unwrap();
+            let mut budget = (8192, 65536);
+            // Full shape discovery succeeds but the subsequent depset occurrence
+            // cannot be admitted. Roll back definitions and their ordinal trial.
+            for _ in 0..MAX_DEPSET_OCCURRENCES {
+                originals
+                    .depset_ordinal(&AnalysisDepsetOccurrence::new())
+                    .unwrap();
+            }
+            let saved = originals.ordinal_checkpoint();
+            let baseline = writer.current_digest().unwrap();
+            let mut write = |joint: &mut CcInfos,
+                             originals: &mut Originals,
+                             writer: &mut GraphReceiptWriter,
+                             id| {
+                joint
+                    .write_selected(
+                        originals,
+                        writer,
+                        &mut configs,
+                        &mut budget,
+                        (0, 0),
+                        &arena.value(id).unwrap(),
+                    )
+                    .unwrap()
+            };
+            assert_eq!(
+                write(&mut joint, &mut originals, &mut writer, selected),
+                Err("cc_info_depset_occurrence_limit")
+            );
+            assert_eq!(joint.definition_count(), 0);
+            assert_eq!(writer.current_digest().unwrap(), baseline);
+            assert_eq!(originals.ordinal_checkpoint(), saved);
+            // Change the entire ordinal alignment and retry with space.
+            originals.allow_terminal_depsets();
+            write(&mut joint, &mut originals, &mut writer, seed).unwrap();
+            assert_eq!(joint.definition_count(), 3);
+            joint.work.set(allowance);
+            joint.definition_limit = limit;
+            let result = write(&mut joint, &mut originals, &mut writer, target);
+            (
+                result,
+                allowance - joint.work.get(),
+                writer.current_digest().unwrap(),
+                joint.definition_count(),
+                originals.ordinal_checkpoint(),
+            )
+        };
+        let trial = |memo| run(memo, selected, MAX_WORK, MAX_NODES);
+        let (Ok(()), cost, digest, n, ordinals) = trial(true) else {
+            panic!("wide provider replay")
+        };
+        let plain = trial(false);
+        assert_eq!(plain, (Ok(()), cost + count - 4, digest, n, ordinals));
+        assert_eq!(run(true, selected, cost, MAX_NODES), trial(true));
+        for short in [0, 1, cost - 1] {
+            let result = run(true, selected, short, MAX_NODES);
+            assert_eq!((result.0, result.3), (Err(WALK_WORK), 3));
+        }
+        assert_eq!(
+            run(true, other, MAX_WORK, MAX_NODES),
+            run(false, other, MAX_WORK, MAX_NODES)
+        );
+        assert_eq!(
+            run(true, selected, MAX_WORK, 7),
+            run(false, selected, MAX_WORK, 7)
+        );
+    }
 }
 
 #[cfg(test)]
