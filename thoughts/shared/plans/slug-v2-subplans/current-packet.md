@@ -6,33 +6,29 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 
 ## Next check
 
-Add a separately pinned fourth render for wide Rustc searches. Query
-the same 127 controls plus `cohort_window=(11,12)` for tonic. Keep all
-190 raw rows. Request only the same 82 ordered controls and the new
-wide rows. Of 46 remaining, 45 are in the shared prefix. Compare prior
-roles and ordered digests before counting new IDs.
+Extend the fourth capture to six envless commands with 37–39 argument
+Files, 49–51 trees, 1–43 direct Files and 248–283 search paths. A trial
+fit all six (2,962 words) in 1,405,008 Rustc sidecar bytes. Preserve the
+32-File cache parser. Its seven over-limit rows offered no roles. Charge
+their old summaries separately and publish any new roles together with
+the ordered proof. Replay the old 127-row digest and all 940 commands.
 
-A capture trial fit 30 commands with link arguments (8,381 words) and nine
-local Cargo commands (2,415 more) in 1,187,803 Rustc sidecar bytes.
-These use 82–213 search directories. Meter exact parent, producer and
-direct File lookups without quadratic scans. Check the nine local
-prefixes separately for up to 36 transitive trees. Seven later rows
-have 37–39 argument Files and need a separate role comparison beyond
-the cache wrapper limit of 32. The CLI also declares two Rustc outputs
-as `compile_data` outside its 284 search paths (`repository_helper_image`
-and `native_support_worker`). Prove both.
+Handle the remaining CLI separately. Prove its generated crate root at
+word 191 and `cargo_manifest_dir` at 86. The latter uses the primary
+File's dirname (pinned `rustc.bzl` lines 1099–1106). Bind all 284 search
+paths and the two additional Rustc inputs from `compile_data`. The helper
+`repository_helper_image` uses the release transition. The worker
+`native_support_worker` shares the CLI configuration.
 
-Keep all three current captures unchanged. Pass `prior_prefix_count=127` and
-`ordered_words=True` to `capture_rustc`, then repeat with half-open
-`cohort_window=(7,11)` and `(11,15)`. In the family-only fixture set
-`rustc_family_windows` to the SHA-256 pins of the sibling files
-`bazel-rustc-family-commands-1.json` and `bazel-rustc-family-commands-2.json`
-in order. Each pass has 4 MiB for both sidecars, two million capture
-visits and 409 proofs in 16 KiB. Replay each baseline separately with
-`ordered_subset_sha256`. After checking graph and sidecar pins, pass
-`(ordered report, requested primary map)` pairs and the ordered control
-IDs to `ordered_window_coverage`. Require identical controls and disjoint
-remaining primary IDs and ordinals on each side.
+For `capture_rustc` set `prior_prefix_count=127` and `ordered_words=True`.
+Repeat with half-open `cohort_window=(7,11)`, then `(11,15)`, then
+`(11,12)` with `wide_search=True`. Pin the three numbered siblings
+`bazel-rustc-family-commands-{1,2,3}.json` in `rustc_family_windows` in
+that order. Each pass has 4 MiB for both sidecars, two million capture
+visits and 409 proofs in 16 KiB. Check graph and sidecar pins, replay
+`ordered_subset_sha256` and pass each (report, requested primary map)
+pair to `ordered_window_coverage` with the 82 shared ordered IDs.
+Require disjoint remaining primary IDs and ordinals on both sides.
 
 Preserve the installed Cquery comparison on changes to this path. Use the
 Linux x86-64 O3 `slug_core_v2` library harness, pinned nightly, feature
@@ -51,26 +47,28 @@ identity before comparing the old rows. Coverage can vary between runs.
 
 ## Current result and next checks
 
-Clean `e85d1455c` plus tree `727366e5c` passed
-`installed_production_generated_edges` in 1,408 s (Linux O3 image
-`c2954774…`). Bazel 9.2 graph `1e913960…` paired 4,027 actions, 80,160
+Clean `91000fa47` plus tree `08477ef8b` passed
+`installed_production_generated_edges` in 1,412 s (Linux O3 image
+`72f75ae6…`). Bazel 9.2 graph `bd230d08…` paired 4,027 actions, 80,160
 generated and 305,850 Source memberships. All 126 Cargo and eight C++
-commands matched. Three renders of the accepted Aquery matched literal
-projections for all 947 Rustc actions and every logical argument in
-order on 901 distinct actions (45,386 words).
+commands matched. Four renders matched literal projections for all 947
+Rustc actions and every logical argument in order on 940 distinct actions
+(56,182 words).
 
 | Capture | Literal rows | Ordered commands | Words | Ordered digest | Visits left |
 |---|---:|---:|---:|---|---:|
 | Default | 445 | 400 | 19,724 | `1d257a0e…` | 110,069 |
 | Cohorts 8–11 plus controls | 382 | 337 | 17,776 | `49d1fa9c…` | 414,105 |
 | Cohorts 12–15 plus controls | 374 | 328 | 16,212 | `1a1e2d9c…` | 400,518 |
+| Wide searches plus controls | 190 | 121 | 14,959 | `76154106…` | 577,975 |
 
-All 897 prior commands replayed. The 127 shared IDs kept their paired
-digest `2b659187…` and 82 ordered proofs (`fa152271…`). No requests were
-refused. In both configurations, tinyjson and process_wrapper bound
-the bootstrap script to its executable symlink and source. These four
-launches use conditional parameter files. Execution bytes, ActionKeys
-and ordinary production remain open.
+The first three reports replayed unchanged. The wide pass added 39
+commands with 5,100 search paths. An initial run refused nine during
+argument preflight. Charging each shared depset body once and every
+incoming edge preserved all 112 earlier matches and admitted all nine.
+The 127 shared IDs kept their paired digest `2b659187…` and 82 ordered
+proofs (`fa152271…`). Execution bytes, ActionKeys and ordinary production
+remain open.
 
 Clean `40373365a` plus tree `d1a440e80` (Linux O3 image `534aa2a6…`,
 2,556 s) passed `installed_production_generated_edges`. Bazel 9.2 graph

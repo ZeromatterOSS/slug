@@ -580,6 +580,14 @@ class BootstrapFamilyCommandCaptureTest(unittest.TestCase):
         coverage = family.ordered_window_coverage
         self.assertEqual(coverage([base, second, third], [13, 12]), 5)
         self.assertEqual(coverage([base, second], [12, 13]), 4)
+        fourth = window(a, (17, 9, 10), b)
+        self.assertEqual(coverage([base, second, third, fourth], [12, 13]), 6)
+        for last in (window(a, b, (16, 9, 10)), window(a, b, (17, 6, 10)),
+                     window(a, b, (17, 9, 8)), window(b, a)):
+            with self.assertRaises(ValueError):
+                coverage([base, second, third, last], [12, 13])
+        with self.assertRaises(ValueError):
+            coverage([base, second, third, fourth, window(a, b)], [12, 13])
         # Every report below is locally consistent, even the relabelled
         # control pair with the exact same digest as the original pair.
         for invalid in (window(a, b, (14, 6, 7)), window(a, b, (15, 5, 7)),
@@ -708,6 +716,10 @@ class BootstrapFamilyCommandCaptureTest(unittest.TestCase):
                 with self.subTest(count=count), self.assertRaisesRegex(family.RustcFamilyCaptureRefusal, "scope"):
                     self._family_capture(broad, words, prior_prefix_count=count, ordered_words=ordered,
                                          cohort_window=(1, 2))
+            for flag, window in ((True, None), (1, (1, 2)), (None, (1, 2))):
+                with self.subTest(flag=flag), self.assertRaisesRegex(family.RustcFamilyCaptureRefusal, "scope"):
+                    self._family_capture(broad, words, prior_prefix_count=5, ordered_words=True,
+                                         cohort_window=window, wide_search=flag)
             query.assert_not_called()
 
     @staticmethod
@@ -2158,6 +2170,131 @@ class BootstrapFamilyCommandCaptureTest(unittest.TestCase):
                     result, _ = self._window_links(broad, multi, {**peers, primary: invalid})
                     self.assertEqual(len(result["actions"]), 12)
                     self.assertNotIn(primary, [row[0] for row in result["ordered"]])
+
+    def _wide_fixture(self, search=65, direct=1, trees=4, args=3):
+        broad, multi, _, _ = self._cargo_extern_fixture(trees - 1, extra=search)
+        # Keep the original five controls together and query one later owner.
+        # The remaining library owners are inputs, outside the selected window.
+        broad["targets"].append({"id": 5, "label": "@@ww+//pkg:wide", "ruleClassId": 1})
+        for action in broad["actions"][-search:][:3]:
+            broad["depSetOfFiles"][0]["directArtifactIds"].remove(action["primaryOutputId"])
+            action.update(targetId=5, inputDepSetIds=[2 if action["primaryOutputId"] == 203 else 1])
+        extra = range(204, 201 + search)
+        aliases = [f"--extern=lib{i}=bazel-out/target/bin/d{i}/libdep.rlib"
+                   for i in reversed(extra[:direct - 1])]
+        launch = multi.index("--")
+        tail = multi[launch:-5] + aliases + multi[-4:] + [multi[-3] + f"/d{i}" for i in extra]
+        literals = multi.index("--subst")
+        # Reuse the declared script outputs in two disjoint wrapper layouts.
+        # The local tree appears last in the transitive list and once more
+        # after it. The other three script outputs precede the literals.
+        script = multi[:1] + multi[3:5] + multi[5:5 + 2 * (args - 3)] + multi[literals - 6:launch] + tail
+        link = (multi[:3] + multi[5:5 + 2 * (args - 1)] + multi[literals - 6:literals - 4]
+                + multi[literals:literals + 6] + multi[literals + 8:launch - 2] + tail)
+        control = multi[:1] + tail[:4]
+        return broad, link, {7: control, 9: ["rustc"], 10: ["rustc"], 201: link[:1] + link[3:],
+                             202: script, 203: control}
+
+    def _wide_capture(self, broad, link, peers, *, wide_search=True, **options):
+        from tools.v2_oracle import bootstrap_action_family_commands as family
+
+        with patch.object(family, "MAX_RUSTC_COHORT_ROWS", 5):
+            return self._family_capture(
+                broad, link, extra_words=peers, prior_prefix_count=5, ordered_words=True,
+                query_batches=[range(5), range(5, 8)], cohort_window=(1, 2), wide_search=wide_search,
+                narrow_ids={2: 700, 7: 701, 99: 702, 101: 703, 204: 704}, **options)
+
+    def test_family_wide_preserves_controls_and_prices_two_atomic_tiers(self):
+        fixture = self._wide_fixture(direct=3)
+        prior, before = self._wide_capture(*fixture, wide_search=False)
+        self.assertEqual([r[0] for r in prior["ordered"]], [7, 203])
+        full, stats = self._wide_capture(*fixture)
+        self.assertEqual(stats["work"], before["work"])
+        self.assertEqual(len(full["actions"]), 8)
+        self.assertEqual({**full, "ordered": prior["ordered"]}, prior)
+        self.assertEqual([r[0] for r in full["ordered"]], [6, 7, 201, 202])
+        link, control, other, cargo = full["ordered"]
+        self.assertEqual(control, prior["ordered"][0])
+        self.assertEqual(link[3]["env"], [2, 2])
+        self.assertIsNone(other[3]["env"])
+        self.assertEqual([item[1] for item in link[3]["externs"]], [205, 204, 7])
+        self.assertEqual([item[1] for item in link[3]["search"]], [7, 9, 10, *range(204, 266)])
+        self.assertEqual([item[1] for item in cargo[3]["cargo"]], [100, 99, 98, 97, 101, 104, 103, 102, 101, 101])
+        links = {**full, "ordered": [link, control, other]}
+        controls = {**full, "ordered": [control]}
+        offered, left = stats["work"][:2]
+        with patch.object(graph, "RUST_WORK_LIMIT", offered - left):
+            for projection, short in ((full, links), (links, controls)):
+                exact = len(_encode(projection))
+                self.assertEqual(self._wide_capture(*fixture, max_wire=exact)[0], projection)
+                self.assertEqual(self._wide_capture(*fixture, max_wire=exact - 1)[0], short)
+        with patch.object(graph, "RUST_WORK_LIMIT", offered - left - 1):
+            refused, stats = self._wide_capture(*fixture)
+            self.assertEqual(refused["cohorts"][-1], [3, 0, "work_bound"])
+            self.assertEqual(refused["ordered"], full["ordered"][:2])
+            self.assertEqual(stats["work"][1], 0)
+        broad, link, peers = fixture
+        peers[203] = [None]
+        refused = self._wide_capture(broad, link, peers)[0]
+        self.assertEqual(refused["cohorts"][-1], [3, 0, "cohort_refused"])
+        self.assertEqual(refused["ordered"], full["ordered"][:2])
+
+    def test_family_wide_prices_later_links_before_any_prefix_local_cargo(self):
+        broad, _, peers = self._wide_fixture(trees=36, args=32)
+        # A local script offer arrives before both a control and a link.
+        fixture = broad, peers[202], peers
+        full, _ = self._wide_capture(*fixture)
+        self.assertEqual([r[0] for r in full["ordered"]], [6, 7, 201, 202])
+        self.assertEqual(len(full["ordered"][0][3]["cargo"]), 1 + 32 + 2 + 36)
+        links = {**full, "ordered": full["ordered"][1:3]}
+        self.assertEqual(self._wide_capture(*fixture, max_wire=len(_encode(full)) - 1)[0], links)
+        self.assertEqual(self._wide_capture(*fixture, max_wire=len(_encode(links)))[0], links)
+
+    def test_family_wide_link_preserves_only_the_pinned_proc_macro_pair(self):
+        broad, link, peers = self._wide_fixture()
+        kind = link.index("--") + 4
+        body = link[:kind - 1] + ["--crate-name=derive", "--crate-type=proc-macro"] + link[kind - 1:]
+        suffix = ["--extern", "proc_macro"]
+        proc = body + suffix
+        report, _ = self._wide_capture(broad, proc, peers)
+        self.assertEqual(report["ordered"][0][0:2], [6, self._word_hashes(proc)])
+        for invalid in (body, proc + suffix, body + ["--cfg=extra"] + suffix,
+                        proc[:kind - 1] + proc[kind - 1:kind + 1][::-1] + proc[kind + 1:],
+                        [word for word in proc if word != "--edition=2024"]):
+            report, _ = self._wide_capture(broad, invalid, peers)
+            self.assertEqual([row[0] for row in report["ordered"]], [7, 201, 202])
+
+    def test_family_wide_bounds_never_relax_ordinary_search_or_cache_grammar(self):
+        for search, direct, trees, args, wanted in (
+            (64, 1, 4, 3, [6, 7]), (65, 1, 3, 3, [6, 7, 201, 202]),
+            (213, 32, 36, 32, [6, 7, 201, 202]), (214, 32, 36, 32, [7]),
+            (65, 33, 4, 3, [7]), (65, 1, 37, 3, [6, 7, 201]),
+            (65, 1, 64, 32, [6, 7, 201]), (65, 1, 65, 32, [7]),
+            (65, 1, 33, 33, [7]),
+        ):
+            with self.subTest(search=search, direct=direct, trees=trees, args=args):
+                raw, _ = self._wide_capture(*self._wide_fixture(search, direct, trees, args))
+                self.assertEqual([row[0] for row in raw["ordered"]], wanted)
+                if args == 33:
+                    self.assertTrue(all(not r[-1] for r in raw["actions"] if r[0] in (6, 201, 202)))
+
+    def test_family_wide_requires_exact_roster_and_correlated_tree_groups(self):
+        broad, link, peers = self._wide_fixture(search=66, direct=2)
+        script = peers[202]
+        first_tree = script.index("--out-dir") + 2
+        for bad in (link[:-1], link[:-1] + link[-2:-1], link[:3] + link[5:],
+                    link[:4] + [link[6]] + link[5:], link[:1] + link[1:3] * 2 + link[3:]):
+            report, _ = self._wide_capture(broad, bad, peers)
+            self.assertEqual([row[0] for row in report["ordered"]], [7, 201, 202])
+        for bad in (script[:1] + link[1:3] + script[1:], script[:2] + [link[2]] + script[3:],
+                    script[:4] + [link[4]] + script[5:],
+                    script[:first_tree] + script[first_tree + 2:first_tree + 4] + script[first_tree + 2:]):
+            report, _ = self._wide_capture(broad, link, {**peers, 202: bad})
+            self.assertEqual([row[0] for row in report["ordered"]], [6, 7, 201])
+        # An overflow sentinel cannot masquerade as a complete roster.
+        broad, link, peers = self._wide_fixture(search=214)
+        report, _ = self._wide_capture(broad, link[:-1], peers)
+        self.assertEqual([row[0] for row in report["ordered"]], [7])
 
     def _bootstrap_window_fixture(self):
         broad, multi, peers = self._window_link_fixture()

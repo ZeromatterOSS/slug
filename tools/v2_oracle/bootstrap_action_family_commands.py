@@ -13,11 +13,15 @@ from tools.v2_oracle import bootstrap_cache_rustc_graph as graph
 FAMILIES = ("CargoBuildScriptRun", "CppCompile")
 MAX_SIDECAR = 4 << 20
 MAX_RUSTC_SEARCH = 64
+MAX_WIDE_SEARCH = 213
+MAX_WIDE_DIRECT = 32
+MAX_WIDE_CARGO_TREES = 36
 
 
 class FamilyGraphJoin:
-    def __init__(self, *, census=False):
+    def __init__(self, *, census=False, wide_search=False):
         self.work = graph.RUST_WORK_LIMIT
+        self.rustc_roster_limit = 1 + (MAX_WIDE_SEARCH if wide_search else MAX_RUSTC_SEARCH)
         self.spent = {} if census else None
         self.exhausted = None
         self.cache_hits = [0, 0, 0, 0]  # full path, parent, identical roots, carried coordinates
@@ -166,7 +170,7 @@ class FamilyGraphJoin:
                     rustc = declaration is not None and declaration["mnemonic"] in RUSTC_FAMILIES
                     if rustc:
                         roster_bytes += quote
-                    if roster_bytes > remaining or rustc and len(rustc_inputs) == 1 + MAX_RUSTC_SEARCH:
+                    if roster_bytes > remaining or rustc and len(rustc_inputs) == self.rustc_roster_limit:
                         # A bootstrap launch can prove an empty Rustc roster.
                         # Keep overflow distinct from that successful case.
                         rustc_inputs[:] = [None]
@@ -434,7 +438,7 @@ def ordered_window_coverage(windows, controls):
     sidecar pins. Only the specified ordered controls may repeat. Check both
     action ordinals across reports without constructing a combined digest.
     """
-    if not 2 <= len(windows) <= 3 or not 0 < len(controls) <= 127:
+    if not 2 <= len(windows) <= 4 or not 0 < len(controls) <= 127:
         raise ValueError("Rustc ordered window scope")
     shared = {graph.graph_id(key) for key in controls}
     if len(shared) != len(controls):
@@ -702,7 +706,8 @@ def _extern_blocks(ordered, words, roles, available, producer, roster, trees, st
     if not ids.issubset(artifact for _, artifact in directories):
         return None
     if cargo_end is not None:
-        cargo = _linked_cargo_operands(words, cargo_end, ordered[3], arg_count, available, producer)
+        cargo = _linked_cargo_operands(words, cargo_end, ordered[3], arg_count, available, producer,
+                                       wide=len(directories) > MAX_RUSTC_SEARCH)
         if cargo is None:
             return None
         fields = {"cargo": cargo}
@@ -777,7 +782,7 @@ def _substitution_trees(words, positions, available, producer):
     return pairs
 
 
-def _linked_cargo_operands(words, delimiter, toml, arg_count, available, producer):
+def _linked_cargo_operands(words, delimiter, toml, arg_count, available, producer, *, wide=False):
     # rustc.bzl:1051–1056,1119–1149,2419–2485. After the one argument
     # list, OUT_DIR occurs once among the transitive substitutions and
     # once more as the final substitution. Keep both observed positions.
@@ -786,7 +791,9 @@ def _linked_cargo_operands(words, delimiter, toml, arg_count, available, produce
     literals = first + 2 * arg_count
     out = literals + len(_WRAPPER_SUBSTITUTIONS) + 1
     positions = range(out + 2, delimiter - 1, 2)
-    if (not 3 <= arg_count <= graph.MAX_OPERANDS or not arg_count - 2 <= len(positions) <= arg_count
+    tree_limit = MAX_WIDE_CARGO_TREES if wide else arg_count
+    if (not 3 <= arg_count <= graph.MAX_OPERANDS or not arg_count - 2 <= len(positions) <= tree_limit
+            or wide and toml is not None
             or words[1:first:2] != ["--env-file"] * envs
             or words[literals:out - 1] != _WRAPPER_SUBSTITUTIONS or words[out - 1] != "--out-dir"
             or words[delimiter - 2] != "--subst"):
@@ -955,10 +962,11 @@ class _LinkedRows:
     """Atomic ordered projections in admission order, after the plain and Cargo rows."""
 
     (SINGLE, TREES, MULTI, ARG, TWO_ARGS, MANY_ARGS, CARGO_LINK,
-     PROC_MACRO, CARGO_PROC_MACRO, SCRIPT_ENV, WINDOW_LINKS, BOOTSTRAP) = range(12)
+     PROC_MACRO, CARGO_PROC_MACRO, SCRIPT_ENV, WINDOW_LINKS, BOOTSTRAP, WIDE_LINK, WIDE_CARGO) = range(14)
 
-    def __init__(self, enabled):
-        self.rows = [[] for _ in range(self.BOOTSTRAP + 1)] if enabled else []
+    def __init__(self, enabled, wide_search=False):
+        last = self.WIDE_CARGO if wide_search else self.BOOTSTRAP
+        self.rows = [[] for _ in range(last + 1)] if enabled else []
         self.wire = [0] * len(self.rows)
         self.discard()
 
@@ -1054,20 +1062,22 @@ RUSTC_CAPTURE_REFUSALS = frozenset((
 def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release_sha256,
                   edge_tools, *, max_wire, observe_roster=None, observe_progress=None,
                   observe_capture=None, prior_prefix_count=None, observe_prefix=None, ordered_words=False,
-                  cohort_window=None):
+                  cohort_window=None, wide_search=False):
     """One held Stage0 base, complete broad roster, bounded compact cohorts.
 
     Refused cohorts admit no partial rows. The full original primary roster
     remains in the report, including every action not captured within the cap.
     An ordered window retains the same control prefix and then visits
-    zero-based cohorts [start, stop) in the original owner order.
+    zero-based cohorts [start, stop) in the original owner order. A wide
+    window requests only old prefix controls and the two wide link groups.
     """
     def phase(name):
         if observe_progress is not None:
             observe_progress(name)
 
     phase("scope")
-    if type(ordered_words) is not bool or ordered_words and prior_prefix_count is None:
+    if (type(ordered_words) is not bool or ordered_words and prior_prefix_count is None
+            or type(wide_search) is not bool or wide_search and cohort_window is None):
         raise RustcFamilyCaptureRefusal("scope")
     if cohort_window is not None and (
             not ordered_words or type(cohort_window) is not tuple or len(cohort_window) != 2
@@ -1084,7 +1094,7 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
         raise RustcFamilyCaptureRefusal("release_digest")
     broad = graph._json(data, graph.CAPTURE_BYTES)
     del data
-    join = FamilyGraphJoin(census=observe_capture is not None)
+    join = FamilyGraphJoin(census=observe_capture is not None, wide_search=wide_search)
     actions = graph.rows(broad, "actions")
     phase("roster")
     if not 0 < len(actions) <= graph.ACTION_LIMIT:
@@ -1189,7 +1199,7 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
     ordered_active = ordered_words
     ordered_wire = 0
     wrapper_offers = []
-    linked = _LinkedRows(ordered_words)
+    linked = _LinkedRows(ordered_words, wide_search)
     def encode(value):
         return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
     # Bound aggregate materialized compact wire before appending each cohort.
@@ -1294,9 +1304,10 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
                 allow_standalone = linked.accepts(linked.PROC_MACRO)
                 cargo_crate_name = None
                 out_dir = False
-                window_links = (cohort_window is not None and prefix_ids is not None
-                                and len(prefix_ids) == prior_prefix_count and linked.accepts(linked.WINDOW_LINKS))
-                bootstrap = window_links and linked.accepts(linked.BOOTSTRAP) and len(words) > 3 and words[1] == "--"
+                suffix = cohort_window is not None and prefix_ids is not None and len(prefix_ids) == prior_prefix_count
+                window_links = (suffix or wide_search) and linked.accepts(linked.WINDOW_LINKS)
+                bootstrap = (not wide_search and window_links and linked.accepts(linked.BOOTSTRAP)
+                             and len(words) > 3 and words[1] == "--")
                 for i, word in enumerate(words):
                     if type(word) is not str:
                         raise ValueError("Rustc family word type")
@@ -1387,6 +1398,14 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
                 if standalone_at is not None and (not allow_standalone or not allow_extern or extern_at is not None):
                     eligible = False
                 direct_count = search_count = 0
+                # Classify only after the paid word walk. The supplemental
+                # window can add wide rows in the prefix itself. It must
+                # never repeat an ordinary suffix proof from another pass.
+                wide = wide_search and search_at is not None and after - search_at > MAX_RUSTC_SEARCH
+                if wide_search and not wide:
+                    window_links = False
+                    if suffix:
+                        eligible = False
                 script_link = window_links and env_position == 2 and arg_count >= 3 and out_dir
                 cargo_link = extern_at is not None and (env_position == 0 or script_link)
                 if extern_at is not None:
@@ -1395,7 +1414,13 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
                         eligible = False
                     else:
                         direct_count, search_count = search_at - extern_at, after - search_at
-                        if (not 1 <= direct_count <= search_count <= MAX_RUSTC_SEARCH
+                        if wide:
+                            wide_tier = linked.WIDE_CARGO if cargo_link else linked.WIDE_LINK
+                            if (not linked.accepts(wide_tier) or not window_links or env_position == 0
+                                    or not 3 <= arg_count <= graph.MAX_OPERANDS
+                                    or not 1 <= direct_count <= MAX_WIDE_DIRECT or search_count > MAX_WIDE_SEARCH):
+                                eligible = False
+                        elif (not 1 <= direct_count <= search_count <= MAX_RUSTC_SEARCH
                                 or search_count > 1 and not linked.accepts(linked.MULTI)):
                             eligible = False
                 primary = graph.graph_id(previous["primaryOutputId"])
@@ -1431,7 +1456,7 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
                     blocks = search_count > 1 or arg_count > 0 or bare
                     # The original two-env Cargo bundle has one substitution
                     # per search File and the final local repeat.
-                    window_row = (bare or env_position is None and arg_count == 1
+                    window_row = (wide or bare or env_position is None and arg_count == 1
                                   or cargo_link and (script_link or proc_macro_extern or offer[0][0] != 11 + 4 * arg_count))
                     if window_row and proc_macro_extern:
                         # rustc.bzl:1169–1171 emits root, name, then type.
@@ -1479,6 +1504,8 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
                         if standalone_at is not None:
                             tier = linked.CARGO_PROC_MACRO if env_position == 0 else linked.PROC_MACRO
                             additions.append((tier, quote + 1, ordered))
+                        elif wide:
+                            additions.append((wide_tier, quote + 1, ordered))
                         elif window_row:
                             additions.append((linked.WINDOW_LINKS, quote + 1, ordered))
                         elif blocks:

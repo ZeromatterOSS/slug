@@ -505,18 +505,31 @@ fn exact_word(word: &str, name: &str, path: &str) -> bool {
     matches_direct(word, name, path) && !path.bytes().any(|byte| matches!(byte, 0 | b'\r' | b'\n'))
 }
 
+fn exact_wide_word(word: &str, name: &str, path: &str) -> bool {
+    matches_direct(word, name, path)
+        && ![0, b'\r', b'\n']
+            .iter()
+            .any(|b| path.as_bytes().contains(b))
+}
+
 // The caller checks the complete pre-uniquification batch and binds every
 // returned File to the directory mapper, producer and declared Spawn input.
 pub(super) fn direct_file<'a>(
     branch: Branch,
     input: &'a AnalysisValue,
     word: &str,
+    wide: bool,
     work: &mut usize,
 ) -> Result<(&'a AnalysisArtifact, &'a str)> {
     if word.len() > PREFIX.len() + MAX_PATH_BYTES + 1 + MAX_PATH_BYTES {
         return Err("rustc_extern_word_bound");
     }
-    rustc_contributors::debit(work, 1 + word.len())?;
+    let comparison = if wide {
+        word.len().div_ceil(64)
+    } else {
+        word.len()
+    };
+    rustc_contributors::debit(work, 1 + comparison)?;
     let member = member(input)?;
     let Some(AnalysisValueKind::Artifact(file)) = member.info.field("output").map(|v| v.kind())
     else {
@@ -528,11 +541,24 @@ pub(super) fn direct_file<'a>(
     if output.kind() != ActionOutputKind::File || output.path().len() > MAX_PATH_BYTES {
         return Err("rustc_extern_crate_output_path");
     }
-    rustc_contributors::debit(work, 1 + output.path().len())?;
+    let path = output.path();
+    // Wide batches pay for the exact word slices up front. Retain the
+    // alias byte scan and charge three independent byte-slice searches.
+    let validation = if wide {
+        member.name.len() + 3 * path.len().div_ceil(64)
+    } else {
+        path.len()
+    };
+    rustc_contributors::debit(work, 1 + validation)?;
     if select_metadata(branch, member.info)? {
         return Err("rustc_extern_single_metadata");
     }
-    if !exact_word(word, member.name, output.path()) {
+    let exact = if wide {
+        exact_wide_word(word, member.name, path)
+    } else {
+        exact_word(word, member.name, path)
+    };
+    if !exact {
         return Err("rustc_extern_rendered_member");
     }
     Ok((file, member.name))
@@ -742,6 +768,9 @@ fn extern_words_require_exact_name_path_and_first_occurrence_order() {
     let a = "--extern=alias=bazel-out/k/bin/liba.rmeta";
     let b = "--extern=other=bazel-out/k/bin/liba.rmeta";
     assert!(exact_word(a, "alias", "bazel-out/k/bin/liba.rmeta"));
+    assert!(exact_wide_word(a, "alias", "bazel-out/k/bin/liba.rmeta"));
+    assert!(!exact_wide_word(a, "alias", "bazel-out/k/bin/liba.rlib"));
+    assert!(!exact_wide_word("--extern=λ=bin/a=b", "λ=bin/a", "b"));
     assert!(!exact_word(a, "other", "bazel-out/k/bin/liba.rmeta"));
     assert!(!exact_word(a, "alias", "bazel-out/k/bin/liba.rlib"));
     assert!(!exact_word(a, "alias", "bazel-out/foreign/bin/liba.rmeta"));
@@ -750,6 +779,11 @@ fn extern_words_require_exact_name_path_and_first_occurrence_order() {
     assert!(!exact_word("--extern==bin/lib", "", "bin/lib"));
     assert!(!exact_word("--extern=alias_more=x", "alias", "more=x"));
     for bad in ['\0', '\r', '\n'] {
+        assert!(!exact_wide_word(
+            &format!("--extern=a=p{bad}"),
+            "a",
+            &format!("p{bad}")
+        ));
         assert!(!exact_word(
             &format!("--extern=a{bad}=p"),
             &format!("a{bad}"),

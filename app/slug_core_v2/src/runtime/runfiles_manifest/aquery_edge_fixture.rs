@@ -281,9 +281,12 @@ pub(super) fn rustc_family_windows(fixture: &Value) -> Result<&[Value], &'static
     }
     let pins = windows.as_array().ok_or(INVALID_WINDOW)?;
     let default = &fixture["rustc_family_commands"]["sha256"];
-    if !(1..=2).contains(&pins.len())
-        || pins.iter().any(|pin| !valid_pin(pin) || pin == default)
-        || (pins.len() == 2 && pins[0] == pins[1])
+    // Two owner ranges and one optional pass over the wide searches.
+    // Each is read and released independently against the same graph.
+    if !(1..=3).contains(&pins.len())
+        || pins.iter().enumerate().any(|(i, pin)| {
+            !valid_pin(pin) || pin == default || pins[..i].contains(pin)
+        })
     {
         return Err(INVALID_WINDOW);
     }
@@ -359,12 +362,34 @@ fn rustc_family_windows_require_family_only_profile_and_distinct_pins() {
         json!(["z".repeat(64)]),
         json!(["4".repeat(64)]),
         json!(["a".repeat(64), "a".repeat(64)]),
-        json!(["a".repeat(64), "b".repeat(64), "c".repeat(64)]),
+        json!(["a".repeat(64), "b".repeat(64), "a".repeat(64)]),
+        json!(["a".repeat(64), "b".repeat(64), "b".repeat(64)]),
+        json!(["a".repeat(64), "b".repeat(64), "4".repeat(64)]),
+        json!(["a".repeat(64), "b".repeat(64), "c".repeat(64), "d".repeat(64)]),
     ] {
         let mut bad = fixture.clone();
         bad["rustc_family_windows"] = pins;
         assert!(rustc_family_windows(&bad).is_err());
     }
+}
+
+#[cfg(feature = "installed-cquery-diagnostic")]
+#[test]
+fn rustc_family_wide_window_requires_its_own_pinned_sibling() {
+    let root = tempfile::tempdir().unwrap();
+    let mut fixture = window_fixture(root.path());
+    let third = root.path().join("bazel-rustc-family-commands-3.json");
+    std::fs::write(&third, b"wide").unwrap();
+    assert!(rustc_family_window(&fixture, 3).is_err());
+    fixture["rustc_family_windows"]
+        .as_array_mut()
+        .unwrap()
+        .push(Value::String(hex::encode(Sha256::digest(b"wide"))));
+    assert_eq!(rustc_family_windows(&fixture).unwrap().len(), 3);
+    assert_eq!(rustc_family_window(&fixture, 3).unwrap().as_slice(), b"wide");
+    assert!(rustc_family_window(&fixture, 4).is_err());
+    std::fs::write(&third, b"second").unwrap();
+    assert!(rustc_family_window(&fixture, 3).is_err());
 }
 
 #[cfg(feature = "installed-cquery-diagnostic")]
