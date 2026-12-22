@@ -47,7 +47,8 @@ class InstalledEnvironmentTest(unittest.TestCase):
         self.report.update(bazel_graph_sha256=digest, bazel_native_environment_text_sha256=entry["sha256"])
 
     def verify(self):
-        return environment.verify_report(self.raw, self.text, self.fixture, self.report)
+        return environment.verify_report(self.raw, self.text, self.fixture, self.report,
+                                         family_raw=getattr(self, "family_raw", None))
 
     def rejects(self, row, **changes):
         for key, value in changes.items():
@@ -94,3 +95,69 @@ class InstalledEnvironmentTest(unittest.TestCase):
                 self.graph["actions"][index].update(changes)
                 self.bind()
                 self.verify()
+
+    def add_cpp(self):
+        self.graph["targets"].append(dict(id=4, ruleClassId=1, label="//app:allocator"))
+        self.graph.update(ruleClasses=[dict(id=1, name="cc_library")], artifacts=[], pathFragments=[])
+        self.graph["actions"].append(dict(mnemonic="CargoBuildScriptRun", primaryOutputId=8))
+        rows = [dict(family="CargoBuildScriptRun", primary_artifact=8)]
+        for primary in (9, 10):
+            self.graph["artifacts"].append(dict(id=primary, pathFragmentId=primary))
+            self.graph["pathFragments"].append(dict(id=primary, label=f"out{primary}.o"))
+            self.graph["actions"].append(dict(
+                mnemonic="CppCompile", primaryOutputId=primary, outputIds=[primary],
+                targetId=4, configurationId=1, discoversInputs=True, actionKey=f"{primary:064x}",
+                executionPlatform="//host:platform", environmentVariables=[
+                    dict(key="PATH", value="/bin"), dict(key="PWD", value="/proc/self/cwd")]))
+            rows.append(dict(family="CppCompile", primary_artifact=primary, argv=["/usr/bin/gcc", "-c"],
+                             rule_class="cc_library", action_key=f"{primary:064x}",
+                             configuration_checksum="a"*64, discovers_inputs=True))
+        self.commands = dict(scope="bazel_family_logical_argv", version=1, actions=rows,
+                             roster=dict(CargoBuildScriptRun=1, CppCompile=2))
+        self.command_report = dict(scope="paired_family_logical_argv", matched=True,
+                                   cpp_first_open_detail=None, cpp_role_coverage=[2, 0, 2],
+                                   families=dict(CppCompile=dict(roster=2, normalized=2, projection_equal=2,
+                                                                matched=True, open=0, first_open=None)))
+        self.cpp = dict(roster=2, maps=2, ordered=2, configured_gcc_path_only=2)
+        self.report.update(family_command_argv=self.command_report, canonical_cpp_compile=self.cpp)
+        for row in (self.report, self.release, self.trees, self.census, self.report["canonical_fixed_environment"]):
+            row["paired_actions"] = 10
+        self.bind_cpp()
+
+    def bind_cpp(self):
+        self.bind()
+        graph_sha = self.fixture["bazel_graph_sha256"]
+        self.commands["release_graph_sha256"] = graph_sha
+        self.family_raw = json.dumps(self.commands).encode()
+        digest = hashlib.sha256(self.family_raw).hexdigest()
+        self.fixture.update(inspect_family_commands=True,
+                            family_commands=dict(path="/private/bazel-family-commands.json", sha256=digest))
+        self.command_report.update(release_graph_sha256=graph_sha, sidecar_sha256=digest)
+
+    def test_cpp_verdicts_are_bound_to_the_full_matched_roster(self):
+        self.add_cpp()
+        self.assertEqual(self.verify(), 1)
+        self.rejects(self.cpp, roster=1, ordered=1, maps=1, configured_gcc_path_only=1)
+        self.rejects(self.command_report, matched=False, sidecar_sha256="0"*64, cpp_role_coverage=[2, 1, 2])
+        self.rejects(self.command_report["families"]["CppCompile"], normalized=1, open=1, matched=False)
+        self.rejects(self.fixture, inspect_family_commands=False)
+        self.family_raw = None
+        self.assertRaises(ValueError, self.verify)
+
+    def test_cpp_receipt_cannot_cover_substituted_compiler_or_primary(self):
+        self.add_cpp()
+        last = self.commands["actions"][-1]
+        for key, value in (("argv", ["/opt/gcc"]), ("primary_artifact", 9),
+                           ("action_key", "a"*64), ("configuration_checksum", "b"*64)):
+            with self.subTest(key=key):
+                previous = last[key]
+                last[key] = value
+                self.bind_cpp()
+                self.assertRaises(ValueError, self.verify)
+                last[key] = previous
+
+    def test_cpp_graph_order_is_independent_of_the_report(self):
+        self.add_cpp()
+        self.graph["actions"][-1]["environmentVariables"].reverse()
+        self.bind_cpp()
+        self.assertRaises(ValueError, self.verify)

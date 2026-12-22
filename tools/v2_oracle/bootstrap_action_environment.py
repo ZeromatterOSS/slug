@@ -1,7 +1,9 @@
-"""Check the installed release Rustc environment and RunfilesSupport constructor proofs."""
+"""Check installed release Rustc, CppCompile and RunfilesSupport environment proofs."""
 
 from collections import Counter
+from pathlib import Path
 
+from tools.v2_oracle import bootstrap_action_family_commands as family
 from tools.v2_oracle import bootstrap_action_files as files
 from tools.v2_oracle import bootstrap_cache_rustc_graph as graph
 
@@ -71,8 +73,56 @@ def _release_coordinates(proof, actions, raw):
         raise ValueError("release transition differs")
 
 
-def verify_report(graph_raw, text_raw, fixture, report):
-    """Require both optional verdicts, independent of the installed test's exit code."""
+def _verify_cpp(raw, actions, roster, family_raw, fixture, report):
+    # Both comparisons are over every CppCompile in the same paired graph.
+    # Cross-check their denominators independently of the optional verdicts.
+    count = roster["CppCompile"]
+    commands = graph._json(family_raw, family.MAX_SIDECAR)
+    digest = graph._sha256(family_raw)
+    graph_digest = fixture["bazel_graph_sha256"]
+    if not count or fixture.get("inspect_family_commands") is not True:
+        raise ValueError("missing C++ command comparison")
+    _require(fixture.get("family_commands"), sha256=digest,
+             path=str(Path(fixture["bazel_graph"]).with_name("bazel-family-commands.json")))
+    _require(commands, scope="bazel_family_logical_argv", version=1, release_graph_sha256=graph_digest)
+    _require(commands.get("roster"), CppCompile=count, CargoBuildScriptRun=roster["CargoBuildScriptRun"])
+    rows = graph.rows(commands, "actions")
+    if len(rows) != sum(roster[name] for name in family.FAMILIES):
+        raise ValueError("command roster differs")
+    # Rejoin the exact primary, action key, rule and configuration. The Rust
+    # observer separately checks both sides' declared artifacts at argv[0].
+    join = family.FamilyGraphJoin()
+    tables = join.tables(raw)
+    cpp = {a["primaryOutputId"]: a for a in actions if a["mnemonic"] == "CppCompile"}
+    for row in rows:
+        if row["family"] != "CppCompile":
+            continue
+        action = cpp.pop(graph.graph_id(row["primary_artifact"]))
+        identity = join.identity(tables, action, ("CppCompile",))
+        _require(row, rule_class=identity[2], configuration_checksum=identity[3],
+                 action_key=identity[6], discovers_inputs=True)
+        pairs = graph.rows(action, "environmentVariables")
+        argv = graph.rows(row, "argv")
+        if (not identity[9] or [entry["key"] for entry in pairs] != ["PATH", "PWD"]
+                or not argv or argv[0] != "/usr/bin/gcc"):
+            raise ValueError("C++ tool or declaration order differs")
+    if cpp:
+        raise ValueError("incomplete C++ primary coverage")
+
+    command = report.get("family_command_argv")
+    _require(command, scope="paired_family_logical_argv", matched=True,
+             release_graph_sha256=graph_digest, sidecar_sha256=digest, cpp_first_open_detail=None)
+    _require(command["families"]["CppCompile"], roster=count, matched=True, normalized=count,
+             projection_equal=count, open=0, first_open=None)
+    tool, declared, _ = _indices(command.get("cpp_role_coverage"), 3, count + 1)
+    if tool != count or declared != 0:
+        raise ValueError("configured C++ tool and declared File identities differ")
+    _require(report.get("canonical_cpp_compile"), roster=count, maps=count, ordered=count,
+             configured_gcc_path_only=count)
+
+
+def verify_report(graph_raw, text_raw, fixture, report, *, family_raw=None):
+    """Require all applicable verdicts, independent of the installed test's exit code."""
     entry = fixture_sidecar(graph_raw, text_raw, fixture)
     if fixture.get("bazel_native_environment_text") != entry:
         raise ValueError("native environment capture differs")
@@ -91,6 +141,8 @@ def verify_report(graph_raw, text_raw, fixture, report):
                  raw_unresolved=1, release_capture=True, release_refusal=None, release_roles=4,
                  changed_generated=2, normalized=True, ordered=True, matched=True)
         _release_coordinates(release, actions, raw)
+        if roster["CppCompile"] or family_raw is not None:
+            _verify_cpp(raw, actions, roster, family_raw, fixture, report)
     except (KeyError, TypeError, AttributeError, RecursionError) as error:
         raise ValueError("invalid release graph") from error
 

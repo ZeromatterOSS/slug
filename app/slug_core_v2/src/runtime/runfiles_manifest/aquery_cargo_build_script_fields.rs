@@ -922,8 +922,9 @@ struct CommandFingerprint {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct ProjectionFingerprint {
-    digest: [u8;32],
+    digest: [u8; 32],
     complete: bool,
+    cpp_configured_gcc_path_only: bool,
 }
 
 fn raw_fingerprint(words: impl ExactSizeIterator<Item = impl AsRef<str>>) -> Result<CommandFingerprint, &'static str> {
@@ -987,7 +988,11 @@ fn cargo_normalized(argv: Argv<'_>, runner: &impl Fn(usize) -> bool) -> Option<P
             _ => return None,
         }
     }
-    Some(ProjectionFingerprint { digest: hash.finalize().into(), complete: true })
+    Some(ProjectionFingerprint {
+        digest: hash.finalize().into(),
+        complete: true,
+        cpp_configured_gcc_path_only: false,
+    })
 }
 
 
@@ -1587,6 +1592,7 @@ fn cpp_project(fields: &DeclaredSpawnFields<'_>, typed: Option<[&str;3]>, origin
         if words.try_reserve_exact(fields.argv.len()).is_ok() && words.capacity()==fields.argv.len() { Some(words) } else { None }
     } else { None };
     let mut first_unproved=None;
+    let mut cpp_configured_gcc_path_only = false;
     let owner_roots=roots.and_then(|roots|cpp_owner_roots(fields,roots));
     for (position,word) in fields.argv.iter().enumerate() {
         let exact = if position==source_at { Some(("source","-c",source,FieldArtifactKind::File)) }
@@ -1619,7 +1625,18 @@ fn cpp_project(fields: &DeclaredSpawnFields<'_>, typed: Option<[&str;3]>, origin
                     _=>None,
                 }};
             let (role, normalized, refusal)=if position==0 {
-                ("compiler",artifact(fields.inputs,word,Some(FieldArtifactKind::File)).map(|file|("compiler",file.id,file.kind)),"declared_artifact_unavailable")
+                // Bazel CompileCommandLine.getArguments inserts a selected path.
+                // A wrong-kind input at that path is not evidence of absence.
+                let input = artifact(fields.inputs, word, None);
+                cpp_configured_gcc_path_only =
+                    roots.is_some() && word == "/usr/bin/gcc" && input.is_none();
+                (
+                    "compiler",
+                    input
+                        .filter(|file| file.kind == FieldArtifactKind::File)
+                        .map(|file| ("compiler", file.id, file.kind)),
+                    "declared_artifact_unavailable",
+                )
             } else if let Some((role,affix,path,expected,kind,split))=directory {
                 let origin=origin_matches(position,expected) && (!split || origin_matches(position-1,CppWordOrigin::Literal));
                 (role,origin.then(||artifact(fields.inputs,path,Some(kind))).flatten().map(|file|(affix,file.id,file.kind)),
@@ -1660,8 +1677,13 @@ fn cpp_project(fields: &DeclaredSpawnFields<'_>, typed: Option<[&str;3]>, origin
         if let (Some(words),Some(word_hash))=(words.as_mut(),word_hash) { words.push(CppWordFingerprint {role,proved,sha256:word_hash.finalize().into()}); }
     }
     Ok(CppProjection {
-        fingerprint:ProjectionFingerprint {digest:hash.finalize().into(),complete:first_unproved.is_none()},
-        issue:first_unproved,words:words.map(Vec::into_boxed_slice),
+        fingerprint: ProjectionFingerprint {
+            digest: hash.finalize().into(),
+            complete: first_unproved.is_none(),
+            cpp_configured_gcc_path_only,
+        },
+        issue: first_unproved,
+        words: words.map(Vec::into_boxed_slice),
     })
 }
 
@@ -1884,6 +1906,7 @@ struct FamilyTotals {
     // Per-action observable tool word, exact declared executable File,
     // and at least one paired typed repository/bin include root.
     cpp_role_coverage: [usize;3],
+    cpp_configured_gcc_path_only: usize,
 }
 
 // Raw equality is independent evidence. It never closes an unproved role.
@@ -1894,7 +1917,13 @@ fn compare_family_words(totals:&mut FamilyTotals, expected:&Result<CommandFinger
             if let (Some(left),Some(right))=(a.normalized,b.normalized)
                 && a.words==b.words && left.digest==right.digest {
                 totals.projection_equal+=1;
-                if left.complete && right.complete { totals.normalized+=1;return None; }
+                if left.complete && right.complete {
+                    totals.normalized += 1;
+                    totals.cpp_configured_gcc_path_only += usize::from(
+                        left.cpp_configured_gcc_path_only && right.cpp_configured_gcc_path_only,
+                    );
+                    return None;
+                }
                 return Some("command_roles_incomplete");
             }
             Some("command_words_differ_or_unmodeled")
@@ -2013,7 +2042,8 @@ impl<'a> FamilyComparison<'a> {
             "release_graph_sha256":hex::encode(self.graph_sha256),"sidecar_sha256":hex::encode(self.evidence),
             "families":{"CargoBuildScriptRun":row(&self.totals[0]),"CppCompile":row(&self.totals[1])},
             "cpp_first_open_detail":self.totals[1].cpp_first_open_detail,
-            "cpp_role_coverage":self.totals[1].cpp_role_coverage});
+            "cpp_role_coverage":self.totals[1].cpp_role_coverage,
+            "cpp_configured_gcc_path_only": self.totals[1].cpp_configured_gcc_path_only});
         if let Some(roster)=self.fixed_roster.take() {
             report["canonical_fixed_environment_roles"]=self.fixed_totals.report(roster.count);
         }
@@ -2307,6 +2337,92 @@ fn family_cpp_roles_only_normalize_exact_source_object_and_dotd() {
     assert_eq!((totals.raw,totals.projection_equal,totals.normalized),(2,1,0));
     assert_eq!(compare_family_words(&mut totals,&Ok(fingerprint(Some(left))),&Ok(fingerprint(Some(left)))),None);
     assert_eq!((totals.raw,totals.projection_equal,totals.normalized),(3,2,1));
+}
+
+#[test]
+fn family_cpp_gcc_path_only_requires_two_absent_inputs_and_a_complete_match() {
+    use FieldArtifactKind::Directory;
+    use FieldArtifactKind::File;
+    use FieldArtifactKind::Other;
+
+    const GCC: &str = "/usr/bin/gcc";
+    // Exercise the actual sorted membership lookup without optional word traces.
+    fn proof(
+        root: &str,
+        tool: &str,
+        declared: Option<FieldArtifactKind>,
+        option: &str,
+    ) -> CommandFingerprint {
+        let object = format!("{root}/object.o");
+        let dotd = format!("{root}/object.d");
+        let file = |path: &str, producer| CapturedArtifact {
+            path: path.into(),
+            kind: File,
+            producer,
+        };
+        let mut fields = CapturedSpawnFields {
+            action: 0,
+            primary: 1,
+            argv: [tool, "-c", "source.cc", "-o", &object, "-MF", &dotd, option]
+                .map(String::from)
+                .into(),
+            fixed: vec![],
+            inputs: vec![file("source.cc", None)],
+            outputs: vec![file(&dotd, Some((0, 0))), file(&object, Some((0, 1)))],
+        };
+        if let Some(kind) = declared {
+            fields.inputs.push(CapturedArtifact {
+                path: tool.into(),
+                kind,
+                producer: Some((1, 0)),
+            });
+        }
+        let roots = CppRoots {
+            owner: "@@//:lib",
+            outputs: &[
+                OutputPath::Bin("object.d".into()),
+                OutputPath::Bin("object.o".into()),
+            ],
+            typed_bin: None,
+        };
+        raw_fingerprint(fields.argv.iter())
+            .unwrap()
+            .cpp(cpp_fingerprint(&fields, None, None, None, roots, false))
+    }
+    let left = "bazel-out/opt/bin";
+    let right = "bazel-out/slug/bin";
+    let clean = |root| proof(root, GCC, None, "-O2");
+    let compare = |a, b| {
+        let mut totals = FamilyTotals::default();
+        let _ = compare_family_words(&mut totals, &Ok(a), &Ok(b));
+        (
+            totals.raw,
+            totals.normalized,
+            totals.cpp_configured_gcc_path_only,
+        )
+    };
+    assert_eq!(compare(clean(left), clean(right)), (0, 1, 1));
+    assert_eq!(compare(clean(left), clean(left)), (1, 1, 1));
+    for kind in [File, Directory, Other] {
+        let declared = || proof(left, GCC, Some(kind), "-O2");
+        // An exact File still pairs as a File. A wrong kind can still match
+        // lexically, but neither counts as an absent declared artifact.
+        assert_eq!(compare(declared(), declared()), (1, 1, 0));
+        assert_eq!(compare(declared(), clean(left)).2, 0);
+        assert_eq!(compare(clean(left), declared()).2, 0);
+    }
+    for tool in ["/opt/bin/gcc", "usr/bin/gcc"] {
+        let other = || proof(left, tool, None, "-O2");
+        assert_eq!(compare(other(), other()), (1, 1, 0));
+    }
+    let malformed = || proof(left, "/usr/../bin/gcc", None, "-O2");
+    assert_eq!(compare(malformed(), malformed()), (1, 0, 0));
+    let incomplete = || proof(left, GCC, None, "-Iundeclared/headers");
+    assert_eq!(compare(incomplete(), incomplete()), (1, 0, 0));
+    assert_eq!(
+        compare(clean(left), proof(left, GCC, None, "-O3")),
+        (0, 0, 0)
+    );
 }
 
 #[test]

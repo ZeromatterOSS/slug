@@ -757,7 +757,10 @@ fn compare_installed_edges(
             Err("complete_edge_pairing_unavailable")
         };
         match result {
-            Ok((fixed, native, census, roster, native_fields, release_fixed, tree_constructor)) => {
+            Ok((mut fixed, native, census, roster, native_fields, release_fixed, tree_constructor)) => {
+                if let Some(cpp) = fixed.as_object_mut().and_then(|row| row.remove("cpp_compile")) {
+                    report["canonical_cpp_compile"] = cpp;
+                }
                 report["canonical_release_rustc_fixed_environment_roles"] = release_fixed;
                 report["canonical_native_environment_field_roles"] = native_fields;
                 report["canonical_native_symlink_tree_constructor_class"] = tree_constructor;
@@ -885,6 +888,14 @@ fn compare_installed_edges(
             report["canonical_fixed_environment_roles"] = family_result.as_object_mut()
                 .and_then(|row| row.remove("canonical_fixed_environment_roles"))
                 .unwrap_or_else(|| serde_json::json!({"matched":false,"reason":"fixed_roles_unavailable"}));
+        }
+        // Keep the family-command schema unchanged on the standalone argv pass.
+        if let Some(paths) = family_result
+            .as_object_mut()
+            .and_then(|row| row.remove("cpp_configured_gcc_path_only"))
+            && let Some(cpp) = report.get_mut("canonical_cpp_compile")
+        {
+            cpp["configured_gcc_path_only"] = paths;
         }
         report["family_command_argv"] = family_result;
     }
@@ -1565,6 +1576,8 @@ mod fixed_environment {
     use slug_build_api_v2::{ActionKind, ActionOutput, ActionOutputKind, ActionOutputMetadata,
         ActionSpec, AnalysisArtifact, AnalysisConfiguredTargetKey,
         BuildInfoTransformKind, RunfilesSupportActionSpec, RunfilesSymlinkMode, SymlinkTarget};
+    use slug_configuration_v2::CanonicalStringMap;
+    use slug_configuration_v2::RetainedActionEnvironment;
 
     use super::{BuildCommandEvaluation, bazel, edges, inventory, repo_mapping};
 
@@ -1933,6 +1946,33 @@ mod fixed_environment {
             }
             Ok(())
         }
+    }
+
+    // ActionGraphDump uses an empty client. CppCompileAction.getEffectiveEnvironment
+    // inserts fixed declarations, then PWD on Linux, then toolchain entries.
+    // Replacing either key leaves its insertion position unchanged. Borrow final
+    // values from the same expansion even when a feature has overwritten them.
+    fn capture_cpp_fixed(
+        environment: &RetainedActionEnvironment,
+        requirements: &CanonicalStringMap,
+        effective: &CanonicalStringMap,
+        allowance: &mut Allowance,
+    ) -> Result<FixedMap, Reason> {
+        let mut declared = environment.declared_fixed();
+        if cfg!(target_os = "linux")
+            && declared.len() == 1
+            && let Some((path_key @ "PATH", _)) = declared.next()
+            && requirements.get("requires-darwin").is_none()
+            && effective.iter().len() == 2
+            && let (Some(path), Some(pwd)) = (effective.get(path_key), effective.get("PWD"))
+        {
+            return FixedMap::capture(
+                [Ok((path_key, path)), Ok(("PWD", pwd))].into_iter(),
+                allowance,
+                true,
+            );
+        }
+        FixedMap::capture(effective.iter().map(Ok), allowance, false)
     }
 
     pub(super) const NATIVE_TEXT_BYTES: usize = 2 << 20;
@@ -2711,10 +2751,12 @@ mod fixed_environment {
                                 .spec()
                                 .effective_environment(&Default::default())
                                 .map_err(|_| "fixed_environment_cpp_expansion")?;
-                            // The shared effective map includes the original
-                            // Variables cache, PWD and feature overrides. Its
-                            // canonical order is not a declaration-order proof.
-                            FixedMap::capture(fixed.iter().map(Ok), &mut allowance, false)
+                            capture_cpp_fixed(
+                                &view.data().environment,
+                                &view.data().execution_requirements,
+                                &fixed,
+                                &mut allowance,
+                            )
                         })
                 } else if matches!(
                     action.kind(),
@@ -2819,7 +2861,13 @@ mod fixed_environment {
                         {
                             release_consumer = Some((coordinate, action));
                         }
-                        totals.command(coordinate, &row.family, left, right);
+                        totals.command(
+                            coordinate,
+                            &row.family,
+                            action.cpp_compile_spec().is_some(),
+                            left,
+                            right,
+                        );
                     }
                     Err(reason) => totals.refuse(coordinate, reason),
                 }
@@ -3273,6 +3321,9 @@ mod fixed_environment {
         key_differences: usize,
         value_unresolved: usize,
         rustc_value_unresolved: usize,
+        cpp_roster: usize,
+        cpp_maps: usize,
+        cpp_ordered: usize,
         native_inapplicable: usize,
         native_key_classes: [usize; 3],
         native_unproved: usize,
@@ -3302,6 +3353,7 @@ mod fixed_environment {
         // can skip it. The bounded mnemonic census can fold this family into "other".
         fn observe_paired_family(&mut self, family: &str) {
             self.tree_raw += usize::from(family == "SymlinkTree");
+            self.cpp_roster += usize::from(family == "CppCompile");
         }
 
         fn tree_constructor_report(&self, count: usize, remaining: usize) -> Value {
@@ -3347,15 +3399,21 @@ mod fixed_environment {
             &mut self,
             coordinate: [usize; 2],
             mnemonic: &str,
+            typed_cpp: bool,
             left: FixedMap,
             right: FixedMap,
         ) {
             match left.compare(right) {
                 Ok(()) => {
+                    let cpp = typed_cpp && mnemonic == "CppCompile";
+                    self.cpp_maps += usize::from(cpp);
                     self.command_exact += 1;
                     self.command_empty += usize::from(left.count == 0);
                     match (left.order, right.order) {
-                        (Some(left), Some(right)) if left == right => self.ordered_exact += 1,
+                        (Some(left), Some(right)) if left == right => {
+                            self.ordered_exact += 1;
+                            self.cpp_ordered += usize::from(cpp);
+                        }
                         (Some(_), Some(_)) => {
                             self.ordered_differences += 1;
                             self.first_order_difference.get_or_insert(coordinate);
@@ -3388,6 +3446,11 @@ mod fixed_environment {
                 "paired_actions": count,
                 "command_exact": self.command_exact,
                 "empty_map_exact": self.command_empty,
+                "cpp_compile": {
+                    "roster": self.cpp_roster,
+                    "maps": self.cpp_maps,
+                    "ordered": self.cpp_ordered,
+                },
                 "key_differences": self.key_differences,
                 "value_unresolved": self.value_unresolved,
                 "native_inapplicable": self.native_inapplicable,
@@ -3774,12 +3837,12 @@ mod fixed_environment {
         let right = read("right");
         let mut totals = Totals::default();
         for i in 0..32 {
-            totals.command([i, i], &format!("Other{i}"), left, right);
+            totals.command([i, i], &format!("Other{i}"), false, left, right);
         }
-        totals.command([32, 32], "Rustc", left, left);
-        totals.command([33, 33], "Rustc", left, right);
+        totals.command([32, 32], "Rustc", false, left, left);
+        totals.command([33, 33], "Rustc", false, left, right);
         assert_eq!(totals.rustc_value_unresolved, 1);
-        totals.command([34, 34], "Rustc", left, right);
+        totals.command([34, 34], "Rustc", false, left, right);
         assert_eq!(totals.rustc_value_unresolved, 2);
         assert_eq!(totals.value_unresolved_mnemonics.rows.get("Rustc"), None);
         assert_eq!(
@@ -3998,6 +4061,97 @@ mod fixed_environment {
         assert!(!exact_tree_manifest_roles(&owner,std::slice::from_ref(&out),&out,&manifest,&manifest));
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn cpp_fixed_order_uses_retained_path_then_pwd_and_final_values() {
+        let captured = |declared: &[(&str, &str)],
+                        requirements: &[(&str, &str)],
+                        final_rows: &[(&str, &str)]| {
+            let environment = RetainedActionEnvironment::from_channels(
+                CanonicalStringMap::from_pairs(declared.iter().copied()),
+                Default::default(),
+            );
+            capture_cpp_fixed(
+                &environment,
+                &CanonicalStringMap::from_pairs(requirements.iter().copied()),
+                &CanonicalStringMap::from_pairs(final_rows.iter().copied()),
+                &mut Allowance::default(),
+            )
+            .unwrap()
+        };
+        let path = [("PATH", "original")];
+        let final_rows = [("PATH", "feature-path"), ("PWD", "feature-pwd")];
+        let expected = FixedMap::capture(
+            final_rows.into_iter().map(Ok),
+            &mut Allowance::default(),
+            true,
+        )
+        .unwrap();
+        assert_eq!(captured(&path, &[], &final_rows), expected);
+
+        // The same effective map could come entirely from features, a declared
+        // PWD, or a feature-provided PWD when native insertion was disabled.
+        for other in [
+            captured(&[], &[], &final_rows),
+            captured(&[("PWD", "first")], &[], &final_rows),
+            captured(&final_rows, &[], &final_rows),
+            captured(&path, &[("requires-darwin", "")], &final_rows),
+        ] {
+            assert_eq!(other.compare(expected), Ok(()));
+            assert_eq!(other.order, None);
+        }
+        for rows in [
+            &final_rows[..1],
+            &[final_rows[0], ("EXTRA", "v")],
+            &[final_rows[0], final_rows[1], ("EXTRA", "v")],
+        ] {
+            assert_eq!(captured(&path, &[], rows).order, None);
+        }
+    }
+
+    #[test]
+    fn cpp_fixed_roster_includes_refusals_and_separates_map_from_order() {
+        let mut totals = Totals::default();
+        let rows = [("PATH", "one"), ("PWD", "two")];
+        let capture = |rows: [(&str, &str); 2], order| {
+            FixedMap::capture(rows.into_iter().map(Ok), &mut Allowance::default(), order).unwrap()
+        };
+        let exact = capture(rows, true);
+        let wrong = capture([rows[0], ("PWD", "wrong")], true);
+        for i in 6..38 {
+            let name = format!("Other{i}");
+            totals.observe_paired_family(&name);
+            totals.command([i, i], &name, false, exact, wrong);
+        }
+        for (i, (left, right, typed)) in [
+            (exact, exact, true),
+            (capture([rows[1], rows[0]], true), exact, true),
+            (exact, capture(rows, false), true),
+            (exact, wrong, true),
+            (exact, exact, false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            totals.observe_paired_family("CppCompile");
+            totals.command([i, i], "CppCompile", typed, left, right);
+        }
+        totals.observe_paired_family("CppCompile");
+        totals.refuse([5, 5], "fixed_environment_limit");
+        assert_eq!(totals.covered(), 38);
+        assert_eq!(
+            totals.value_unresolved_mnemonics.rows.get("other"),
+            Some(&1)
+        );
+        assert_eq!(
+            totals.report(38)["cpp_compile"],
+            json!({"roster":6,"maps":3,"ordered":1})
+        );
+        assert_eq!(totals.ordered_differences, 1);
+        assert_eq!(totals.order_unavailable, 1);
+        assert_eq!(totals.first_order_difference, Some([1, 1]));
+    }
+
     #[test]
     fn fixed_map_comparison_preserves_keys_values_and_independent_order() {
         fn read(raw: &[(&str, &str)]) -> FixedMap {
@@ -4047,7 +4201,7 @@ mod fixed_environment {
         assert_eq!(parsed.0[1], Err("duplicate_fixed_environment_key"));
         assert_eq!(parsed.0[2], Err("invalid_bazel_fixed_environment"));
         let mut totals = Totals::default();
-        totals.command([1, 0], "Rustc", left, reordered);
+        totals.command([1, 0], "Rustc", false, left, reordered);
         let report = totals.report(1);
         assert_eq!(report["matched"], true);
         assert_eq!(report["declaration_order"]["matched"], false);
