@@ -35,8 +35,10 @@ const MAX_ADMISSION_BYTES: usize = 64 * 1024;
 
 // The caller chooses a stopping point before inspecting the configured graph.
 // A different goal always requires a separately pinned policy file.
+// The order is the original root's progression. Each policy includes all
+// earlier stages and stops before granting the next one.
 #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum ConfiguredGoal {
     ObserveReservation,
     ConsumeHub,
@@ -45,6 +47,7 @@ pub(super) enum ConfiguredGoal {
     ConsumeToolchains,
     ConsumeBaseRegistry,
     ConsumeWinSdk,
+    ConsumeCcToolchains,
 }
 
 pub(super) struct InstalledCqueryAdmission {
@@ -279,6 +282,10 @@ impl InstalledCqueryAdmission {
                 "slug-locked-winsdk-v1\n",
                 "missing locked winsdk authorization",
             ),
+            ConsumeCcToolchains => (
+                "slug-locked-cc-toolchains-v1\n",
+                "missing locked cc toolchains authorization",
+            ),
         };
         let body = bytes.strip_prefix(prefix.as_bytes()).context(reason)?;
         Self::parse_locked_pair(body, expected)
@@ -496,6 +503,7 @@ fn locked_pair_launch_requires_its_own_envelope_and_both_pins() {
         (ConsumeToolchains, "slug-locked-toolchains-v1\n"),
         (ConsumeBaseRegistry, "slug-locked-base-registry-v1\n"),
         (ConsumeWinSdk, "slug-locked-winsdk-v1\n"),
+        (ConsumeCcToolchains, "slug-locked-cc-toolchains-v1\n"),
     ];
     for (goal, header) in goals {
         let parse =

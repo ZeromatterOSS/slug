@@ -38,10 +38,15 @@ mod routes;
 mod toolchain_spec;
 
 pub(in crate::runtime::dice) use frontier::verify_frontier;
+pub(in crate::runtime::dice) use hub_files::CC_REPO;
+pub(in crate::runtime::dice) use hub_files::CC_TEMPLATE;
 pub(in crate::runtime::dice) use hub_files::HOST_CONSTRAINTS;
 pub(in crate::runtime::dice) use hub_files::HOST_REPO;
 pub(in crate::runtime::dice) use hub_files::WINSDK_REPO;
 pub(in crate::runtime::dice) use hub_files::verify_batch;
+pub(in crate::runtime::dice) use hub_files::verify_cc_build;
+pub(in crate::runtime::dice) use hub_files::verify_cc_source;
+pub(in crate::runtime::dice) use hub_files::verify_cc_spec;
 pub(in crate::runtime::dice) use hub_files::verify_host_spec;
 pub(in crate::runtime::dice) use hub_files::verify_realization;
 pub(in crate::runtime::dice) use hub_files::verify_toolchains_build;

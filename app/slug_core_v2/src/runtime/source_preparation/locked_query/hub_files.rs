@@ -1,4 +1,4 @@
-//! Ordered File proofs for the locked hubs, platforms host and Linux WinSDK.
+//! Ordered File and Template proofs for the locked generated repositories.
 use std::sync::Arc;
 
 use sha2::Digest;
@@ -16,6 +16,14 @@ use slug_bzlmod_v2::RepositoryWorkspaceTranscript;
 use slug_bzlmod_v2::SourcePreparationNeeds;
 use slug_identity_v2::CanonicalLabel;
 use starlark_map::small_map::SmallMap;
+
+#[path = "cc_template.rs"]
+mod cc_template;
+pub(in crate::runtime::dice) use cc_template::CC_REPO;
+pub(in crate::runtime::dice) use cc_template::CC_TEMPLATE;
+pub(in crate::runtime::dice) use cc_template::verify_cc_build;
+pub(in crate::runtime::dice) use cc_template::verify_cc_source;
+pub(in crate::runtime::dice) use cc_template::verify_cc_spec;
 
 type Contents = SmallMap<Key, Value>;
 type Check<T> = Result<T, &'static str>;
@@ -125,13 +133,14 @@ enum Files<'a> {
         mode: u16,
     },
     Toolchains,
+    Cc,
 }
 
 impl Files<'_> {
     fn mode(self) -> u16 {
         match self {
             Self::AutomaticBoundary { mode, .. } => mode,
-            Self::Hub(_) | Self::Toolchains => 0o755,
+            Self::Hub(_) | Self::Toolchains | Self::Cc => 0o755,
         }
     }
 }
@@ -162,6 +171,10 @@ fn files(transcript: &RepositoryWorkspaceTranscript) -> Check<Files<'_>> {
                 mode: 0o644,
             })
         }
+        CC_REPO if reservation.ordinal() == 0 => {
+            verify_cc_spec(spec)?;
+            Ok(Files::Cc)
+        }
         super::TOOLCHAINS_REPO if reservation.ordinal() == super::TOOLCHAINS_ORDINAL => {
             super::verify_toolchains_spec(spec)?;
             Ok(Files::Toolchains)
@@ -175,13 +188,14 @@ fn verify_file<'a>(
     index: usize,
     operation: &'a RepositoryWorkspaceOperation,
 ) -> Check<(&'a str, &'a RepositoryWorkspaceBody)> {
-    let RepositoryWorkspaceOperation::File { path, body, mode } = operation else {
-        return Err("unexpected_generated_write");
+    let file = || match operation {
+        RepositoryWorkspaceOperation::File { path, body, mode } if *mode == files.mode() => {
+            Ok((path.as_str(), body))
+        }
+        _ => Err("unexpected_generated_write"),
     };
-    if *mode != files.mode() {
-        return Err("unexpected_generated_write");
-    }
     let (name, bytes) = match files {
+        Files::Cc => return cc_template::verify(index, operation),
         Files::Hub(contents) => match contents.get_index(index) {
             Some((Key::String(path), Value::String(text))) => (path.as_str(), text.as_bytes()),
             None if index == contents.len() => ("WORKSPACE.bazel", TRAILER),
@@ -191,18 +205,20 @@ fn verify_file<'a>(
             *writes.get(index).ok_or("unexpected_generated_file_index")?
         }
         Files::Toolchains => {
-            verify_toolchains_file(index, path.as_str(), body.len(), || {
+            let (path, body) = file()?;
+            verify_toolchains_file(index, path, body.len(), || {
                 let mut hash = Sha256::new();
                 body.for_each_chunk(&mut |chunk| hash.update(chunk));
                 hash.finalize().into()
             })?;
-            return Ok((path.as_str(), body));
+            return Ok((path, body));
         }
     };
-    if path.as_str() != name || !body.equals_slice(bytes) {
+    let (path, body) = file()?;
+    if path != name || !body.equals_slice(bytes) {
         return Err("unexpected_generated_write");
     }
-    Ok((path.as_str(), body))
+    Ok((path, body))
 }
 
 pub(in crate::runtime::dice) fn verify_batch(
@@ -217,7 +233,6 @@ pub(in crate::runtime::dice) fn verify_batch(
     if operations.len() != 1
         || *need != SourcePreparationNeeds::repository_workspace_operation(demand.clone())
         || !demand.selected_entries().is_empty()
-        || !demand.declared_sources().is_empty()
     {
         return Err("mixed_generated_write");
     }
@@ -226,6 +241,11 @@ pub(in crate::runtime::dice) fn verify_batch(
         return Err("foreign_generated_predecessor");
     }
     let files = files(transcript)?;
+    if matches!(files, Files::Cc) {
+        cc_template::verify_declaration(demand)?;
+    } else if !demand.declared_sources().is_empty() {
+        return Err("mixed_generated_write");
+    }
     for (offset, operation) in std::iter::once(request.operation())
         .chain(demand.file_tail())
         .enumerate()
@@ -265,18 +285,23 @@ pub(in crate::runtime::dice) fn verify_realization(
         return Err("unexpected_generated_root");
     };
     // Slug adds the marker when sealing, outside the authored history.
-    // A third request writing even the same bytes is a different transcript.
-    let (writes, mut entries) = match (files, realization.created_repo_boundary()) {
-        (Files::Hub(contents), None) => (contents.len() + 1, 1),
-        (Files::Toolchains, None) => (TOOLCHAIN_FILES.len(), 1),
-        (Files::AutomaticBoundary { writes, .. }, Some(marker))
+    // An extra request writing even the same bytes is a different transcript.
+    let (writes, automatic) = match files {
+        Files::Hub(contents) => (contents.len() + 1, false),
+        Files::Toolchains => (TOOLCHAIN_FILES.len(), false),
+        Files::AutomaticBoundary { writes, .. } => (writes.len(), true),
+        Files::Cc => (1, true),
+    };
+    let mut entries = match (automatic, realization.created_repo_boundary()) {
+        (false, None) => 1,
+        (true, Some(marker))
             if marker.path() == "REPO.bazel"
                 && transcript.current().entry("REPO.bazel").is_none()
                 && state.entry("REPO.bazel") == Some(marker)
                 && marker.mode() == 0o644
                 && matches!(marker.node(), RepositoryWorkspaceNode::File(body) if body.equals_slice(b"")) =>
         {
-            (writes.len(), 2)
+            2
         }
         _ => return Err("unexpected_generated_boundary"),
     };
@@ -415,7 +440,11 @@ mod tests {
         op: RepositoryWorkspaceOperation,
     ) -> RepositoryWorkspaceTranscript {
         let request = tx.request(op).unwrap();
-        let RepositoryWorkspaceOperation::File { path, body, mode } = request.operation() else {
+        let (RepositoryWorkspaceOperation::File { path, body, mode }
+        | RepositoryWorkspaceOperation::Template {
+            path, body, mode, ..
+        }) = request.operation()
+        else {
             unreachable!()
         };
         let mut entries = tx.current().entries().to_vec();
@@ -464,6 +493,161 @@ mod tests {
             repo_spec: reservation.expected_repo_spec().as_ref().clone(),
             kind: RepositoryMaterializationKind::GeneralWorkspace(realization),
         })
+    }
+
+    #[test]
+    fn locked_cc_template_binds_source_substitution_and_build_before_sealing() {
+        use slug_bzlmod_v2::HostRepositoryLabelPathValue;
+        use slug_workspace_v2::PathObservationNamespace;
+
+        // rules_cc 0.2.17 cc/private/toolchain/BUILD.toolchains.tpl verbatim.
+        const SOURCE: &str = r#"load("@platforms//host:constraints.bzl", "HOST_CONSTRAINTS")
+
+toolchain(
+    name = "cc-toolchain-%{name}",
+    exec_compatible_with = HOST_CONSTRAINTS,
+    target_compatible_with = HOST_CONSTRAINTS,
+    toolchain = "@local_config_cc//:cc-compiler-%{name}",
+    toolchain_type = "@bazel_tools//tools/cpp:toolchain_type",
+)
+
+toolchain(
+    name = "cc-toolchain-armeabi-v7a",
+    exec_compatible_with = HOST_CONSTRAINTS,
+    target_compatible_with = [
+        "@platforms//cpu:armv7",
+        "@platforms//os:android",
+    ],
+    toolchain = "@local_config_cc//:cc-compiler-armeabi-v7a",
+    toolchain_type = "@bazel_tools//tools/cpp:toolchain_type",
+)
+"#;
+        let build = SOURCE.replace("%{name}", "k8");
+        assert_eq!(verify_cc_source(SOURCE.as_bytes()), Ok(()));
+        assert_eq!(verify_cc_build(build.as_bytes()), Ok(()));
+        let source = HostRepositoryLabelPathValue::new(
+            NormalizedAbsolutePath::new(
+                "/__slug_repositories__/cc/cc/private/toolchain/BUILD.toolchains.tpl",
+            )
+            .unwrap(),
+            PathObservationNamespace::Materialization(PathObservationInstanceId::new(2)),
+        )
+        .unwrap();
+        let template = RepositoryWorkspaceOperation::Template {
+            path: "BUILD".into(),
+            body: build.as_bytes().to_vec().into(),
+            mode: 0o755,
+            source,
+            source_body: SOURCE.as_bytes().to_vec().into(),
+            substitutions: SmallMap::from_iter([(
+                compact_str::CompactString::new("%{name}"),
+                "k8".into(),
+            )]),
+        };
+        let tx = transcript(CC_REPO, cc_spec());
+        assert!(verify_file(Files::Cc, 0, &template).is_ok());
+        assert!(verify_file(Files::Cc, 1, &template).is_err());
+        assert!(verify_file(Files::Toolchains, 0, &template).is_err());
+        assert!(verify_file(Files::Cc, 0, &file("BUILD", build.as_bytes())).is_err());
+        // The operation alone cannot authorize a source snapshot.
+        assert_eq!(
+            verify_batch(&batch(&tx, template.clone(), vec![]), &tx),
+            Err("expected_one_cc_source")
+        );
+        let done = append(&tx, template.clone());
+        assert_eq!(verify_realization(&realize(&done), &done), Ok(()));
+        let missing = materialization(done.realize_for_seal(1).unwrap());
+        assert!(verify_realization(&missing, &done).is_err());
+
+        for mutation in [
+            "path",
+            "mode",
+            "namespace",
+            "label",
+            "source",
+            "cpu",
+            "extra",
+            "build",
+        ] {
+            let mut changed = template.clone();
+            let RepositoryWorkspaceOperation::Template {
+                path,
+                mode,
+                source,
+                source_body,
+                substitutions,
+                body,
+            } = &mut changed
+            else {
+                unreachable!()
+            };
+            match mutation {
+                "path" => *path = "BUILD.bazel".into(),
+                "mode" => *mode = 0o644,
+                "namespace" => {
+                    *source = HostRepositoryLabelPathValue::new(
+                        source.path().clone(),
+                        PathObservationNamespace::Host,
+                    )
+                    .unwrap()
+                }
+                "label" => {
+                    *source = HostRepositoryLabelPathValue::new(
+                        NormalizedAbsolutePath::new(
+                            "/__slug_repositories__/cc/BUILD.toolchains.tpl",
+                        )
+                        .unwrap(),
+                        source.namespace(),
+                    )
+                    .unwrap()
+                }
+                "source" => *source_body = SOURCE.replace("%{name}", "%{arch}").into_bytes().into(),
+                "cpu" => *substitutions.get_mut("%{name}").unwrap() = "piii".into(),
+                "extra" => {
+                    substitutions.insert("unused".into(), "k8".into());
+                }
+                "build" => *body = build.replace("k8", "k9").into_bytes().into(),
+                _ => unreachable!(),
+            }
+            assert!(verify_file(Files::Cc, 0, &changed).is_err(), "{mutation}");
+        }
+    }
+
+    fn cc_spec() -> RepoSpec {
+        RepoSpec {
+            rule_id: RepoRuleId {
+                bzl_file: CanonicalLabel::parse(
+                    "@@rules_cc+//cc/private/toolchain:cc_configure.bzl",
+                )
+                .unwrap(),
+                rule_name: "cc_autoconf_toolchains".into(),
+            },
+            attributes: Arc::default(),
+        }
+    }
+
+    #[test]
+    fn locked_cc_template_refuses_compiler_discovery_and_unexpected_attributes() {
+        let mut spec = cc_spec();
+        assert_eq!(verify_cc_spec(&spec), Ok(()));
+        spec.rule_id.rule_name = "cc_autoconf".into();
+        assert!(files(&transcript(CC_REPO, spec)).is_err());
+        spec = cc_spec();
+        spec.rule_id.bzl_file = CanonicalLabel::parse("@@rules_cc+//cc:extensions.bzl").unwrap();
+        assert!(verify_cc_spec(&spec).is_err());
+        spec = cc_spec();
+        Arc::make_mut(&mut spec.attributes).insert(
+            "name".into(),
+            Value::String("local_config_cc_toolchains".into()),
+        );
+        assert!(verify_cc_spec(&spec).is_err());
+        assert!(
+            files(&transcript(
+                "rules_cc++cc_configure_extension+local_config_cc",
+                cc_spec()
+            ))
+            .is_err()
+        );
     }
 
     #[test]

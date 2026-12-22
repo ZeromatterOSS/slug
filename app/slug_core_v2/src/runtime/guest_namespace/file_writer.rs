@@ -4,9 +4,11 @@ use slug_bzlmod_v2::RepositoryMaterializationPathPolicy;
 use slug_bzlmod_v2::RepositoryMaterializationResult;
 use slug_bzlmod_v2::RepositoryMaterializationSuccess;
 use slug_bzlmod_v2::RepositoryWorkspaceNode;
+use slug_bzlmod_v2::RepositoryWorkspaceReservation;
 use slug_bzlmod_v2::RepositoryWorkspaceReservationDemand;
 use slug_bzlmod_v2::RepositoryWorkspaceTranscript;
 use slug_bzlmod_v2::SourcePreparationNeeds;
+use slug_identity_v2::CanonicalRepoName;
 
 use super::*;
 
@@ -139,9 +141,20 @@ pub(super) fn issued_file(
     if key.workspace() != command.runtime.repository_materializer.workspace() {
         return Err(refused("foreign_generated_workspace"));
     }
+    sealed_file(command, key.repository(), path, |slot| demand.matches(slot))
+}
+
+// An earlier writer has already been dropped when a later package loads
+// one of its files. Check its slot on the command's still-live realization.
+pub(super) fn sealed_file(
+    command: &NativeDemandCommand<'_>,
+    repository: &CanonicalRepoName,
+    path: &'static str,
+    matches_slot: impl FnOnce(&RepositoryWorkspaceReservation) -> bool,
+) -> Result<PathObservationDemand, NativeDemandSessionError> {
     let entry = command
         .repository_results
-        .entry_for_repository(key.repository())
+        .entry_for_repository(repository)
         .ok_or_else(|| refused("missing_generated_generation"))?;
     let issued = command
         .issued_requests
@@ -165,7 +178,9 @@ pub(super) fn issued_file(
     else {
         return Err(refused("unsealed_generated_generation"));
     };
-    if !demand.matches(reservation)
+    if reservation.workspace() != command.runtime.repository_materializer.workspace()
+        || reservation.repository() != repository
+        || !matches_slot(reservation)
         || entry.request.validate_general_workspace_binding().is_err()
         || command.current_workspace_epoch().lease() != Some(reservation.lease())
         || *observation_instance != reservation.instance()
@@ -185,7 +200,7 @@ pub(super) fn issued_file(
     else {
         return Err(refused("missing_configured_generated_file"));
     };
-    let mode = if key.repository().as_str() == locked_query::WINSDK_REPO {
+    let mode = if repository.as_str() == locked_query::WINSDK_REPO {
         0o644
     } else {
         0o755

@@ -22,6 +22,7 @@ use crate::runtime::repository_archive_file::file_path;
 pub(super) enum Profile {
     Platforms,
     RulesShell,
+    RulesCc,
 }
 
 struct Pins {
@@ -56,6 +57,16 @@ impl Profile {
                     "5f0700eaa9a33770aae4ae8b06bec8e433f518eb50711378c8cd3a5d7854ff2d",
                 ),
             },
+            Self::RulesCc => Pins {
+                repo: "rules_cc+",
+                module: ("rules_cc", "0.2.17"),
+                archive: "https://github.com/bazelbuild/rules_cc/releases/download/0.2.17/rules_cc-0.2.17.tar.gz",
+                archive_sha: "283fa1cdaaf172337898749cf4b9b1ef5ea269da59540954e51fba0e7b8f277a",
+                module_sha: "1849602c86cb60da8613d2de887f9566a6d354a6df6d7009f9d04a14402f9a84",
+                version_patch_sha: Some(
+                    "a89845ad52cb03845e5c57eb74a50d1fb4bc34e377555ad6dc08d00b460bf799",
+                ),
+            },
         }
     }
 
@@ -85,7 +96,7 @@ impl Profile {
     ) -> Result<(), &'static str> {
         let registry = match (self, registries.as_slice()) {
             (Self::Platforms, [first, ..]) => first.as_str(),
-            (Self::RulesShell, [first, second]) if first != second => {
+            (Self::RulesShell | Self::RulesCc, [first, second]) if first != second => {
                 file_path(first.as_str()).map_err(|_| "invalid_profile_registry")?;
                 second.as_str()
             }
@@ -229,8 +240,13 @@ mod tests {
 
     #[test]
     fn base_profiles_require_the_second_registry_and_ordered_sibling_mirror() {
+        for row in [Profile::RulesShell, Profile::RulesCc] {
+            check_mirror(row);
+        }
+    }
+
+    fn check_mirror(row: Profile) {
         let pair = RegistryUrls::new([BASE, REGISTRY]);
-        let row = Profile::RulesShell;
         let mut req = expected(row, REGISTRY);
         row.check(&pair, &req).unwrap();
         assert!(Profile::Platforms.check(&pair, &req).is_err());
@@ -261,12 +277,23 @@ mod tests {
 
     #[test]
     fn base_profiles_require_exact_version_patch_module_and_strip() {
+        check_patch(
+            Profile::RulesShell,
+            "rules_shell-0.6.1",
+            "sha256-XwcA6qmjN3Cq5K6LBr7I5DP1GOtQcRN4yM06XXhU/y0=",
+        );
+        check_patch(
+            Profile::RulesCc,
+            "rules_cc-0.2.17",
+            "sha256-qJhFrVLLA4ReXFfrdKUNH7S8NON3VVrW3AjQC0YL95k=",
+        );
+    }
+
+    fn check_patch(row: Profile, prefix: &str, patch_sri: &str) {
         let pair = RegistryUrls::new([BASE, REGISTRY]);
-        let row = Profile::RulesShell;
-        let prefix = "rules_shell-0.6.1";
-        let patch_sri = "sha256-XwcA6qmjN3Cq5K6LBr7I5DP1GOtQcRN4yM06XXhU/y0=";
         let req = expected(row, REGISTRY);
-        let metadata = format!("{REGISTRY}/modules/rules_shell/0.6.1");
+        let (module, version) = row.module();
+        let metadata = format!("{REGISTRY}/modules/{module}/{version}");
         let patch = |digest| {
             Value::Map(Arc::new(SmallMap::from_iter([(
                 Key::String(format!("{metadata}/patches/module_dot_bazel_version.patch").into()),

@@ -8,8 +8,8 @@ use slug_identity_v2::CanonicalRepoName;
 use slug_identity_v2::PackageIdentifier;
 use slug_loading_v2::AttributeProvenance;
 use slug_loading_v2::CoercedAttributeValue;
-use slug_loading_v2::HostPackageInventory;
 use slug_loading_v2::HostPackageInventoryObservationKey;
+use slug_loading_v2::ObservedHostPackageInventory;
 use slug_loading_v2::PackageTargetKind;
 use slug_loading_v2::package::NativeToolchainTarget;
 
@@ -34,7 +34,7 @@ pub(super) async fn registered_package(
     file: &'static str,
     verify_build: fn(&[u8]) -> Result<(), &'static str>,
     verify_registration: fn(&HostSelectedRegistrationPatterns) -> Result<(), &'static str>,
-) -> Result<Arc<HostPackageInventory>, NativeDemandSessionError> {
+) -> Result<ObservedHostPackageInventory, NativeDemandSessionError> {
     let key = reservation.key();
     let build = file_writer::issued_file(command, reservation, file)?;
     // Capture the configured root's existing input before either witness runs.
@@ -74,7 +74,7 @@ pub(super) async fn registered_package(
     if observed.observations().get(&build) != command.path_observations.get(&build) {
         return Err(invalid("foreign_toolchain_build"));
     }
-    Ok(observed.result().clone())
+    Ok(observed)
 }
 
 pub(super) async fn verify(
@@ -106,6 +106,7 @@ pub(super) async fn verify(
     )
     .await?;
     let loaded = inventory
+        .result()
         .loaded()
         .map_err(|_| invalid("toolchain_package_load"))?;
     if loaded.targets.len() != 78 || !loaded.direct_load_roots.is_empty() {

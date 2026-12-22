@@ -10,6 +10,10 @@ use super::*;
 use crate::runtime::dice::source_preparation::locked_query::ConfiguredGoal;
 use crate::runtime::dice::source_preparation::locked_query::ConfiguredReceipt;
 
+#[path = "cc_load.rs"]
+mod cc_load;
+#[path = "cc_source.rs"]
+mod cc_source;
 #[path = "file_writer.rs"]
 mod file_writer;
 #[path = "host_load.rs"]
@@ -24,10 +28,10 @@ mod next_repository;
 mod registry_profile;
 #[path = "registry_read.rs"]
 mod registry_read;
+#[path = "rule_environment.rs"]
+mod rule_environment;
 #[path = "toolchain_load.rs"]
 mod toolchain_load;
-#[path = "winsdk_environment.rs"]
-mod winsdk_environment;
 #[path = "winsdk_load.rs"]
 mod winsdk_load;
 
@@ -36,10 +40,12 @@ mod winsdk_load;
 enum Stage {
     AwaitHub,
     Hub(Writer),
-    Registry(Profile, registry_read::Issued),
+    Platforms(registry_read::Issued),
+    RulesShell(registry_read::Issued),
     Host(Writer),
     Toolchains(Writer),
     WinSdk(Writer),
+    Cc(Writer, Option<cc_source::Issued>),
 }
 
 // The transaction authenticates exactly the next step. Only the drained
@@ -50,6 +56,8 @@ enum Grant {
     Host,
     Toolchains,
     WinSdk,
+    Cc,
+    Snapshot(cc_source::Approved),
 }
 
 impl Grant {
@@ -69,7 +77,7 @@ impl Grant {
         command: &mut NativeDemandCommand<'_>,
         need: &SourcePreparationNeeds,
         check: &impl Fn(&NativeDemandCommand<'_>) -> Result<(), NativeDemandSessionError>,
-    ) -> Result<Stage, NativeDemandSessionError> {
+    ) -> Result<registry_read::Issued, NativeDemandSessionError> {
         let Self::Registry(profile, request) = self else {
             return Err(refused("missing_registry_grant"));
         };
@@ -82,10 +90,7 @@ impl Grant {
             return Err(refused("unexpected_registry_progress"));
         }
         check(command)?;
-        Ok(Stage::Registry(
-            profile,
-            registry_read::Issued::new(command, &request)?,
-        ))
+        registry_read::Issued::new(command, &request)
     }
 }
 
@@ -110,29 +115,16 @@ impl Stage {
                     need.repository_materializations().len(),
                     need.path_observations().map_or(0, |p| p.demands().len()),
                 );
-                if matches!(
-                    goal,
-                    ConfiguredGoal::ConsumeRegistry
-                        | ConfiguredGoal::ConsumeHost
-                        | ConfiguredGoal::ConsumeToolchains
-                        | ConfiguredGoal::ConsumeBaseRegistry
-                        | ConfiguredGoal::ConsumeWinSdk
-                ) {
+                if goal >= ConfiguredGoal::ConsumeRegistry {
                     return Grant::archive(tx, command, need, Profile::Platforms).await;
                 }
             }
-            Self::Registry(Profile::Platforms, issued) => {
+            Self::Platforms(issued) => {
                 // Freeze the original root's read evidence before checking
                 // the pending reservation with any auxiliary observation.
                 issued.verify(command)?;
                 next_repository::report_frontier(need, "REGISTRY")?;
-                if matches!(
-                    goal,
-                    ConfiguredGoal::ConsumeHost
-                        | ConfiguredGoal::ConsumeToolchains
-                        | ConfiguredGoal::ConsumeBaseRegistry
-                        | ConfiguredGoal::ConsumeWinSdk
-                ) {
+                if goal >= ConfiguredGoal::ConsumeHost {
                     host_reservation::verify(tx, command, need).await?;
                     return Ok(Grant::Host);
                 }
@@ -141,12 +133,7 @@ impl Stage {
                 host.check_stop(need)?;
                 host_load::verify(tx, command, &host.reservation).await?;
                 next_repository::report_frontier(need, "HOST")?;
-                if matches!(
-                    goal,
-                    ConfiguredGoal::ConsumeToolchains
-                        | ConfiguredGoal::ConsumeBaseRegistry
-                        | ConfiguredGoal::ConsumeWinSdk
-                ) {
+                if goal >= ConfiguredGoal::ConsumeToolchains {
                     host_reservation::verify_toolchains(tx, command, need).await?;
                     return Ok(Grant::Toolchains);
                 }
@@ -155,14 +142,11 @@ impl Stage {
                 hub.check_stop(need)?;
                 toolchain_load::verify(tx, command, &hub.reservation).await?;
                 next_repository::report_frontier(need, "TOOLCHAINS")?;
-                if matches!(
-                    goal,
-                    ConfiguredGoal::ConsumeBaseRegistry | ConfiguredGoal::ConsumeWinSdk
-                ) {
+                if goal >= ConfiguredGoal::ConsumeBaseRegistry {
                     return Grant::archive(tx, command, need, Profile::RulesShell).await;
                 }
             }
-            Self::Registry(Profile::RulesShell, issued) => {
+            Self::RulesShell(issued) => {
                 issued.verify(command)?;
                 // Both scopes must reach precisely the same reservation.
                 let demand = need
@@ -178,7 +162,7 @@ impl Stage {
                     return Err(refused("unexpected_base_registry_successor"));
                 }
                 next_repository::report_frontier(need, "BASE_REGISTRY")?;
-                if goal == ConfiguredGoal::ConsumeWinSdk {
+                if goal >= ConfiguredGoal::ConsumeWinSdk {
                     host_reservation::verify_winsdk(tx, command, need).await?;
                     return Ok(Grant::WinSdk);
                 }
@@ -187,6 +171,23 @@ impl Stage {
                 writer.check_stop(need)?;
                 winsdk_load::verify(tx, command, &writer.reservation).await?;
                 next_repository::report_frontier(need, "WINSDK")?;
+                if goal == ConfiguredGoal::ConsumeCcToolchains {
+                    rule_environment::require_cc_enabled(
+                        &command.inputs.request.repository_environment,
+                    )?;
+                    host_reservation::verify_cc(tx, command, need).await?;
+                    return Ok(Grant::Cc);
+                }
+            }
+            Self::Cc(writer, _) if writer.materialized => {
+                writer.check_stop(need)?;
+                cc_load::verify(tx, command, &writer.reservation).await?;
+                next_repository::report_frontier(need, "CC_TOOLCHAINS")?;
+            }
+            Self::Cc(_, None) if !need.source_snapshots().is_empty() => {
+                return cc_source::admit(tx, command, need)
+                    .await
+                    .map(Grant::Snapshot);
             }
             _ => {}
         }
@@ -214,6 +215,8 @@ pub(super) fn resume(
         toolchains: None,
         winsdk: None,
         winsdk_env_names: 0,
+        cc_toolchains: None,
+        cc_env_names: 0,
     };
     loop {
         check(guard.command())?;
@@ -255,7 +258,7 @@ pub(super) fn resume(
             }
         };
         if need.only_path_observations().is_some() {
-            if let Stage::Registry(_, issued) = &mut stage {
+            if let Stage::Platforms(issued) | Stage::RulesShell(issued) = &mut stage {
                 issued.observe(guard.command(), &need)?;
             }
             if guard.progress(&need)? != NativeDemandProgress::Paths {
@@ -265,26 +268,48 @@ pub(super) fn resume(
             continue;
         }
         let command = guard.command.as_mut().expect("live configured command");
-        if let Stage::WinSdk(writer) = &stage
-            && !writer.materialized
-        {
-            if need.repository_environment().is_some() {
-                if writer.receipt().files != 0 || receipt.winsdk_env_names != 0 {
-                    return Err(refused("late_winsdk_environment"));
+        match &mut stage {
+            Stage::WinSdk(writer) if !writer.materialized => {
+                if rule_environment::retry(
+                    command,
+                    &need,
+                    rule_environment::WINSDK,
+                    writer.receipt().files != 0,
+                    &mut receipt.winsdk_env_names,
+                )? {
+                    continue;
                 }
-                receipt.winsdk_env_names = winsdk_environment::advance(command, &need)?;
-                continue;
             }
-            // The declared inputs are observed even when the Linux rule
-            // returns before looking for a compiler.
-            if !winsdk_environment::complete(&command.repository_environment_frontier) {
-                return Err(refused("incomplete_winsdk_environment"));
+            Stage::Cc(writer, source) if !writer.materialized => {
+                if rule_environment::retry(
+                    command,
+                    &need,
+                    rule_environment::CC,
+                    source.is_some(),
+                    &mut receipt.cc_env_names,
+                )? {
+                    continue;
+                }
+                if let Grant::Snapshot(approved) = grant {
+                    if source.is_some() || writer.receipt().files != 0 {
+                        return Err(refused("late_cc_snapshot"));
+                    }
+                    *source = Some(approved.issue(command, &need)?);
+                    check(command)?;
+                    continue;
+                }
+                source
+                    .as_ref()
+                    .ok_or_else(|| refused("missing_cc_snapshot_grant"))?
+                    .verify(command, &need)?;
             }
+            _ => {}
         }
         if let Stage::Hub(writer)
         | Stage::Host(writer)
         | Stage::Toolchains(writer)
-        | Stage::WinSdk(writer) = &mut stage
+        | Stage::WinSdk(writer)
+        | Stage::Cc(writer, _) = &mut stage
             && !writer.materialized
         {
             if !need.repository_materializations().is_empty() {
@@ -316,9 +341,9 @@ pub(super) fn resume(
                 if matches!(goal, ConfiguredGoal::ConsumeHub) {
                     return Ok(receipt);
                 }
-                grant.issue(Profile::Platforms, command, &need, &check)?
+                Stage::Platforms(grant.issue(Profile::Platforms, command, &need, &check)?)
             }
-            Stage::Registry(Profile::Platforms, _) => {
+            Stage::Platforms(_) => {
                 receipt.registry_reads = 1;
                 if goal == ConfiguredGoal::ConsumeRegistry {
                     return Ok(receipt);
@@ -343,9 +368,9 @@ pub(super) fn resume(
                 if goal == ConfiguredGoal::ConsumeToolchains {
                     return Ok(receipt);
                 }
-                grant.issue(Profile::RulesShell, command, &need, &check)?
+                Stage::RulesShell(grant.issue(Profile::RulesShell, command, &need, &check)?)
             }
-            Stage::Registry(Profile::RulesShell, _) => {
+            Stage::RulesShell(_) => {
                 receipt.registry_reads += 1;
                 if goal == ConfiguredGoal::ConsumeBaseRegistry {
                     return Ok(receipt);
@@ -357,6 +382,16 @@ pub(super) fn resume(
             }
             Stage::WinSdk(writer) => {
                 receipt.winsdk = Some(writer.receipt());
+                if goal == ConfiguredGoal::ConsumeWinSdk {
+                    return Ok(receipt);
+                }
+                if !matches!(grant, Grant::Cc) {
+                    return Err(refused("missing_cc_grant"));
+                }
+                Stage::Cc(Writer::reserve(command, &need)?, None)
+            }
+            Stage::Cc(writer, _) => {
+                receipt.cc_toolchains = Some(writer.receipt());
                 return Ok(receipt);
             }
         };

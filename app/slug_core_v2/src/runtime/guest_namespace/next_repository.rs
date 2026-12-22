@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use slug_bzlmod_v2::HostCanonicalRepositoryRoute;
 use slug_bzlmod_v2::HostCanonicalRepositoryRouteKind as Route;
+use slug_bzlmod_v2::HostCanonicalRepositorySourceInput;
 use slug_bzlmod_v2::HostCanonicalSelectedModuleIdentity as Module;
 use slug_bzlmod_v2::HostRepositorySourceInputDispositionView as Disposition;
 use slug_bzlmod_v2::RepositoryMaterializationKind as Kind;
@@ -64,27 +65,9 @@ pub(super) async fn admit(
     {
         return Err(refuse("reused_registry_request"));
     }
-    let key = HostCanonicalRepositoryRouteObservationKey::new(
-        workspace.clone(),
-        request.id.canonical_repo.clone(),
-    );
-    let observed = match tx
-        .compute(&key)
+    verified_source(tx, command, request, profile)
         .await
-        .map_err(|_| refuse("route_compute"))?
-    {
-        SourcePreparationOutcome::Need(_) => return Err(refuse("route_need")),
-        SourcePreparationOutcome::Complete(value) => {
-            value.map_err(|_| refuse("route_observation"))?
-        }
-    };
-    let route = observed
-        .result()
-        .as_ref()
-        .as_ref()
-        .map_err(|_| refuse("route_error"))?;
-    verify_route(route, request, profile).map_err(refuse)?;
-    profile.verify(command, request).map_err(refuse)?;
+        .map_err(refuse)?;
     let (module, version) = profile.module();
     let overlays = if profile == Profile::Platforms { 3 } else { 0 };
     eprintln!(
@@ -93,11 +76,36 @@ pub(super) async fn admit(
     Ok(request.clone())
 }
 
+// Both a new registry request and a snapshot of an issued archive must
+// project the same pinned rule, workspace and selected module mapping.
+pub(super) async fn verified_source(
+    tx: &mut dice::DiceTransaction,
+    command: &NativeDemandCommand<'_>,
+    request: &RepositoryMaterializationRequest,
+    profile: Profile,
+) -> Result<HostCanonicalRepositorySourceInput, &'static str> {
+    profile.verify(command, request)?;
+    let key = HostCanonicalRepositoryRouteObservationKey::new(
+        request.id.workspace.clone(),
+        request.id.canonical_repo.clone(),
+    );
+    let observed = match tx.compute(&key).await.map_err(|_| "route_compute")? {
+        SourcePreparationOutcome::Need(_) => return Err("route_need"),
+        SourcePreparationOutcome::Complete(value) => value.map_err(|_| "route_observation")?,
+    };
+    let route = observed
+        .result()
+        .as_ref()
+        .as_ref()
+        .map_err(|_| "route_error")?;
+    verify_route(route, request, profile)
+}
+
 fn verify_route(
     route: &HostCanonicalRepositoryRoute,
     request: &RepositoryMaterializationRequest,
     profile: Profile,
-) -> Result<(), &'static str> {
+) -> Result<HostCanonicalRepositorySourceInput, &'static str> {
     let view = route.view();
     if view.workspace() != &request.id.workspace
         || view.canonical_repo() != &request.id.canonical_repo
@@ -123,7 +131,7 @@ fn verify_route(
     {
         return Err("selected_mismatch");
     }
-    Ok(())
+    Ok(projected)
 }
 
 // Report only the configured root's request. Do not add a diagnostic

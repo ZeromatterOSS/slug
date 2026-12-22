@@ -4,6 +4,7 @@ use slug_bzlmod_v2::RepositoryMaterializationPathPolicy;
 use slug_bzlmod_v2::RepositoryMaterializationResult;
 use slug_bzlmod_v2::RepositoryMaterializationSuccess;
 use slug_bzlmod_v2::RepositoryWorkspaceReservationDemand;
+use slug_identity_v2::CanonicalRepoName;
 use slug_loading_v2::BzlModuleIdentity;
 use slug_loading_v2::HostPackageInventoryObservationKey;
 use slug_loading_v2::PackageTargetKind;
@@ -23,21 +24,14 @@ fn invalid(reason: &'static str) -> NativeDemandSessionError {
     }
 }
 
-pub(super) async fn verify(
-    tx: &mut dice::DiceTransaction,
+pub(super) fn platform_file(
     command: &NativeDemandCommand<'_>,
-    reservation: &RepositoryWorkspaceReservationDemand,
-) -> Result<(), NativeDemandSessionError> {
-    let key = reservation.key();
-    if key.repository().as_str() != HOST_REPO || key.ordinal() != 0 {
-        return Err(invalid("foreign_host_slot"));
-    }
-    locked_query::verify_host_spec(reservation.repo_spec()).map_err(invalid)?;
-    let constraints = file_writer::issued_file(command, reservation, CONSTRAINTS)?;
-    let host = CanonicalLabel::parse("@@platforms//host:host").unwrap();
+    path: &'static str,
+) -> Result<PathObservationDemand, NativeDemandSessionError> {
+    let platforms = CanonicalRepoName::new("platforms").unwrap();
     let archive = command
         .repository_results
-        .entry_for_repository(host.package().repo())
+        .entry_for_repository(&platforms)
         .ok_or_else(|| invalid("missing_platforms_archive"))?;
     let RepositoryMaterializationResult::Success(RepositoryMaterializationSuccess::Immutable {
         generation_root,
@@ -52,12 +46,27 @@ pub(super) async fn verify(
         return Err(invalid("unissued_platforms_archive"));
     }
     registry_profile::verify(command, &archive.request).map_err(invalid)?;
-    let build = PathObservationDemand::new(
+    Ok(PathObservationDemand::new(
         PathObservationNamespace::Materialization(*observation_instance),
-        NormalizedAbsolutePath::new(generation_root.join("host/BUILD"))
+        NormalizedAbsolutePath::new(generation_root.join(path))
             .map_err(|_| invalid("invalid_host_build_path"))?,
         PathObservationOperation::FileBytes,
-    );
+    ))
+}
+
+pub(super) async fn verify(
+    tx: &mut dice::DiceTransaction,
+    command: &NativeDemandCommand<'_>,
+    reservation: &RepositoryWorkspaceReservationDemand,
+) -> Result<(), NativeDemandSessionError> {
+    let key = reservation.key();
+    if key.repository().as_str() != HOST_REPO || key.ordinal() != 0 {
+        return Err(invalid("foreign_host_slot"));
+    }
+    locked_query::verify_host_spec(reservation.repo_spec()).map_err(invalid)?;
+    let constraints = file_writer::issued_file(command, reservation, CONSTRAINTS)?;
+    let host = CanonicalLabel::parse("@@platforms//host:host").unwrap();
+    let build = platform_file(command, "host/BUILD")?;
     // No auxiliary key can supply either read. Require both in the original
     // root's inputs before asking Loading how it interpreted the package.
     let build_bytes =
@@ -92,9 +101,9 @@ pub(super) async fn verify(
     check_platform(&loaded.direct_load_roots, native).map_err(invalid)
 }
 
-fn host_inputs<'a>(
+pub(super) fn host_inputs<'a>(
     epoch: &'a PathObservationEpoch,
-    build: &PathObservationDemand,
+    platform_file: &PathObservationDemand,
     constraints: &PathObservationDemand,
 ) -> Result<&'a [u8], &'static str> {
     let bytes = |demand: &PathObservationDemand| match epoch.get(demand)?.as_ref() {
@@ -106,7 +115,15 @@ fn host_inputs<'a>(
     if bytes(constraints) != Some(HOST_CONSTRAINTS) {
         return Err("missing_configured_constraints");
     }
-    bytes(build).ok_or("missing_configured_host_build")
+    bytes(platform_file).ok_or("missing_configured_host_build")
+}
+
+pub(super) fn host_module(module: &BzlModuleIdentity) -> bool {
+    let repo = module.label.package().repo();
+    repo.as_str() == HOST_REPO
+        && module.label.package().package().as_str().is_empty()
+        && module.label.target().as_str() == CONSTRAINTS
+        && module.source.generated_file_coordinate() == Some((repo, Path::new(CONSTRAINTS)))
 }
 
 fn check_platform(
@@ -116,12 +133,7 @@ fn check_platform(
     let [module] = direct else {
         return Err("wrong_host_load_count");
     };
-    let repo = module.label.package().repo();
-    if repo.as_str() != HOST_REPO
-        || !module.label.package().package().as_str().is_empty()
-        || module.label.target().as_str() != CONSTRAINTS
-        || module.source.generated_file_coordinate() != Some((repo, Path::new(CONSTRAINTS)))
-    {
+    if !host_module(module) {
         return Err("foreign_host_load");
     }
     let NativeToolchainTarget::Platform { constraint_values } = native else {

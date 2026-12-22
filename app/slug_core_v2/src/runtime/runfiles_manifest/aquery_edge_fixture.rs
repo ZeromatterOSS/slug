@@ -833,6 +833,12 @@ fn installed_ordinary_consumes_locked_winsdk_and_discards() {
     check_ordinary_platform(ConfiguredGoal::ConsumeWinSdk);
 }
 
+#[test]
+#[ignore = "requires the offline self-workspace and reviewed Linux C++ toolchain policy"]
+fn installed_ordinary_consumes_locked_cc_toolchains_and_discards() {
+    check_ordinary_platform(ConfiguredGoal::ConsumeCcToolchains);
+}
+
 fn check_ordinary_platform(goal: ConfiguredGoal) {
     let fixture = manifest();
     let (profile, field, sha, name) = match goal {
@@ -860,6 +866,12 @@ fn check_ordinary_platform(goal: ConfiguredGoal) {
             "winsdk_admission_sha256",
             "WINSDK",
         ),
+        ConfiguredGoal::ConsumeCcToolchains => (
+            "installed_locked_cc_toolchains",
+            "cc_toolchains_admission",
+            "cc_toolchains_admission_sha256",
+            "CC_TOOLCHAINS",
+        ),
         _ => unreachable!(),
     };
     assert_eq!(fixture["production_edge_profile"], profile);
@@ -873,10 +885,7 @@ fn check_ordinary_platform(goal: ConfiguredGoal) {
     let graph = owner.configured.expect("verified configured request");
     let hub = graph.hub.expect("verified CLI direct load");
     let host = graph.host.expect("verified host constraints");
-    if matches!(
-        goal,
-        ConfiguredGoal::ConsumeBaseRegistry | ConfiguredGoal::ConsumeWinSdk
-    ) {
+    if goal >= ConfiguredGoal::ConsumeBaseRegistry {
         assert_eq!(graph.registry_reads, 2);
     } else {
         assert_eq!(graph.registry_reads, 1);
@@ -897,7 +906,7 @@ fn check_ordinary_platform(goal: ConfiguredGoal) {
     }
     assert_eq!(
         graph.winsdk.is_some(),
-        goal == ConfiguredGoal::ConsumeWinSdk
+        goal >= ConfiguredGoal::ConsumeWinSdk
     );
     if let Some(sdk) = graph.winsdk {
         assert_eq!(sdk.files, 2);
@@ -909,6 +918,20 @@ fn check_ordinary_platform(goal: ConfiguredGoal) {
         ));
     } else {
         assert_eq!(graph.winsdk_env_names, 0);
+    }
+    assert_eq!(
+        graph.cc_toolchains.is_some(),
+        goal == ConfiguredGoal::ConsumeCcToolchains
+    );
+    if let Some(cc) = graph.cc_toolchains {
+        assert_eq!((cc.files, cc.batches), (1, 1));
+        assert!(graph.cc_env_names <= 1);
+        detail.push_str(&format!(
+            " cc_files=1 cc_batches=1 cc_env_names={} cc_snapshots=1 cc_toolchains=2",
+            graph.cc_env_names
+        ));
+    } else {
+        assert_eq!(graph.cc_env_names, 0);
     }
     println!(
         "SLUG_CONSUMED_{name} ordinals=0,1 entries={} repositories=455 watches={} events={} path_retries={} hub_ordinal={} files={} batches={} load=defs.bzl registry_reads={} host_files={} host_batches={} constraints=x86_64,linux{detail} discarded=true elapsed_ms={}",

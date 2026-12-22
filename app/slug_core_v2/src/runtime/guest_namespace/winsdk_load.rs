@@ -38,6 +38,7 @@ pub(super) async fn verify(
     )
     .await?;
     let loaded = inventory
+        .result()
         .loaded()
         .map_err(|_| refused("winsdk_package_load"))?;
     if !loaded.targets.is_empty()
