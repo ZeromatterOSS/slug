@@ -112,7 +112,7 @@ def impl(ctx):
     origin=ctx.path(ctx.modules[0].tags.path[0].file)
     parent=origin.dirname
     tool=parent.get_child('bin/tool')
-    ctx.execute([tool,str(tool),'--origin='+str(origin)])
+    ctx.execute([tool,str(tool),'--origin='+str(origin),tool,parent.get_child('missing')])
     fail('after-boundary')
 ext=module_extension(implementation=impl,tag_classes={'path':path_tag},environ=['FACTOR','MISSING','FACTOR'])
 "#;
@@ -188,7 +188,7 @@ async fn selected_scratch_label_provenance_need_replay_and_typed_arguments() {
         .unwrap();
     let value = scratch_test_value(&completed);
     let labels = value.label_sources();
-    assert_eq!(labels.len(), 3);
+    assert_eq!(labels.len(), 4);
     assert!(labels[0].is_process_input());
     assert!(!labels[1].is_process_input());
     assert!(labels[2].is_process_input());
@@ -227,6 +227,19 @@ async fn selected_scratch_label_provenance_need_replay_and_typed_arguments() {
         arguments[2].spelling(),
         format!("--origin={REPO_RULE_WORKSPACE}/pkg/missing")
     );
+    assert_eq!(value.issued_process_label(0), Some(labels[2].selection()));
+    assert_eq!(value.issued_process_label(1), None);
+    assert_eq!(value.issued_process_label(2), None);
+    assert_eq!(value.issued_process_label(3), value.issued_process_label(0));
+    // The fourth event derives the original path again via dirname/get_child.
+    let derived = value.issued_process_label(4).unwrap();
+    assert_eq!(derived, labels[3].selection());
+    assert_eq!(
+        derived.selected_file(),
+        labels[0].selection().selected_file()
+    );
+    assert_ne!(derived.recipe(), labels[0].selection().recipe());
+    assert_eq!(value.issued_process_label(arguments.len()), None);
     for label in labels {
         assert!(
             matches!(value.prefix().operation_at(label.event_index()), Some(SelectedScratchOperation::ExternalPath { path }) if path.event_index() == label.event_index())
@@ -551,7 +564,7 @@ async fn selected_scratch_label_budget_pressure_reopens_same_version_after_relea
     let repaired = crate::compute_selected_scratch_prefix(&mut tx, &key)
         .await
         .unwrap();
-    assert_eq!(scratch_test_value(&repaired).label_sources().len(), 3);
+    assert_eq!(scratch_test_value(&repaired).label_sources().len(), 4);
     assert!(HostSelectedExtensionScratchPrefixKey::validity(&repaired));
     scratch_provenance_no_publication(&tracker, &key);
 }

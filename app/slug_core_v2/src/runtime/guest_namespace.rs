@@ -1370,6 +1370,17 @@ impl NativeDemandCommand<'_> {
                     .map_err(|error| refused(format!("{error:?}")))?;
             self.runtime.validate_selected_command_scope(scope)?;
             if input.probes_scratch_child() {
+                #[cfg(all(
+                    test,
+                    feature = "installed-cquery-diagnostic",
+                    target_os = "linux",
+                    target_arch = "x86_64",
+                    target_pointer_width = "64"
+                ))]
+                if let Some(comparison) = &self.runtime.blocked_query_comparison {
+                    comparison.observe(transaction, &observed).await;
+                    self.runtime.validate_selected_command_scope(scope)?;
+                }
                 // Fail inside the attempt. Its owner drops the transaction and
                 // drains and aborts the command before returning this error.
                 return Err(

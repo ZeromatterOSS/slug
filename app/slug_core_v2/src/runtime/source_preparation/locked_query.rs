@@ -1,0 +1,164 @@
+//! Compare an ordinary refusal in the live command. No staging or launch.
+use std::path::Path;
+use std::sync::OnceLock;
+
+use dice::DiceComputations;
+use dupe::Dupe;
+use slug_bzlmod_v2::HostRepositoryLabelPathSource;
+use slug_bzlmod_v2::ObservedSelectedLabelSource;
+use slug_bzlmod_v2::RepositoryMaterialization;
+use slug_bzlmod_v2::SelectedLabelSourceKey;
+use slug_bzlmod_v2::SelectedLabelSourceTransform;
+use slug_bzlmod_v2::SourcePreparationOutcome;
+use slug_identity_v2::CanonicalLabel;
+use slug_loading_v2::ObservedSelectedExtensionScratchPrefix;
+use slug_workspace_v2::PathObservationNamespace;
+
+use super::WorkspaceRuntime;
+use super::genuine_root;
+use crate::runtime::installed_cquery_admission::InstalledCqueryAdmission;
+
+type Verdict = Result<(), &'static str>;
+
+pub(in crate::runtime::dice) struct Comparison {
+    expected: InstalledCqueryAdmission,
+    // Never retain a checkpoint, its source tree or command authority.
+    result: OnceLock<Verdict>,
+}
+
+impl WorkspaceRuntime {
+    pub(in crate::runtime::dice) fn compare_blocked_query(&mut self, expected: &'static [u8]) {
+        assert!(self.installed_cquery_admission.is_none() && !self.installed_bootstrap_build);
+        assert!(
+            self.general_workspaces
+                .as_ref()
+                .is_some_and(|r| r.has_unstaged_installed_launcher())
+        );
+        assert!(self.blocked_query_comparison.is_none());
+        self.blocked_query_comparison = Some(Box::new(Comparison {
+            expected: InstalledCqueryAdmission::parse(expected).expect("reviewed Execute pins"),
+            result: OnceLock::new(),
+        }));
+    }
+
+    pub(in crate::runtime::dice) fn blocked_query_result(&self) -> Option<Verdict> {
+        self.blocked_query_comparison
+            .as_ref()?
+            .result
+            .get()
+            .copied()
+    }
+}
+
+impl Comparison {
+    pub(in crate::runtime::dice) async fn observe(
+        &self,
+        ctx: &mut DiceComputations<'_>,
+        observed: &ObservedSelectedExtensionScratchPrefix,
+    ) {
+        let result = self.compare(ctx, observed).await;
+        assert!(
+            self.result.set(result).is_ok(),
+            "repeated blocked Query claim"
+        );
+    }
+
+    async fn compare(
+        &self,
+        ctx: &mut DiceComputations<'_>,
+        observed: &ObservedSelectedExtensionScratchPrefix,
+    ) -> Verdict {
+        self.expected
+            .compare_first_query(observed, genuine_root::inputs_tool_policy()?)?;
+        let arguments = observed.prefix().process().arguments();
+        if !genuine_root::query_shape(arguments.len(), |i| {
+            (
+                genuine_root::operand_kind(&arguments[i]),
+                arguments[i].spelling(),
+            )
+        }) {
+            return Err("locked_query_grammar");
+        }
+        let lock = recheck(ctx, observed, 3).await?;
+        let workspace = observed.prefix().workspace().as_path();
+        if !matches!(lock.recipe().source(), HostRepositoryLabelPathSource::Root(root) if root.as_path() == workspace)
+            || lock.image_key().namespace() != PathObservationNamespace::Host
+            || lock.image_key().anchor_root().as_path() != workspace
+            || !lock.recipe().transforms().is_empty()
+            || lock.recipe().label() != &CanonicalLabel::parse("@@//:Cargo.Bazel.lock").unwrap()
+            || lock.selected_file().as_path().strip_prefix(workspace).ok()
+                != Some(Path::new("Cargo.Bazel.lock"))
+        {
+            return Err("lockfile_binding");
+        }
+
+        let cargo = recheck(ctx, observed, 9).await?;
+        let rustc = recheck(ctx, observed, 11).await?;
+        if cargo.repository() != rustc.repository() {
+            return Err("tool_generation_mismatch");
+        }
+        let marker = CanonicalLabel::parse(
+            "@@rules_rust++rust_host_tools+slug_rust_host_tools//:slug_rust_host_tools",
+        )
+        .unwrap();
+        for (source, child) in [(cargo, "bin/cargo"), (rustc, "bin/rustc")] {
+            let recipe = source.recipe();
+            if recipe.label() != &marker {
+                return Err("tool_marker");
+            }
+            if !matches!(recipe.transforms(), [SelectedLabelSourceTransform::Parent, step] if step.child() == Some(child))
+            {
+                return Err("tool_derivation");
+            }
+            let Some((
+                request,
+                RepositoryMaterialization::Immutable {
+                    canonical_repo,
+                    repo_spec,
+                    generation_root,
+                    observation_instance,
+                    ..
+                },
+            )) = source.repository()
+            else {
+                return Err("tool_generation_missing");
+            };
+            if !matches!(recipe.source(), HostRepositoryLabelPathSource::External(route) if route.is_immutable_materialization())
+                || canonical_repo != marker.package().repo()
+                || canonical_repo != &request.id.canonical_repo
+                || repo_spec != &request.repo_spec
+                || source.image_key().anchor_root().as_path() != generation_root
+                || source.image_key().namespace()
+                    != PathObservationNamespace::Materialization(*observation_instance)
+                || source
+                    .selected_file()
+                    .as_path()
+                    .strip_prefix(generation_root)
+                    .ok()
+                    != Some(Path::new(child))
+            {
+                return Err("tool_generation_binding");
+            }
+        }
+        Ok(())
+    }
+}
+
+// Resolve only the issued recipe in this transaction. An outstanding Need
+// fails the comparison and must never reach the command progress loop.
+async fn recheck<'a>(
+    ctx: &mut DiceComputations<'_>,
+    observed: &'a ObservedSelectedExtensionScratchPrefix,
+    index: usize,
+) -> Result<&'a ObservedSelectedLabelSource, &'static str> {
+    let issued = observed
+        .issued_process_label(index)
+        .ok_or("missing_issued_input")?;
+    let key = SelectedLabelSourceKey::new(issued.recipe().dupe());
+    match slug_loading_v2::compute_selected_label_source(ctx, &key).await {
+        Ok(SourcePreparationOutcome::Complete(Ok(current))) if &current == issued => Ok(issued),
+        Ok(SourcePreparationOutcome::Complete(Ok(_))) => Err("changed_input"),
+        Ok(SourcePreparationOutcome::Need(_)) => Err("new_source_need"),
+        Ok(SourcePreparationOutcome::Complete(Err(_))) | Err(_) => Err("source_recheck_failed"),
+    }
+}

@@ -451,20 +451,12 @@ async fn compute_requests(
                 &r,
             )?)
         } else {
-            let token = selection
-                .external_path()
-                .ok_or(SelectedToolSourcesError::Operational)?;
             let recorded = prefix
-                .label_sources()
-                .iter()
-                .find(|l| l.event_index() == token.event_index())
+                .issued_process_label(usize::from(operand.argument_index))
                 .ok_or(SelectedToolSourcesError::Operational)?;
-            if recorded.selection().selected_file().as_path().to_str() != Some(token.spelling()) {
-                return Err(SelectedToolSourcesError::Operational);
-            }
             let selected = match crate::dependency_cycle::compute_selected_label_source(
                 ctx,
-                &SelectedLabelSourceKey::new(recorded.selection().recipe().dupe()),
+                &SelectedLabelSourceKey::new(recorded.recipe().dupe()),
             )
             .await?
             {
@@ -473,7 +465,7 @@ async fn compute_requests(
                 }
                 SourcePreparationOutcome::Complete(value) => value?,
             };
-            if &selected != recorded.selection() {
+            if &selected != recorded {
                 return Err(SelectedToolSourcesError::Operational);
             }
             if let HostRepositoryLabelPathSource::External(route) = selected.recipe().source() {

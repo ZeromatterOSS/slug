@@ -15,12 +15,14 @@ use slug_bzlmod_v2::RuntimeSourceDeclarationPolicy;
 use slug_bzlmod_v2::RuntimeSourceGuestMappingInput;
 use slug_bzlmod_v2::RuntimeSourceLimits;
 use slug_bzlmod_v2::RuntimeSourceSelectorInput;
+use slug_bzlmod_v2::SelectedScratchBlob;
 use slug_bzlmod_v2::SelectedScratchOperand;
 use slug_bzlmod_v2::SelectedToolOperand;
 use slug_bzlmod_v2::SelectedToolRole;
 use slug_bzlmod_v2::SelectedToolSourcesPolicy;
 use slug_identity_v2::CanonicalLabel;
 use slug_identity_v2::CanonicalRepoName;
+use slug_loading_v2::ObservedExtensionExecuteSite;
 use slug_loading_v2::ObservedSelectedExtensionScratchPrefix;
 use slug_workspace_v2::ElfMetadataPolicy;
 use slug_workspace_v2::ImageChargedPath;
@@ -52,6 +54,11 @@ struct ExecuteAdmission {
     verb: &'static str,
     argument_count: u16,
     tools: SelectedToolSourcesPolicy,
+}
+
+enum ExecuteMismatch<'a> {
+    Site(&'a ObservedExtensionExecuteSite),
+    Refused(&'static str),
 }
 
 impl InstalledCqueryAdmission {
@@ -148,14 +155,62 @@ impl InstalledCqueryAdmission {
         observed: &ObservedSelectedExtensionScratchPrefix,
     ) -> Result<(SelectedToolSourcesPolicy, bool), NativeDemandSessionError> {
         let prefix = observed.prefix();
-        let refused = |reason: &'static str| {
-            NativeDemandSessionError::SelectedExtensionCheckpointRefused {
-                ordinal: prefix.process_index(),
-                stage: "tool_admission",
-                reason: reason.into(),
-            }
-        };
-        let site = observed.execute_site().ok_or_else(|| refused("missing_site"))?;
+        let owner = prefix.owner().unique_name();
+        let (admission, _) = self
+            .matching_execute(observed)
+            .map_err(|error| match error {
+                ExecuteMismatch::Site(site) => {
+                    NativeDemandSessionError::Computation(anyhow::anyhow!(
+                        "unadmitted {owner} Execute {} at {}:{}..{}",
+                        prefix.process_index(),
+                        site.label(),
+                        site.start(),
+                        site.end(),
+                    ))
+                }
+                ExecuteMismatch::Refused(reason) => {
+                    NativeDemandSessionError::SelectedExtensionCheckpointRefused {
+                        ordinal: prefix.process_index(),
+                        stage: "tool_admission",
+                        reason: reason.into(),
+                    }
+                }
+            })?;
+        Ok((
+            admission.tools,
+            self.has_immediate_successor(owner, prefix.process_index()),
+        ))
+    }
+
+    // Compare the observed checkpoint without returning launch or image-reuse policy.
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    pub(super) fn compare_first_query(
+        &self,
+        observed: &ObservedSelectedExtensionScratchPrefix,
+        expected: SelectedToolSourcesPolicy,
+    ) -> Result<(), &'static str> {
+        let (admission, generator) =
+            self.matching_execute(observed)
+                .map_err(|error| match error {
+                    ExecuteMismatch::Site(_) => "site_mismatch",
+                    ExecuteMismatch::Refused(reason) => reason,
+                })?;
+        admission.require_first_query(expected)?;
+        let download = generator.download().ok_or("generator_download")?;
+        if !observed.download_requests().contains(download.request()) {
+            return Err("generator_request");
+        }
+        Ok(())
+    }
+
+    fn matching_execute<'a>(
+        &'a self,
+        observed: &'a ObservedSelectedExtensionScratchPrefix,
+    ) -> Result<(&'a ExecuteAdmission, &'a SelectedScratchBlob), ExecuteMismatch<'a>> {
+        use ExecuteMismatch::Refused;
+
+        let prefix = observed.prefix();
+        let site = observed.execute_site().ok_or(Refused("missing_site"))?;
         let owner = prefix.owner().unique_name();
         let admission = self.executions.iter().find(|record| {
             &record.site.owner == owner
@@ -165,56 +220,46 @@ impl InstalledCqueryAdmission {
                 && record.site.end == site.end()
                 && record.site.ordinal == prefix.process_index()
         });
-        let Some(admission) = admission else {
-            return Err(NativeDemandSessionError::Computation(anyhow::anyhow!(
-                "unadmitted {owner} Execute {} at {}:{}..{}",
-                prefix.process_index(),
-                site.label(),
-                site.start(),
-                site.end(),
-            )));
-        };
+        let admission = admission.ok_or(ExecuteMismatch::Site(site))?;
         let arguments = prefix.process().arguments();
         if arguments.len() != usize::from(admission.argument_count) {
-            return Err(refused("argument_count"));
+            return Err(Refused("argument_count"));
         }
         if !matches!(&arguments[1], SelectedScratchOperand::Literal(verb)
             if verb.as_str() == admission.verb)
         {
-            return Err(refused("verb"));
+            return Err(Refused("verb"));
         }
         let program = arguments
             .first()
             .and_then(|operand| operand.scratch_path())
-            .ok_or_else(|| refused("program_path"))?;
+            .ok_or(Refused("program_path"))?;
         let generator = prefix
             .entries()
             .iter()
             .find(|entry| entry.path() == program && entry.mode() & 0o111 != 0)
             .and_then(|entry| entry.blob())
-            .ok_or_else(|| refused("generator_member"))?;
+            .ok_or(Refused("generator_member"))?;
         let digest: [u8; 32] = generator.download().map_or_else(
             || Sha256::digest(generator.bytes()).into(),
             |download| *download.request().sha256(),
         );
         if digest != admission.generator {
-            return Err(refused("generator_digest"));
+            return Err(Refused("generator_digest"));
         }
         for operand in admission.tools.operands().iter().skip(1) {
-            let event = arguments
-                .get(usize::from(operand.argument_index))
-                .and_then(|argument| argument.external_path())
-                .ok_or_else(|| refused("tool_operand"))?;
-            if !observed.label_sources().iter().any(|source| {
-                source.is_process_input() && source.event_index() == event.event_index()
-            }) {
-                return Err(refused("tool_label_witness"));
+            let index = usize::from(operand.argument_index);
+            if observed.issued_process_label(index).is_none() {
+                if !matches!(
+                    arguments.get(index),
+                    Some(SelectedScratchOperand::ExternalPath(_))
+                ) {
+                    return Err(Refused("tool_operand"));
+                }
+                return Err(Refused("tool_label_witness"));
             }
         }
-        Ok((
-            admission.tools,
-            self.has_immediate_successor(owner, prefix.process_index()),
-        ))
+        Ok((admission, generator))
     }
 
     fn has_immediate_successor(&self, owner: &CanonicalRepoName, ordinal: usize) -> bool {
@@ -223,6 +268,45 @@ impl InstalledCqueryAdmission {
                 .iter()
                 .any(|record| &record.site.owner == owner && record.site.ordinal == next)
         })
+    }
+}
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+#[test]
+fn first_query_requires_the_original_ordinal_command_and_tool_roles() {
+    let row = |ordinal, verb, count, cargo, rustc| {
+        let digest = "0000000000000000000000000000000000000000000000000000000000000000";
+        let mut fields = [
+            "@@rules_rust++crate",
+            "@@rules_rust+//:ext.bzl",
+            digest,
+            "0",
+            "1",
+            ordinal,
+            digest,
+            verb,
+            count,
+            cargo,
+            rustc,
+        ]
+        .into_iter();
+        ExecuteAdmission::parse(&mut || fields.next().context("missing field")).unwrap()
+    };
+    let query = row("0", "query", "12", "9", "11");
+    let expected = query.tools;
+    assert_eq!(query.require_first_query(expected), Ok(()));
+    for other in [
+        row("1", "query", "12", "9", "11"),
+        row("0", "generate", "12", "9", "11"),
+        row("0", "query", "13", "9", "11"),
+    ] {
+        assert_eq!(other.require_first_query(expected), Err("first_query"));
+    }
+    for other in [
+        row("0", "query", "12", "11", "9"),
+        row("0", "query", "12", "9", "-"),
+    ] {
+        assert_eq!(other.require_first_query(expected), Err("query_tools"));
     }
 }
 
@@ -252,6 +336,17 @@ fn tool_image_reuse_requires_the_next_admitted_execute_of_the_same_owner() {
 }
 
 impl ExecuteAdmission {
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    fn require_first_query(&self, expected: SelectedToolSourcesPolicy) -> Result<(), &'static str> {
+        if self.site.ordinal != 0 || self.verb != "query" || self.argument_count != 12 {
+            return Err("first_query");
+        }
+        if self.tools.operands() != expected.operands() {
+            return Err("query_tools");
+        }
+        Ok(())
+    }
+
     fn parse(field: &mut impl FnMut() -> anyhow::Result<&'static str>) -> anyhow::Result<Self> {
         let site = ExecuteSite {
             owner: CanonicalRepoName::parse(field()?).map_err(anyhow::Error::msg)?,

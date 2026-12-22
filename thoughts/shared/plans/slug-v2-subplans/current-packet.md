@@ -6,14 +6,16 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 
 ## Next check
 
-On the installed no-admission `cquery //app/slug_cli_v2:slug` below,
-identify the first blocked Execute from the live owner, source digest,
-call span and ordinal. Compare the executable member, verb and issued tool
-operands with the [pinned admission](../../../../app/slug_core_v2/src/runtime/installed_cquery_admission.rs).
-Expect the locked Query. Distinguish an absent witness from a different
-branch or a resource refusal. Reuse existing checks and keep this comparison
-outside launch authority. Review the ordinary source and runtime policy
-before permitting preparation. Keep the 27 s clock and generic Disabled.
+Prepare the first locked Query without launching it. Start a fresh,
+offline command with independently reviewed [admission](../../../../app/slug_core_v2/src/runtime/installed_cquery_admission.rs)
+for runtime sources, guest policy and tools. Keep 27 s for work and 3 s
+for cleanup. Preserve pure evaluation until the typed missing scratch
+child. Generic discovery evaluates other owners differently.
+
+Require the same live first claim with no predecessor. Reject terminals
+before publication. Check the prepared tools and issued data, explicitly
+discard the view and prove session retirement on a fresh request.
+Keep the no-admission probe refusal-only and generic execution Disabled.
 
 ## Protected replay
 
@@ -55,6 +57,28 @@ identity before comparing the old rows. Coverage can vary between runs.
 
 ## Current result and next checks
 
+Clean `556a9db9f` plus tree `4f0f698d8` matched the first blocked Execute
+on `cquery //app/slug_cli_v2:slug` (Linux O3, 565 local objects, 8.07 s).
+For the fixture above set `production_edge_profile=installed_no_admission`
+and run the sibling test `installed_ordinary_blocked_query_matches_pins`.
+It uses the ordinary daemon constructor and reads the reviewed admission
+(`1c2c7961…`) only for comparison.
+
+The live owner `@@rules_rust++crate` reached ordinal zero at
+`@@rules_rust+//crate_universe/private:common_utils.bzl` (0.73.0, SHA-256
+`5f1d1693…`, bytes `[1875,1876)`). The executable download `482b82fc…`
+and 12-word Query grammar matched. DICE rechecked the root `Cargo.Bazel.lock`
+at argv 3 and the derived `bin/cargo` and `bin/rustc` at 9 and 11 in the
+same immutable generation. Changing either expected digest failed at
+the corresponding check. The installed launcher (`0007d4df…`) still
+refused in 8.03 s with identical stderr and empty stdout. This proves
+operand origins. File contents and authority to launch remain separate.
+
+The separate protected Cquery passed in 981 s (`84a57f43…`).
+Both lanes covered 184 SourceTargets. The 13 committed tag 26 pairs
+preserved the 11-pair prefix (`25714e01…`), tag 24 and all seven sections.
+At equal coverage, prefix visits fell from 37,430 to 31,797.
+
 Clean `359edc589` plus tree `a04da2b2c` passed the
 [installed launcher qualification](../../../../tests/v2_fixture_support/installed_repository_qualification/README.md)
 in 0.76 s (Linux O3 image `78b799e0…`, bundled helper, no admission).
@@ -72,8 +96,8 @@ release flags. It reached the same refusal in 8.00 s (exit 2, empty stdout,
 The Slug-native check retries only an owner's typed missing scratch child
 after pure observations settle. It requires a recorded Child and first
 Execute, suppresses new Needs, calls and events, and denies preparation
-and replay. Reflection can change branches. Neither source-site agreement
-nor a successful launch follows from the refusal.
+and replay. Reflection can change branches, so the refusal alone cannot
+identify the call site.
 
 Clean `e9f7ced67` plus tree `427c3a74d` passed the installed comparison
 in 1,410 s (Linux O3 image `221c5d51…`). Bazel 9.2 graph `6a2eefc0…`

@@ -591,6 +591,14 @@ pub struct WorkspaceRuntime {
     ))]
     installed_cquery_admission: Option<super::installed_cquery_admission::InstalledCqueryAdmission>,
     #[cfg(all(
+        test,
+        feature = "installed-cquery-diagnostic",
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    blocked_query_comparison: Option<Box<source_preparation::locked_query::Comparison>>,
+    #[cfg(all(
         target_os = "linux",
         target_arch = "x86_64",
         target_pointer_width = "64"
@@ -7700,6 +7708,14 @@ impl WorkspaceRuntime {
                 target_pointer_width = "64"
             ))]
             installed_cquery_admission: None,
+            #[cfg(all(
+                test,
+                feature = "installed-cquery-diagnostic",
+                target_os = "linux",
+                target_arch = "x86_64",
+                target_pointer_width = "64"
+            ))]
+            blocked_query_comparison: None,
             #[cfg(all(
                 target_os = "linux",
                 target_arch = "x86_64",

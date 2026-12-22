@@ -310,6 +310,21 @@ impl ObservedSelectedExtensionScratchPrefix {
     pub fn label_sources(&self) -> &[SelectedScratchLabelSource] {
         &self.0.get().labels
     }
+    /// Resolve a typed argv operand to its recorded Label selection. Equal
+    /// spellings can come from distinct derivations or literal strings.
+    pub fn issued_process_label(&self, index: usize) -> Option<&ObservedSelectedLabelSource> {
+        let arguments = self.prefix().process().arguments();
+        let token = arguments.get(index)?.external_path()?;
+        let labels = self.label_sources();
+        let issued = labels
+            .binary_search_by_key(&token.event_index(), |label| label.event_index())
+            .ok()?;
+        let label = &labels[issued];
+        (label.is_process_input()
+            && &label.event == token
+            && label.selection().selected_file().as_path().to_str() == Some(token.spelling()))
+        .then_some(label.selection())
+    }
     pub fn download_requests(&self) -> &[Arc<SelectedExtensionDownloadRequest>] {
         &self.0.get().downloads
     }

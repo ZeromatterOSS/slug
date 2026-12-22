@@ -549,6 +549,61 @@ pub(super) fn bazel_native_environment_text(fixture: &Value) -> Option<Result<Ve
     })
 }
 
+#[test]
+#[ignore = "requires the pinned offline installed self-workspace fixture"]
+fn installed_ordinary_blocked_query_matches_pins() {
+    let fixture = manifest();
+    assert_eq!(fixture["production_edge_profile"], "installed_no_admission");
+    let pair: [String; 2] = serde_json::from_value(fixture["registries"].clone()).unwrap();
+    assert_ne!(pair[0], pair[1]);
+    // Use the release configuration with the ordinary daemon's authority and clock.
+    let inputs = fixture_inputs_with_runtime(
+        &fixture,
+        Vec::from(pair),
+        true,
+        |workspace, helper, expected| {
+            let mut runtime = WorkspaceRuntime::new_for_installed_daemon(workspace, helper)?;
+            runtime.compare_blocked_query(expected);
+            Ok(runtime)
+        },
+    );
+    let mut refused = false;
+    let result = inputs.runtime.cquery_command_with_preparation_diagnostic(
+        "//app/slug_cli_v2:slug",
+        true,
+        true,
+        BzlmodCommandPolicyKey::from_flags(None, false).unwrap(),
+        BzlmodEnvironmentPolicyKey::from_bzlmod_allow_yanked_versions(None).unwrap(),
+        LockfileMode::Off,
+        &inputs.registries,
+        inputs.environment,
+        inputs.configuration,
+        inputs.archive_policy,
+        |error| {
+            assert!(
+                !cquery_preparation_capacity_refusal(error),
+                "resource refusal"
+            );
+            assert!(
+                matches!(
+                    error,
+                    NativeDemandSessionError::SelectedExtensionCheckpointRefused {
+                        ordinal: 0, stage: "admission", reason,
+                    } if reason == "selected extension execution is disabled"
+                ),
+                "unexpected preparation failure"
+            );
+            refused = true;
+        },
+    );
+    assert!(
+        result.is_err() && refused,
+        "missing ordinary admission refusal"
+    );
+    assert_eq!(inputs.runtime.blocked_query_result(), Some(Ok(())));
+    println!("SLUG_BLOCKED_QUERY ordinal=0 site=matched generator=matched argv=12 issued=3,9,11");
+}
+
 pub(super) fn prepared_aquery(
     target: &str,
     check_bazel_graph: impl FnOnce(&[u8]),
@@ -621,6 +676,28 @@ pub(super) struct FixtureInputs {
 }
 
 fn fixture_inputs(fixture: &Value, registries: Vec<String>, bootstrap: bool) -> FixtureInputs {
+    fixture_inputs_with_runtime(
+        fixture,
+        registries,
+        bootstrap,
+        |workspace, helper, admission| {
+            if bootstrap {
+                WorkspaceRuntime::new_for_installed_bootstrap_daemon(workspace, helper, admission)
+            } else {
+                WorkspaceRuntime::new_with_installed_repository_launcher_and_cquery_admission(
+                    workspace, helper, admission,
+                )
+            }
+        },
+    )
+}
+
+fn fixture_inputs_with_runtime(
+    fixture: &Value,
+    registries: Vec<String>,
+    bootstrap: bool,
+    construct: impl FnOnce(&Path, &'static [u8], &'static [u8]) -> anyhow::Result<WorkspaceRuntime>,
+) -> FixtureInputs {
     let workspace = Path::new(string(fixture, "workspace"));
     assert!(
         workspace.is_absolute(),
@@ -665,14 +742,8 @@ fn fixture_inputs(fixture: &Value, registries: Vec<String>, bootstrap: bool) -> 
     // The isolated qualification process owns the pinned pair for the runtime lifetime.
     let helper = Box::leak(helper.into_boxed_slice());
     let admission = Box::leak(admission.into_boxed_slice());
-    let runtime = if bootstrap {
-        WorkspaceRuntime::new_for_installed_bootstrap_daemon(workspace, helper, admission)
-    } else {
-        WorkspaceRuntime::new_with_installed_repository_launcher_and_cquery_admission(
-            workspace, helper, admission,
-        )
-    }
-    .expect("could not initialize the installed aquery runtime");
+    let runtime = construct(workspace, helper, admission)
+        .expect("could not initialize the installed aquery runtime");
     let configuration = if bootstrap {
         let flags = fixture["configuration_flags"]
             .as_array()

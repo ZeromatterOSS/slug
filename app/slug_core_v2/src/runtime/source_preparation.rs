@@ -21,6 +21,15 @@ mod genuine_root;
 #[cfg(all(test, target_os = "linux"))]
 #[path = "source_preparation/harness_clock.rs"]
 mod harness_clock;
+#[cfg(all(
+    test,
+    feature = "installed-cquery-diagnostic",
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+#[path = "source_preparation/locked_query.rs"]
+pub(super) mod locked_query;
 #[cfg(all(test, target_os = "linux"))]
 #[path = "source_preparation/progress_origins.rs"]
 mod progress_origins;
