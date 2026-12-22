@@ -441,9 +441,11 @@ impl Key for ExtensionDiscoveryKey {
     ) -> Self::Value {
         let authority = active_discovery(ctx, &self.0).await?;
         let child_only = !matches!(authority.purpose(), DiscoveryPurpose::Ordinary);
-        let successor = matches!(authority.purpose(), DiscoveryPurpose::ScratchChildPair(_))
-            && self.0.process_index() == 1;
-        if child_only && self.0.process_index() != 0 && !successor {
+        let ordinal = self.0.process_index();
+        let successor = authority.purpose().is_pair() && ordinal == 1;
+        let terminal =
+            matches!(authority.purpose(), DiscoveryPurpose::ScratchChildOwner(_)) && ordinal == 2;
+        if child_only && ordinal != 0 && !successor && !terminal {
             return Err(ReplayError::Foreign.into());
         }
         let outcome = evaluate(
@@ -452,20 +454,26 @@ impl Key for ExtensionDiscoveryKey {
             cancellation,
             EvaluationMode::Discover {
                 authority: &authority,
-                checkpoint_only: child_only
-                    || self.0.process_index() < authority.completed(self.0.owner()),
+                checkpoint_only: child_only && !terminal
+                    || ordinal < authority.completed(self.0.owner()),
             },
         )
         .await?;
-        if successor {
-            // The resumed invocation can reach a new Label path after the
-            // first process. Never forward a mixed Need or a new download.
-            match &outcome {
-                SourcePreparationOutcome::Need(need) if need.only_path_observations().is_some() => {
+        if successor || terminal {
+            // Resuming may demand more path observations, including watches
+            // after Generate. Never forward a mixed Need or a new download.
+            let accepted = match &outcome {
+                SourcePreparationOutcome::Need(need) => need.only_path_observations().is_some(),
+                SourcePreparationOutcome::Complete(Evaluation::Checkpoint(observed)) => {
+                    successor && observed.prefix().process_index() == 1
                 }
-                SourcePreparationOutcome::Complete(Evaluation::Checkpoint(observed))
-                    if observed.prefix().process_index() == 1 => {}
-                _ => return Err(SelectedScratchPrefixError::unsupported()),
+                SourcePreparationOutcome::Complete(Evaluation::Owner(
+                    SourcePreparationOutcome::Complete(Ok((result, _))),
+                )) => terminal && result.is_ok(),
+                _ => false,
+            };
+            if !accepted {
+                return Err(SelectedScratchPrefixError::unsupported());
             }
         } else if child_only {
             // No new demand or terminal can escape the initial retry or
@@ -610,6 +618,7 @@ async fn active_ordinary_checkpoint(
     let authority = active_discovery(ctx, key).await?;
     if key.process_index() != authority.completed(key.owner())
         || key.process_index() >= MAX_SELECTED_SCRATCH_PROCESSES
+        || authority.purpose().is_pair() && key.process_index() >= 2
     {
         return Err(ReplayError::Foreign.into());
     }
@@ -714,6 +723,11 @@ pub(super) async fn compute_observed_owner(
                 evaluate(ctx, &key, cancellation, EvaluationMode::ReplayTerminal).await
             }
             SelectedExtensionProcessInput::First(key) => first_process_need(ctx, &key).await,
+            SelectedExtensionProcessInput::Discover(discovery)
+                if !discovery.selects_owner(&owner.owner) =>
+            {
+                Err(ReplayError::Foreign.into())
+            }
             SelectedExtensionProcessInput::Discover(discovery) => {
                 let completed = discovery.completed(&owner.owner);
                 // A claimed result must be revalidated against the recorder.
@@ -723,15 +737,21 @@ pub(super) async fn compute_observed_owner(
                     && let Some(pure) =
                         try_owner_pure(ctx, owner, PureInvocationsMode::Observed, true).await
                 {
-                    return (pure, false);
+                    if !matches!(discovery.purpose(), DiscoveryPurpose::ScratchChildOwner(_))
+                        || !pure.is_complete()
+                    {
+                        return (pure, false);
+                    }
+                    Err(ReplayError::UnreachedCheckpoint.into())
+                } else {
+                    let key = HostSelectedExtensionScratchPrefixKey::ordinary(
+                        owner.workspace.dupe(),
+                        owner.owner.clone(),
+                        discovery.policy,
+                        completed as u8,
+                    );
+                    compute_extension_discovery(ctx, key, &discovery).await
                 }
-                let key = HostSelectedExtensionScratchPrefixKey::ordinary(
-                    owner.workspace.dupe(),
-                    owner.owner.clone(),
-                    discovery.policy,
-                    completed as u8,
-                );
-                compute_extension_discovery(ctx, key, &discovery).await
             }
         },
         _ if authority.is_some_and(|replay| replay.for_owner(owner)) => {
@@ -845,6 +865,10 @@ async fn evaluate(
         _ => None,
     };
     let discovering = ordinary.is_some();
+    let owner_terminal = ordinary.is_some_and(|authority| {
+        matches!(authority.purpose(), DiscoveryPurpose::ScratchChildOwner(_))
+            && key.process_index() == 2
+    });
     if key.is_ordinary() != discovering {
         return Err(ReplayError::Foreign.into());
     }
@@ -1033,6 +1057,13 @@ async fn evaluate(
             .used()
             .map_err(|_| SelectedScratchPrefixError::operational())?;
         if let Some(used) = &used {
+            if owner_terminal
+                && !replay
+                    .as_ref()
+                    .is_some_and(|previous| previous.observed().download_requests().contains(used))
+            {
+                return Err(ReplayError::ChangedInvocation.into());
+            }
             ctx.compute(&UsedDownloadRequestKey::new(used.clone()))
                 .await
                 .map_err(|_| SelectedScratchPrefixError::operational())?;
@@ -1114,7 +1145,16 @@ async fn evaluate(
         if matches!(mode, EvaluationMode::Checkpoint) && !calls.is_empty() {
             return Err(SelectedScratchPrefixError::unsupported());
         }
-        let recorded = recorder.take(returned.is_err(), mode)?;
+        // ReplayTerminal requires exactly the supplied records and rejects
+        // any further Execute before checkpoint observation or event capture.
+        let recorded = recorder.take(
+            returned.is_err(),
+            if owner_terminal {
+                EvaluationMode::ReplayTerminal
+            } else {
+                mode
+            },
+        )?;
         let mut credit = resources
             .descriptor_budget()
             .try_reserve(
@@ -1177,7 +1217,7 @@ async fn evaluate(
                         root_usage,
                     );
                     (
-                        discovering || result.is_ok(),
+                        result.is_ok() || discovering && !owner_terminal,
                         owner_complete(result, observations),
                     )
                 },

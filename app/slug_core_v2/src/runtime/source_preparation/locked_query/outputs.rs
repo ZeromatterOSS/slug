@@ -66,7 +66,7 @@ pub(in crate::runtime::dice) fn verify_outputs(
 
 // One decoded string at a time, bounded by the scratch file limit. Leave
 // string syntax and escapes to serde_json and consume the whole array.
-fn string_array(
+pub(in crate::runtime::dice) fn string_array(
     bytes: &[u8],
     mut visit: impl FnMut(&str) -> Result<(), &'static str>,
 ) -> Result<bool, &'static str> {

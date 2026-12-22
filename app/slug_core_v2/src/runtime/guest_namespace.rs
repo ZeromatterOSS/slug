@@ -35,6 +35,15 @@ mod install;
     target_arch = "x86_64",
     target_pointer_width = "64"
 ))]
+#[path = "guest_namespace/owner.rs"]
+mod owner;
+#[cfg(all(
+    test,
+    feature = "installed-cquery-diagnostic",
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
 #[path = "guest_namespace/query_handoff.rs"]
 mod query_handoff;
 #[path = "guest_namespace/reader.rs"]

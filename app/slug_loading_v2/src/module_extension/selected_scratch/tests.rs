@@ -975,7 +975,10 @@ async fn scratch_child_probe_refuses_new_needs_early_execute_and_scratch_only_co
         );
         let (mut tx, key, tracker, resources) =
             ordinary_checkpoint_test(SCRATCH_PROVENANCE_DOWNLOAD_MODULE, &extension).await;
-        for input in scratch_child_inputs(&key) {
+        for input in scratch_child_inputs(&key)
+            .into_iter()
+            .chain([scratch_owner_input(&key)])
+        {
             tx = enable_scratch_child(tx, &input, &tracker, &resources).await;
             let outcome = tx.compute(&key).await.unwrap();
             if ordinary_download {

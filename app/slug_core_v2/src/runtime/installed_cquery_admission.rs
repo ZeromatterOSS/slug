@@ -224,6 +224,17 @@ impl InstalledCqueryAdmission {
         Self::parse_locked_pair(body, expected)
     }
 
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    pub(super) fn parse_locked_owner(
+        bytes: &'static [u8],
+        expected: SelectedToolSourcesPolicy,
+    ) -> anyhow::Result<Self> {
+        let body = bytes
+            .strip_prefix(b"slug-locked-owner-v1\n")
+            .context("missing locked owner authorization")?;
+        Self::parse_locked_pair(body, expected)
+    }
+
     // Only the reviewed rows are shared. Each caller requires its own authority.
     #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
     fn parse_locked_pair(
@@ -426,6 +437,12 @@ fn locked_pair_launch_requires_its_own_envelope_and_both_pins() {
         .executions[0]
         .tools;
     let launch = bytes(LAUNCH, &rows);
+    let owner = bytes("slug-locked-owner-v1\n", &rows);
+    assert!(InstalledCqueryAdmission::parse_locked_owner(owner, expected).is_ok());
+    assert!(InstalledCqueryAdmission::parse_locked_owner(launch, expected).is_err());
+    assert!(InstalledCqueryAdmission::parse_locked_pair_launch(owner, expected).is_err());
+    assert!(InstalledCqueryAdmission::parse_query_handoff(owner, expected).is_err());
+    assert!(InstalledCqueryAdmission::parse(owner).is_err());
     assert!(InstalledCqueryAdmission::parse_locked_pair_launch(launch, expected).is_ok());
     assert!(InstalledCqueryAdmission::parse(launch).is_err());
     assert!(InstalledCqueryAdmission::parse_query_handoff(launch, expected).is_err());
@@ -443,6 +460,7 @@ fn locked_pair_launch_requires_its_own_envelope_and_both_pins() {
         bytes(LAUNCH, &rows.replace("\t21\t23", "\t23\t21")),
     ] {
         assert!(InstalledCqueryAdmission::parse_locked_pair_launch(invalid, expected).is_err());
+        assert!(InstalledCqueryAdmission::parse_locked_owner(invalid, expected).is_err());
     }
 }
 

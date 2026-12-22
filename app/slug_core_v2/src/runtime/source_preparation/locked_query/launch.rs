@@ -22,6 +22,7 @@ enum Launch {
     Query,
     PrepareGenerate,
     Pair,
+    Owner,
 }
 
 impl Approval {
@@ -43,6 +44,10 @@ impl Approval {
                 InstalledCqueryAdmission::parse_locked_pair_launch(bytes, expected()?),
                 Some(Launch::Pair),
             ),
+            LockedQueryRequest::ValidateOwner(bytes) => (
+                InstalledCqueryAdmission::parse_locked_owner(bytes, expected()?),
+                Some(Launch::Owner),
+            ),
         };
         Ok((
             policy.map_err(NativeDemandSessionError::Computation)?,
@@ -50,9 +55,21 @@ impl Approval {
         ))
     }
 
-    pub(super) fn pair_owner(&self) -> Option<CanonicalRepoName> {
-        (!matches!(self.0, Launch::Query))
-            .then(|| CanonicalRepoName::parse("@@rules_rust++crate").unwrap())
+    pub(super) fn pair_input(
+        &self,
+        root: &CqueryCommandRoot,
+    ) -> Option<SelectedExtensionProcessInput> {
+        let owner = CanonicalRepoName::parse("@@rules_rust++crate").unwrap();
+        match self.0 {
+            Launch::Query => None,
+            Launch::PrepareGenerate | Launch::Pair => Some(
+                SelectedExtensionProcessInput::scratch_child_pair(root.workspace.dupe(), owner),
+            ),
+            Launch::Owner => Some(SelectedExtensionProcessInput::scratch_child_owner(
+                root.workspace.dupe(),
+                owner,
+            )),
+        }
     }
 
     pub(super) fn bind(
@@ -97,6 +114,7 @@ impl LaunchPermit {
             return Err(refused("missing_discovery"));
         };
         if !self.binding.is_live(command)?
+            || input.is_scratch_child_owner() != matches!(self.launch, Launch::Owner)
             || !(if self.is_handoff() {
                 input.is_scratch_child_pair() && !input.has_ordinary_replay()
             } else {
@@ -143,10 +161,13 @@ impl LaunchPermit {
                 refused("foreign_query_result")
             })?;
         check_exit(result.return_code(), result.stdout(), result.stderr()).map_err(refused)?;
-        Ok(matches!(self.launch, Launch::Pair).then(|| GeneratePermit {
-            binding: self.binding,
-            query: result.dupe(),
-        }))
+        Ok(
+            matches!(self.launch, Launch::Pair | Launch::Owner).then(|| GeneratePermit {
+                binding: self.binding,
+                query: result.dupe(),
+                validate_owner: matches!(self.launch, Launch::Owner),
+            }),
+        )
     }
 }
 
@@ -194,6 +215,7 @@ impl CommandBinding {
 pub(in crate::runtime::dice) struct GeneratePermit {
     binding: CommandBinding,
     query: SelectedScratchProcessResult,
+    validate_owner: bool,
 }
 
 fn generate_refused(reason: &'static str) -> NativeDemandSessionError {
@@ -216,7 +238,10 @@ impl GeneratePermit {
         let previous = command
             .selected_extension_process
             .as_ref()
-            .filter(|input| input.is_scratch_child_pair())
+            .filter(|input| {
+                input.is_scratch_child_pair()
+                    && input.is_scratch_child_owner() == self.validate_owner
+            })
             .and_then(|input| {
                 input
                     .ordinary_predecessor(observed, &command.runtime.scratch_resources)
@@ -248,7 +273,7 @@ impl GeneratePermit {
         command: &NativeDemandCommand<'_>,
         view: &PreparedGuestNamespaceViewLease,
         observation: &SelectedProcessObservation,
-    ) -> Result<usize, NativeDemandSessionError> {
+    ) -> Result<(usize, bool), NativeDemandSessionError> {
         if !self.binding.is_live(command)? {
             return Err(generate_refused("retired_generate_command"));
         }
@@ -264,7 +289,7 @@ impl GeneratePermit {
         command
             .runtime
             .validate_selected_command_scope(&self.binding.scope)?;
-        Ok(entries)
+        Ok((entries, self.validate_owner))
     }
 }
 

@@ -1302,7 +1302,11 @@ async fn try_owner_pure(
                 .collect::<Vec<_>>()
                 .into();
             let context = invocation_module.heap().alloc_simple(InvocationContext::new_modules(modules, &owner, root_usage, Some(host.clone())).with_selected_download(selected_download.clone()).with_selected_watch(selected_watch.clone()).with_selected_path(selected_path.clone()).with_selected_getenv(selected_getenv.clone()));
-            let capture = ctx.per_transaction_data().data.get::<CaptureEvaluationEvents>().is_ok().then(InvocationPrintCapture::default);
+            // In owner validation only the terminal after both checkpoints can publish.
+            let data = &ctx.per_transaction_data().data;
+            let speculative = probe_child && data.get::<selected_scratch::SelectedExtensionProcessInput>()
+                .is_ok_and(|input| input.is_scratch_child_owner());
+            let capture = (!speculative && data.get::<CaptureEvaluationEvents>().is_ok()).then(InvocationPrintCapture::default);
             let repository_rules = RepositoryRuleInvocationState::new()
                 .with_bzl_manifest(&module.manifest);
             let mut evaluator = Evaluator::new(&invocation_module);

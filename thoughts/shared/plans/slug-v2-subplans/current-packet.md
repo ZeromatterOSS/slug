@@ -6,20 +6,18 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 
 ## Next check
 
-Revalidate the generated extension owner before attempting the full
-configured graph. Authorize this step explicitly before discovery. Keep
-the existing launch-only check closed to terminal replay. On the same
-offline writer and original 27 s work plus 3 s cleanup, append the
-verified Generate receipt to its exact Query predecessor once.
+Resume the original `CqueryCommandRoot` after verifying the locked owner.
+Authorize the continuation before discovery. Keep the other modes closed
+to it. Reuse the same advanced input, offline writer and 27 s work plus
+3 s cleanup. Never append Generate twice or rerun either process.
 
-Have Loading replay the real extension through
-`HostSelectedExtensionOwnerCertificateObservationKey`. Require the
-same owner, the unique `rules_rust++crate+slug_crates` hub and the
-locked HTTP and Git spokes. Check the selected inputs, watches and
-buffered events. Only path observations may retry. Reject a third
-Execute, new downloads, changed inputs and foreign records. Discard
-without publication and prove a fresh request still refuses. Preserve
-the [Stage 5][stage5] activation gates.
+Check how the configured graph reaches `@slug_crates`. Compare the root
+mapping and generated route with the verified owner, repository name,
+ordinal and RepoSpec. Drain attempts before path-only retries. Identify
+the first non-path Need before extending writer authority. Reject mixed
+or foreign work, new downloads and further Executes. Discard without
+publication and verify fresh refusal. The [Stage 5][stage5] gate still
+requires the full configured closure and once-only events.
 
 ## Protected replay
 
@@ -61,15 +59,15 @@ identity before comparing the old rows. Coverage can vary between runs.
 
 ## Current result and next checks
 
-Clean `4fb80cf98` plus tree `7b959cc5b` ran Query then Generate once each
-in 11.97 s on `cquery //app/slug_cli_v2:slug` (Linux O3, 565 local objects).
-Both returned zero with empty streams on one offline writer. Generate
-used the exact Query result, unchanged inputs and revalidated tool
-images. Its 903 entries passed the [output checks](../../../../app/slug_core_v2/src/runtime/source_preparation/locked_query/outputs.rs)
-for three fresh JSON string arrays, four hub files and each listed alias
-BUILD. The extension still needs to consume the manifests and read the
-per-crate BUILD files. Discard restored DICE and accepted state. A fresh
-request refused, as did the ordinary launcher (`f7bbb9e2…`, 8.02 s).
+Clean `537064d4e` plus tree `c4c0bf834` revalidated the owner in 11.76 s
+on `cquery //app/slug_cli_v2:slug` (Linux O3, 565 local objects). Query
+and Generate each ran once and returned zero with empty streams. Loading
+replayed both results on the same offline writer. The [certificate check](../../../../app/slug_core_v2/src/runtime/source_preparation/locked_query/repositories.rs)
+matched the hub, 453 HTTP spokes and one Git spoke to the 903-entry
+capture and `Cargo.Bazel.lock` (`b5283ccd…`). The [owner check](../../../../app/slug_core_v2/src/runtime/guest_namespace/owner.rs)
+verified selected inputs, four watched file digests and two buffered
+warnings in order. Discard restored DICE and accepted state. A fresh
+request refused, as did the ordinary launcher (`806f01ce…`, 8.00 s).
 
 Use the fixture above with the ordinary daemon constructor. These tests
 use `admission` (`1c2c7961…`) only for comparison. For each separate
@@ -82,14 +80,15 @@ policy file also pin its `<field>_sha256` in the manifest.
 | `installed_ordinary_launches_locked_query_once_and_discards` | `installed_locked_query_once` | `launch_admission` `12f73350…` | Query |
 | `installed_ordinary_prepares_locked_generate_and_discards` | `installed_locked_query_handoff` | `handoff_admission` `56641d3a…` | Query |
 | `installed_ordinary_launches_locked_pair_and_discards` | `installed_locked_pair_launch` | `pair_admission` `118de078…` | Query, Generate |
+| `installed_ordinary_revalidates_locked_owner_and_discards` | `installed_locked_owner` | `owner_admission` `068aa9f7…` | Query, Generate, then owner replay |
 
 Use the [reviewed policy](../../../../app/slug_core_v2/src/runtime/installed_cquery_admission.rs)
 with runtime rows and just the Query row for preparation. Prefix those
 bytes with `slug-locked-query-launch-v1` and LF for Query alone. For
 the two-site modes prefix the full reviewed body with
-`slug-locked-query-handoff-v1` or `slug-locked-pair-launch-v1` and LF.
-Check dispatch markers in order and the successful receipt after
-discard and fresh refusal. All 26 altered policies stopped before dispatch.
+`slug-locked-query-handoff-v1`, `slug-locked-pair-launch-v1` or
+`slug-locked-owner-v1` and LF. Check dispatch order and the receipt after
+discard and fresh refusal. All 37 altered policies stopped before dispatch.
 
 Both calls from `@@rules_rust++crate` reached
 `@@rules_rust+//crate_universe/private:common_utils.bzl` (0.73.0, SHA-256
@@ -99,11 +98,11 @@ matched 24 words with the workspace root from `MODULE.bazel` at 11 and
 Cargo and Rustc at 21 and 23. Both used the same config and splicing
 manifest at 5 and 7.
 
-Protected Cquery passed in 988 s (`994fdc38…`). Both lanes covered 184
+Protected Cquery passed in 984 s (`ab44ed41…`). Both lanes covered 184
 SourceTargets. The 13 committed tag 26 pairs preserved the six-pair
-baseline (`75674416…`), the eight-pair unbatched prefix (`51fd34df…`),
+baseline (`d0dc2157…`), the eight-pair unbatched prefix (`090cd371…`),
 tag 24 and all seven sections. Through pair eight, visits fell from
-37,596 to 23,256.
+37,584 to 23,245.
 
 Clean `359edc589` plus tree `a04da2b2c` passed the
 [installed launcher qualification](../../../../tests/v2_fixture_support/installed_repository_qualification/README.md)
@@ -357,9 +356,9 @@ final review precedes activation.
 Reuse the [installed lease and quota sweep](wp1225-installed-lease-quota-sweep-2026-11-29.json),
 daemon admission and generation checks (`81e444ef8`), and Host edits above.
 These cover repository-rule Execute. Pinned extension Execute (`74b6100c1`)
-requires admission. The installed diagnostic now proves ordinary command custody through both
-locked launches. [Stage 5][stage5] still requires terminal revalidation
-and the full configured closure before activation.
+requires admission. The installed diagnostic proves ordinary command
+custody through both launches and terminal owner revalidation. It stops
+before configured graph completion or publication.
 
 The Stage 10 action graph comparison and isolated REAPI fixed point follow
 the configured correctness gate. See [bootstrap readiness][readiness].

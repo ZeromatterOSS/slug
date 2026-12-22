@@ -26,6 +26,7 @@ use crate::runtime::CqueryCommandEvaluation;
 use crate::runtime::PreparedAqueryText;
 use crate::runtime::WorkspaceRuntime;
 use crate::runtime::dice::NativeDemandSessionError;
+use crate::runtime::dice::source_preparation::locked_query::GeneratedReceipt;
 use crate::runtime::dice::source_preparation::locked_query::LockedQueryRequest;
 use crate::runtime::dice::source_service::SourceServiceError;
 use crate::runtime::path_observation::PathObservationKernelError;
@@ -661,9 +662,37 @@ fn installed_ordinary_launches_locked_pair_and_discards() {
         ordinary_query_inputs(&fixture),
         LockedQueryRequest::LaunchPair(authorization.leak()),
     );
-    let entries = entries.expect("verified native Generate output");
+    let generated = entries.expect("verified native Generate output");
+    assert!(generated.owner.is_none());
+    let entries = generated.entries;
     println!(
         "SLUG_LAUNCHED_PAIR ordinals=0,1 entries={entries} discarded=true elapsed_ms={}",
+        elapsed.as_millis()
+    );
+}
+
+#[test]
+#[ignore = "requires the offline installed self-workspace and explicit locked owner policy"]
+fn installed_ordinary_revalidates_locked_owner_and_discards() {
+    let fixture = manifest();
+    assert_eq!(fixture["production_edge_profile"], "installed_locked_owner");
+    let authorization = read_pinned(
+        &fixture,
+        "owner_admission",
+        "owner_admission_sha256",
+        ADMISSION_BYTES,
+    );
+    let (elapsed, generated) = check_ordinary_command(
+        ordinary_query_inputs(&fixture),
+        LockedQueryRequest::ValidateOwner(authorization.leak()),
+    );
+    let generated = generated.expect("verified native Generate output");
+    let owner = generated.owner.expect("verified terminal owner");
+    println!(
+        "SLUG_REVALIDATED_OWNER ordinals=0,1 entries={} repositories=455 watches={} events={} discarded=true elapsed_ms={}",
+        generated.entries,
+        owner.watches,
+        owner.events,
         elapsed.as_millis()
     );
 }
@@ -680,7 +709,7 @@ fn check_ordinary_locked_query(
 fn check_ordinary_command(
     inputs: FixtureInputs,
     authorization: LockedQueryRequest,
-) -> (std::time::Duration, Option<usize>) {
+) -> (std::time::Duration, Option<GeneratedReceipt>) {
     let (request, root) = inputs
         .runtime
         .cquery_command_inputs(

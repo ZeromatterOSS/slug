@@ -26,10 +26,16 @@ mod outputs;
 mod prepared;
 #[path = "locked_query/qualification.rs"]
 mod qualification;
+#[path = "locked_query/repositories.rs"]
+mod repositories;
 
+pub(in crate::runtime::dice) use outputs::string_array;
 pub(in crate::runtime::dice) use prepared::verify as verify_prepared;
+pub(in crate::runtime::dice) use qualification::GeneratedReceipt;
 pub(in crate::runtime::dice) use qualification::LaunchPermit;
 pub(in crate::runtime::dice) use qualification::LockedQueryRequest;
+pub(in crate::runtime::dice) use qualification::OwnerReceipt;
+pub(in crate::runtime::dice) use repositories::verify_repositories;
 
 type Verdict = Result<(), &'static str>;
 

@@ -195,7 +195,8 @@ impl SelectedExtensionDiscovery {
     // exact owner across the handoff, including its full extension identity.
     pub(super) fn selects_owner(&self, owner: &HostSelectedExtensionOwner) -> bool {
         match self.purpose() {
-            DiscoveryPurpose::ScratchChildPair(name) => {
+            DiscoveryPurpose::ScratchChildPair(name)
+            | DiscoveryPurpose::ScratchChildOwner(name) => {
                 owner.unique_name() == name
                     && self
                         .histories()
@@ -243,18 +244,30 @@ pub(super) enum DiscoveryPurpose {
     ProbeScratchChild,
     PrepareScratchChild,
     ScratchChildPair(CanonicalRepoName),
+    ScratchChildOwner(CanonicalRepoName),
 }
 
 impl DiscoveryPurpose {
+    pub(super) fn is_pair(&self) -> bool {
+        matches!(self, Self::ScratchChildPair(_) | Self::ScratchChildOwner(_))
+    }
+
     fn allows_result(&self, result: &SelectedScratchProcessResult) -> bool {
         match self {
             Self::Ordinary => true,
             Self::ProbeScratchChild | Self::PrepareScratchChild => false,
-            Self::ScratchChildPair(owner) => {
+            Self::ScratchChildPair(owner) | Self::ScratchChildOwner(owner) => {
                 let prefix = result.prefix();
+                let allowed = match (prefix.process_index(), prefix.predecessor()) {
+                    (0, None) => true,
+                    (1, Some(first)) => {
+                        matches!(self, Self::ScratchChildOwner(_))
+                            && first.prefix().owner() == prefix.owner()
+                    }
+                    _ => false,
+                };
                 prefix.owner().unique_name() == owner
-                    && prefix.process_index() == 0
-                    && prefix.predecessor().is_none()
+                    && allowed
                     && result.return_code() == 0
                     && result.stdout().is_empty()
                     && result.stderr().is_empty()
@@ -1099,7 +1112,26 @@ impl SelectedExtensionProcessInput {
 
     #[doc(hidden)]
     pub fn is_scratch_child_pair(&self) -> bool {
-        matches!(self, Self::Discover(d) if matches!(d.purpose(), DiscoveryPurpose::ScratchChildPair(_)))
+        matches!(self, Self::Discover(d) if d.purpose().is_pair())
+    }
+
+    /// A fresh admission to revalidate one owner's terminal after its two
+    /// exact silent successes. A launch-only pair cannot acquire this purpose.
+    #[doc(hidden)]
+    pub fn scratch_child_owner(
+        workspace: NormalizedAbsolutePath,
+        owner: CanonicalRepoName,
+    ) -> Self {
+        Self::discovery(
+            workspace,
+            SelectedScratchPolicy::plain(),
+            DiscoveryPurpose::ScratchChildOwner(owner),
+        )
+    }
+
+    #[doc(hidden)]
+    pub fn is_scratch_child_owner(&self) -> bool {
+        matches!(self, Self::Discover(d) if matches!(d.purpose(), DiscoveryPurpose::ScratchChildOwner(_)))
     }
 
     fn discovery(
@@ -1166,12 +1198,13 @@ impl SelectedExtensionProcessInput {
         let Self::Discover(discovery) = self else {
             return Err(ReplayError::Inactive.into());
         };
+        let prefix = next.result().prefix();
         if !discovery.purpose().allows_result(next.result())
-            || self.is_scratch_child_pair() && !discovery.histories().is_empty()
+            || !discovery.selects_owner(prefix.owner())
+            || discovery.purpose().is_pair() && discovery.generation != prefix.process_index()
         {
             return Err(ReplayError::Inactive.into());
         }
-        let prefix = next.result().prefix();
         if prefix.workspace().normalized_ref() != &discovery.workspace
             || prefix.policy() != &discovery.policy
             || !next.observed().matches_discovery(discovery)
@@ -1231,7 +1264,15 @@ impl SelectedExtensionProcessInput {
             }
             Self::Replay(replay) => replay.for_owner(key),
             Self::Discover(discovery) => {
-                discovery.workspace == key.workspace && discovery.selects_owner(&key.owner)
+                discovery.workspace == key.workspace
+                    && match discovery.purpose() {
+                        // A changed identity under the admitted name must still
+                        // go through live authentication and be refused there.
+                        DiscoveryPurpose::ScratchChildOwner(name) => {
+                            key.owner.unique_name() == name
+                        }
+                        _ => discovery.selects_owner(&key.owner),
+                    }
             }
         }
     }

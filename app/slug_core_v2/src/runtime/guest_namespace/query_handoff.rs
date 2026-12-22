@@ -21,7 +21,7 @@ impl ActiveSelectedExtension<'_> {
         root: CqueryCommandRoot,
         policy: &InstalledCqueryAdmission,
         inputs: [slug_workspace_v2::FileContentDigest; 3],
-    ) -> Result<Option<usize>, NativeDemandSessionError> {
+    ) -> Result<Option<locked_query::GeneratedReceipt>, NativeDemandSessionError> {
         let handoff = permit.is_handoff();
         let result = (|| {
             permit.check(self.guard.command(), &self.view)?;
@@ -115,18 +115,24 @@ impl ActiveSelectedExtension<'_> {
             })
         };
         drop(advanced);
-        // Only the one-use successor permit can enter this branch. No
-        // Generate result is authorized for replay or returned to DICE.
+        // Only the pre-admitted owner check can append a verified Generate.
         let result = checked.map_err(refused).and_then(|()| {
             let Some(permit) = generate else {
                 return Ok(None);
             };
             permit.check(active.guard.command(), &active.view, &replay)?;
             eprintln!("SLUG_LOCKED_GENERATE_DISPATCH ordinal=1");
-            let observation = active.dispatch_selected_view(Some(&mut replay), false)?;
-            permit
-                .finish(active.guard.command(), &active.view, &observation)
-                .map(Some)
+            let mut observation = active.dispatch_selected_view(Some(&mut replay), false)?;
+            let (entries, validate_owner) =
+                permit.finish(active.guard.command(), &active.view, &observation)?;
+            let owner = if validate_owner {
+                let completed = active.record_selected_process(&mut observation, Some(&replay))?;
+                drop(observation);
+                Some(active.verify_owner(&completed, inputs)?)
+            } else {
+                None
+            };
+            Ok(Some(locked_query::GeneratedReceipt { entries, owner }))
         });
         drop(replay);
         active.discard()?;

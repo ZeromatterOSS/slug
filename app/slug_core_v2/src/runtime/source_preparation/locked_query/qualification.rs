@@ -20,6 +20,18 @@ pub(in crate::runtime::dice) enum LockedQueryRequest {
     LaunchOnce(&'static [u8]),
     PrepareGenerate(&'static [u8]),
     LaunchPair(&'static [u8]),
+    ValidateOwner(&'static [u8]),
+}
+
+// Only counts can leave the discarded command.
+pub(in crate::runtime::dice) struct GeneratedReceipt {
+    pub(in crate::runtime::dice) entries: usize,
+    pub(in crate::runtime::dice) owner: Option<OwnerReceipt>,
+}
+
+pub(in crate::runtime::dice) struct OwnerReceipt {
+    pub(in crate::runtime::dice) watches: usize,
+    pub(in crate::runtime::dice) events: usize,
 }
 
 fn refused(reason: &'static str) -> NativeDemandSessionError {
@@ -36,7 +48,7 @@ impl WorkspaceRuntime {
         mut request: NativeDemandRequestInputBundle,
         root: CqueryCommandRoot,
         authorization: LockedQueryRequest,
-    ) -> Result<(Duration, Option<usize>), NativeDemandSessionError> {
+    ) -> Result<(Duration, Option<GeneratedReceipt>), NativeDemandSessionError> {
         if self.blocked_query_comparison.is_none()
             || self.installed_cquery_admission.is_some()
             || self.installed_bootstrap_build
@@ -60,11 +72,8 @@ impl WorkspaceRuntime {
         request.guest_namespace = Some(guest);
 
         let started = Instant::now();
-        let mut guard = match approval.as_ref().and_then(launch::Approval::pair_owner) {
-            Some(owner) => self.start_child_command(
-                request,
-                SelectedExtensionProcessInput::scratch_child_pair(root.workspace.dupe(), owner),
-            )?,
+        let mut guard = match approval.as_ref().and_then(|a| a.pair_input(&root)) {
+            Some(input) => self.start_child_command(request, input)?,
             None => self.start_child_preparation(request)?,
         };
         let command = guard.command();
@@ -137,7 +146,7 @@ impl WorkspaceRuntime {
         guard: NativeDemandAbortGuard<'a>,
         policy: &InstalledCqueryAdmission,
         permit: Option<LaunchPermit>,
-    ) -> Result<Option<usize>, NativeDemandSessionError> {
+    ) -> Result<Option<GeneratedReceipt>, NativeDemandSessionError> {
         let NativeCommandOutcome::Claimed(mut claim) =
             self.drive_guarded_command_attempts(root.clone(), guard, None, None, None)?
         else {

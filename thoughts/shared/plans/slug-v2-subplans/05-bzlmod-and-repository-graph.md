@@ -44,7 +44,13 @@ is inferred.
 
 ### Ordinary command checkpoint
 
-Installed O3 authorizes locked Query and Generate and captures 903 entries.
+The [installed O3 diagnostic](current-packet.md#current-result-and-next-checks)
+authorizes locked Query and Generate and captures 903 entries. Separate
+owner admission permits replay through the terminal certificate on the
+same offline writer. Check the hub and 454 locked spokes, selected inputs,
+watch digests and ordered warning batch before discard. A launch-only
+admission cannot enter terminal replay.
+
 The protected 54 s run reaches `WorkDeadline` after two writer handoffs and
 24 source attempts. The graph starts 784 computations with 399 singleton path
 Needs and 148 batched path Needs. Fresh replay keeps its source observations
@@ -124,8 +130,7 @@ The recursive lease retains both backings after reap. Native O3 checks cover
 the real loader alias, writable scratch, generator EROFS and refusal of another
 scratch namespace. [Paired workspace][selected-workspace].
 
-The private installed runner passes locked Query and Generate. Ordinary
-command-owned activation remains open.
+Ordinary production activation remains open.
 
 [ordinary-checkpoint]: wp1225-generated-route-diagnostic-2026-11-30.json
 [ordinary-handoff]: wp1225-selected-command-handoff-2026-11-30.json
