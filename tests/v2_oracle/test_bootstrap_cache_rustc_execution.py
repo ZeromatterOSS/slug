@@ -571,7 +571,7 @@ class BootstrapFamilyCommandCaptureTest(unittest.TestCase):
         return broad, words
 
     def _family_capture(self, broad, words, *, extra_words=None, narrow_source=5, narrow_ids=None,
-                        narrow_inputs=None, split_after=None, **options):
+                        narrow_inputs=None, split_after=None, query_batches=None, **options):
         from tools.v2_oracle import bootstrap_action_family_commands as family
         narrow = copy.deepcopy(broad)
         narrow["actions"] = [a for a in narrow["actions"] if a["mnemonic"] in ("Rustc", "RustcMetadata")]
@@ -601,6 +601,8 @@ class BootstrapFamilyCommandCaptureTest(unittest.TestCase):
         options.setdefault("max_wire", family.MAX_SIDECAR)
         actions = narrow["actions"]
         batches = iter([actions] if split_after is None else [actions[:split_after], actions[split_after:]])
+        if query_batches is not None:
+            batches = ([actions[i] for i in indices] for indices in query_batches)
 
         def capture_batch(*args, **kwargs):
             return _encode({**narrow, "actions": next(batches)})
@@ -616,6 +618,62 @@ class BootstrapFamilyCommandCaptureTest(unittest.TestCase):
         self.assertEqual(report["all"], [[1, "Rustc"], [6, "Rustc"]])
         self.assertEqual([row[0] for row in report["actions"]], [1, 6])
         return report["actions"][1], stats
+
+    def test_family_window_skips_only_whole_owners_and_keeps_the_original_roster(self):
+        from tools.v2_oracle import bootstrap_action_family_commands as family
+
+        broad, words, peers = self._multi_fixture(extra=7)
+        broad["targets"].append({"id": 5, "label": "@@zzz+//pkg:end", "ruleClassId": 1})
+        for action in broad["actions"][-2:]:
+            action["targetId"] = 5
+        for i in range(201, 208):
+            peers[i] = peers[7]
+            broad["depSetOfFiles"][0]["directArtifactIds"].remove(i)
+        control, skipped, tail = range(5), range(5, 10), (11, 10)
+
+        def capture(batches, window=None, **options):
+            return self._family_capture(broad, words, extra_words=peers, query_batches=batches,
+                                        ordered_words=True, prior_prefix_count=5, cohort_window=window, **options)
+
+        with patch.object(family, "MAX_RUSTC_COHORT_ROWS", 5):
+            full, _ = capture([control, skipped, tail])
+            with patch.object(family, "rustc_cohort_query", wraps=family.rustc_cohort_query) as query:
+                window, stats = capture([control, tail], (2, 3))
+                self.assertEqual([{key[1] for key in call.args[0]} for call in query.call_args_list],
+                                 [{target["label"] for target in broad["targets"][:2]}, {"@@zzz+//pkg:end"}])
+            self.assertEqual(stats["query_attempts"], 2)
+            self.assertEqual(stats["attempted"], 7)
+            self.assertEqual(window["prior_prefix"], [1, 6, 7, 9, 10])
+            self.assertEqual(len(window["all"]), 12)
+            self.assertEqual([r[0] for r in window["ordered"]][-2:], [206, 207])
+            self.assertEqual(window, {**full, "cohorts": full["cohorts"][::2],
+                                      **{key: [r for r in full[key] if r[0] not in range(201, 206)]
+                                         for key in ("actions", "ordered")}})
+            # A response for the skipped owner cannot fill the selected slot.
+            wrong, _ = capture([control, skipped], (2, 3))
+            self.assertEqual(wrong["cohorts"][-1], [2, 0, "cohort_refused"])
+            self.assertEqual([r[0] for r in wrong["actions"]], window["prior_prefix"])
+            # A refused prefix cannot be replaced by the tail or enable a query for it.
+            failed, stats = capture([skipped], (2, 3))
+            self.assertIsNone(failed["prior_prefix"])
+            self.assertEqual(failed["actions"], [])
+            self.assertEqual((stats["query_attempts"], stats["stop"]), (1, "prefix_refused"))
+
+    def test_family_window_rejects_partial_overlapping_and_invalid_ranges_before_query(self):
+        from tools.v2_oracle import bootstrap_action_family_commands as family
+
+        broad, words, peers = self._multi_fixture(extra=1)
+        with patch.object(family, "MAX_RUSTC_COHORT_ROWS", 5), patch.object(family, "rustc_cohort_query") as query:
+            for pair in ([1, 2], (), (1,), (1, 2, 3), (True, 2), (1, 2.0), (0, 1), (-1, 2),
+                         (1, 1), (2, 1), (1, 3), (1, graph.ACTION_LIMIT + 1)):
+                with self.subTest(pair=pair), self.assertRaisesRegex(family.RustcFamilyCaptureRefusal, "scope"):
+                    self._family_capture(broad, words, extra_words=peers, prior_prefix_count=5,
+                                         ordered_words=True, cohort_window=pair)
+            for count, ordered in ((None, True), (5, False), (4, True), (6, True)):
+                with self.subTest(count=count), self.assertRaisesRegex(family.RustcFamilyCaptureRefusal, "scope"):
+                    self._family_capture(broad, words, prior_prefix_count=count, ordered_words=ordered,
+                                         cohort_window=(1, 2))
+            query.assert_not_called()
 
     @staticmethod
     def _word_hashes(words):
@@ -1469,6 +1527,208 @@ class BootstrapFamilyCommandCaptureTest(unittest.TestCase):
                 self.assertEqual(capture(invalid), [])
         broad["actions"][1]["mnemonic"] = "FileWrite"
         self.assertEqual(capture(words), [])
+
+    @staticmethod
+    def _cargo_proc_macro(base, edition="2018"):
+        return [*base[:26], "--crate-name=paste", "--crate-type=proc-macro", "--edition=" + edition,
+                "--extern", "proc_macro", *base[26:28]]
+
+    def test_family_cargo_proc_macro_is_last_and_only_after_the_window_control(self):
+        from tools.v2_oracle import bootstrap_action_family_commands as family
+
+        broad, _, single, cargo = self._cargo_extern_fixture(dependencies=0, extra=2)
+        for action in broad["actions"][-2:]:
+            broad["depSetOfFiles"][0]["directArtifactIds"].remove(action["primaryOutputId"])
+            action["inputDepSetIds"] = [3]
+        earlier = self._standalone_proc_macro(cargo[:3] + cargo[11:17] + cargo[23:])
+        peers = {7: earlier, 9: single, 10: ["rustc"], 201: self._cargo_proc_macro(cargo),
+                 202: self._cargo_proc_macro(cargo, "2024")}
+
+        def capture(first=cargo, window=(1, 2), **options):
+            return self._family_capture(broad, first, extra_words=peers, split_after=5, prior_prefix_count=5,
+                                        narrow_ids={2: 20, 99: 700, 100: 800, 101: 901},
+                                        ordered_words=True, cohort_window=window, **options)
+
+        with patch.object(family, "MAX_RUSTC_COHORT_ROWS", 5):
+            old, previous = capture(window=None)
+            self.assertEqual([r[0] for r in old["ordered"]], [6, 7, 9])
+            self.assertEqual(old["prior_prefix"], [1, 6, 7, 9, 10])
+            full, stats = capture()
+            self.assertEqual(stats["work"], previous["work"])
+            ids = [[2, 2], [4, 100], [6, 99], [8, 98], [10, 97], [18, 101], [20, 101], [22, 101]]
+            self.assertEqual(full, {**old, "ordered": old["ordered"] + [
+                [i, self._word_hashes(peers[i]), [31, 4], ids] for i in (201, 202)]})
+            # Even an eligible paste-shaped prefix row remains a control.
+            control, _ = capture(first=peers[201])
+            self.assertEqual([r[0] for r in control["ordered"]], [7, 9, 201, 202])
+            size = len(_encode(full))
+            offered, left, _, _ = previous["work"]
+            with patch.object(graph, "RUST_WORK_LIMIT", offered - left):
+                for cap in (size + 1, size, size - 1, len(_encode(old))):
+                    self.assertEqual(capture(max_wire=cap)[0], full if cap >= size else old)
+            peers[202] = [None]
+            refused, _ = capture()
+            self.assertEqual(refused["cohorts"][-1], [2, 0, "cohort_refused"])
+            self.assertEqual(refused["ordered"], old["ordered"])
+
+    def test_family_cargo_proc_macro_requires_exact_wrapper_script_and_literal_pair(self):
+        from tools.v2_oracle import bootstrap_action_family_commands as family
+
+        broad, _, _, cargo = self._cargo_extern_fixture(dependencies=1, extra=1)
+        broad["actions"][-1]["inputDepSetIds"] = [3]
+        words = self._cargo_proc_macro(cargo, "2021")
+
+        def capture(candidate, argv):
+            peers = {7: ["rustc"], 9: ["rustc"], 10: ["rustc"], 201: argv}
+            with patch.object(family, "MAX_RUSTC_COHORT_ROWS", 5):
+                report, _ = self._family_capture(candidate, ["rustc"], extra_words=peers, split_after=5,
+                                                 prior_prefix_count=5, ordered_words=True, cohort_window=(1, 2))
+            self.assertEqual(len(report["actions"]), 6)
+            return report["ordered"]
+
+        self.assertEqual([row[0] for row in capture(broad, words)], [201])
+        # The observed layout has unrelated rustc flags before and after
+        # edition. Only the literal pair has to touch the sysroot word.
+        longer = words[:28] + ["--cfg=first"] * 15 + words[28:29] + ["--cfg=next"] * 14 + words[29:]
+        self.assertEqual(capture(broad, longer)[0][1:3], [self._word_hashes(longer), [60, 4]])
+        for at, value in ((2, words[4]), (4, words[2]), (6, words[8]), (12, "pwd=bad"),
+                          (20, words[18] + "=other"), (22, "other=" + words[18]),
+                          (25, words[2]), (25, "missing.rs"), (26, "--crate-name="),
+                          (27, "--crate-type=lib"), (28, "--edition=2015"), (30, "proc_macro=other")):
+            with self.subTest(at=at, value=value):
+                self.assertEqual(capture(broad, words[:at] + [value] + words[at + 1:]), [])
+        for left, right in ((4, 6), (6, 8), (8, 10), (26, 27), (27, 28)):
+            invalid = words.copy()
+            invalid[left], invalid[right] = invalid[right], invalid[left]
+            self.assertEqual(capture(broad, invalid), [])
+        for invalid in (
+                words[:5] + words[7:], words[:11] + words[5:7] + words[11:],
+                words[:23] + words[21:23] + words[23:], words[:28] + words[29:],
+                words[:31] + ["--cfg=gap"] + words[31:], words + words[29:31],
+                words + ["--crate-name=other"], words + ["--edition=2021"], words + ["--crate-type=proc-macro"],
+                words + ["--arg-file", words[6]], words + ["--env-file", words[2]],
+                words + ["--extern=foreign=other.rlib", "-Ldependency=other"]):
+            with self.subTest(argv=invalid):
+                self.assertEqual(capture(broad, invalid), [])
+        for at, artifact in ((4, 100), (6, 99), (8, 98), (10, 97)):
+            renamed = copy.deepcopy(broad)
+            leaf = next(a["pathFragmentId"] for a in renamed["artifacts"] if a["id"] == artifact)
+            renamed["pathFragments"][leaf - 1]["label"] += ".other"
+            self.assertEqual(capture(renamed, words[:at] + [words[at] + ".other"] + words[at + 1:]), [])
+            foreign = copy.deepcopy(broad)
+            scripts = {a["primaryOutputId"]: a for a in foreign["actions"]}
+            scripts[101]["outputIds"].remove(artifact)
+            scripts[102]["outputIds"].append(artifact)
+            self.assertEqual(capture(foreign, words), [])
+
+    def test_family_single_script_env_upgrades_only_window_suffix_after_all_prior_rows(self):
+        from tools.v2_oracle import bootstrap_action_family_commands as family
+
+        broad, _, single, cargo = self._cargo_extern_fixture(dependencies=0, extra=7)
+        broad["targets"].append({"id": 5, "label": "@@zzz+//pkg:end", "ruleClassId": 1})
+        for action in broad["actions"][-7:]:
+            broad["depSetOfFiles"][0]["directArtifactIds"].remove(action["primaryOutputId"])
+            action["inputDepSetIds"] = [3]
+            if action["primaryOutputId"] >= 206:
+                action["targetId"] = 5
+        # rustc.bzl:850–854 appends the script env even if no other env was supplied.
+        script = cargo[:1] + cargo[3:]
+        macro = self._cargo_proc_macro(cargo)
+        peers = {7: self._standalone_proc_macro(cargo[:3] + cargo[11:17] + cargo[23:]),
+                 9: single, 10: ["rustc"], 201: script, 202: macro, 203: cargo,
+                 204: ["rustc"], 205: ["rustc"], 206: script, 207: ["rustc"]}
+
+        def capture(window=(1, 3), **options):
+            return self._family_capture(
+                broad, script, extra_words=peers, query_batches=[range(5), range(5, 10), (10, 11)],
+                prior_prefix_count=5, ordered_words=True, cohort_window=window,
+                narrow_ids={100: 800, 99: 700, 98: 600, 97: 500, 101: 901}, **options)
+
+        with patch.object(family, "MAX_RUSTC_COHORT_ROWS", 5):
+            default, previous = capture(window=None)
+            self.assertEqual([r[0] for r in default["ordered"]], [6, 7, 9, 201, 203, 206])
+            self.assertEqual([r[0] for r in default["ordered"] if r[3] is None], [6, 201, 206])
+            old = copy.deepcopy(default)
+            old["ordered"].insert(4, [202, self._word_hashes(macro), [31, 4], default["ordered"][4][3]])
+            full, stats = capture()
+            self.assertEqual(stats["work"], previous["work"])
+            ids = [[2, 100], [4, 99], [6, 98], [8, 97], [16, 101], [18, 101], [20, 101]]
+            expected = copy.deepcopy(old)
+            for row in expected["ordered"]:
+                if row[0] in (201, 206):
+                    row[3] = ids
+            self.assertEqual(full, expected)
+            size = len(_encode(full))
+            self.assertEqual(size - len(_encode(old)), 2 * (len(_encode(ids)) - len(b"null")))
+            offered, left, _, _ = previous["work"]
+            with patch.object(graph, "RUST_WORK_LIMIT", offered - left):
+                for cap in (size + 1, size, size - 1, len(_encode(old)), len(_encode(default))):
+                    want = full if cap >= size else old if cap >= len(_encode(old)) else default
+                    self.assertEqual(capture(max_wire=cap)[0], want)
+            # A later failed cohort cannot publish its pending upgrade.
+            peers[207] = [None]
+            refused, _ = capture()
+            self.assertEqual(refused["cohorts"][-1], [2, 0, "cohort_refused"])
+            self.assertEqual(refused["ordered"], full["ordered"][:-1])
+
+    def test_family_single_script_env_preserves_unproved_and_already_bound_rows(self):
+        from tools.v2_oracle import bootstrap_action_family_commands as family
+
+        broad, _, _, cargo = self._cargo_extern_fixture(dependencies=1, extra=1)
+        broad["actions"][-1]["inputDepSetIds"] = [3]
+        words = cargo[:1] + cargo[3:]
+
+        def capture(candidate, argv, window=(1, 2)):
+            peers = {7: ["rustc"], 9: ["rustc"], 10: ["rustc"], 201: argv}
+            with patch.object(family, "MAX_RUSTC_COHORT_ROWS", 5):
+                report, _ = self._family_capture(candidate, ["rustc"], extra_words=peers, split_after=5,
+                                                 prior_prefix_count=5, ordered_words=True, cohort_window=window)
+            self.assertEqual(len(report["actions"]), 6)
+            return report
+
+        def unchanged(candidate, argv=words):
+            prior = capture(candidate, argv, None)
+            self.assertEqual([r[0] for r in prior["ordered"]], [201])
+            self.assertEqual(capture(candidate, argv), prior)
+
+        row, = capture(broad, words)["ordered"]
+        self.assertEqual(row[3], [[2, 100], [4, 99], [6, 98], [8, 97], [16, 101], [18, 101], [20, 101]])
+        extract = words[:2] + [cargo[2]] + words[3:]
+        self.assertEqual(capture(broad, extract)["ordered"][0][3], [2, 2])
+        unchanged(broad, extract)
+        for at, value in ((2, words[4]), (4, words[6]), (6, words[8]), (8, words[4]),
+                          (10, "pwd=bad"), (15, "--subst"), (16, words[2]),
+                          (18, "wrong=" + words[16]), (20, words[16] + "=wrong")):
+            with self.subTest(position=at):
+                unchanged(broad, words[:at] + [value] + words[at + 1:])
+        # All four Files still belong to the same script after a swap.
+        # Producer equality alone cannot establish their argument roles.
+        for left, right in ((2, 4), (4, 6), (6, 8)):
+            invalid = words.copy()
+            invalid[left], invalid[right] = invalid[right], invalid[left]
+            unchanged(broad, invalid)
+        for argv in (words[:7] + words[9:], words[:21] + words[19:21] + words[21:],
+                     words + ["--arg-file", words[4]], words + ["--env-file", words[2]],
+                     words + ["--subst", "wrong=other"]):
+            unchanged(broad, argv)
+        for artifact in (100, 99, 98, 97, 101):
+            missing = copy.deepcopy(broad)
+            missing["depSetOfFiles"][2]["directArtifactIds"].remove(artifact)
+            unchanged(missing)
+            wrong = copy.deepcopy(broad)
+            next(a for a in wrong["artifacts"] if a["id"] == artifact)["isTreeArtifact"] = artifact != 101
+            unchanged(wrong)
+            if artifact != 101:
+                foreign = copy.deepcopy(broad)
+                scripts = {a["primaryOutputId"]: a for a in foreign["actions"]}
+                scripts[101]["outputIds"].remove(artifact)
+                scripts[102]["outputIds"].append(artifact)
+                unchanged(foreign)
+        for change in ({"mnemonic": "Symlink"}, {"primaryOutputId": 100}, {"aspectDescriptorIds": [1]},
+                       {"unresolvedSymlinkTarget": ""}):
+            candidate = copy.deepcopy(broad)
+            next(a for a in candidate["actions"] if a["primaryOutputId"] == 101).update(change)
+            unchanged(candidate)
 
     def test_family_two_arg_proc_macro_extern_is_an_exact_pair_after_search(self):
         broad, _, _, multi, single = self._link_args_fixture(trees=2)

@@ -42,17 +42,29 @@ const GENERATED_LOOKUPS: usize = 256;
 type Hash = [u8; 32];
 type Wire = (u32, String, (usize, u32), Option<Value>);
 
-// Two env Files, the one argument list and the local OUT_DIR. Each
-// search File has one substitution, followed by the local repeat.
-fn cargo_positions(args: usize) -> impl Iterator<Item = (usize, WrapperOperand)> {
-    (0..2 * args + 2).map(move |i| {
-        let kind = match i {
-            0 | 1 => WrapperOperand::Env,
-            _ if i < args + 2 => WrapperOperand::Arg,
-            _ if i == args + 2 => WrapperOperand::Tree(TreeRole::OutDir),
-            _ => WrapperOperand::Tree(TreeRole::SubstDir),
+// A standalone build script can omit the leading ExtractCargoTomlEnvVars
+// File. The script env, three local arguments and directory repeat remain.
+fn cargo_layout(len: usize) -> Option<(usize, usize)> {
+    if len == 7 {
+        return Some((1, 3));
+    }
+    let args = len.checked_sub(2)? / 2;
+    ((3..=MAX_FILES).contains(&args) && len == 2 * args + 2).then_some((2, args))
+}
+
+fn cargo_positions(envs: usize, args: usize) -> impl Iterator<Item = (usize, WrapperOperand)> {
+    let out = envs + args;
+    (0..out + args).map(move |i| {
+        let kind = if i < envs {
+            WrapperOperand::Env
+        } else if i < out {
+            WrapperOperand::Arg
+        } else if i == out {
+            WrapperOperand::Tree(TreeRole::OutDir)
+        } else {
+            WrapperOperand::Tree(TreeRole::SubstDir)
         };
-        let literals = if i < args + 2 { 0 } else { 6 };
+        let literals = if i < out { 0 } else { 6 };
         (2 * (i + 1) + literals, kind)
     })
 }
@@ -64,23 +76,24 @@ fn cargo_operands(
     linked: bool,
 ) -> Result<Vec<(usize, WrapperOperand, u32)>, &'static str> {
     let entries = value.as_array().ok_or(INVALID)?;
-    let args = entries.len().checked_sub(2).ok_or(INVALID)? / 2;
-    if !(3..=MAX_FILES).contains(&args)
+    let (envs, args) = cargo_layout(entries.len()).ok_or(INVALID)?;
+    let out = envs + args;
+    if linked && envs != 2
         || !linked && args != 3
-        || entries.len() != 2 * args + 2
-        || launch != 12 + 4 * args
-        || !literal_substitutions(hashes, 5 + 2 * args)
+        || launch != 8 + 2 * entries.len()
+        || !literal_substitutions(hashes, 1 + 2 * out)
     {
         return Err(INVALID);
     }
     let rows: Vec<(usize, u32)> = serde_json::from_value(value).map_err(|_| INVALID)?;
     let mut result = Vec::new();
     result.try_reserve_exact(rows.len()).map_err(|_| LIMIT)?;
-    let out = args + 2;
     let local = rows[out].1;
     let mut seen = BTreeSet::new();
     let mut local_substs = 0;
-    for (i, (&(at, id), (position, kind))) in rows.iter().zip(cargo_positions(args)).enumerate() {
+    for (i, (&(at, id), (position, kind))) in
+        rows.iter().zip(cargo_positions(envs, args)).enumerate()
+    {
         if at != position || id == 0 || hashes.get(at - 1) != Some(&hash(kind.flag())) {
             return Err(INVALID);
         }
@@ -94,7 +107,7 @@ fn cargo_operands(
     if local_substs != 2 || rows.last().ok_or(INVALID)?.1 != local {
         return Err(INVALID);
     }
-    if linked {
+    if linked || envs == 1 {
         let forbidden = [
             "--env-file",
             "--arg-file",
@@ -505,6 +518,9 @@ impl Request {
             }
             operands.push((at, role, input));
         }
+        if self.link.is_none() && operands.len() == 7 {
+            bind_local_cargo(&operands, 4, work)?;
+        }
         if self.link.is_some() {
             // Each search File belongs to a distinct Cargo action. Local
             // flags share the last search producer and have separate slots.
@@ -584,7 +600,7 @@ fn bind_local_cargo(
                 }
                 local_substs += 1;
             }
-        } else if i == 1 || i >= out - 3 {
+        } else if out == 4 || i == 1 || i >= out - 3 {
             if producer != action || !outputs.insert(output) {
                 return Err(INVALID);
             }
@@ -651,7 +667,9 @@ impl Bound {
             match self.operands.len() {
                 0 => FamilyRequest::Raw,
                 1 => FamilyRequest::Env,
-                8 => FamilyRequest::Cargo,
+                7 | 8 => FamilyRequest::Cargo {
+                    toml: self.operands.len() == 8,
+                },
                 _ => return None,
             }
         };
@@ -731,14 +749,12 @@ impl Bound {
 pub(in super::super) fn cargo_directory<T>(
     operands: &[(usize, WrapperOperand, T)],
 ) -> Option<usize> {
-    let args = operands.len().checked_sub(2)? / 2;
-    ((3..=MAX_FILES).contains(&args)
-        && operands.len() == 2 * args + 2
-        && operands
-            .iter()
-            .zip(cargo_positions(args))
-            .all(|(&(at, kind, _), expected)| (at, kind) == expected))
-    .then_some(2 + args)
+    let (envs, args) = cargo_layout(operands.len())?;
+    operands
+        .iter()
+        .zip(cargo_positions(envs, args))
+        .all(|(&(at, kind, _), expected)| (at, kind) == expected)
+        .then_some(envs + args)
 }
 
 fn cargo_wrapper(operands: &[(usize, WrapperOperand, PackedInputRef)]) -> bool {
@@ -1444,8 +1460,11 @@ mod tests {
         }
         assert_eq!(FamilyRequest::Raw.unused([4096, 0, 0, 0]), Some(4096));
         assert_eq!(FamilyRequest::Raw.unused([0, 1, 0, 0]), None);
-        assert_eq!(FamilyRequest::Cargo.unused([0, 16384, 0, 0]), Some(16384));
-        assert_eq!(FamilyRequest::Cargo.unused([0, 16385, 0, 0]), None);
+        for toml in [false, true] {
+            let cargo = FamilyRequest::Cargo { toml };
+            assert_eq!(cargo.unused([0, 16384, 0, 0]), Some(16384));
+            assert_eq!(cargo.unused([0, 16385, 0, 0]), None);
+        }
     }
 
     fn tree_request(
@@ -2046,6 +2065,32 @@ mod tests {
         let got = wrapper_operands(Some(wire.clone()), 24, &words).unwrap();
         assert_eq!(got.len(), 8);
         assert_eq!(got[7], (22, WrapperOperand::Tree(TreeRole::SubstDir), 6));
+        let mut script_words = words.to_vec();
+        script_words.drain(1..3);
+        let script = json!([[2, 2], [4, 3], [6, 4], [8, 5], [16, 6], [18, 6], [20, 6]]);
+        let short = wrapper_operands(Some(script.clone()), 22, &script_words).unwrap();
+        assert_eq!(cargo_directory(&short), Some(4));
+        assert_eq!(
+            short,
+            got[1..]
+                .iter()
+                .map(|&(at, kind, id)| (at - 2, kind, id))
+                .collect::<Vec<_>>()
+        );
+        assert!(cargo_operands(script.clone(), 22, &script_words, true).is_err());
+        assert!(wrapper_operands(Some(script.clone()), 24, &script_words).is_err());
+        for (i, entry) in [(0, json!([4, 2])), (1, json!([4, 2])), (5, json!([18, 7]))] {
+            let mut changed = script.clone();
+            changed[i] = entry;
+            assert!(wrapper_operands(Some(changed), 22, &script_words).is_err());
+        }
+        for i in (1..21).step_by(2).chain([10, 12, 14]) {
+            let mut changed = script_words.clone();
+            changed[i] = hash("other");
+            assert!(wrapper_operands(Some(script.clone()), 22, &changed).is_err());
+        }
+        script_words.push(hash("--extern"));
+        assert!(wrapper_operands(Some(script), 22, &script_words).is_err());
         assert!(wrapper_operands(None, 24, &words).unwrap().is_empty());
         assert!(wrapper_operands(Some(json!([2, 1])), 24, &words).is_err());
         assert!(wrapper_operands(Some(wire.clone()), 22, &words).is_err());
@@ -2098,7 +2143,7 @@ mod tests {
             (1, 0),
             (1, 0),
         ];
-        let expected = cargo_positions(3)
+        let expected = cargo_positions(2, 3)
             .zip(coords)
             .map(|((at, kind), (action, output))| {
                 (
@@ -2109,6 +2154,19 @@ mod tests {
             })
             .collect::<Vec<_>>();
         let mut inputs = expected.iter().map(|row| row.2).collect::<Vec<_>>();
+        let script = expected[1..]
+            .iter()
+            .map(|&(at, kind, file)| (at - 2, kind, file))
+            .collect::<Vec<_>>();
+        let mut work = 2 * script.len();
+        assert!(bind_local_cargo(&script, 4, &mut (work - 1)).is_err());
+        bind_local_cargo(&script, 4, &mut work).unwrap();
+        assert_eq!(work, 0);
+        for (i, file) in [(0, expected[0].2), (2, script[1].2), (5, script[0].2)] {
+            let mut changed = script.clone();
+            changed[i].2 = file;
+            assert!(bind_local_cargo(&changed, 4, &mut 14).is_err());
+        }
         inputs.sort_unstable();
         inputs.dedup();
         let action = |name: &str, files: &[ActionOutput], inputs: Vec<PackedInputRef>| EdgeAction {
@@ -2139,7 +2197,7 @@ mod tests {
         };
         let full = graph(inputs.clone());
         let observed = || {
-            cargo_positions(3)
+            cargo_positions(2, 3)
                 .zip(coords)
                 .map(|((at, kind), (producer, slot))| {
                     (

@@ -442,6 +442,28 @@ def rustc_cohorts(candidates):
         yield batch
 
 
+def _rustc_window(cohorts, prefix_count, window):
+    """Select the original whole-owner prefix and a disjoint half-open range."""
+    start, stop = window
+    selected = []
+    # Validate both boundaries before issuing any queries. Skip entire
+    # cohorts, never configurations within an owner or rows in the roster.
+    for index in range(stop):
+        keys = next(cohorts, None)
+        if keys is None:
+            raise RustcFamilyCaptureRefusal("scope")
+        if prefix_count:
+            if index >= start or len(keys) > min(prefix_count, MAX_RUSTC_COHORT_ROWS):
+                raise RustcFamilyCaptureRefusal("scope")
+            prefix_count -= len(keys)
+        elif index < start:
+            continue
+        if len(selected) == MAX_RUSTC_COHORTS:
+            raise RustcFamilyCaptureRefusal("scope")
+        selected.append(keys)
+    return selected
+
+
 def rustc_cohort_query(keys, target):
     owners = sorted({row[1] for row in keys})
     # ConfiguredTargetValueAccessor.getLabel() uses Label.toString(), whose
@@ -773,28 +795,43 @@ def _ordered_word_row(offer, primary, words, roles, available, producer, tables,
 
 
 _CARGO_WRAPPER_POSITIONS = (2, 4, 6, 8, 10, 18, 20, 22)
+_SCRIPT_ENV_POSITIONS = (2, 4, 6, 8, 16, 18, 20)
 
 
-def _cargo_wrapper_ids(words, available, producer, tables):
+def _cargo_script_paths(words, positions):
+    env, search, flags, link, out, _, _ = positions[-7:]
+    return (words[env].endswith(".env") and words[search].endswith(".linksearchpaths")
+            and words[flags].endswith(".flags") and words[link].endswith(".linkflags")
+            and not any(c in words[at] for at in (env, search, flags, link, out) for c in ("\\", "\r", "\n")))
+
+
+def _cargo_wrapper_ids(words, available, producer, tables, *, script_env_only=False):
     # The wrapper grammar is already authenticated. Check only the fixed
     # process_wrapper_flags slots and delimiter from pinned rustc.bzl.
-    if (len(words) <= 23 or words[23] != "--"
-            or words[1:11:2] != ["--env-file", "--env-file", "--arg-file", "--arg-file", "--arg-file"]
-            or words[11:17] != _WRAPPER_SUBSTITUTIONS or words[17] != "--out-dir"
-            or words[19] != "--subst" or words[21] != "--subst"):
+    positions = _SCRIPT_ENV_POSITIONS if script_env_only else _CARGO_WRAPPER_POSITIONS
+    env_count = 1 if script_env_only else 2
+    literals = positions[-4] + 1
+    out, first, last = positions[-3:]
+    if (len(words) <= last + 1 or words[last + 1] != "--"
+            or words[1:literals:2] != ["--env-file"] * env_count + ["--arg-file"] * 3
+            or words[literals:out - 1] != _WRAPPER_SUBSTITUTIONS or words[out - 1] != "--out-dir"
+            or words[first - 1] != "--subst" or words[last - 1] != "--subst"):
         return None
     try:
         # The charged broad/narrow membership join has already checked every
         # ID, bounded the paths, and rejected ambiguous names or kinds.
-        files = tuple(available[(words[i], False)] for i in _CARGO_WRAPPER_POSITIONS[:5])
-        directory = words[18]
+        files = tuple(available[(words[i], False)] for i in positions[:-3])
+        directory = words[out]
         tree = available[(directory, True)]
-        if (len(set(files)) != 5 or "%" in directory or "=" in directory
-                or words[20] != directory + "=" + directory or words[22] != words[20]):
+        if (len(set(files)) != len(files) or "%" in directory or "=" in directory
+                or words[first] != directory + "=" + directory or words[last] != words[first]):
             return None
-        _sole_file(files[0], "ExtractCargoTomlEnvVars", producer, tables)
+        if not script_env_only:
+            _sole_file(files[0], "ExtractCargoTomlEnvVars", producer, tables)
+        elif not _cargo_script_paths(words, positions):
+            return None
         script = _cargo_tree_producer(tree, producer)
-        if any(producer[file] is not script for file in files[1:]):
+        if any(producer[file] is not script for file in files[-4:]):
             return None
         return (*files, tree, tree, tree)
     except (KeyError, TypeError, ValueError):
@@ -802,16 +839,17 @@ def _cargo_wrapper_ids(words, available, producer, tables):
 
 
 def _cargo_wrapper_pairs(ids):
-    return list(zip(_CARGO_WRAPPER_POSITIONS, ids, strict=True))
+    positions = _SCRIPT_ENV_POSITIONS if len(ids) == 7 else _CARGO_WRAPPER_POSITIONS
+    return list(zip(positions, ids, strict=True))
 
 
 class _LinkedRows:
     """Atomic ordered projections in admission order, after the plain and Cargo rows."""
 
-    SINGLE, TREES, MULTI, ARG, TWO_ARGS, MANY_ARGS, CARGO_LINK, PROC_MACRO = range(8)
+    SINGLE, TREES, MULTI, ARG, TWO_ARGS, MANY_ARGS, CARGO_LINK, PROC_MACRO, CARGO_PROC_MACRO, SCRIPT_ENV = range(10)
 
     def __init__(self, enabled):
-        self.rows = [[] for _ in range(self.PROC_MACRO + 1)] if enabled else []
+        self.rows = [[] for _ in range(self.SCRIPT_ENV + 1)] if enabled else []
         self.wire = [0] * len(self.rows)
         self.discard()
 
@@ -883,6 +921,9 @@ class _LinkedRows:
                     row[3]["trees"] = trees
                     if row[3]["env"] is None:
                         ordered.append(row)
+            elif tier == self.SCRIPT_ENV:
+                for row, ids in rows:
+                    row[3] = _cargo_wrapper_pairs(ids)
             else:
                 ordered.extend(rows)
         return max(0, size - credit)
@@ -901,11 +942,14 @@ RUSTC_CAPTURE_REFUSALS = frozenset((
 
 def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release_sha256,
                   edge_tools, *, max_wire, observe_roster=None, observe_progress=None,
-                  observe_capture=None, prior_prefix_count=None, observe_prefix=None, ordered_words=False):
+                  observe_capture=None, prior_prefix_count=None, observe_prefix=None, ordered_words=False,
+                  cohort_window=None):
     """One held Stage0 base, complete broad roster, bounded compact cohorts.
 
     Refused cohorts admit no partial rows. The full original primary roster
     remains in the report, including every action not captured within the cap.
+    An ordered window retains the same control prefix and then visits
+    zero-based cohorts [start, stop) in the original owner order.
     """
     def phase(name):
         if observe_progress is not None:
@@ -913,6 +957,11 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
 
     phase("scope")
     if type(ordered_words) is not bool or ordered_words and prior_prefix_count is None:
+        raise RustcFamilyCaptureRefusal("scope")
+    if cohort_window is not None and (
+            not ordered_words or type(cohort_window) is not tuple or len(cohort_window) != 2
+            or any(type(n) is not int for n in cohort_window)
+            or not 0 < cohort_window[0] < cohort_window[1] <= graph.ACTION_LIMIT):
         raise RustcFamilyCaptureRefusal("scope")
     if (release != root/"release-edges.json" or [w for w in startup if w.startswith("--output_base=")] != [f"--output_base={bazel_base}"]
             or any(common.count(flag) != 1 for flag in edge_tools["EDGE_CONFIGURATION_FLAGS"])
@@ -1047,7 +1096,13 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
 
     phase("cohorts")
     stop, queries, refusal_stage = "cohorts_complete", 0, None
-    for keys in rustc_cohorts(candidates):
+    cohorts = rustc_cohorts(candidates)
+    if cohort_window is not None:
+        cohorts = _rustc_window(cohorts, prior_prefix_count, cohort_window)
+    for keys in cohorts:
+        if cohort_window is not None and prefix_ids is None:
+            stop = "prefix_refused"
+            break
         if len(report["cohorts"]) == MAX_RUSTC_COHORTS:
             stop = "cohort_bound"
             break
@@ -1126,6 +1181,7 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
                 proc_macro_extern = False
                 standalone_at = None
                 allow_standalone = linked.accepts(linked.PROC_MACRO)
+                cargo_crate_name = None
                 for i, word in enumerate(words):
                     if type(word) is not str:
                         raise ValueError("Rustc family word type")
@@ -1141,11 +1197,20 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
                         elif search_at is not None:
                             if arg_count < 2 or i != after:
                                 eligible = False
-                        elif prefix or arg_count or env_position != 2 or not (proc_macro and modern_edition):
+                        elif prefix or not (proc_macro and modern_edition):
                             eligible = False
-                        else:
+                        elif env_position == 2 and not arg_count:
                             standalone_at = i
+                        elif (env_position == 0 and arg_count == 3
+                              and cohort_window is not None and prefix_ids is not None
+                              and len(prefix_ids) == prior_prefix_count and linked.accepts(linked.CARGO_PROC_MACRO)):
+                            # Keep the default capture and the entire control prefix unchanged.
+                            standalone_at = i
+                        else:
+                            eligible = False
                         proc_macro_extern = True
+                    elif not prefix and env_position == 0 and (word == "--crate-name" or word.startswith("--crate-name=")):
+                        cargo_crate_name = cargo_crate_name is None and i == 26 and len(word) > len("--crate-name=")
                     elif not prefix and word.startswith("--crate-type="):
                         proc_macro = proc_macro is None and extern_at is None and word == "--crate-type=proc-macro"
                     elif not prefix and word.startswith("--edition="):
@@ -1229,12 +1294,21 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
                     ordered = _ordered_word_row(offer[0], primary, words, roles, available, producer, tables,
                                                 2 if cargo_link else env_position, None if blocks else extern_at, trees)
                     if standalone_at is not None and ordered is not None:
-                        # Exactly one generated env, the three pinned substitutions
-                        # and the joined Source before the type and edition flags.
+                        # rustc.bzl:1169–1171 puts the joined Source before the
+                        # crate name and type. The literal pair precedes sysroot.
                         delimiter, sysroot = offer[0][:2]
-                        if (delimiter != 9 or words[3:9] != _WRAPPER_SUBSTITUTIONS or ordered[3] is None
-                                or words[delimiter + 2].startswith(("--crate-type=", "--edition="))
+                        if (words[delimiter + 2].startswith(("--crate-type=", "--edition="))
                                 or sysroot != standalone_at + 2):
+                            ordered = None
+                        elif env_position == 0:
+                            ids = _cargo_wrapper_ids(words, available, producer, tables)
+                            if (delimiter != 23 or ids is None or not cargo_crate_name or standalone_at < 29
+                                    or words[27] != "--crate-type=proc-macro"
+                                    or not _cargo_script_paths(words, _CARGO_WRAPPER_POSITIONS)):
+                                ordered = None
+                            else:
+                                ordered[3] = _cargo_wrapper_pairs(ids)
+                        elif delimiter != 9 or words[3:9] != _WRAPPER_SUBSTITUTIONS or ordered[3] is None:
                             ordered = None
                     if blocks and ordered is not None:
                         if (not cargo_link and trees is None or extern_at <= offer[0][0] + 2
@@ -1251,7 +1325,8 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
                         quote = len(ordered[1]) + len(encode([primary, "", ordered[2], ordered[3]]))
                         additions = []
                         if standalone_at is not None:
-                            additions.append((linked.PROC_MACRO, quote + 1, ordered))
+                            tier = linked.CARGO_PROC_MACRO if env_position == 0 else linked.PROC_MACRO
+                            additions.append((tier, quote + 1, ordered))
                         elif blocks:
                             tier = linked.CARGO_LINK if cargo_link else linked.block_tier(arg_count)
                             additions.append((tier, quote + 1, ordered))
@@ -1273,6 +1348,16 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
                                     ids = _cargo_wrapper_ids(words, available, producer, tables)
                                     if ids is not None:
                                         cohort_wrappers.append((ordered, ids))
+                                elif (env_position == 2 and ordered[3] is None and offer[0][0] == 21
+                                      and allow_extern and allow_standalone and linked.accepts(linked.SCRIPT_ENV)
+                                      and cohort_window is not None and prefix_ids is not None
+                                      and len(prefix_ids) == prior_prefix_count):
+                                    # rustc.bzl:850–854 permits the script's env as the only env.
+                                    # Keep the admitted raw row even if the final upgrade cannot fit.
+                                    ids = _cargo_wrapper_ids(words, available, producer, tables, script_env_only=True)
+                                    if ids is not None:
+                                        extra = len(encode(_cargo_wrapper_pairs(ids))) - len(b"null")
+                                        additions.append((linked.SCRIPT_ENV, extra, (ordered, ids)))
                             else:
                                 ordered_rows = None
                                 cohort_wrappers.clear()

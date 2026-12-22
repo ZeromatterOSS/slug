@@ -216,6 +216,196 @@ pub(super) fn rustc_family_commands(fixture: &Value) -> Option<Result<Vec<u8>, &
     })
 }
 
+#[cfg(feature = "installed-cquery-diagnostic")]
+const INVALID_WINDOW: &str = "rustc_family_window_fixture_custody";
+
+/// Only the installed family comparison can opt into extra Rustc windows.
+#[cfg(feature = "installed-cquery-diagnostic")]
+pub(super) fn rustc_family_windows(fixture: &Value) -> Result<&[Value], &'static str> {
+    let Some(windows) = fixture.get("rustc_family_windows") else {
+        return Ok(&[]);
+    };
+    const FIELDS: &[&str] = &[
+        "production_edge_profile",
+        "workspace",
+        "registries",
+        "distdirs",
+        "repository_cache",
+        "repository_environment",
+        "helper",
+        "helper_sha256",
+        "admission",
+        "admission_sha256",
+        "configuration_flags",
+        "bazel_graph",
+        "bazel_graph_sha256",
+        "family_commands",
+        "rustc_family_commands",
+        "rustc_family_windows",
+    ];
+    const FLAGS: &[&str] = &[
+        "require_aquery_terminal_proof",
+        "require_rustc_dirname_binding",
+        "inspect_family_commands",
+        "inspect_rustc_family_commands",
+    ];
+    let fields = fixture.as_object().ok_or(INVALID_WINDOW)?;
+    if fields.len() != FIELDS.len() + FLAGS.len()
+        || FIELDS.iter().any(|&key| !fields.contains_key(key))
+        || FLAGS.iter().any(|&key| fixture[key] != true)
+        || fixture["production_edge_profile"] != "installed_bootstrap"
+    {
+        return Err(INVALID_WINDOW);
+    }
+    let graph = Path::new(fixture["bazel_graph"].as_str().ok_or(INVALID_WINDOW)?);
+    if !graph.is_absolute() || graph.file_name().is_none() {
+        return Err(INVALID_WINDOW);
+    }
+    let valid_pin = |pin: &Value| {
+        pin.as_str().is_some_and(|s| {
+            s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        })
+    };
+    for (field, name) in [
+        ("family_commands", "bazel-family-commands.json"),
+        ("rustc_family_commands", "bazel-rustc-family-commands.json"),
+    ] {
+        let request = &fixture[field];
+        if request.as_object().is_none_or(|row| row.len() != 2)
+            || Path::new(request["path"].as_str().ok_or(INVALID_WINDOW)?)
+                != graph.with_file_name(name)
+            || !valid_pin(&request["sha256"])
+        {
+            return Err(INVALID_WINDOW);
+        }
+    }
+    let pins = windows.as_array().ok_or(INVALID_WINDOW)?;
+    let default = &fixture["rustc_family_commands"]["sha256"];
+    if !(1..=2).contains(&pins.len())
+        || pins.iter().any(|pin| !valid_pin(pin) || pin == default)
+        || (pins.len() == 2 && pins[0] == pins[1])
+    {
+        return Err(INVALID_WINDOW);
+    }
+    Ok(pins)
+}
+
+#[cfg(feature = "installed-cquery-diagnostic")]
+pub(super) fn rustc_family_window(fixture: &Value, index: usize) -> Result<Vec<u8>, &'static str> {
+    let pin = rustc_family_windows(fixture)?
+        .get(index.checked_sub(1).ok_or(INVALID_WINDOW)?)
+        .ok_or(INVALID_WINDOW)?;
+    let graph = Path::new(fixture["bazel_graph"].as_str().ok_or(INVALID_WINDOW)?);
+    let path = graph.with_file_name(format!("bazel-rustc-family-commands-{index}.json"));
+    let bytes = try_read_bounded(&path, "Bazel Rustc family window", 4 << 20)
+        .map_err(|_| INVALID_WINDOW)?;
+    if pin.as_str() != Some(hex::encode(Sha256::digest(&bytes)).as_str()) {
+        return Err(INVALID_WINDOW);
+    }
+    Ok(bytes)
+}
+
+#[cfg(feature = "installed-cquery-diagnostic")]
+fn window_fixture(root: &Path) -> Value {
+    serde_json::json!({
+        "production_edge_profile": "installed_bootstrap", "workspace": root,
+        "registries": [], "distdirs": [], "repository_cache": root, "repository_environment": {},
+        "helper": root, "helper_sha256": "0".repeat(64), "admission": root, "admission_sha256": "1".repeat(64),
+        "configuration_flags": [], "bazel_graph": root.join("graph.json"), "bazel_graph_sha256": "2".repeat(64),
+        "require_aquery_terminal_proof": true, "require_rustc_dirname_binding": true,
+        "inspect_family_commands": true, "inspect_rustc_family_commands": true,
+        "family_commands": {"path": root.join("bazel-family-commands.json"), "sha256": "3".repeat(64)},
+        "rustc_family_commands": {"path": root.join("bazel-rustc-family-commands.json"), "sha256": "4".repeat(64)},
+        "rustc_family_windows": [hex::encode(Sha256::digest(b"first")), hex::encode(Sha256::digest(b"second"))],
+    })
+}
+
+#[cfg(feature = "installed-cquery-diagnostic")]
+#[test]
+fn rustc_family_windows_require_family_only_profile_and_distinct_pins() {
+    use serde_json::json;
+
+    assert!(rustc_family_windows(&json!({})).unwrap().is_empty());
+    let fixture = window_fixture(Path::new("/held"));
+    assert_eq!(rustc_family_windows(&fixture).unwrap().len(), 2);
+    for (key, value) in [
+        ("production_edge_profile", json!("other")),
+        ("require_aquery_terminal_proof", json!(false)),
+        ("require_rustc_dirname_binding", json!(false)),
+        ("inspect_family_commands", json!("true")),
+        ("inspect_rustc_family_commands", json!(false)),
+        ("compare_file_write_fields", json!(false)),
+        ("bazel_graph", json!("graph.json")),
+    ] {
+        let mut bad = fixture.clone();
+        bad[key] = value;
+        assert!(rustc_family_windows(&bad).is_err(), "{key}");
+    }
+    let mut bad = fixture.clone();
+    bad.as_object_mut().unwrap().remove("workspace");
+    bad["rustc_wrapper"] = json!({});
+    assert!(rustc_family_windows(&bad).is_err());
+    for field in ["family_commands", "rustc_family_commands"] {
+        let mut bad = fixture.clone();
+        bad[field]["path"] = json!("/held/other.json");
+        assert!(rustc_family_windows(&bad).is_err());
+    }
+    for pins in [
+        json!(null),
+        json!([]),
+        json!([0]),
+        json!(["a".repeat(63)]),
+        json!(["A".repeat(64)]),
+        json!(["z".repeat(64)]),
+        json!(["4".repeat(64)]),
+        json!(["a".repeat(64), "a".repeat(64)]),
+        json!(["a".repeat(64), "b".repeat(64), "c".repeat(64)]),
+    ] {
+        let mut bad = fixture.clone();
+        bad["rustc_family_windows"] = pins;
+        assert!(rustc_family_windows(&bad).is_err());
+    }
+}
+
+#[cfg(feature = "installed-cquery-diagnostic")]
+#[test]
+fn rustc_family_window_reads_only_pinned_bounded_regular_siblings() {
+    let root = tempfile::tempdir().unwrap();
+    let mut fixture = window_fixture(root.path());
+    let first = root.path().join("bazel-rustc-family-commands-1.json");
+    let second = root.path().join("bazel-rustc-family-commands-2.json");
+    std::fs::write(&first, b"first").unwrap();
+    std::fs::write(&second, b"second").unwrap();
+    assert_eq!(
+        rustc_family_window(&fixture, 1).unwrap().as_slice(),
+        b"first"
+    );
+    assert_eq!(
+        rustc_family_window(&fixture, 2).unwrap().as_slice(),
+        b"second"
+    );
+    for index in [0, 3, usize::MAX] {
+        assert!(rustc_family_window(&fixture, index).is_err());
+    }
+    fixture["rustc_family_windows"]
+        .as_array_mut()
+        .unwrap()
+        .pop();
+    assert!(rustc_family_window(&fixture, 2).is_err());
+    std::fs::write(&first, b"second").unwrap();
+    assert!(rustc_family_window(&fixture, 1).is_err());
+    for size in [0, 4 << 20, (4 << 20) + 1] {
+        let data = vec![0u8; size];
+        fixture["rustc_family_windows"][0] = Value::String(hex::encode(Sha256::digest(&data)));
+        std::fs::write(&first, data).unwrap();
+        assert_eq!(rustc_family_window(&fixture, 1).is_ok(), size == 4 << 20);
+    }
+    std::fs::remove_file(&first).unwrap();
+    std::os::unix::fs::symlink(&second, &first).unwrap();
+    fixture["rustc_family_windows"][0] = Value::String(hex::encode(Sha256::digest(b"second")));
+    assert!(rustc_family_window(&fixture, 1).is_err());
+}
+
 pub(super) fn bazel_graph(fixture: &Value) -> Vec<u8> {
     if is_installed_bootstrap(fixture) {
         return read_pinned(

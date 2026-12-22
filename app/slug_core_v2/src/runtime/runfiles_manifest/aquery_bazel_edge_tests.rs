@@ -1800,6 +1800,8 @@ fn bind_ordered_files(
     use crate::runtime::aquery_receipt::rustc_wrapper::WrapperOperand;
     let index = paths.index;
     let out = cargo_fields::ordered::cargo_directory(&request.operands);
+    let script_only = out == Some(4);
+    let check_suffix = script_only || request.link.is_some();
     let directory = out.map(|i| request.operands[i].2);
     let file = |artifact: u32, family: &str, input: bool, script: Option<u32>, work: &mut usize| {
         let &(action, output) = producers.get(&artifact).ok_or(OPEN)?;
@@ -1843,7 +1845,7 @@ fn bind_ordered_files(
         // the second path in a directory substitution.
         let passes = if script == Some(artifact) || family == "Rustc" {
             4
-        } else if script.is_some() && request.link.is_some() {
+        } else if script.is_some() && check_suffix {
             2
         } else {
             1
@@ -1881,8 +1883,9 @@ fn bind_ordered_files(
         .try_reserve_exact(request.operands.len())
         .map_err(|_| OPEN)?;
     for (i, &(at, kind, artifact)) in request.operands.iter().enumerate() {
-        let (input, path, _) = if out.is_some_and(|at| i == 1 || (at - 3..=at).contains(&i)) {
-            // The second env File, search, flags and linker flags are all
+        let local = script_only || out.is_some_and(|at| i == 1 || (at - 3..=at).contains(&i));
+        let (input, path, _) = if local {
+            // The script env File, search, flags and linker flags are all
             // co-outputs of the local OUT_DIR, independent of dependency order.
             file(artifact, "CargoBuildScriptRun", true, directory, work)?
         } else if request.link.is_some() && matches!(kind, WrapperOperand::Tree(_)) {
@@ -1905,9 +1908,9 @@ fn bind_ordered_files(
         } else {
             file(artifact, "CargoBuildScriptRun", true, directory, work)?
         };
-        if request.link.is_some() {
+        if check_suffix {
             let suffix = match kind {
-                WrapperOperand::Env if i == 1 => Some(".env"),
+                WrapperOperand::Env if script_only || i == 1 => Some(".env"),
                 WrapperOperand::Arg if out == Some(i + 2) => Some(".flags"),
                 WrapperOperand::Arg if out == Some(i + 1) => Some(".linkflags"),
                 WrapperOperand::Arg => Some(".linksearchpaths"),
@@ -1921,9 +1924,7 @@ fn bind_ordered_files(
         }
         let digest = match kind {
             WrapperOperand::Tree(role) => {
-                if path.contains(['%', '='])
-                    || request.link.is_some() && path.contains(['\\', '\r', '\n'])
-                {
+                if path.contains(['%', '=']) || check_suffix && path.contains(['\\', '\r', '\n']) {
                     return Err(OPEN);
                 }
                 role.word_hash(&path)

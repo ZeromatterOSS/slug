@@ -41,6 +41,12 @@ const RANGE: &str = "rustc_sysroot_rendered_word";
 const LIMIT: &str = "rustc_sysroot_limit";
 pub(super) const VISITS: usize = 4096;
 
+#[derive(Clone, Copy)]
+pub(super) enum CompilerLaunch<'a> {
+    Wrapped(usize),
+    Bootstrap(&'a AnalysisArtifact),
+}
+
 pub(super) struct SysrootDonor<'a> {
     pub(super) call: [usize; 2],
     row: usize,
@@ -154,7 +160,7 @@ impl<'a> SysrootDonor<'a> {
         producers: &Producers<'_>, source_position: usize,
     ) -> Result<([u16; 2], u16, &'a ActionOutput), &'static str> {
         let mut work = VISITS;
-        self.compiler_word_with_work(action, observed, producers, source_position, &mut work)
+        self.compiler_word_with_work(action, observed, producers, CompilerLaunch::Wrapped(source_position), &mut work)
     }
 
     pub(super) fn compiler_word_with_work(
@@ -162,14 +168,31 @@ impl<'a> SysrootDonor<'a> {
         action: &ConfiguredAction,
         observed: &ObservedSpawnArguments<'_>,
         producers: &Producers<'_>,
-        source_position: usize,
+        route: CompilerLaunch<'_>,
         work: &mut usize,
     ) -> Result<([u16; 2], u16, &'a ActionOutput), &'static str> {
         let (owner, output) = selected_compiler(self.selected, self.anchor, work)?;
         let spawn = action.spawn_spec().ok_or(SHAPE)?;
-        let Some(RetainedCommandLineSegment::ArgsSnapshot(launch)) = spawn.command_line().segments().get(1) else { return Err(SHAPE) };
+        let segments = spawn.command_line().segments();
+        let launch = match route {
+            CompilerLaunch::Wrapped(_) => {
+                let Some(RetainedCommandLineSegment::ArgsSnapshot(launch)) = segments.get(1) else { return Err(SHAPE) };
+                launch
+            }
+            CompilerLaunch::Bootstrap(script) => {
+                // rustc.bzl's no-process-wrapper branch supplies only rustc_path
+                // and rustc_flags. The latter has a conditional spill policy.
+                let [RetainedCommandLineSegment::ArgsSnapshot(launch), RetainedCommandLineSegment::ArgsSnapshot(flags)] = segments else { return Err(SHAPE) };
+                let policy = flags.param_file().ok_or(SHAPE)?;
+                if spawn.mnemonic() != "Rustc" || self.call[0] != 1 || policy.use_always()
+                    || policy.flag_format() != "@%s" || flags.recipe().write_format() != slug_build_api_v2::RetainedParamFileFormat::Multiline
+                { return Err(SHAPE); }
+                bootstrap_script(script, observed.argv().first().ok_or(RANGE)?, producers, work)?;
+                launch
+            }
+        };
         if launch.param_file().is_some() || !observed.execution_directories_for(spawn) { return Err(SHAPE); }
-        let position = compiler_launch_word(launch.recipe().calls(), observed.argv(), observed.segment_ends(), source_position, owner, output)?;
+        let position = compiler_launch_word(launch.recipe().calls(), observed.argv(), observed.segment_ends(), route, owner, output)?;
         let coordinate = compiler_coordinate(owner, output, producers, work)?;
         Ok((coordinate, position, output))
     }
@@ -351,19 +374,48 @@ fn selected_compiler<'a>(
     Ok((owner, output))
 }
 
+// The script authenticates only the two-segment launch shape. It does not
+// supply a process_wrapper File role or an ordered parameter-file witness.
+fn bootstrap_script(
+    script: &AnalysisArtifact, word: &str, producers: &Producers<'_>, work: &mut usize,
+) -> Result<(), &'static str> {
+    use slug_identity_v2::CanonicalLabel;
+    let AnalysisArtifact::Derived { owner, output } = script else { return Err(SHAPE) };
+    if output.path().len() > MAX_PATH_BYTES { return Err(LIMIT); }
+    charge(work, 16 + 2 * output.path().len().div_ceil(64))?;
+    if output.path() != word
+        || output.root_relative_path() != "external/rules_rust+/util/process_wrapper/bootstrap_process_wrapper.sh"
+        || owner.label() != &CanonicalLabel::parse("@@rules_rust+//util/process_wrapper:bootstrap_process_wrapper").map_err(|_| FIELD)?
+    { return Err(FIELD); }
+    let producer = producers.get(&(owner.clone(), output)).ok_or(PRODUCER)?;
+    let link = super::admitted_artifact_symlink(producer.declaration).ok_or(PRODUCER)?;
+    let slug_build_api_v2::SymlinkTarget::Artifact {
+        input: AnalysisArtifact::Source(source), require_executable: true, use_exec_root_for_source: false,
+    } = link.target() else { return Err(PRODUCER) };
+    if producer.slot != 0 || !link.output().shares_backing_with(output)
+        || !owner_matches(owner, producer.declaration.context().owner(), work)?
+        || source != &CanonicalLabel::parse("@@rules_rust+//util/process_wrapper/private:process_wrapper.sh").map_err(|_| FIELD)?
+    { return Err(PRODUCER); }
+    Ok(())
+}
+
 fn compiler_launch_word(
-    calls: &[RetainedArgCall], argv: &[String], ends: &[usize], source_position: usize,
+    calls: &[RetainedArgCall], argv: &[String], ends: &[usize], route: CompilerLaunch<'_>,
     owner: &AnalysisConfiguredTargetKey, output: &ActionOutput,
 ) -> Result<u16, &'static str> {
     let [RetainedArgCall::Scalar(delimiter), RetainedArgCall::Scalar(compiler)] = calls else { return Err(SHAPE) };
     let (None, RetainedScalarValue::String(separator), None) = delimiter.authored_parts() else { return Err(SHAPE) };
     let (None, RetainedScalarValue::Artifact(AnalysisArtifact::Derived { owner: retained_owner, output: retained_output }), None) = compiler.authored_parts() else { return Err(SHAPE) };
     if separator.as_str() != "--" || retained_owner != owner || !retained_output.shares_backing_with(output) { return Err(FIELD); }
-    let [1, end, launch_end, ..] = ends else { return Err(RANGE) };
-    if end.checked_add(2) != Some(*launch_end) || *launch_end != source_position
-        || argv.get(*end).map(String::as_str) != Some("--") || argv.get(*end + 1).map(String::as_str) != Some(output.path())
+    let end = match (route, ends) {
+        (CompilerLaunch::Wrapped(source), [1, end, launch_end, ..])
+            if end.checked_add(2) == Some(*launch_end) && *launch_end == source => *end,
+        (CompilerLaunch::Bootstrap(_), [1, 3, last]) if *last == argv.len() && *last > 3 => 1,
+        _ => return Err(RANGE),
+    };
+    if argv.get(end).map(String::as_str) != Some("--") || argv.get(end + 1).map(String::as_str) != Some(output.path())
     { return Err(RANGE); }
-    u16::try_from(*end + 1).map_err(|_| LIMIT)
+    u16::try_from(end + 1).map_err(|_| LIMIT)
 }
 
 fn compiler_coordinate(owner: &AnalysisConfiguredTargetKey, output: &ActionOutput, producers: &Producers<'_>, work: &mut usize) -> Result<[u16; 2], &'static str> {
@@ -429,6 +481,63 @@ fn checked_sysroot_word<'a>(
         return Err(RANGE);
     }
     Ok(word)
+}
+
+#[test]
+fn bootstrap_script_requires_the_exact_executable_source_symlink() {
+    use std::sync::Arc;
+    use slug_analysis_v2::{ConfigurationKey, ConfiguredActionOwnerContext, ConfiguredNodeResult};
+    use slug_build_api_v2::{
+        ActionSpec, DerivedArtifactRoot, ProviderCollection, RunfilesPackageDepset, SymlinkSpec, SymlinkTarget,
+    };
+    use slug_configuration_v2::SlugConfiguration;
+    use slug_configuration_v2::native::host::{AutoCpuToken, HostConversionInputs, HostPathFlavor};
+    use slug_identity_v2::CanonicalLabel;
+
+    let parse = |label: &str| CanonicalLabel::parse(label).unwrap();
+    let host = HostConversionInputs::new(
+        Some(AutoCpuToken::K8), Some(HostPathFlavor::Unix), None, Arc::from([]), Arc::from([]),
+    ).unwrap();
+    let config = SlugConfiguration::default_target(&host).unwrap();
+    let root = DerivedArtifactRoot::bin(config.clone()).unwrap();
+    let key = ConfiguredTargetKey::new(
+        parse("@@rules_rust+//util/process_wrapper:bootstrap_process_wrapper"),
+        ConfigurationKey::from_slug(config),
+    );
+    let output = ActionOutput::new(root.clone(), "external/rules_rust+/util/process_wrapper/bootstrap_process_wrapper.sh", ActionOutputKind::File);
+    let script = AnalysisArtifact::Derived { owner: key.artifact_owner(), output: output.clone() };
+    let link = |label, require_executable| ActionSpec::symlink(SymlinkSpec::new(
+        output.clone(), SymlinkTarget::Artifact {
+            input: AnalysisArtifact::Source(parse(label)), require_executable, use_exec_root_for_source: false,
+        }, None::<&str>,
+    ));
+    let source = "@@rules_rust+//util/process_wrapper/private:process_wrapper.sh";
+    let context = ConfiguredActionOwnerContext::unresolved_default(key.clone()).unwrap();
+    let node = ConfiguredNodeResult::new_rule(
+        key.clone(), ProviderCollection::from_values(Vec::new(), false).unwrap(), None, RunfilesPackageDepset::empty(),
+    ).with_action_specs(
+        vec![link(source, true), link(source, false), link("@@rules_rust+//util/process_wrapper:private/process_wrapper.sh", true)],
+        vec![Arc::new(context)],
+    ).unwrap();
+    let check = |action: usize, slot, file: &AnalysisArtifact, word: &str, work: &mut usize| {
+        let mut producers = Producers::new();
+        producers.insert((key.artifact_owner(), &output), super::Producer {
+            ordinal: 1, slot, declaration: &node.actions()[action],
+        });
+        bootstrap_script(file, word, &producers, work)
+    };
+    let mut work = VISITS;
+    assert_eq!(check(0, 0, &script, output.path(), &mut work), Ok(()));
+    let spent = VISITS - work;
+    assert_eq!(check(0, 0, &script, output.path(), &mut (spent - 1)), Err(LIMIT));
+    assert_eq!(check(0, 0, &script, "bootstrap_process_wrapper.sh", &mut work), Err(FIELD));
+    for (action, slot) in [(1, 0), (2, 0), (0, 1)] {
+        assert_eq!(check(action, slot, &script, output.path(), &mut work), Err(PRODUCER));
+    }
+    let lookalike = AnalysisArtifact::Derived {
+        owner: key.artifact_owner(), output: ActionOutput::new(root, output.root_relative_path(), ActionOutputKind::File),
+    };
+    assert_eq!(check(0, 0, &lookalike, output.path(), &mut work), Err(PRODUCER));
 }
 
 #[test]
@@ -528,12 +637,26 @@ fn sysroot_donor_requires_the_selected_generated_file_write_even_without_spawn_i
         RetainedArgCall::Scalar(RetainedScalarArg::new(None::<&str>, RetainedScalarValue::Artifact(file), None::<&str>)),
     ];
     let argv = vec!["wrapper".into(), "--arg-file".into(), "flags".into(), "--".into(), compiler_output.path().to_owned(), "root.rs".into()];
-    assert_eq!(compiler_launch_word(&launch(compiler.clone()), &argv, &[1,3,5,6], 5, compiler_owner, selected_output), Ok(4));
-    assert_eq!(compiler_launch_word(&launch(foreign_compiler), &argv, &[1,3,5,6], 5, compiler_owner, selected_output), Err(FIELD));
-    assert_eq!(compiler_launch_word(&launch(compiler.clone()), &argv, &[1,3,5,6], 6, compiler_owner, selected_output), Err(RANGE));
+    let wrapped = CompilerLaunch::Wrapped(5);
+    assert_eq!(compiler_launch_word(&launch(compiler.clone()), &argv, &[1,3,5,6], wrapped, compiler_owner, selected_output), Ok(4));
+    assert_eq!(compiler_launch_word(&launch(foreign_compiler.clone()), &argv, &[1,3,5,6], wrapped, compiler_owner, selected_output), Err(FIELD));
+    assert_eq!(compiler_launch_word(&launch(compiler.clone()), &argv, &[1,3,5,6], CompilerLaunch::Wrapped(6), compiler_owner, selected_output), Err(RANGE));
     let mut wrong_argv = argv.clone();
     wrong_argv[4].push_str("-foreign");
-    assert_eq!(compiler_launch_word(&launch(compiler.clone()), &wrong_argv, &[1,3,5,6], 5, compiler_owner, selected_output), Err(RANGE));
+    assert_eq!(compiler_launch_word(&launch(compiler.clone()), &wrong_argv, &[1,3,5,6], wrapped, compiler_owner, selected_output), Err(RANGE));
+    // The script itself is checked separately against its exact declaration.
+    let script = AnalysisArtifact::Source(CanonicalLabel::parse("@@//:placeholder").unwrap());
+    let bootstrap = CompilerLaunch::Bootstrap(&script);
+    let unwrapped = ["script", "--", compiler_output.path(), "root.rs"].map(str::to_owned);
+    let check = |file, ends: &[usize], route| {
+        compiler_launch_word(&launch(file), &unwrapped, ends, route, compiler_owner, selected_output)
+    };
+    assert_eq!(check(compiler.clone(), &[1, 3, 4], bootstrap), Ok(2));
+    assert_eq!(check(foreign_compiler, &[1, 3, 4], bootstrap), Err(FIELD));
+    assert_eq!(check(compiler.clone(), &[1, 3, 4], CompilerLaunch::Wrapped(3)), Err(RANGE));
+    for ends in [&[1, 1, 3, 4][..], &[1, 2, 4], &[1, 3, 3]] {
+        assert_eq!(check(compiler.clone(), ends, bootstrap), Err(RANGE));
+    }
 
     let context = ConfiguredActionOwnerContext::new(
         implementation.clone(),

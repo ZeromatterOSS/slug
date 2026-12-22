@@ -3833,19 +3833,30 @@ impl ActionFields<'_> {
             RetainedSpawnInvocation::Executable(SpawnExecutable::FilesToRun(run))=>run.executable(),
             _=>None,
         };
-        if plan.wrapper && let Some(file)=executable && let Ok((slot,_))=rustc_wrapper::ArtifactSlot::resolve(&self.producers,file)
+        // A bootstrap script has no wrapper-flags segment. Only the typed
+        // script and selected compiler together can authorize that layout.
+        let bootstrap = matches!(observed.segment_ends(), [1, 3, _])
+            && observed.argv().get(1).is_some_and(|word| word == "--");
+        if !bootstrap && plan.wrapper && let Some(file)=executable && let Ok((slot,_))=rustc_wrapper::ArtifactSlot::resolve(&self.producers,file)
             && observed.argv().first().map(String::as_str)==Some(slot.output.path()) {
             rows.push(FamilyRustcRole{position:0,role:"wrapper",producer:slot.producer as u32,output:slot.output});
         }
+        let route = if bootstrap {
+            executable.filter(|_| plan.wrapper && !plan.ordered).map(rustc_sysroot::CompilerLaunch::Bootstrap)
+        } else {
+            observed.segment_ends().get(2).copied().map(rustc_sysroot::CompilerLaunch::Wrapped)
+        };
         if let Some([admit, launch]) = &mut plan.compiler
-            && let Some(&end) = observed.segment_ends().get(2)
+            && let Some(route) = route
             && let Ok(donor) = rustc_sysroot::SysrootDonor::admit_with_work(action, admit)
             && let Ok((coordinate, position, output)) =
-                donor.compiler_word_with_work(action, observed, &self.producers, end, launch)
+                donor.compiler_word_with_work(action, observed, &self.producers, route, launch)
         {
             rows.push(FamilyRustcRole{position,role:"compiler",producer:u32::from(coordinate[0]),output});
+        } else if bootstrap {
+            return rows;
         }
-        if plan.primary && let Ok(primary_roles)=rustc_wrapper::primary_output_words(action,observed,primary) {
+        if plan.primary && let Ok(primary_roles)=rustc_wrapper::family_primary_output_words(action,observed,primary,bootstrap) {
             for (position,role) in primary_roles { rows.push(FamilyRustcRole{position,role,producer:self.ordinal,output:primary}); }
         }
         rows

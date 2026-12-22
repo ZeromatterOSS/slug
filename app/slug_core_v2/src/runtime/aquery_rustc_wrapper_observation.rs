@@ -193,13 +193,39 @@ pub(in crate::runtime) fn primary_role_name(name: &str) -> Option<&'static str> 
 pub(super) fn primary_output_words(
     action: &ConfiguredAction, observed: &ObservedSpawnArguments<'_>, primary: &ActionOutput,
 ) -> Result<Vec<(u16, &'static str)>, &'static str> {
+    family_primary_output_words(action, observed, primary, false)
+}
+
+fn primary_output_delimiter(argv: &[String], ends: &[usize], bootstrap: bool) -> Result<usize, &'static str> {
+    let end = match (bootstrap, ends) {
+        // Only after the family's typed bootstrap compiler proof. The empty
+        // wrapper region 1..1 cannot supply a wrapper_output role.
+        (true, [1, 3, last]) if *last == argv.len() && *last > 3 => 1,
+        (false, [1, end, ..]) => *end,
+        _ => return Err(LOGICAL),
+    };
+    (argv.get(end).map(String::as_str) == Some("--")).then_some(end).ok_or(LOGICAL)
+}
+
+#[test]
+fn bootstrap_primary_region_never_substitutes_for_the_wrapped_launch() {
+    let argv = ["script", "--", "rustc", "root.rs", "--emit=link=bin"].map(str::to_owned);
+    assert_eq!(primary_output_delimiter(&argv, &[1, 3, 5], true), Ok(1));
+    assert_eq!(primary_output_delimiter(&argv, &[1, 3, 5], false), Err(LOGICAL));
+    assert_eq!(primary_output_delimiter(&argv, &[1, 1, 3, 5], false), Ok(1));
+    for ends in [&[1, 1, 3, 5][..], &[1, 2, 5], &[1, 3, 4]] {
+        assert_eq!(primary_output_delimiter(&argv, ends, true), Err(LOGICAL));
+    }
+}
+
+pub(super) fn family_primary_output_words(
+    action: &ConfiguredAction, observed: &ObservedSpawnArguments<'_>, primary: &ActionOutput,
+    bootstrap: bool,
+) -> Result<Vec<(u16, &'static str)>, &'static str> {
     let spawn = action.spawn_spec().ok_or(LOGICAL)?;
     let owner = action.context().owner().artifact_owner();
     let argv = observed.argv();
-    let [1, end, ..] = observed.segment_ends() else { return Err(LOGICAL) };
-    if argv.get(*end).map(String::as_str) != Some("--") {
-        return Err(LOGICAL);
-    }
+    let end = primary_output_delimiter(argv, observed.segment_ends(), bootstrap)?;
     let mut words = Vec::new();
     let mut work = MAX_WORDS;
     let mut mapper_work = 2 * super::rustc_mapper::MAX_MAPPER_SOURCE_ROWS;
@@ -237,7 +263,7 @@ pub(super) fn primary_output_words(
                         format!("--remap-path-prefix=bazel-out/{config}/bin/=")
                     }
                 };
-                let mut positions = (*end + 2..argv.len()).filter(|&position| argv[position] == expected);
+                let mut positions = (end + 2..argv.len()).filter(|&position| argv[position] == expected);
                 let Some(position) = positions.next().filter(|_| positions.next().is_none()) else { continue };
                 if words.iter().any(|row: &(u16, &'static str)| row.0 == position as u16 || row.1 == role) { return Err(LOGICAL); }
                 words.push((u16::try_from(position).map_err(|_| LOGICAL)?, role));
@@ -259,7 +285,7 @@ pub(super) fn primary_output_words(
             // A typed scalar emits one exact word (and optional name). A
             // unique matching occurrence identifies its actual position;
             // authored lookalike repeats make this proof unavailable.
-            let region = if prefix.is_some() { *end + 2..argv.len() } else { 1..*end };
+            let region = if prefix.is_some() { end + 2..argv.len() } else { 1..end };
             let mut positions = region.filter(|&position| {
                 if let Some(prefix) = prefix {
                     argv[position].strip_prefix(prefix) == Some(primary.path())
@@ -851,7 +877,7 @@ fn prove_stdlib_search<'a>(
 pub(in crate::runtime) enum FamilyRequest {
     Raw,
     Env,
-    Cargo,
+    Cargo { toml: bool },
     SingleExtern,
     ExternTrees { env: bool, count: u8 },
     MultiExtern { env: bool, count: u8, direct: u8, search: u8 },
@@ -904,7 +930,7 @@ impl FamilyRequest {
         match self {
             Self::Raw => 0,
             Self::Env | Self::SingleExtern => FAMILY_ENV_VISITS,
-            Self::Cargo | Self::LinkArg { .. } | Self::CargoLinks { .. } => CARGO_INPUT_VISITS,
+            Self::Cargo { .. } | Self::LinkArg { .. } | Self::CargoLinks { .. } => CARGO_INPUT_VISITS,
             Self::ExternTrees { env, count } | Self::MultiExtern { env, count, .. } => {
                 // Even an all-literal prefix must pay its registration scan.
                 ((usize::from(env) + usize::from(count)).max(1) * FAMILY_ENV_VISITS)
@@ -977,7 +1003,7 @@ impl FamilyRequest {
     // The fourth window is exclusive. Standalone Cargo has no extern
     // probe and reserves MAX_WORDS for its wrapper instead.
     fn fourth_window(self) -> usize {
-        if self == Self::Cargo {
+        if matches!(self, Self::Cargo { .. }) {
             MAX_WORDS
         } else {
             self.link_visits()
@@ -1170,6 +1196,7 @@ impl ExternProbe {
             direct.start..search.end,
         )?;
         let multi = search.len() > 1;
+        let batch_search = arguments.is_none() && search.len() >= MIN_SEARCH_BATCH;
         let mut links = FamilyLinks { direct: Vec::new(), search: Vec::new() };
         links.search.try_reserve_exact(search.len()).map_err(|_| LINK)?;
         links.direct.try_reserve_exact(direct.len()).map_err(|_| LINK)?;
@@ -1206,19 +1233,24 @@ impl ExternProbe {
             {
                 return Err("rustc_family_search_member");
             }
-            if arguments.is_none() {
+            if arguments.is_none() && !batch_search {
                 family_input(spawn.inputs(), file, &mut self.work, if multi { 5 } else { 3 })?;
             }
             spare += contributor.spare_visits();
             links.search.push((at, slot));
         }
+        let contributors = self.contributors.iter().map(|entry| &entry.file);
         if let Some((args, prefix, remaining)) = arguments {
+            require_link_inputs(spawn.inputs(), args, contributors, prefix, remaining)?;
+        } else if batch_search {
+            // The wrapper operands have their own membership proof. Only
+            // the link window pays for this walk, just as for small sets.
             require_link_inputs(
                 spawn.inputs(),
-                args,
-                self.contributors.iter().map(|entry| &entry.file),
-                prefix,
-                remaining,
+                &[],
+                contributors,
+                LinkPrefix::SearchOnly,
+                &mut self.work,
             )?;
         }
 
@@ -1454,7 +1486,8 @@ fn cargo_wrapper_spare<T>(setup: usize, argv: &[String], trees: &[(u16, TreeRole
 
 #[test]
 fn standalone_cargo_settles_only_its_reserved_wrapper_window() {
-    let cargo = FamilyRequest::Cargo;
+    let cargo = FamilyRequest::Cargo { toml: true };
+    assert_eq!(FamilyRequest::Cargo { toml: false }.quote(), cargo.quote());
     assert_eq!(cargo.link_counts(), Ok(None));
     assert_eq!(cargo.link_visits(), 0);
     assert_eq!(
@@ -1507,7 +1540,7 @@ impl<'a> FamilyProbe<'a> {
         let mut remaining_inputs = request.input_visits();
         let mut cargo_setup = 0;
         let link_args = request.link_args();
-        let arg_call = if request == FamilyRequest::Cargo || link_args != 0 {
+        let arg_call = if matches!(request, FamilyRequest::Cargo { .. }) || link_args != 0 {
             let (call, args, registrations) =
                 select_wrapper_arg_files(action.spawn_spec().ok_or(SCOPE)?.command_line())
                     .map_err(|_| "rustc_family_arg_call")?;
@@ -1678,18 +1711,21 @@ impl<'a> FamilyProbe<'a> {
                 &mut remaining,
             )?;
         } else if self.request != FamilyRequest::Raw {
-            let cargo = self.request == FamilyRequest::Cargo;
-            if cargo && !matches!(observed.segment_ends(), [1, 23, ..]) {
+            let cargo = matches!(self.request, FamilyRequest::Cargo { .. });
+            let toml = matches!(self.request, FamilyRequest::Cargo { toml: true });
+            let env_count = 1 + usize::from(toml);
+            if cargo && !matches!(observed.segment_ends(), [1, end, ..] if *end == 19 + 2 * env_count)
+            {
                 return Err(RANGE);
             }
             let mut require =
                 |file: &AnalysisArtifact| family_env_input(spawn.inputs(), file, &mut remaining);
             let env = env_file_words(action, observed, producers, |_, file| require(file))?;
-            if env.len() != if cargo { 2 } else { 1 } {
+            if env.len() != env_count {
                 return Err("rustc_family_env_file_count");
             }
             operands
-                .try_reserve_exact(if cargo { 8 } else { 1 })
+                .try_reserve_exact(if cargo { env_count + 6 } else { 1 })
                 .map_err(|_| ROLE)?;
             operands.extend(
                 env.into_iter()
@@ -1700,6 +1736,9 @@ impl<'a> FamilyProbe<'a> {
                     .calls
                     .range(ranges, self.arg_call.ok_or(RANGE)?)
                     .ok_or(RANGE)?;
+                if !toml && range != (3..9) {
+                    return Err(RANGE);
+                }
                 let arguments = self
                     .arguments
                     .as_deref()
@@ -2593,7 +2632,12 @@ struct LinkInputs<'a> {
     include_trees: bool,
 }
 
+// Keep the allocation-free shallow probes for small search sets. Larger
+// sets can exhaust a link window by revisiting the same depset per File.
+const MIN_SEARCH_BATCH: usize = 16;
+
 enum LinkPrefix<'a> {
+    SearchOnly,
     Transitive(&'a [AnalysisArtifact]),
     Cargo(&'a [AnalysisArtifact]),
 }
@@ -2608,13 +2652,16 @@ fn require_link_inputs<'a>(
     use slug_build_api_v2::ArtifactInputSource;
     let include_trees = arguments.len() > 2;
     let (prefix, local) = match prefix {
-        LinkPrefix::Transitive(files) => (files, false),
+        LinkPrefix::SearchOnly if arguments.is_empty() && contributors.len() >= MIN_SEARCH_BATCH => {
+            (&[][..], false)
+        }
+        LinkPrefix::Transitive(files) if !arguments.is_empty() => (files, false),
         LinkPrefix::Cargo(files) if include_trees && files.len() == arguments.len() => {
             (files, true)
         }
-        LinkPrefix::Cargo(_) => return Err(ROLE),
+        _ => return Err(ROLE),
     };
-    if !(1..=MAX_FILES).contains(&arguments.len())
+    if arguments.len() > MAX_FILES
         || !(1..=MAX_LINK_ROLES).contains(&contributors.len())
         || (include_trees && !(arguments.len()..=MAX_TREE_ROLES + 1).contains(&prefix.len()))
         || (!include_trees && !prefix.is_empty())
@@ -2823,6 +2870,115 @@ fn family_input_at_depth(
         }
     }
     Ok(false)
+}
+
+#[test]
+fn wide_search_only_batch_requires_every_typed_input_in_one_paid_walk() {
+    use slug_build_api_v2::AnalysisConfiguredTargetKey;
+    use slug_build_api_v2::AnalysisDepset;
+    use slug_build_api_v2::AnalysisValue;
+    use slug_build_api_v2::ArtifactInputSource;
+    use slug_build_api_v2::ArtifactInputs;
+    use slug_build_api_v2::DepsetOrder;
+    use slug_build_api_v2::FilesToRunProvider;
+    use slug_build_api_v2::RetainedArtifactInputs;
+
+    let root = crate::runtime::configured_output::test_root();
+    let owner = |label| {
+        AnalysisConfiguredTargetKey::new(
+            CanonicalLabel::parse(label).unwrap(),
+            root.configuration().canonical_bytes(),
+        )
+    };
+    let dep = owner("@@//:dep");
+    let file = |i: usize| AnalysisArtifact::Derived {
+        owner: dep.clone(),
+        output: ActionOutput::new(
+            root.clone(),
+            format!("p{i}/lib.rlib"),
+            ActionOutputKind::File,
+        ),
+    };
+    let search: Vec<_> = (0..29).map(file).collect();
+    // Even before comparisons, 29 separate probes pay 26,100 root slots.
+    let members = AnalysisDepset::new(
+        DepsetOrder::Default,
+        (29..900)
+            .map(file)
+            .chain(search.iter().rev().cloned())
+            .map(AnalysisValue::artifact)
+            .collect::<Vec<_>>(),
+        vec![],
+    )
+    .unwrap();
+    let inputs = ArtifactInputs::new(vec![ArtifactInputSource::Depset(
+        RetainedArtifactInputs::new(members).unwrap(),
+    )]);
+    let mut old = MULTI_EXTERN_VISITS;
+    assert_eq!(
+        search
+            .iter()
+            .try_for_each(|file| family_input(&inputs, file, &mut old, 5)),
+        Err("rustc_family_env_work")
+    );
+
+    let check = |inputs: &ArtifactInputs, files: &[AnalysisArtifact], work: &mut usize| {
+        require_link_inputs(inputs, &[], files.iter(), LinkPrefix::SearchOnly, work)
+    };
+    for count in [MIN_SEARCH_BATCH, 26, 29] {
+        let mut left = MULTI_EXTERN_VISITS;
+        assert_eq!(check(&inputs, &search[..count], &mut left), Ok(()));
+        let cost = MULTI_EXTERN_VISITS - left;
+        let mut exact = cost;
+        assert_eq!(check(&inputs, &search[..count], &mut exact), Ok(()));
+        assert_eq!(exact, 0);
+        assert!(check(&inputs, &search[..count], &mut (cost - 1)).is_err());
+    }
+    let mut left = MULTI_EXTERN_VISITS;
+    assert!(check(&inputs, &search[..MIN_SEARCH_BATCH - 1], &mut left).is_err());
+    assert!(
+        require_link_inputs(
+            &inputs,
+            &[],
+            search.iter(),
+            LinkPrefix::Transitive(&[]),
+            &mut left
+        )
+        .is_err()
+    );
+    assert!(
+        require_link_inputs(
+            &inputs,
+            &search[..1],
+            search[1..].iter(),
+            LinkPrefix::SearchOnly,
+            &mut left
+        )
+        .is_err()
+    );
+    let mut wrong = search.clone();
+    let AnalysisArtifact::Derived { owner: actual, .. } = &mut wrong[0] else {
+        unreachable!()
+    };
+    *actual = owner("@@//:foreign");
+    assert_eq!(
+        check(&inputs, &wrong, &mut left),
+        Err("rustc_family_link_input")
+    );
+    wrong[0] = search[1].clone();
+    assert_eq!(check(&inputs, &wrong, &mut left), Err(ROLE));
+    let mut sources: Vec<_> = search[1..]
+        .iter()
+        .cloned()
+        .map(ArtifactInputSource::Direct)
+        .collect();
+    sources.push(ArtifactInputSource::FilesToRun(
+        FilesToRunProvider::single_executable_without_support(search[0].clone()),
+    ));
+    assert_eq!(
+        check(&ArtifactInputs::new(sources), &search, &mut left),
+        Err("rustc_family_link_input")
+    );
 }
 
 #[test]

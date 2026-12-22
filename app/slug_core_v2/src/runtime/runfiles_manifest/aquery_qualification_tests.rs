@@ -471,10 +471,34 @@ fn installed_production_declaration_inventory() {
 #[test]
 #[ignore = "requires the protected self-workspace and pinned Bazel action graph"]
 fn installed_production_generated_edges() {
+    let fixture = fixture::manifest();
+    let windows = fixture::rustc_family_windows(&fixture).expect("Rustc family window manifest");
+    if windows.is_empty() {
+        drop(compare_installed_edges(&fixture, None, None));
+        return;
+    }
+    // Only the immutable accepted command crosses this boundary. Each pass
+    // reads and binds its own inputs and drops its render and both graphs
+    // before the next sidecar is opened.
+    let mut accepted = None;
+    for index in 0..=windows.len() {
+        accepted = compare_installed_edges(&fixture, Some(index), accepted);
+        assert!(accepted.is_some());
+    }
+}
+
+#[cfg(feature = "installed-cquery-diagnostic")]
+type AcceptedAquery = crate::runtime::AcceptedCommand<crate::runtime::PreparedAqueryText<'static>>;
+
+#[cfg(feature = "installed-cquery-diagnostic")]
+fn compare_installed_edges(
+    fixture: &serde_json::Value,
+    window: Option<usize>,
+    previous: Option<AcceptedAquery>,
+) -> Option<AcceptedAquery> {
     const TARGET: &str = "//app/slug_cli_v2:slug";
     const ROOT_OWNER: &str = "@@//app/slug_cli_v2:slug";
-    let fixture = fixture::manifest();
-    let bootstrap = fixture::is_installed_bootstrap(&fixture);
+    let bootstrap = fixture::is_installed_bootstrap(fixture);
     let check_retained_cargo_normalized = fixture
         .get("check_retained_cargo_normalized")
         .is_some_and(|value| {
@@ -486,13 +510,13 @@ fn installed_production_generated_edges() {
         || (fixture["require_aquery_terminal_proof"] == true
             && fixture["require_rustc_dirname_binding"] == true),
         "retained Cargo qualification requires the ordinary terminal and dirname proofs");
-    let dep_info = fixture.get("dep_info_observable").map(|_| dep_info::DepInfoInputs::read(&fixture));
+    let dep_info = fixture.get("dep_info_observable").map(|_| dep_info::DepInfoInputs::read(fixture));
     let dep_rows = dep_info.as_ref().map(dep_info::DepInfoInputs::rows);
-    let crate_info = fixture.get("crate_info_observable").map(|_| crate_info::CrateInfoInputs::read(&fixture));
+    let crate_info = fixture.get("crate_info_observable").map(|_| crate_info::CrateInfoInputs::read(fixture));
     let crate_rows = crate_info.as_ref().map(crate_info::CrateInfoInputs::rows);
     let cc_info = fixture
         .get("cc_info_observable")
-        .map(|_| cc_info::CcInfoInputs::read(&fixture));
+        .map(|_| cc_info::CcInfoInputs::read(fixture));
     let cc_rows = cc_info.as_ref().map(cc_info::CcInfoInputs::rows);
     let mut dep_files = if crate_rows.is_some() || cc_rows.is_some() {
         Some(
@@ -569,28 +593,28 @@ fn installed_production_generated_edges() {
             witness: &fixture.bazel,
             coordinates: None,
         });
-    let dirname_stream = fixture::bazel_rustc_dirname_stream(&fixture);
+    let dirname_stream = fixture::bazel_rustc_dirname_stream(fixture);
     let mut bazel_dirnames = match &dirname_stream {
         Ok(Some((primary, bytes))) => Some(rustc_dirname_pair::BazelCapture::new(primary, bytes)),
         Ok(None) => None,
         Err(reason) => Some(Err(*reason)),
     };
-    let mut bazel_wrapper = fixture::bazel_rustc_wrapper(&fixture).map(|bytes| {
+    let mut bazel_wrapper = fixture::bazel_rustc_wrapper(fixture).map(|bytes| {
         rustc_wrapper_pair::BazelCapture::read(&bytes?, fixture["bazel_graph_sha256"].as_str())
     });
-    let logical_words = fixture::bazel_rustc_logical_words(&fixture);
+    let logical_words = fixture::bazel_rustc_logical_words(fixture);
     let logical_words_requested = logical_words.is_some();
     let logical_words_status = logical_words.map(|words| {
         let capture = bazel_wrapper.as_mut().and_then(|row| row.as_mut().ok()).ok_or("rustc_logical_word_wrapper_scope")?;
         capture.with_logical_words(&words?)
     });
     let mut bazel_tokens = edges::ConfigurationTokens::default();
-    let file_write_bytes = fixture::bazel_file_write_text(&fixture);
+    let file_write_bytes = fixture::bazel_file_write_text(fixture);
     let file_write_text = file_write_bytes
         .as_ref()
         .map(|bytes| bytes.as_ref().map(Vec::as_slice).map_err(String::as_str));
     let mut fixed_environment = None;
-    let native_text_bytes = fixture::bazel_native_environment_text(&fixture);
+    let native_text_bytes = fixture::bazel_native_environment_text(fixture);
     let native_text = native_text_bytes.as_ref().map(|bytes| {
         bytes
             .as_ref()
@@ -598,7 +622,7 @@ fn installed_production_generated_edges() {
             .map_err(|_| "native_text_custody")
             .and_then(fixed_environment::NativeTextRoster::parse)
     });
-    let contributor_capture = fixture::bazel_rustc_contributors(&fixture);
+    let contributor_capture = fixture::bazel_rustc_contributors(fixture);
     let contributors_requested = contributor_capture.is_some();
     let contributor_status = contributor_capture.map(|bytes| {
         let capture = bazel_wrapper.as_mut().and_then(|row| row.as_mut().ok()).ok_or("rustc_cache_contributor_wrapper")?;
@@ -606,15 +630,20 @@ fn installed_production_generated_edges() {
     });
     let inspect_family_commands = fixture.get("inspect_family_commands").is_some_and(|value|
         value.as_bool().expect("inspect_family_commands must be a boolean"));
-    let mut family_capture = fixture::bazel_family_commands(&fixture).map(|bytes| {
+    let mut family_capture = fixture::bazel_family_commands(fixture).map(|bytes| {
         cargo_build_script_fields::BazelFamilyCommands::read(&bytes?, fixture["bazel_graph_sha256"].as_str().ok_or("family_command_graph_digest")?)
     });
     let inspect_rustc_family = fixture.get("inspect_rustc_family_commands").is_some_and(|value|value.as_bool().expect("inspect Rustc family commands boolean"));
     if inspect_rustc_family && let Some(Ok(capture))=family_capture.as_mut() {
-        capture.with_rustc(fixture::rustc_family_commands(&fixture).unwrap_or(Err("rustc_family_capture_unavailable")));
+        let bytes = match window {
+            None | Some(0) => fixture::rustc_family_commands(fixture)
+                .unwrap_or(Err("rustc_family_capture_unavailable")),
+            Some(index) => fixture::rustc_family_window(fixture, index),
+        };
+        capture.with_rustc(bytes);
     }
     let (bazel_graph, manifest, file_writes) = bazel::collect_bazel_file_fields_with_dirnames(
-        &fixture::bazel_graph(&fixture),
+        &fixture::bazel_graph(fixture),
         bootstrap.then_some(&mut bazel_tokens),
         compare_manifest,
         compare_file_write,
@@ -634,7 +663,7 @@ fn installed_production_generated_edges() {
     );
     let shared_fixture = (dep_info.is_some() || crate_info.is_some() || cc_info.is_some()
         || check_retained_cargo_normalized)
-        .then(|| fixture::bootstrap_inputs(&fixture));
+        .then(|| fixture::bootstrap_inputs(fixture));
     let mut root_terminal = rustc_crate_root::Terminal::new(crate_root.as_ref());
     let root_requested = root_terminal.pending();
     let receipt_requested = root_requested
@@ -642,12 +671,15 @@ fn installed_production_generated_edges() {
         || check_retained_cargo_normalized
         || bazel_dirnames.as_ref().is_some_and(Result::is_ok)
         || (bazel_dirnames.is_none() && bazel_wrapper.as_ref().is_some_and(Result::is_ok));
-    let accepted = if let Some(inputs) = &shared_fixture {
+    let accepted = if let Some(previous) = previous {
+        assert!(bootstrap && receipt_requested && shared_fixture.is_none());
+        previous
+    } else if let Some(inputs) = &shared_fixture {
         inputs.prepare_bootstrap_aquery(receipt_requested)
     } else if bootstrap {
-        fixture::prepared_bootstrap_aquery_with_terminal_receipt(&fixture, receipt_requested)
+        fixture::prepared_bootstrap_aquery_with_terminal_receipt(fixture, receipt_requested)
     } else {
-        fixture::prepared_aquery_from_manifest(&fixture, TARGET)
+        fixture::prepared_aquery_from_manifest(fixture, TARGET)
     };
     let evaluation = accepted.terminal().evaluation.as_ref().as_ref().unwrap();
     let mut slug_tokens = edges::ConfigurationTokens::default();
@@ -968,7 +1000,25 @@ fn installed_production_generated_edges() {
     if root_requested || dep_info.is_some() || crate_info.is_some() || cc_info.is_some() {
         report["bazel_graph_sha256"] = fixture["bazel_graph_sha256"].clone();
     }
-    println!("\nSLUG_GENERATED_EDGE_REPORT {report}");
+    if let Some(index) = window {
+        report["rustc_family_window"] = index.into();
+        report["bazel_graph_sha256"] = fixture["bazel_graph_sha256"].clone();
+        let encoded = report.to_string();
+        assert!(encoded.len() <= 64 << 10);
+        println!("\nSLUG_GENERATED_EDGE_REPORT {encoded}");
+        let pin = if index == 0 {
+            &fixture["rustc_family_commands"]["sha256"]
+        } else {
+            &fixture["rustc_family_windows"][index - 1]
+        };
+        assert_eq!(report["rustc_family_argv"]["sidecar_sha256"], *pin);
+        assert_eq!(
+            report["family_command_argv"]["sidecar_sha256"],
+            fixture["family_commands"]["sha256"]
+        );
+    } else {
+        println!("\nSLUG_GENERATED_EDGE_REPORT {report}");
+    }
     if let Some(error) = error {
         panic!("{error}");
     }
@@ -992,6 +1042,10 @@ fn installed_production_generated_edges() {
         );
     }
 
+    if window.is_some() {
+        assert!(shared_fixture.is_none());
+        return Some(accepted);
+    }
     if check_retained_cargo_normalized || dep_info.is_some() || crate_info.is_some() || cc_info.is_some() {
         let paired_aquery = || dep_info::PairedAquery {
             evaluation,
@@ -1023,7 +1077,7 @@ fn installed_production_generated_edges() {
             // Move the very same accepted evaluation into the ordinary Cargo
             // terminal render. The preparation callback cannot start a command.
             drop(projections);
-            cargo_build_script_qualification::check_bootstrap_aquery(&fixture, |_| accepted);
+            cargo_build_script_qualification::check_bootstrap_aquery(fixture, |_| accepted);
         } else {
             // Preserve the prior standalone DepInfo retirement order.
             drop((accepted, projections));
@@ -1096,6 +1150,7 @@ fn installed_production_generated_edges() {
             "dep_info": dep_info.is_some(),
         }));
     }
+    None
 }
 
 #[cfg(feature = "installed-cquery-diagnostic")]
