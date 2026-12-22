@@ -7,7 +7,6 @@ use slug_identity_v2::CanonicalRepoName;
 use slug_loading_v2::SelectedExtensionProcessInput;
 use slug_loading_v2::SelectedExtensionProcessInputKey;
 
-use super::ConfiguredGoal;
 use super::LockedQueryRequest;
 use super::OwnerContinuation;
 use super::refused;
@@ -50,29 +49,9 @@ impl Approval {
                 InstalledCqueryAdmission::parse_locked_owner(bytes, expected()?),
                 Some(Launch::Owner(OwnerContinuation::Discard)),
             ),
-            LockedQueryRequest::ResumeConfigured(bytes) => (
-                InstalledCqueryAdmission::parse_locked_configured(bytes, expected()?),
-                Some(Launch::Owner(OwnerContinuation::Configured(
-                    ConfiguredGoal::ObserveReservation,
-                ))),
-            ),
-            LockedQueryRequest::ConsumeHub(bytes) => (
-                InstalledCqueryAdmission::parse_locked_hub(bytes, expected()?),
-                Some(Launch::Owner(OwnerContinuation::Configured(
-                    ConfiguredGoal::ConsumeHub,
-                ))),
-            ),
-            LockedQueryRequest::ConsumeRegistry(bytes) => (
-                InstalledCqueryAdmission::parse_locked_registry(bytes, expected()?),
-                Some(Launch::Owner(OwnerContinuation::Configured(
-                    ConfiguredGoal::ConsumeRegistry,
-                ))),
-            ),
-            LockedQueryRequest::ConsumeHost(bytes) => (
-                InstalledCqueryAdmission::parse_locked_host(bytes, expected()?),
-                Some(Launch::Owner(OwnerContinuation::Configured(
-                    ConfiguredGoal::ConsumeHost,
-                ))),
+            LockedQueryRequest::Configured(goal, bytes) => (
+                InstalledCqueryAdmission::parse_locked_configured(bytes, expected()?, goal),
+                Some(Launch::Owner(OwnerContinuation::Configured(goal))),
             ),
         };
         Ok((

@@ -3,10 +3,6 @@
 use slug_build_api_v2::ModuleSourceOrigin;
 use slug_bzlmod_v2::OverrideAttributeKey;
 use slug_bzlmod_v2::OverrideAttributeValue;
-use slug_bzlmod_v2::RepositoryMaterializationPathPolicy;
-use slug_bzlmod_v2::RepositoryMaterializationResult;
-use slug_bzlmod_v2::RepositoryMaterializationSuccess;
-use slug_bzlmod_v2::RepositoryWorkspaceNode;
 use slug_bzlmod_v2::RepositoryWorkspaceReservationDemand;
 use slug_loading_v2::BzlModuleIdentity;
 
@@ -29,44 +25,6 @@ pub(super) async fn verify(
     hub: &RepositoryWorkspaceReservationDemand,
 ) -> Result<(), NativeDemandSessionError> {
     let key = hub.key();
-    let entry = command
-        .repository_results
-        .entry_for_repository(key.repository())
-        .ok_or_else(|| invalid("missing_hub_generation"))?;
-    let request = &entry.request;
-    let issued = command
-        .issued_requests
-        .get(&request.id)
-        .ok_or_else(|| invalid("hub_not_issued"))?;
-    if !Arc::ptr_eq(issued, request) && !command.repository_requests_equal(issued, request)? {
-        return Err(invalid("changed_hub_request"));
-    }
-    let RepositoryMaterializationKind::GeneralWorkspace(realization) = &request.kind else {
-        return Err(invalid("wrong_hub_kind"));
-    };
-    let reservation = realization.reservation();
-    if key.workspace() != command.runtime.repository_materializer.workspace()
-        || !hub.matches(reservation)
-        || request.validate_general_workspace_binding().is_err()
-        || command.current_workspace_epoch().lease() != Some(reservation.lease())
-    {
-        return Err(invalid("foreign_hub_reservation"));
-    }
-    let RepositoryMaterializationResult::Success(RepositoryMaterializationSuccess::Immutable {
-        generation_root,
-        observation_instance,
-        source_identity,
-        path_policy: RepositoryMaterializationPathPolicy::GenerationRoot,
-    }) = &entry.result
-    else {
-        return Err(invalid("unsealed_hub_generation"));
-    };
-    if *observation_instance != reservation.instance()
-        || generation_root.as_os_str() != reservation.display_root().as_path().as_os_str()
-        || source_identity != realization.source_identity()
-    {
-        return Err(invalid("foreign_hub_generation"));
-    }
     let Some(OverrideAttributeValue::Map(contents)) = hub.repo_spec().attributes.get("contents")
     else {
         return Err(invalid("missing_hub_contents"));
@@ -77,17 +35,7 @@ pub(super) async fn verify(
         return Err(invalid("missing_hub_defs"));
     };
     let bytes = defs.as_bytes();
-    if !realization.final_state().entry(DEFS).is_some_and(|file| {
-        file.mode() == 0o755 && matches!(file.node(), RepositoryWorkspaceNode::File(body) if body.equals_slice(bytes))
-    }) {
-        return Err(invalid("changed_hub_defs"));
-    }
-    let demand = PathObservationDemand::new(
-        PathObservationNamespace::Materialization(*observation_instance),
-        NormalizedAbsolutePath::new(generation_root.join(DEFS))
-            .map_err(|_| invalid("invalid_hub_path"))?,
-        PathObservationOperation::FileBytes,
-    );
+    let demand = file_writer::issued_file(command, hub, DEFS)?;
     if !has_bytes(&command.path_observations, &demand, bytes) {
         return Err(invalid("missing_configured_hub_bytes"));
     }

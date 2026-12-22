@@ -6,6 +6,7 @@ use dupe::Dupe;
 use slug_loading_v2::SelectedExtensionProcessInput;
 use slug_loading_v2::SelectedExtensionProcessInputKey;
 
+use super::ConfiguredGoal;
 use super::InstalledCqueryAdmission;
 use super::prepared;
 use crate::runtime::dice::*;
@@ -21,22 +22,12 @@ pub(in crate::runtime::dice) enum LockedQueryRequest {
     PrepareGenerate(&'static [u8]),
     LaunchPair(&'static [u8]),
     ValidateOwner(&'static [u8]),
-    ResumeConfigured(&'static [u8]),
-    ConsumeHub(&'static [u8]),
-    ConsumeRegistry(&'static [u8]),
-    ConsumeHost(&'static [u8]),
+    Configured(ConfiguredGoal, &'static [u8]),
 }
 
 pub(in crate::runtime::dice) enum OwnerContinuation {
     Discard,
     Configured(ConfiguredGoal),
-}
-
-pub(in crate::runtime::dice) enum ConfiguredGoal {
-    ObserveReservation,
-    ConsumeHub,
-    ConsumeRegistry,
-    ConsumeHost,
 }
 
 // Only counts can leave the discarded command.
@@ -57,6 +48,7 @@ pub(in crate::runtime::dice) struct ConfiguredReceipt {
     pub(in crate::runtime::dice) hub: Option<FileReceipt>,
     pub(in crate::runtime::dice) registry_reads: usize,
     pub(in crate::runtime::dice) host: Option<FileReceipt>,
+    pub(in crate::runtime::dice) toolchains: Option<FileReceipt>,
 }
 
 pub(in crate::runtime::dice) struct FileReceipt {

@@ -1,5 +1,9 @@
 //! Single-command writer for authenticated generated files. The ordinary
 //! workspace driver owns the transcript, retained records and generation.
+use slug_bzlmod_v2::RepositoryMaterializationPathPolicy;
+use slug_bzlmod_v2::RepositoryMaterializationResult;
+use slug_bzlmod_v2::RepositoryMaterializationSuccess;
+use slug_bzlmod_v2::RepositoryWorkspaceNode;
 use slug_bzlmod_v2::RepositoryWorkspaceReservationDemand;
 use slug_bzlmod_v2::RepositoryWorkspaceTranscript;
 use slug_bzlmod_v2::SourcePreparationNeeds;
@@ -122,4 +126,70 @@ impl Writer {
             batches: self.batches,
         }
     }
+}
+
+// Require the caller's original FileBytes observation before a witness can
+// inspect the package. Its bytes must match the command's sealed realization.
+pub(super) fn issued_file(
+    command: &NativeDemandCommand<'_>,
+    demand: &RepositoryWorkspaceReservationDemand,
+    path: &'static str,
+) -> Result<PathObservationDemand, NativeDemandSessionError> {
+    let key = demand.key();
+    if key.workspace() != command.runtime.repository_materializer.workspace() {
+        return Err(refused("foreign_generated_workspace"));
+    }
+    let entry = command
+        .repository_results
+        .entry_for_repository(key.repository())
+        .ok_or_else(|| refused("missing_generated_generation"))?;
+    let issued = command
+        .issued_requests
+        .get(&entry.request.id)
+        .ok_or_else(|| refused("unissued_generated_generation"))?;
+    if !Arc::ptr_eq(issued, &entry.request)
+        && !command.repository_requests_equal(issued, &entry.request)?
+    {
+        return Err(refused("changed_generated_request"));
+    }
+    let RepositoryMaterializationKind::GeneralWorkspace(realization) = &entry.request.kind else {
+        return Err(refused("wrong_generated_kind"));
+    };
+    let reservation = realization.reservation();
+    let RepositoryMaterializationResult::Success(RepositoryMaterializationSuccess::Immutable {
+        generation_root,
+        observation_instance,
+        source_identity,
+        path_policy: RepositoryMaterializationPathPolicy::GenerationRoot,
+    }) = &entry.result
+    else {
+        return Err(refused("unsealed_generated_generation"));
+    };
+    if !demand.matches(reservation)
+        || entry.request.validate_general_workspace_binding().is_err()
+        || command.current_workspace_epoch().lease() != Some(reservation.lease())
+        || *observation_instance != reservation.instance()
+        || generation_root.as_os_str() != reservation.display_root().as_path().as_os_str()
+        || source_identity != realization.source_identity()
+    {
+        return Err(refused("foreign_generated_generation"));
+    }
+    let file = PathObservationDemand::new(
+        PathObservationNamespace::Materialization(*observation_instance),
+        NormalizedAbsolutePath::new(generation_root.join(path))
+            .map_err(|_| refused("invalid_generated_path"))?,
+        PathObservationOperation::FileBytes,
+    );
+    let Some(PathObservationResult::FileBytes(PathOperationResult::Present(bytes))) =
+        command.path_observations.get(&file).map(Arc::as_ref)
+    else {
+        return Err(refused("missing_configured_generated_file"));
+    };
+    if !realization.final_state().entry(path).is_some_and(|entry| {
+        entry.mode() == 0o755
+            && matches!(entry.node(), RepositoryWorkspaceNode::File(body) if body.equals_slice(bytes))
+    }) {
+        return Err(refused("changed_generated_file"));
+    }
+    Ok(file)
 }

@@ -33,6 +33,18 @@ use super::dice::NativeDemandSessionError;
 
 const MAX_ADMISSION_BYTES: usize = 64 * 1024;
 
+// The caller chooses a stopping point before inspecting the configured graph.
+// A different goal always requires a separately pinned policy file.
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ConfiguredGoal {
+    ObserveReservation,
+    ConsumeHub,
+    ConsumeRegistry,
+    ConsumeHost,
+    ConsumeToolchains,
+}
+
 pub(super) struct InstalledCqueryAdmission {
     sources: Vec<RuntimeSourceDeclarationInput<'static>>,
     executions: Vec<ExecuteAdmission>,
@@ -239,43 +251,26 @@ impl InstalledCqueryAdmission {
     pub(super) fn parse_locked_configured(
         bytes: &'static [u8],
         expected: SelectedToolSourcesPolicy,
+        goal: ConfiguredGoal,
     ) -> anyhow::Result<Self> {
-        let body = bytes
-            .strip_prefix(b"slug-locked-configured-v1\n")
-            .context("missing locked configured authorization")?;
-        Self::parse_locked_pair(body, expected)
-    }
-
-    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
-    pub(super) fn parse_locked_hub(
-        bytes: &'static [u8],
-        expected: SelectedToolSourcesPolicy,
-    ) -> anyhow::Result<Self> {
-        let body = bytes
-            .strip_prefix(b"slug-locked-hub-v1\n")
-            .context("missing locked hub authorization")?;
-        Self::parse_locked_pair(body, expected)
-    }
-
-    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
-    pub(super) fn parse_locked_registry(
-        bytes: &'static [u8],
-        expected: SelectedToolSourcesPolicy,
-    ) -> anyhow::Result<Self> {
-        let body = bytes
-            .strip_prefix(b"slug-locked-registry-v1\n")
-            .context("missing locked registry authorization")?;
-        Self::parse_locked_pair(body, expected)
-    }
-
-    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
-    pub(super) fn parse_locked_host(
-        bytes: &'static [u8],
-        expected: SelectedToolSourcesPolicy,
-    ) -> anyhow::Result<Self> {
-        let body = bytes
-            .strip_prefix(b"slug-locked-host-v1\n")
-            .context("missing locked host authorization")?;
+        use ConfiguredGoal::*;
+        let (prefix, reason) = match goal {
+            ObserveReservation => (
+                "slug-locked-configured-v1\n",
+                "missing locked configured authorization",
+            ),
+            ConsumeHub => ("slug-locked-hub-v1\n", "missing locked hub authorization"),
+            ConsumeRegistry => (
+                "slug-locked-registry-v1\n",
+                "missing locked registry authorization",
+            ),
+            ConsumeHost => ("slug-locked-host-v1\n", "missing locked host authorization"),
+            ConsumeToolchains => (
+                "slug-locked-toolchains-v1\n",
+                "missing locked toolchains authorization",
+            ),
+        };
+        let body = bytes.strip_prefix(prefix.as_bytes()).context(reason)?;
         Self::parse_locked_pair(body, expected)
     }
 
@@ -482,60 +477,34 @@ fn locked_pair_launch_requires_its_own_envelope_and_both_pins() {
         .tools;
     let launch = bytes(LAUNCH, &rows);
     let owner = bytes("slug-locked-owner-v1\n", &rows);
-    let configured = bytes("slug-locked-configured-v1\n", &rows);
-    let hub = bytes("slug-locked-hub-v1\n", &rows);
-    let registry = bytes("slug-locked-registry-v1\n", &rows);
-    let host = bytes("slug-locked-host-v1\n", &rows);
-    assert!(InstalledCqueryAdmission::parse_locked_host(host, expected).is_ok());
-    assert!(InstalledCqueryAdmission::parse_locked_registry(host, expected).is_err());
-    assert!(InstalledCqueryAdmission::parse_locked_hub(host, expected).is_err());
-    assert!(InstalledCqueryAdmission::parse(host).is_err());
-    for other in [
-        registry,
-        hub,
-        configured,
-        owner,
-        launch,
-        bytes("slug-locked-host-v1\r\n", &rows),
-        bytes("slug-locked-host-v1\n", &query),
-        bytes("slug-locked-host-v1\n", &format!("{generate}{query}")),
-    ] {
-        assert!(InstalledCqueryAdmission::parse_locked_host(other, expected).is_err());
-    }
-    assert!(InstalledCqueryAdmission::parse_locked_registry(registry, expected).is_ok());
-    assert!(InstalledCqueryAdmission::parse_locked_hub(registry, expected).is_err());
-    assert!(InstalledCqueryAdmission::parse(registry).is_err());
-    for other in [
-        hub,
-        configured,
-        owner,
-        launch,
-        bytes("slug-locked-registry-v1\r\n", &rows),
-    ] {
-        assert!(InstalledCqueryAdmission::parse_locked_registry(other, expected).is_err());
-    }
-    assert!(InstalledCqueryAdmission::parse_locked_hub(hub, expected).is_ok());
-    assert!(InstalledCqueryAdmission::parse_locked_hub(configured, expected).is_err());
-    assert!(InstalledCqueryAdmission::parse_locked_configured(hub, expected).is_err());
-    assert!(InstalledCqueryAdmission::parse_locked_owner(hub, expected).is_err());
-    assert!(InstalledCqueryAdmission::parse_locked_pair_launch(hub, expected).is_err());
-    assert!(InstalledCqueryAdmission::parse_query_handoff(hub, expected).is_err());
-    assert!(InstalledCqueryAdmission::parse(hub).is_err());
-    assert!(InstalledCqueryAdmission::parse_locked_configured(configured, expected).is_ok());
-    assert!(InstalledCqueryAdmission::parse_locked_owner(configured, expected).is_err());
-    assert!(InstalledCqueryAdmission::parse_locked_pair_launch(configured, expected).is_err());
-    assert!(InstalledCqueryAdmission::parse_query_handoff(configured, expected).is_err());
-    assert!(InstalledCqueryAdmission::parse(configured).is_err());
-    for invalid in [
-        owner,
-        launch,
-        bytes("slug-locked-configured-v1\r\n", &rows),
-        bytes("slug-locked-configured-v1\n", &query),
-        bytes("slug-locked-configured-v1\n", &format!("{generate}{query}")),
-    ] {
-        assert!(InstalledCqueryAdmission::parse_locked_configured(invalid, expected).is_err());
-        assert!(InstalledCqueryAdmission::parse_locked_hub(invalid, expected).is_err());
-        assert!(InstalledCqueryAdmission::parse_locked_registry(invalid, expected).is_err());
+    use ConfiguredGoal::*;
+    let goals = [
+        (ObserveReservation, "slug-locked-configured-v1\n"),
+        (ConsumeHub, "slug-locked-hub-v1\n"),
+        (ConsumeRegistry, "slug-locked-registry-v1\n"),
+        (ConsumeHost, "slug-locked-host-v1\n"),
+        (ConsumeToolchains, "slug-locked-toolchains-v1\n"),
+    ];
+    for (goal, header) in goals {
+        let parse =
+            |input| InstalledCqueryAdmission::parse_locked_configured(input, expected, goal);
+        let valid = bytes(header, &rows);
+        for (other, prefix) in goals {
+            assert_eq!(parse(bytes(prefix, &rows)).is_ok(), goal == other);
+        }
+        assert!(InstalledCqueryAdmission::parse_locked_owner(valid, expected).is_err());
+        assert!(InstalledCqueryAdmission::parse_locked_pair_launch(valid, expected).is_err());
+        assert!(InstalledCqueryAdmission::parse_query_handoff(valid, expected).is_err());
+        assert!(InstalledCqueryAdmission::parse(valid).is_err());
+        for invalid in [
+            owner,
+            launch,
+            bytes(&header.replace('\n', "\r\n"), &rows),
+            bytes(header, &query),
+            bytes(header, &format!("{generate}{query}")),
+        ] {
+            assert!(parse(invalid).is_err());
+        }
     }
     assert!(InstalledCqueryAdmission::parse_locked_owner(owner, expected).is_ok());
     assert!(InstalledCqueryAdmission::parse_locked_owner(launch, expected).is_err());

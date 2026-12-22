@@ -23,6 +23,8 @@ mod next_repository;
 mod registry_profile;
 #[path = "registry_read.rs"]
 mod registry_read;
+#[path = "toolchain_load.rs"]
+mod toolchain_load;
 
 // Exactly one repository can own progress. Drop its writer or read witness
 // when moving to the next stage. The command retains the issued generations.
@@ -31,6 +33,16 @@ enum Stage {
     Hub(Writer),
     Registry(registry_read::Issued),
     Host(Writer),
+    Toolchains(Writer),
+}
+
+// The transaction authenticates exactly the next step. Only the drained
+// command below can act on it, after rechecking the scope and inputs.
+enum Grant {
+    None,
+    Registry(Arc<RepositoryMaterializationRequest>),
+    Host,
+    Toolchains,
 }
 
 impl Stage {
@@ -40,9 +52,9 @@ impl Stage {
         &self,
         tx: &mut dice::DiceTransaction,
         command: &NativeDemandCommand<'_>,
-        goal: &ConfiguredGoal,
+        goal: ConfiguredGoal,
         need: &SourcePreparationNeeds,
-    ) -> Result<Option<Arc<RepositoryMaterializationRequest>>, NativeDemandSessionError> {
+    ) -> Result<Grant, NativeDemandSessionError> {
         match self {
             Self::Hub(hub) if hub.materialized => {
                 hub.check_stop(need)?;
@@ -56,9 +68,13 @@ impl Stage {
                 );
                 if matches!(
                     goal,
-                    ConfiguredGoal::ConsumeRegistry | ConfiguredGoal::ConsumeHost
+                    ConfiguredGoal::ConsumeRegistry
+                        | ConfiguredGoal::ConsumeHost
+                        | ConfiguredGoal::ConsumeToolchains
                 ) {
-                    return next_repository::admit(tx, command, need).await.map(Some);
+                    return next_repository::admit(tx, command, need)
+                        .await
+                        .map(Grant::Registry);
                 }
             }
             Self::Registry(issued) => {
@@ -66,18 +82,31 @@ impl Stage {
                 // the pending reservation with any auxiliary observation.
                 issued.verify(command)?;
                 next_repository::report_frontier(need, "REGISTRY")?;
-                if matches!(goal, ConfiguredGoal::ConsumeHost) {
+                if matches!(
+                    goal,
+                    ConfiguredGoal::ConsumeHost | ConfiguredGoal::ConsumeToolchains
+                ) {
                     host_reservation::verify(tx, command, need).await?;
+                    return Ok(Grant::Host);
                 }
             }
             Self::Host(host) if host.materialized => {
                 host.check_stop(need)?;
                 host_load::verify(tx, command, &host.reservation).await?;
                 next_repository::report_frontier(need, "HOST")?;
+                if goal == ConfiguredGoal::ConsumeToolchains {
+                    host_reservation::verify_toolchains(tx, command, need).await?;
+                    return Ok(Grant::Toolchains);
+                }
+            }
+            Self::Toolchains(hub) if hub.materialized => {
+                hub.check_stop(need)?;
+                toolchain_load::verify(tx, command, &hub.reservation).await?;
+                next_repository::report_frontier(need, "TOOLCHAINS")?;
             }
             _ => {}
         }
-        Ok(None)
+        Ok(Grant::None)
     }
 }
 
@@ -98,6 +127,7 @@ pub(super) fn resume(
         hub: None,
         registry_reads: 0,
         host: None,
+        toolchains: None,
     };
     loop {
         check(guard.command())?;
@@ -113,9 +143,9 @@ pub(super) fn resume(
                         SourcePreparationOutcome::Need(need)
                             if need.only_path_observations().is_none() =>
                         {
-                            stage.observe(&mut tx, guard.command(), &goal, need).await?
+                            stage.observe(&mut tx, guard.command(), goal, need).await?
                         }
-                        _ => None,
+                        _ => Grant::None,
                     };
                     guard.seal_retry()?;
                     Ok((outcome, grant))
@@ -149,7 +179,7 @@ pub(super) fn resume(
             continue;
         }
         let command = guard.command.as_mut().expect("live configured command");
-        if let Stage::Hub(writer) | Stage::Host(writer) = &mut stage
+        if let Stage::Hub(writer) | Stage::Host(writer) | Stage::Toolchains(writer) = &mut stage
             && !writer.materialized
         {
             if !need.repository_materializations().is_empty() {
@@ -181,7 +211,9 @@ pub(super) fn resume(
                 if matches!(goal, ConfiguredGoal::ConsumeHub) {
                     return Ok(receipt);
                 }
-                let request = grant.ok_or_else(|| refused("missing_registry_grant"))?;
+                let Grant::Registry(request) = grant else {
+                    return Err(refused("missing_registry_grant"));
+                };
                 if command.progress_admitted_needs(&need, false)?
                     != NativeDemandProgress::Repositories
                 {
@@ -192,13 +224,26 @@ pub(super) fn resume(
             }
             Stage::Registry(_) => {
                 receipt.registry_reads = 1;
-                if !matches!(goal, ConfiguredGoal::ConsumeHost) {
+                if goal == ConfiguredGoal::ConsumeRegistry {
                     return Ok(receipt);
+                }
+                if !matches!(grant, Grant::Host) {
+                    return Err(refused("missing_host_grant"));
                 }
                 Stage::Host(Writer::reserve(command, &need)?)
             }
             Stage::Host(host) => {
                 receipt.host = Some(host.receipt());
+                if goal == ConfiguredGoal::ConsumeHost {
+                    return Ok(receipt);
+                }
+                if !matches!(grant, Grant::Toolchains) {
+                    return Err(refused("missing_toolchain_grant"));
+                }
+                Stage::Toolchains(Writer::reserve(command, &need)?)
+            }
+            Stage::Toolchains(hub) => {
+                receipt.toolchains = Some(hub.receipt());
                 return Ok(receipt);
             }
         };

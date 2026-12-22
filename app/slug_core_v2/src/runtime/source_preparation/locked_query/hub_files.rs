@@ -1,10 +1,13 @@
-//! Ordered File proofs for the locked crate hub and platforms host rule.
+//! Ordered File proofs for the locked crate and toolchain hubs and platforms host rule.
 use std::sync::Arc;
 
+use sha2::Digest;
+use sha2::Sha256;
 use slug_bzlmod_v2::OverrideAttributeKey as Key;
 use slug_bzlmod_v2::OverrideAttributeValue as Value;
 use slug_bzlmod_v2::RepoSpec;
 use slug_bzlmod_v2::RepositoryMaterializationKind;
+use slug_bzlmod_v2::RepositoryWorkspaceBody;
 use slug_bzlmod_v2::RepositoryWorkspaceMode;
 use slug_bzlmod_v2::RepositoryWorkspaceNode;
 use slug_bzlmod_v2::RepositoryWorkspaceOperation;
@@ -18,6 +21,50 @@ type Contents = SmallMap<Key, Value>;
 type Check<T> = Result<T, &'static str>;
 const HUB: &str = "rules_rust++crate+slug_crates";
 const TRAILER: &[u8] = br#"workspace(name = "rules_rust++crate+slug_crates")"#;
+
+// rules_rust 0.73.0 repository_utils.bzl:1127–1143, with the root's
+// explicit rustfmt nightly 2025-09-14. The default yields a same-size BUILD.
+const TOOLCHAIN_FILES: [(&str, usize, [u8; 32]); 2] = [
+    (
+        "WORKSPACE.bazel",
+        52,
+        [
+            0x26, 0x2c, 0xb8, 0x2e, 0x4a, 0xd0, 0x63, 0x64, 0x65, 0x78, 0x79, 0x41, 0xbe, 0x92,
+            0x89, 0xd6, 0xa7, 0x01, 0x6d, 0x20, 0x30, 0xb8, 0x9b, 0xb7, 0x12, 0xfa, 0x65, 0xa4,
+            0x30, 0x8b, 0x74, 0xf9,
+        ],
+    ),
+    (
+        "BUILD.bazel",
+        34_099,
+        [
+            0x7a, 0x36, 0x6c, 0xe0, 0x33, 0xf0, 0x9c, 0xbd, 0x38, 0xe9, 0xb7, 0xbc, 0x85, 0xdc,
+            0xcf, 0xf4, 0xa7, 0x87, 0xec, 0xc3, 0x69, 0x5b, 0x8e, 0x8a, 0x02, 0xd0, 0x2d, 0x1b,
+            0xfa, 0xec, 0x1d, 0x57,
+        ],
+    ),
+];
+
+fn verify_toolchains_file(
+    index: usize,
+    path: &str,
+    len: usize,
+    digest: impl FnOnce() -> [u8; 32],
+) -> Check<()> {
+    let &(name, size, sha) = TOOLCHAIN_FILES
+        .get(index)
+        .ok_or("unexpected_toolchains_file_index")?;
+    if path != name || len != size || digest() != sha {
+        return Err("unexpected_toolchains_file");
+    }
+    Ok(())
+}
+
+pub(in crate::runtime::dice) fn verify_toolchains_build(bytes: &[u8]) -> Check<()> {
+    verify_toolchains_file(1, "BUILD.bazel", bytes.len(), || {
+        Sha256::digest(bytes).into()
+    })
+}
 
 // platforms 1.1.0 host/extension.bzl, Linux x86_64. Both leading and
 // trailing newlines belong to the authored triple-quoted strings.
@@ -52,6 +99,7 @@ pub(in crate::runtime::dice) fn verify_host_spec(spec: &RepoSpec) -> Check<()> {
 enum Files<'a> {
     Hub(&'a Contents),
     Host,
+    Toolchains,
 }
 
 // The caller authenticated the reservation before issuance. The hub reads
@@ -70,15 +118,27 @@ fn files(transcript: &RepositoryWorkspaceTranscript) -> Check<Files<'_>> {
             verify_host_spec(spec)?;
             Ok(Files::Host)
         }
+        super::TOOLCHAINS_REPO if reservation.ordinal() == super::TOOLCHAINS_ORDINAL => {
+            super::verify_toolchains_spec(spec)?;
+            Ok(Files::Toolchains)
+        }
         _ => Err("unknown_generated_sequence"),
     }
 }
 
 fn verify_file<'a>(
-    files: Files<'a>,
+    files: Files<'_>,
     index: usize,
-    operation: &RepositoryWorkspaceOperation,
-) -> Check<(&'a str, &'a [u8])> {
+    operation: &'a RepositoryWorkspaceOperation,
+) -> Check<(&'a str, &'a RepositoryWorkspaceBody)> {
+    let RepositoryWorkspaceOperation::File {
+        path,
+        body,
+        mode: 0o755,
+    } = operation
+    else {
+        return Err("unexpected_generated_write");
+    };
     let (name, bytes) = match files {
         Files::Hub(contents) => match contents.get_index(index) {
             Some((Key::String(path), Value::String(text))) => (path.as_str(), text.as_bytes()),
@@ -86,15 +146,19 @@ fn verify_file<'a>(
             _ => return Err("unexpected_hub_file_index"),
         },
         Files::Host => *HOST_FILES.get(index).ok_or("unexpected_host_file_index")?,
+        Files::Toolchains => {
+            verify_toolchains_file(index, path.as_str(), body.len(), || {
+                let mut hash = Sha256::new();
+                body.for_each_chunk(&mut |chunk| hash.update(chunk));
+                hash.finalize().into()
+            })?;
+            return Ok((path.as_str(), body));
+        }
     };
-    match operation {
-        RepositoryWorkspaceOperation::File {
-            path,
-            body,
-            mode: 0o755,
-        } if path.as_str() == name && body.equals_slice(bytes) => Ok((name, bytes)),
-        _ => Err("unexpected_generated_write"),
+    if path.as_str() != name || !body.equals_slice(bytes) {
+        return Err("unexpected_generated_write");
     }
+    Ok((path.as_str(), body))
 }
 
 pub(in crate::runtime::dice) fn verify_batch(
@@ -160,6 +224,7 @@ pub(in crate::runtime::dice) fn verify_realization(
     // A third request writing even the same bytes is a different transcript.
     let (writes, mut entries) = match (files, realization.created_repo_boundary()) {
         (Files::Hub(contents), None) => (contents.len() + 1, 1),
+        (Files::Toolchains, None) => (TOOLCHAIN_FILES.len(), 1),
         (Files::Host, Some(marker))
             if marker.path() == "REPO.bazel"
                 && transcript.current().entry("REPO.bazel").is_none()
@@ -179,11 +244,11 @@ pub(in crate::runtime::dice) fn verify_realization(
         return Err("incomplete_generated_realization");
     }
     for (index, record) in transcript.records().iter().enumerate() {
-        let (path, bytes) = verify_file(files, index, record.request().operation())?;
+        let (path, verified) = verify_file(files, index, record.request().operation())?;
         let entry = state.entry(path).ok_or("missing_generated_file")?;
         if !matches!(record.result(), RepositoryWorkspaceResult::Unit)
             || entry.mode() != 0o755
-            || !matches!(entry.node(), RepositoryWorkspaceNode::File(body) if body.equals_slice(bytes))
+            || !matches!(entry.node(), RepositoryWorkspaceNode::File(body) if body == verified)
         {
             return Err("changed_generated_file");
         }
@@ -347,6 +412,46 @@ mod tests {
     }
 
     #[test]
+    fn locked_toolchains_requires_ordered_executable_writes() {
+        let workspace = br#"workspace(name = "rules_rust++rust+rust_toolchains")"#;
+        let mut first = file("WORKSPACE.bazel", workspace);
+        assert!(verify_file(Files::Toolchains, 0, &first).is_ok());
+        for index in [1, 2] {
+            assert!(verify_file(Files::Toolchains, index, &first).is_err());
+        }
+        if let RepositoryWorkspaceOperation::File { mode, .. } = &mut first {
+            *mode = 0o644;
+        }
+        assert!(verify_file(Files::Toolchains, 0, &first).is_err());
+        for wrong in [
+            file("BUILD.bazel", workspace),
+            file("WORKSPACE.bazel", &workspace[1..]),
+            file(
+                "WORKSPACE.bazel",
+                br#"workspace(name = "rules_rust++rust+rust_toolchainx")"#,
+            ),
+        ] {
+            assert!(verify_file(Files::Toolchains, 0, &wrong).is_err());
+        }
+    }
+
+    #[test]
+    fn locked_toolchains_rejects_default_rustfmt_and_wrong_build_bytes() {
+        // WP1018 used the default rustfmt nightly 2026-07-16.
+        let mut old = [0; 32];
+        hex::decode_to_slice(
+            "8437353871c6e34d650ff265d31437de104601ec5501c8a308d80c1a398d6998",
+            &mut old,
+        )
+        .unwrap();
+        assert!(verify_toolchains_file(1, "BUILD.bazel", 34_099, || old).is_err());
+        assert!(verify_toolchains_file(1, "BUILD.bazel", 34_098, || unreachable!()).is_err());
+        let wrong = vec![b'x'; 34_099];
+        assert!(verify_toolchains_build(&wrong).is_err());
+        assert!(verify_file(Files::Toolchains, 1, &file("BUILD.bazel", &wrong)).is_err());
+    }
+
+    #[test]
     fn locked_host_requires_the_declared_rule_and_canonical_repository() {
         let mut spec = host_spec();
         spec.rule_id.bzl_file = CanonicalLabel::parse("@@other//host:extension.bzl").unwrap();
@@ -373,9 +478,6 @@ mod tests {
 
     #[test]
     fn locked_host_checks_both_executable_files_in_order() {
-        use sha2::Digest;
-        use sha2::Sha256;
-
         // Pinned Bazel 9 Linux x86_64 external host repository.
         assert_eq!(
             hex::encode(Sha256::digest(HOST_BUILD)),

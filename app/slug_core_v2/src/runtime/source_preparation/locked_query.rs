@@ -34,6 +34,8 @@ mod qualification;
 mod repositories;
 #[path = "locked_query/routes.rs"]
 mod routes;
+#[path = "locked_query/toolchain_spec.rs"]
+mod toolchain_spec;
 
 pub(in crate::runtime::dice) use frontier::verify_frontier;
 pub(in crate::runtime::dice) use hub_files::HOST_CONSTRAINTS;
@@ -41,9 +43,9 @@ pub(in crate::runtime::dice) use hub_files::HOST_REPO;
 pub(in crate::runtime::dice) use hub_files::verify_batch;
 pub(in crate::runtime::dice) use hub_files::verify_host_spec;
 pub(in crate::runtime::dice) use hub_files::verify_realization;
+pub(in crate::runtime::dice) use hub_files::verify_toolchains_build;
 pub(in crate::runtime::dice) use outputs::string_array;
 pub(in crate::runtime::dice) use prepared::verify as verify_prepared;
-pub(in crate::runtime::dice) use qualification::ConfiguredGoal;
 pub(in crate::runtime::dice) use qualification::ConfiguredReceipt;
 pub(in crate::runtime::dice) use qualification::FileReceipt;
 pub(in crate::runtime::dice) use qualification::GeneratedReceipt;
@@ -53,6 +55,11 @@ pub(in crate::runtime::dice) use qualification::OwnerContinuation;
 pub(in crate::runtime::dice) use qualification::OwnerReceipt;
 pub(in crate::runtime::dice) use repositories::verify_repositories;
 pub(in crate::runtime::dice) use routes::verify_routes;
+pub(in crate::runtime::dice) use toolchain_spec::TOOLCHAINS_ORDINAL;
+pub(in crate::runtime::dice) use toolchain_spec::TOOLCHAINS_REPO;
+pub(in crate::runtime::dice) use toolchain_spec::verify_toolchains_spec;
+
+pub(in crate::runtime::dice) use crate::runtime::installed_cquery_admission::ConfiguredGoal;
 
 type Verdict = Result<(), &'static str>;
 

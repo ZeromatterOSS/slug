@@ -1,5 +1,5 @@
-//! Authenticate the sole host_platform_repo call before granting its writer.
-//! Both observations must already be complete in the configured attempt.
+//! Authenticate each singleton reservation before granting its writer.
+//! All observations must already be complete in the configured attempt.
 use sha2::Digest;
 use sha2::Sha256;
 use slug_bzlmod_v2::HostCanonicalRepositoryRoute;
@@ -14,7 +14,9 @@ use slug_bzlmod_v2::RepositoryWorkspaceReservationDemand;
 use slug_bzlmod_v2::SourcePreparationNeeds;
 use slug_bzlmod_v2::SourcePreparationOutcome;
 use slug_identity_v2::ApparentRepoName;
+use slug_identity_v2::CanonicalLabel;
 use slug_loading_v2::HostCanonicalRepositoryRouteObservationKey;
+use slug_loading_v2::HostSelectedExtensionOwnerCertificateObservationKey;
 use slug_workspace_v2::NormalizedAbsolutePath;
 use slug_workspace_v2::PathObservationDemand;
 use slug_workspace_v2::PathObservationEpoch;
@@ -26,18 +28,18 @@ use slug_workspace_v2::PathOperationResult;
 use super::NativeDemandCommand;
 use super::NativeDemandSessionError;
 use crate::runtime::dice::source_preparation::locked_query::HOST_REPO;
+use crate::runtime::dice::source_preparation::locked_query::TOOLCHAINS_ORDINAL;
+use crate::runtime::dice::source_preparation::locked_query::TOOLCHAINS_REPO;
 use crate::runtime::dice::source_preparation::locked_query::verify_host_spec;
+use crate::runtime::dice::source_preparation::locked_query::verify_toolchains_spec;
 
 const NAME: &str = "host_platform";
-// platforms 1.1.0, host/extension.bzl in the verified release archive.
-const EXTENSION_SHA: &str = "b7686f14f3dc03f586299247aa30b3eeb85da03ee02d8b7fca0b273c82ae56fb";
+const TOOLCHAINS: &str = "rust_toolchains";
 
-fn refused(reason: &'static str) -> NativeDemandSessionError {
-    NativeDemandSessionError::SelectedExtensionCheckpointRefused {
-        ordinal: 2,
-        stage: "locked_host_reservation",
-        reason: reason.into(),
-    }
+#[derive(Clone, Copy)]
+enum Selection {
+    Host,
+    Toolchains,
 }
 
 fn reservation(need: &SourcePreparationNeeds) -> Option<&RepositoryWorkspaceReservationDemand> {
@@ -51,18 +53,19 @@ fn reservation(need: &SourcePreparationNeeds) -> Option<&RepositoryWorkspaceRese
 fn matches_route(
     route: &HostCanonicalRepositoryRoute,
     demand: &RepositoryWorkspaceReservationDemand,
+    name: &str,
 ) -> bool {
     let key = demand.key();
     let view = route.view();
     view.workspace() == key.workspace()
         && view.canonical_repo() == key.repository()
         && view.mapping_context() == key.repository()
-        && view.internal_name() == Some(NAME)
+        && view.internal_name() == Some(name)
         && view.repo_spec() == Some(demand.repo_spec().as_ref())
         && view
             .generated_effect_seed()
             .is_some_and(|seed| seed.owner() == key.owner() && seed.ordinal() == key.ordinal())
-        && route.mapping_target(&ApparentRepoName::new(NAME).unwrap()) == Some(key.repository())
+        && route.mapping_target(&ApparentRepoName::new(name).unwrap()) == Some(key.repository())
 }
 
 pub(super) async fn verify(
@@ -70,18 +73,57 @@ pub(super) async fn verify(
     command: &NativeDemandCommand<'_>,
     need: &SourcePreparationNeeds,
 ) -> Result<(), NativeDemandSessionError> {
+    verify_selected(tx, command, need, Selection::Host).await
+}
+
+pub(super) async fn verify_toolchains(
+    tx: &mut dice::DiceTransaction,
+    command: &NativeDemandCommand<'_>,
+    need: &SourcePreparationNeeds,
+) -> Result<(), NativeDemandSessionError> {
+    verify_selected(tx, command, need, Selection::Toolchains).await
+}
+
+async fn verify_selected(
+    tx: &mut dice::DiceTransaction,
+    command: &NativeDemandCommand<'_>,
+    need: &SourcePreparationNeeds,
+    selection: Selection,
+) -> Result<(), NativeDemandSessionError> {
+    let refused =
+        |reason: &'static str| NativeDemandSessionError::SelectedExtensionCheckpointRefused {
+            ordinal: 2,
+            stage: match selection {
+                Selection::Host => "locked_host_reservation",
+                Selection::Toolchains => "locked_toolchains_reservation",
+            },
+            reason: reason.into(),
+        };
+    let (repo, name, unique, ordinal) = match selection {
+        Selection::Host => (HOST_REPO, NAME, "platforms+host_platform", 0),
+        Selection::Toolchains => (
+            TOOLCHAINS_REPO,
+            TOOLCHAINS,
+            "rules_rust++rust",
+            TOOLCHAINS_ORDINAL,
+        ),
+    };
     let demand = reservation(need).ok_or_else(|| refused("expected_single_reservation"))?;
     let key = demand.key();
     let epoch = command.current_workspace_epoch();
     if key.workspace() != command.runtime.repository_materializer.workspace()
-        || key.repository().as_str() != HOST_REPO
+        || key.repository().as_str() != repo
         || key.owner().kind() != HostSelectedExtensionOwnerKind::ModuleExtension
-        || key.owner().unique_name().as_str() != "platforms+host_platform"
-        || key.ordinal() != 0
+        || key.owner().unique_name().as_str() != unique
+        || key.ordinal() != ordinal
     {
-        return Err(refused("unexpected_host_slot"));
+        return Err(refused("unexpected_reservation_slot"));
     }
-    verify_host_spec(demand.repo_spec()).map_err(refused)?;
+    match selection {
+        Selection::Host => verify_host_spec(demand.repo_spec()),
+        Selection::Toolchains => verify_toolchains_spec(demand.repo_spec()),
+    }
+    .map_err(refused)?;
     if !matches!(demand.find_in(epoch), Ok(None))
         || epoch.transcripts().is_some_and(|rows| {
             rows.iter()
@@ -92,22 +134,22 @@ pub(super) async fn verify(
             .entry_for_repository(key.repository())
             .is_some()
     {
-        return Err(refused("reused_host_reservation"));
+        return Err(refused("reused_reservation"));
     }
     let route_key = HostCanonicalRepositoryRouteObservationKey::new(
         key.workspace().clone(),
         key.repository().clone(),
     );
     let Ok(SourcePreparationOutcome::Complete(Ok(observed))) = tx.compute(&route_key).await else {
-        return Err(refused("host_route_observation"));
+        return Err(refused("route_observation"));
     };
     let route = observed
         .result()
         .as_ref()
         .as_ref()
-        .map_err(|_| refused("host_route"))?;
-    if !matches_route(route, demand) {
-        return Err(refused("changed_host_route"));
+        .map_err(|_| refused("route"))?;
+    if !matches_route(route, demand, name) {
+        return Err(refused("changed_route"));
     }
 
     // The rule ID pins the defining file. Check the extension export and
@@ -116,35 +158,41 @@ pub(super) async fn verify(
         key.workspace().clone(),
         key.owner().clone(),
     );
-    let Ok(SourcePreparationOutcome::Complete(Ok(owner))) = tx.compute(&owner_key).await else {
-        return Err(refused("host_owner_observation"));
+    let Ok(SourcePreparationOutcome::Complete(Ok(inputs))) = tx.compute(&owner_key).await else {
+        return Err(refused("owner_observation"));
     };
-    let owner = owner
+    let owner = inputs
         .result()
         .as_ref()
         .as_ref()
-        .map_err(|_| refused("host_owner"))?;
+        .map_err(|_| refused("owner"))?;
     let (label, symbol, context, _) = owner.request().parts();
     let HostSelectedExtensionDefinitionSource::Selected { definition, .. } =
         owner.request().source()
     else {
-        return Err(refused("unexpected_host_source"));
+        return Err(refused("unexpected_owner_source"));
     };
     let module = definition.view();
+    let (metadata, extension) = match selection {
+        Selection::Host => (
+            ("platforms", "1.1.0"),
+            label == &demand.repo_spec().rule_id.bzl_file && symbol == NAME,
+        ),
+        Selection::Toolchains => (("rules_rust", "0.73.0"), rust_extension(label, symbol)),
+    };
     if owner.owner() != key.owner()
-        || label != &demand.repo_spec().rule_id.bzl_file
-        || symbol != NAME
+        || !extension
         || context != label.package().repo()
         || module.canonical_repo() != context
         || module.kind() != HostCanonicalSelectedModuleKind::SelectedRegistry
-        || module.associated_module_metadata() != ("platforms", "1.1.0")
+        || module.associated_module_metadata() != metadata
     {
-        return Err(refused("unexpected_host_definition"));
+        return Err(refused("unexpected_owner_definition"));
     }
     let entry = command
         .repository_results
         .entry_for_repository(context)
-        .ok_or_else(|| refused("missing_platforms"))?;
+        .ok_or_else(|| refused("missing_owner_archive"))?;
     let RepositoryMaterializationResult::Success(RepositoryMaterializationSuccess::Immutable {
         generation_root,
         observation_instance,
@@ -152,25 +200,108 @@ pub(super) async fn verify(
         ..
     }) = &entry.result
     else {
-        return Err(refused("unverified_platforms"));
+        return Err(refused("unverified_owner_archive"));
     };
     if module.repo_spec() != Some(&entry.request.repo_spec)
         || command.issued_requests.get(&entry.request.id) != Some(&entry.request)
     {
-        return Err(refused("foreign_platforms"));
+        return Err(refused("foreign_owner_archive"));
     }
-    let file = PathObservationDemand::new(
-        PathObservationNamespace::Materialization(*observation_instance),
-        NormalizedAbsolutePath::new(generation_root.join("host/extension.bzl"))
-            .map_err(|_| refused("invalid_platforms_root"))?,
+    let check_file = |path: &str, len: usize, sha: &str| {
+        let file = PathObservationDemand::new(
+            PathObservationNamespace::Materialization(*observation_instance),
+            NormalizedAbsolutePath::new(generation_root.join(path))
+                .map_err(|_| refused("invalid_owner_root"))?,
+            PathObservationOperation::FileBytes,
+        );
+        let bytes = declaration(&file, &command.path_observations, observed.observations())
+            .ok_or_else(|| refused("missing_declaration"))?;
+        if bytes.len() != len || hex::encode(Sha256::digest(bytes)) != sha {
+            return Err(refused("changed_declaration"));
+        }
+        Ok(())
+    };
+    if matches!(selection, Selection::Host) {
+        return check_file(
+            "host/extension.bzl",
+            2620,
+            "b7686f14f3dc03f586299247aa30b3eeb85da03ee02d8b7fca0b273c82ae56fb",
+        );
+    }
+    // The reviewed root in tools/v2_oracle/bootstrap_dep_info.py pins the
+    // explicit rustfmt nightly and all six tool archive digests.
+    let root = PathObservationDemand::new(
+        PathObservationNamespace::Host,
+        NormalizedAbsolutePath::new(key.workspace().as_path().join("MODULE.bazel")).unwrap(),
         PathObservationOperation::FileBytes,
     );
-    let bytes = declaration(&file, &command.path_observations, observed.observations())
-        .ok_or_else(|| refused("missing_host_declaration"))?;
-    if bytes.len() != 2620 || hex::encode(Sha256::digest(bytes)) != EXTENSION_SHA {
-        return Err(refused("changed_host_declaration"));
+    let bytes = declaration(&root, &command.path_observations, inputs.observations())
+        .ok_or_else(|| refused("missing_root_module"))?;
+    if bytes.len() != 2780
+        || hex::encode(Sha256::digest(bytes))
+            != "144c59f5f145825c4c91f0d20df19fca8abf525175974a0a1f760bacbb8ccfdd"
+    {
+        return Err(refused("changed_root_module"));
+    }
+    check_file(
+        "rust/extensions.bzl",
+        17554,
+        "442d1ed351f8237ab1081ba43582ceb032fd218d4d6d083896bdaeb3a4040b78",
+    )?;
+    check_file(
+        "rust/private/repository_utils.bzl",
+        41175,
+        "1fead25a1ef03f25802d0277addd6857b0abf4115c339b87ee4c5e5c7f476b23",
+    )?;
+    verify_toolchains_row(tx, route, demand)
+        .await
+        .map_err(refused)
+}
+
+async fn verify_toolchains_row(
+    tx: &mut dice::DiceTransaction,
+    route: &HostCanonicalRepositoryRoute,
+    demand: &RepositoryWorkspaceReservationDemand,
+) -> Result<(), &'static str> {
+    // rust/private/repositories.bzl declares a tools/proxy pair per
+    // registration, then the hub. Compare the final row in declaration order.
+    let key = demand.key();
+    let certificate = HostSelectedExtensionOwnerCertificateObservationKey::new(
+        key.workspace().clone(),
+        key.owner().clone(),
+    );
+    let Ok(SourcePreparationOutcome::Complete(Ok(certified))) = tx.compute(&certificate).await
+    else {
+        return Err("toolchains_certificate_observation");
+    };
+    let certificate = certified
+        .result()
+        .as_ref()
+        .as_ref()
+        .map_err(|_| "toolchains_certificate")?;
+    let mut rows = certificate.iter();
+    let Some((repo, spec, internal, mapping)) = rows.nth(TOOLCHAINS_ORDINAL) else {
+        return Err("missing_toolchains_row");
+    };
+    if rows.len() != 0
+        || repo != key.repository()
+        || spec != demand.repo_spec().as_ref()
+        || internal != TOOLCHAINS
+        || mapping.context_repo() != repo
+        || !route
+            .bzl_repository_mapping()
+            .iter()
+            .map(|(a, c)| (a, c))
+            .eq(mapping.entries().iter())
+    {
+        return Err("changed_toolchains_certificate");
     }
     Ok(())
+}
+
+fn rust_extension(label: &CanonicalLabel, symbol: &str) -> bool {
+    symbol == "rust"
+        && label == &CanonicalLabel::parse("@@rules_rust+//rust:extensions.bzl").unwrap()
 }
 
 fn declaration<'a>(
@@ -188,30 +319,42 @@ fn declaration<'a>(
 
 #[test]
 fn locked_host_reservation_requires_an_unmixed_request_and_exact_route() {
+    check_reservation_route(
+        HOST_REPO,
+        NAME,
+        0,
+        "@@platforms//host:extension.bzl",
+        "host_platform_repo",
+    );
+}
+
+#[cfg(test)]
+fn check_reservation_route(canonical: &str, name: &str, slot: usize, bzl: &str, rule: &str) {
     use std::sync::Arc;
 
+    use slug_bzlmod_v2::OverrideAttributeValue;
     use slug_bzlmod_v2::RepoRuleId;
     use slug_bzlmod_v2::RepoSpec;
     use slug_bzlmod_v2::source_preparation::RepositoryWorkspaceStableKey;
-    use slug_identity_v2::CanonicalLabel;
     use slug_identity_v2::CanonicalRepoName;
     use slug_workspace_v2::NeedPathObservations;
     use starlark_map::small_map::SmallMap;
 
     let workspace = NormalizedAbsolutePath::new("/workspace").unwrap();
     let owner = crate::runtime::dice::physical_root_owner_for_test();
-    let repo = CanonicalRepoName::new(HOST_REPO).unwrap();
+    let repo = CanonicalRepoName::new(canonical).unwrap();
     let spec = RepoSpec {
         rule_id: RepoRuleId {
-            bzl_file: CanonicalLabel::parse("@@platforms//host:extension.bzl").unwrap(),
-            rule_name: "host_platform_repo".into(),
+            bzl_file: CanonicalLabel::parse(bzl).unwrap(),
+            rule_name: rule.into(),
         },
         attributes: Arc::default(),
     };
-    let slot = RepositoryWorkspaceStableKey::new(workspace.clone(), owner.clone(), repo.clone(), 0)
-        .unwrap();
+    let key =
+        RepositoryWorkspaceStableKey::new(workspace.clone(), owner.clone(), repo.clone(), slot)
+            .unwrap();
     let demand =
-        RepositoryWorkspaceReservationDemand::new(Arc::new(slot), Arc::new(spec.clone())).unwrap();
+        RepositoryWorkspaceReservationDemand::new(Arc::new(key), Arc::new(spec.clone())).unwrap();
     let one = SourcePreparationNeeds::repository_workspace_reservation(Arc::new(demand));
     let mixed = one
         .try_union(&SourcePreparationNeeds::path(
@@ -233,16 +376,42 @@ fn locked_host_reservation_requires_an_unmixed_request_and_exact_route() {
             internal,
             spec,
             repo.clone(),
-            SmallMap::from_iter([(ApparentRepoName::new(NAME).unwrap(), repo.clone())]),
+            SmallMap::from_iter([(ApparentRepoName::new(name).unwrap(), repo.clone())]),
         )
         .unwrap()
     };
-    assert!(matches_route(&route(0, NAME, spec.clone()), demand));
-    assert!(!matches_route(&route(1, NAME, spec.clone()), demand));
-    assert!(!matches_route(&route(0, "other", spec.clone()), demand));
+    let matches =
+        |ordinal, internal, spec| matches_route(&route(ordinal, internal, spec), demand, name);
+    assert!(matches(slot, name, spec.clone()));
+    assert!(!matches(slot + 1, name, spec.clone()));
+    assert!(!matches(slot, "other", spec.clone()));
+    let mut extra = spec.clone();
+    extra.attributes = Arc::new(SmallMap::from_iter([(
+        compact_str::CompactString::new("extra"),
+        OverrideAttributeValue::None,
+    )]));
+    assert!(!matches(slot, name, extra));
     let mut changed = spec;
     changed.rule_id.rule_name = "other".into();
-    assert!(!matches_route(&route(0, NAME, changed), demand));
+    assert!(!matches(slot, name, changed));
+}
+
+#[test]
+fn locked_toolchains_reservation_distinguishes_extension_rule_and_export() {
+    let extension = CanonicalLabel::parse("@@rules_rust+//rust:extensions.bzl").unwrap();
+    let bzl = "@@rules_rust+//rust/private:repository_utils.bzl";
+    let rule = CanonicalLabel::parse(bzl).unwrap();
+    assert!(rust_extension(&extension, "rust"));
+    assert!(!rust_extension(&rule, "rust"));
+    assert!(!rust_extension(&extension, "rust_host_tools"));
+    assert!(!rust_extension(&extension, "toolchain_repository_hub"));
+    check_reservation_route(
+        TOOLCHAINS_REPO,
+        TOOLCHAINS,
+        TOOLCHAINS_ORDINAL,
+        bzl,
+        "toolchain_repository_hub",
+    );
 }
 
 #[test]

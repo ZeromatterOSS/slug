@@ -3,7 +3,6 @@
 use slug_bzlmod_v2::RepositoryMaterializationPathPolicy;
 use slug_bzlmod_v2::RepositoryMaterializationResult;
 use slug_bzlmod_v2::RepositoryMaterializationSuccess;
-use slug_bzlmod_v2::RepositoryWorkspaceNode;
 use slug_bzlmod_v2::RepositoryWorkspaceReservationDemand;
 use slug_loading_v2::BzlModuleIdentity;
 use slug_loading_v2::HostPackageInventoryObservationKey;
@@ -30,7 +29,11 @@ pub(super) async fn verify(
     reservation: &RepositoryWorkspaceReservationDemand,
 ) -> Result<(), NativeDemandSessionError> {
     let key = reservation.key();
-    let constraints = generated_file(command, reservation)?;
+    if key.repository().as_str() != HOST_REPO || key.ordinal() != 0 {
+        return Err(invalid("foreign_host_slot"));
+    }
+    locked_query::verify_host_spec(reservation.repo_spec()).map_err(invalid)?;
+    let constraints = file_writer::issued_file(command, reservation, CONSTRAINTS)?;
     let host = CanonicalLabel::parse("@@platforms//host:host").unwrap();
     let archive = command
         .repository_results
@@ -87,66 +90,6 @@ pub(super) async fn verify(
         return Err(invalid("wrong_host_target"));
     };
     check_platform(&loaded.direct_load_roots, native).map_err(invalid)
-}
-
-fn generated_file(
-    command: &NativeDemandCommand<'_>,
-    demand: &RepositoryWorkspaceReservationDemand,
-) -> Result<PathObservationDemand, NativeDemandSessionError> {
-    let key = demand.key();
-    if key.repository().as_str() != HOST_REPO
-        || key.ordinal() != 0
-        || key.workspace() != command.runtime.repository_materializer.workspace()
-    {
-        return Err(invalid("foreign_host_slot"));
-    }
-    locked_query::verify_host_spec(demand.repo_spec()).map_err(invalid)?;
-    let entry = command
-        .repository_results
-        .entry_for_repository(key.repository())
-        .ok_or_else(|| invalid("missing_host_generation"))?;
-    let issued = command
-        .issued_requests
-        .get(&entry.request.id)
-        .ok_or_else(|| invalid("unissued_host_generation"))?;
-    if !Arc::ptr_eq(issued, &entry.request)
-        && !command.repository_requests_equal(issued, &entry.request)?
-    {
-        return Err(invalid("changed_host_request"));
-    }
-    let RepositoryMaterializationKind::GeneralWorkspace(realization) = &entry.request.kind else {
-        return Err(invalid("wrong_host_kind"));
-    };
-    let reservation = realization.reservation();
-    let RepositoryMaterializationResult::Success(RepositoryMaterializationSuccess::Immutable {
-        generation_root,
-        observation_instance,
-        source_identity,
-        path_policy: RepositoryMaterializationPathPolicy::GenerationRoot,
-    }) = &entry.result
-    else {
-        return Err(invalid("unsealed_host_generation"));
-    };
-    if !demand.matches(reservation)
-        || entry.request.validate_general_workspace_binding().is_err()
-        || command.current_workspace_epoch().lease() != Some(reservation.lease())
-        || *observation_instance != reservation.instance()
-        || generation_root.as_os_str() != reservation.display_root().as_path().as_os_str()
-        || source_identity != realization.source_identity()
-    {
-        return Err(invalid("foreign_host_generation"));
-    }
-    if !realization.final_state().entry(CONSTRAINTS).is_some_and(|file| {
-        file.mode() == 0o755 && matches!(file.node(), RepositoryWorkspaceNode::File(body) if body.equals_slice(HOST_CONSTRAINTS))
-    }) {
-        return Err(invalid("changed_host_constraints"));
-    }
-    Ok(PathObservationDemand::new(
-        PathObservationNamespace::Materialization(*observation_instance),
-        NormalizedAbsolutePath::new(generation_root.join(CONSTRAINTS))
-            .map_err(|_| invalid("invalid_constraints_path"))?,
-        PathObservationOperation::FileBytes,
-    ))
 }
 
 fn host_inputs<'a>(
