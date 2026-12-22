@@ -1,4 +1,4 @@
-//! Compare an ordinary refusal in the live command. No staging or launch.
+//! Compare a live claim. Preparation requires separate authority in a fresh command.
 use std::path::Path;
 use std::sync::OnceLock;
 
@@ -17,6 +17,11 @@ use slug_workspace_v2::PathObservationNamespace;
 use super::WorkspaceRuntime;
 use super::genuine_root;
 use crate::runtime::installed_cquery_admission::InstalledCqueryAdmission;
+
+#[path = "locked_query/prepare_only.rs"]
+mod prepare_only;
+#[path = "locked_query/prepared.rs"]
+mod prepared;
 
 type Verdict = Result<(), &'static str>;
 
@@ -63,7 +68,7 @@ impl Comparison {
         );
     }
 
-    async fn compare(
+    pub(in crate::runtime::dice) async fn compare(
         &self,
         ctx: &mut DiceComputations<'_>,
         observed: &ObservedSelectedExtensionScratchPrefix,

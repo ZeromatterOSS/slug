@@ -1618,6 +1618,8 @@ struct NativeDemandPreflight<'a> {
 
 enum NativeDemandSourceScope<'a> {
     Default,
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    Offline,
     Shared(&'a Arc<source_service::SourceServiceScope>),
     #[cfg(all(
         target_os = "linux",
@@ -7872,7 +7874,14 @@ impl WorkspaceRuntime {
         let (lease, prior) = self.native_demand_sessions.acquire()?;
         let scope = match source {
             NativeDemandSourceScope::Shared(scope) => Ok((Some(scope.clone()), false)),
-            NativeDemandSourceScope::Default => self.new_command_source_scope(),
+            NativeDemandSourceScope::Default => self.new_command_source_scope(Default::default()),
+            #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+            NativeDemandSourceScope::Offline => {
+                self.new_command_source_scope(source_service::SourceServiceLimits {
+                    allow_network: false,
+                    ..Default::default()
+                })
+            }
             #[cfg(all(
                 target_os = "linux",
                 target_arch = "x86_64",
@@ -8184,6 +8193,11 @@ impl WorkspaceRuntime {
         let mut revision_retries = 0usize;
         let mut revision_events = None;
         let prepares_first = first_preparation.is_some();
+        let prepares_child = guard
+            .command()
+            .selected_extension_process
+            .as_ref()
+            .is_some_and(slug_loading_v2::SelectedExtensionProcessInput::prepares_scratch_child);
         let ordinary = guard.command().is_ordinary_extension_command();
         let keeps_writer_scope = prepares_first || selected_scope.is_some() && ordinary;
         let refreshes_replayed_sources = ordinary
@@ -8319,7 +8333,11 @@ impl WorkspaceRuntime {
                                 return Err(NativeDemandSessionError::LegacyRepositoryExecuteUnsupported);
                             }
                             let mixed = needs.only_selected_extension_process_request().is_none();
-                            if mixed && !(ordinary && needs.allows_checkpoint_observation_retry()) {
+                            if mixed
+                                && (prepares_child
+                                    || !ordinary
+                                    || !needs.allows_checkpoint_observation_retry())
+                            {
                                 let companions = [
                                     needs
                                         .scratch_elf_metadata_requests()
@@ -8377,7 +8395,7 @@ impl WorkspaceRuntime {
                         Ok(CommandAttemptResult::Retry(needs))
                     }
                     slug_bzlmod_v2::SourcePreparationOutcome::Complete(terminal) => {
-                        if prepares_first {
+                        if prepares_first || prepares_child {
                             return Err(NativeDemandSessionError::SelectedExtensionProcessRefused);
                         }
                         #[cfg(all(
@@ -9363,10 +9381,7 @@ impl WorkspaceRuntime {
         )
     }
 
-    // Observe only the native preparation error before lowering its type into
-    // CqueryCommandError. Configuration and output-owner failures stay outside
-    // this diagnostic boundary.
-    pub(in crate::runtime) fn cquery_command_with_preparation_diagnostic(
+    fn cquery_command_inputs(
         &self,
         expression: &str,
         include_implicit: bool,
@@ -9378,11 +9393,7 @@ impl WorkspaceRuntime {
         repository_environment: slug_bzlmod_v2::RepositoryEnvironmentSnapshot,
         configuration_overlay: CommandConfigurationOverlay,
         archive_distdirs: crate::runtime::ArchiveDistdirPolicy,
-        preparation_error: impl FnOnce(&NativeDemandSessionError),
-    ) -> Result<
-        AcceptedCommand<Arc<Result<CqueryCommandEvaluation, CqueryCommandError>>>,
-        CqueryCommandError,
-    > {
+    ) -> Result<(NativeDemandRequestInputBundle, CqueryCommandRoot), CqueryCommandError> {
         let expression = QueryExpression::parse(expression)
             .map_err(|error| CqueryCommandError::request(error.to_string()))?;
         validate_cquery_query(&expression)
@@ -9457,6 +9468,41 @@ impl WorkspaceRuntime {
             registry_urls,
             repository_environment,
         };
+        Ok((request, root))
+    }
+
+    // Observe only the native preparation error before lowering its type into
+    // CqueryCommandError. Configuration and output-owner failures stay outside
+    // this diagnostic boundary.
+    pub(in crate::runtime) fn cquery_command_with_preparation_diagnostic(
+        &self,
+        expression: &str,
+        include_implicit: bool,
+        include_tool: bool,
+        command_policy: BzlmodCommandPolicyKey,
+        environment_policy: BzlmodEnvironmentPolicyKey,
+        lockfile_mode: LockfileMode,
+        registry_urls: &[String],
+        repository_environment: slug_bzlmod_v2::RepositoryEnvironmentSnapshot,
+        configuration_overlay: CommandConfigurationOverlay,
+        archive_distdirs: crate::runtime::ArchiveDistdirPolicy,
+        preparation_error: impl FnOnce(&NativeDemandSessionError),
+    ) -> Result<
+        AcceptedCommand<Arc<Result<CqueryCommandEvaluation, CqueryCommandError>>>,
+        CqueryCommandError,
+    > {
+        let (request, root) = self.cquery_command_inputs(
+            expression,
+            include_implicit,
+            include_tool,
+            command_policy,
+            environment_policy,
+            lockfile_mode,
+            registry_urls,
+            repository_environment,
+            configuration_overlay,
+            archive_distdirs,
+        )?;
         #[cfg(all(
             target_os = "linux",
             target_arch = "x86_64",

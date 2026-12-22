@@ -128,7 +128,9 @@ impl<'a> ClaimedExtensionCheckpoint<'a> {
         target_arch = "x86_64",
         target_pointer_width = "64"
     ))]
-    fn predecessor(&self) -> Result<Option<SelectedProcessReplay>, NativeDemandSessionError> {
+    pub(super) fn predecessor(
+        &self,
+    ) -> Result<Option<SelectedProcessReplay>, NativeDemandSessionError> {
         let command = self.guard.command();
         let runtime = command.runtime;
         let scope = command.extension_discovery_scope()?;
@@ -156,20 +158,18 @@ impl<'a> ClaimedExtensionCheckpoint<'a> {
         tool_policy: slug_bzlmod_v2::SelectedToolSourcesPolicy,
     ) -> Result<ActiveSelectedExtension<'a>, NativeDemandSessionError> {
         let Self {
-            guard,
+            mut guard,
             observed,
             previous_images,
         } = self;
         let command = guard.command();
         let runtime = command.runtime;
         if !observed.same_resources(&runtime.scratch_resources) {
-            return Err(NativeDemandSessionError::SelectedExtensionProcessRefused);
+            return guard.abort(NativeDemandSessionError::SelectedExtensionProcessRefused);
         }
-        let stage_parent = command
-            .extension_stage_parent
-            .as_ref()
-            .ok_or(NativeDemandSessionError::SelectedExtensionProcessRefused)?
-            .dupe();
+        let Some(stage_parent) = command.extension_stage_parent.as_ref() else {
+            return guard.abort(NativeDemandSessionError::SelectedExtensionProcessRefused);
+        };
         let key =
             SelectedGuestNamespaceFactsKey::new(slug_loading_v2::RuntimeSourceProfileKey::new(
                 slug_loading_v2::SelectedExtensionToolSourceRequestsKey::new(
@@ -177,8 +177,16 @@ impl<'a> ClaimedExtensionCheckpoint<'a> {
                     tool_policy,
                 ),
             ));
-        SelectedExtensionPreparation::new(command, key, stage_parent, previous_images)?
-            .finish(runtime, guard, &observed)
+        let mut preparation = match SelectedExtensionPreparation::new(
+            command,
+            key,
+            stage_parent.dupe(),
+            previous_images,
+        ) {
+            Ok(preparation) => preparation,
+            Err(error) => return guard.abort(error),
+        };
+        preparation.finish(runtime, guard, &observed)
     }
 }
 
@@ -261,6 +269,17 @@ pub(super) struct ActiveSelectedExtension<'a> {
     stage_parent: input_image::CaptureStageParent,
 }
 impl<'a> ActiveSelectedExtension<'a> {
+    // A child-only command can inspect its view but cannot hand it to a
+    // process, attach its tools or issue a replay record.
+    pub(super) fn require_process_execution(&self) -> Result<(), NativeDemandSessionError> {
+        let input = self.guard.command().selected_extension_process.as_ref();
+        if input.is_some_and(|input| input.prepares_scratch_child() || input.probes_scratch_child())
+        {
+            return Err(NativeDemandSessionError::SelectedExtensionProcessRefused);
+        }
+        Ok(())
+    }
+
     #[cfg(all(
         target_os = "linux",
         target_arch = "x86_64",
@@ -274,6 +293,7 @@ impl<'a> ActiveSelectedExtension<'a> {
         crate::runtime::repository_physical_root::SelectedProcessObservation,
         NativeDemandSessionError,
     > {
+        self.require_process_execution()?;
         let command = self
             .guard
             .command
@@ -302,6 +322,7 @@ impl<'a> ActiveSelectedExtension<'a> {
         observation: &mut crate::runtime::repository_physical_root::SelectedProcessObservation,
         previous: Option<&SelectedProcessReplay>,
     ) -> Result<SelectedProcessReplay, NativeDemandSessionError> {
+        self.require_process_execution()?;
         let command = self.guard.command();
         let progress = command
             .workspace_progress
@@ -322,6 +343,7 @@ impl<'a> ActiveSelectedExtension<'a> {
         Option<crate::runtime::repository_physical_root::SelectedWorkspace>,
         NativeDemandSessionError,
     > {
+        self.require_process_execution()?;
         let command = self
             .guard
             .command
@@ -1369,6 +1391,25 @@ impl NativeDemandCommand<'_> {
                     .await
                     .map_err(|error| refused(format!("{error:?}")))?;
             self.runtime.validate_selected_command_scope(scope)?;
+            #[cfg(all(
+                test,
+                feature = "installed-cquery-diagnostic",
+                target_os = "linux",
+                target_arch = "x86_64",
+                target_pointer_width = "64"
+            ))]
+            if input.prepares_scratch_child() {
+                let comparison = self
+                    .runtime
+                    .blocked_query_comparison
+                    .as_ref()
+                    .ok_or_else(|| refused("missing_comparison".into()))?;
+                comparison
+                    .compare(transaction, &observed)
+                    .await
+                    .map_err(|reason| refused(reason.into()))?;
+                self.runtime.validate_selected_command_scope(scope)?;
+            }
             if input.probes_scratch_child() {
                 #[cfg(all(
                     test,

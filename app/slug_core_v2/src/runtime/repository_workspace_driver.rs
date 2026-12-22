@@ -109,6 +109,7 @@ impl WorkspaceRuntime {
 
     pub(super) fn new_command_source_scope(
         &self,
+        limits: source_service::SourceServiceLimits,
     ) -> Result<(Option<Arc<source_service::SourceServiceScope>>, bool), NativeDemandSessionError>
     {
         if let Some(scope) = &self.source_scope {
@@ -126,14 +127,13 @@ impl WorkspaceRuntime {
             let work = std::time::Instant::now() + std::time::Duration::from_secs(27);
             let cleanup = work + std::time::Duration::from_secs(3);
             let workspace = self.repository_materializer.workspace().clone();
-            let limits = source_service::SourceServiceLimits::default();
             let scope = match config.workspace_staging {
                 Some(staging) => source_service::SourceServiceScope::new_command_with_work_budget(
                     workspace,
                     work,
                     cleanup,
                     source_service::SourceServiceLimits {
-                        allow_network: staging.allow_network,
+                        allow_network: limits.allow_network && staging.allow_network,
                         ..limits
                     },
                     staging.work,

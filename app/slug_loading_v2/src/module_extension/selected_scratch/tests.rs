@@ -700,23 +700,46 @@ ext = module_extension(implementation=impl, environ=['FACTOR', 'MISSING', 'FACTO
     }
 }
 
-async fn enable_scratch_child_probe(
-    tx: dice::DiceTransaction,
+fn scratch_child_inputs(
     key: &HostSelectedExtensionOwnerPureObservationKey,
+) -> [SelectedExtensionProcessInput; 2] {
+    [
+        SelectedExtensionProcessInput::probe_scratch_child(key.0.workspace.dupe()),
+        SelectedExtensionProcessInput::prepare_scratch_child(key.0.workspace.dupe()),
+    ]
+}
+
+async fn enable_scratch_child(
+    tx: dice::DiceTransaction,
+    input: &SelectedExtensionProcessInput,
     tracker: &Arc<RepositoryRuleActivationTracker>,
     resources: &slug_bzlmod_v2::SelectedScratchResources,
-) -> (dice::DiceTransaction, SelectedExtensionProcessInput) {
-    let probe = SelectedExtensionProcessInput::probe_scratch_child(key.0.workspace.dupe());
-    let tx = set_scratch_test_process(
+) -> dice::DiceTransaction {
+    set_scratch_test_process(
         tx,
         tracker,
         resources,
-        Some(&probe),
-        Some(probe.dupe()),
+        Some(input),
+        Some(input.dupe()),
         Some(std::time::Instant::now() + std::time::Duration::from_secs(60)),
     )
-    .await;
-    (tx, probe)
+    .await
+}
+
+fn scratch_child_tool_requests(
+    checkpoint: super::selected_scratch::HostSelectedExtensionScratchPrefixKey,
+) -> crate::SelectedExtensionToolSourceRequestsKey {
+    crate::SelectedExtensionToolSourceRequestsKey::new(
+        checkpoint,
+        slug_bzlmod_v2::SelectedToolSourcesPolicy::new(
+            &[slug_bzlmod_v2::SelectedToolOperand {
+                role: slug_bzlmod_v2::SelectedToolRole::Generator,
+                argument_index: 0,
+            }],
+            slug_workspace_v2::ElfMetadataPolicy::default(),
+        )
+        .unwrap(),
+    )
 }
 
 #[tokio::test]
@@ -732,7 +755,8 @@ async fn scratch_child_probe_claims_only_the_current_first_execute_without_repla
         if owner.result().as_ref().is_err())
     );
     tracker.take();
-    let (mut tx, probe) = enable_scratch_child_probe(tx, &key, &tracker, &resources).await;
+    let probe = SelectedExtensionProcessInput::probe_scratch_child(key.0.workspace.dupe());
+    tx = enable_scratch_child(tx, &probe, &tracker, &resources).await;
     let SourcePreparationOutcome::Need(needs) = tx.compute(&key).await.unwrap() else {
         panic!("expected the first Execute after the scratch child");
     };
@@ -767,17 +791,7 @@ async fn scratch_child_probe_claims_only_the_current_first_execute_without_repla
             .await
             .is_err()
     );
-    let tools = crate::SelectedExtensionToolSourceRequestsKey::new(
-        checkpoint,
-        slug_bzlmod_v2::SelectedToolSourcesPolicy::new(
-            &[slug_bzlmod_v2::SelectedToolOperand {
-                role: slug_bzlmod_v2::SelectedToolRole::Generator,
-                argument_index: 0,
-            }],
-            slug_workspace_v2::ElfMetadataPolicy::default(),
-        )
-        .unwrap(),
-    );
+    let tools = scratch_child_tool_requests(checkpoint);
     assert!(
         crate::compute_selected_tool_source_requests(&mut tx, &tools)
             .await
@@ -798,6 +812,86 @@ async fn scratch_child_probe_claims_only_the_current_first_execute_without_repla
     assert!(HostSelectedExtensionOwnerPureObservationKey::equality(
         &original, &restored
     ));
+}
+
+#[tokio::test]
+async fn scratch_child_preparation_rechecks_only_the_live_first_claim() {
+    let extension = SCRATCH_TEST_EXTENSION.replace("ctx.execute(['generator'", "ctx.execute([p");
+    let (tx, key, tracker, resources) =
+        ordinary_checkpoint_test(SCRATCH_TEST_MODULE, &extension).await;
+    let [probe, prepare] = scratch_child_inputs(&key);
+    assert!(probe.probes_scratch_child() && !probe.prepares_scratch_child());
+    assert!(prepare.prepares_scratch_child() && !prepare.probes_scratch_child());
+    let mut tx = enable_scratch_child(tx, &probe, &tracker, &resources).await;
+    let SourcePreparationOutcome::Need(blocked) = tx.compute(&key).await.unwrap() else {
+        panic!("expected a probe checkpoint");
+    };
+    let prior = blocked.only_selected_extension_process_request().unwrap();
+    let refused = crate::claim_discovered_extension_checkpoint(&mut tx, &probe, prior)
+        .await
+        .unwrap();
+    tx = enable_scratch_child(tx, &prepare, &tracker, &resources).await;
+    let SourcePreparationOutcome::Need(needs) = tx.compute(&key).await.unwrap() else {
+        panic!("expected a fresh preparation checkpoint");
+    };
+    let prefix = needs.only_selected_extension_process_request().unwrap();
+    assert_eq!(prefix, prior);
+    assert!(!prefix.same_instance(prior));
+    assert!(
+        crate::claim_discovered_extension_checkpoint(&mut tx, &prepare, prior)
+            .await
+            .is_err()
+    );
+    assert!(prepare.ordinary_predecessor(&refused, &resources).is_err());
+    let claimed = crate::claim_discovered_extension_checkpoint(&mut tx, &prepare, prefix)
+        .await
+        .unwrap();
+    assert!(claimed.prefix().same_instance(prefix));
+    assert_eq!(claimed.execute_site(), refused.execute_site());
+    assert!(
+        prepare
+            .ordinary_predecessor(&claimed, &resources)
+            .unwrap()
+            .is_none()
+    );
+    assert!(!prepare.has_ordinary_replay());
+    let fresh = SelectedExtensionProcessInput::prepare_scratch_child(key.0.workspace.dupe());
+    assert!(fresh.ordinary_predecessor(&claimed, &resources).is_err());
+    assert!(
+        prepare
+            .ordinary_predecessor(&claimed, &scratch_test_resources())
+            .is_err()
+    );
+    let tools = scratch_child_tool_requests(claimed.checkpoint_key());
+    let SourcePreparationOutcome::Complete(Ok(requests)) =
+        crate::compute_selected_tool_source_requests(&mut tx, &tools)
+            .await
+            .unwrap()
+    else {
+        panic!("expected preparation of the first scratch executable");
+    };
+    assert!(requests.prefix().prefix().same_instance(prefix));
+    // A warm result still needs the exact live tracked command.
+    for authority in [probe, fresh] {
+        tx = set_scratch_test_process(
+            tx,
+            &tracker,
+            &resources,
+            Some(&prepare),
+            Some(authority),
+            Some(std::time::Instant::now() + std::time::Duration::from_secs(60)),
+        )
+        .await;
+        assert!(
+            crate::compute_selected_tool_source_requests(&mut tx, &tools)
+                .await
+                .is_err()
+        );
+    }
+    assert_eq!(
+        ordinary_checkpoint_prints(&tracker, "private attempt must not publish"),
+        0
+    );
 }
 
 #[tokio::test]
@@ -826,13 +920,15 @@ async fn scratch_child_probe_preserves_pure_paths_reflection_errors_and_prints()
             "{body}: {original:?}"
         );
         assert_eq!(ordinary_checkpoint_prints(&tracker, "pure"), 1);
-        let (mut tx, _) = enable_scratch_child_probe(tx, &key, &tracker, &resources).await;
-        let observed = tx.compute(&key).await.unwrap();
-        assert!(
-            HostSelectedExtensionOwnerPureObservationKey::equality(&original, &observed),
-            "{body}: {observed:?}"
-        );
-        assert_eq!(ordinary_checkpoint_prints(&tracker, "pure"), 1);
+        for input in scratch_child_inputs(&key) {
+            tx = enable_scratch_child(tx, &input, &tracker, &resources).await;
+            let observed = tx.compute(&key).await.unwrap();
+            assert!(
+                HostSelectedExtensionOwnerPureObservationKey::equality(&original, &observed),
+                "{body}: {observed:?}"
+            );
+            assert_eq!(ordinary_checkpoint_prints(&tracker, "pure"), 1);
+        }
     }
 }
 
@@ -859,21 +955,23 @@ async fn scratch_child_probe_refuses_new_needs_early_execute_and_scratch_only_co
         let extension = format!(
             "def impl(ctx):\n    print('speculative')\n    {before}\n    p = ctx.path('crate').get_child('config.json')\n    {after}\next = module_extension(implementation=impl, environ=['FACTOR','MISSING','FACTOR'])\n"
         );
-        let (tx, key, tracker, resources) =
+        let (mut tx, key, tracker, resources) =
             ordinary_checkpoint_test(SCRATCH_PROVENANCE_DOWNLOAD_MODULE, &extension).await;
-        let (mut tx, _) = enable_scratch_child_probe(tx, &key, &tracker, &resources).await;
-        let outcome = tx.compute(&key).await.unwrap();
-        if ordinary_download {
-            assert!(matches!(&outcome, SourcePreparationOutcome::Need(needs)
-                if needs.selected_extension_downloads().len() == 1
-                    && needs.selected_extension_process_request().is_none()));
-        } else {
-            assert!(
-                matches!(&outcome, SourcePreparationOutcome::Complete(Ok(owner))
-                if owner.result().as_ref().is_err()),
-                "{extension}: {outcome:?}"
-            );
+        for input in scratch_child_inputs(&key) {
+            tx = enable_scratch_child(tx, &input, &tracker, &resources).await;
+            let outcome = tx.compute(&key).await.unwrap();
+            if ordinary_download {
+                assert!(matches!(&outcome, SourcePreparationOutcome::Need(needs)
+                    if needs.selected_extension_downloads().len() == 1
+                        && needs.selected_extension_process_request().is_none()));
+            } else {
+                assert!(
+                    matches!(&outcome, SourcePreparationOutcome::Complete(Ok(owner))
+                    if owner.result().as_ref().is_err()),
+                    "{extension}: {outcome:?}"
+                );
+            }
+            assert_eq!(ordinary_checkpoint_prints(&tracker, "speculative"), 0);
         }
-        assert_eq!(ordinary_checkpoint_prints(&tracker, "speculative"), 0);
     }
 }

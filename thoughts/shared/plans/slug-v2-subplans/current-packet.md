@@ -6,16 +6,16 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 
 ## Next check
 
-Prepare the first locked Query without launching it. Start a fresh,
-offline command with independently reviewed [admission](../../../../app/slug_core_v2/src/runtime/installed_cquery_admission.rs)
-for runtime sources, guest policy and tools. Keep 27 s for work and 3 s
-for cleanup. Preserve pure evaluation until the typed missing scratch
-child. Generic discovery evaluates other owners differently.
+Qualify one locked Query launch in a fresh offline command. Require
+explicit [admission](../../../../app/slug_core_v2/src/runtime/installed_cquery_admission.rs)
+for that launch, the same live first claim and no predecessor. Keep the
+ordinary pure prefix until the typed missing scratch child, 27 s for work
+and 3 s for cleanup. Neither the probe nor preparation may launch.
 
-Require the same live first claim with no predecessor. Reject terminals
-before publication. Check the prepared tools and issued data, explicitly
-discard the view and prove session retirement on a fresh request.
-Keep the no-admission probe refusal-only and generic execution Disabled.
+Check zero exit and empty streams, reap and discard before publication,
+then prove a fresh request still refuses without admission. A mismatch
+must fail without repinning. Keep generic execution Disabled. The
+[Stage 5][stage5] gate still needs Query and locked Generate together.
 
 ## Protected replay
 
@@ -57,27 +57,37 @@ identity before comparing the old rows. Coverage can vary between runs.
 
 ## Current result and next checks
 
-Clean `556a9db9f` plus tree `4f0f698d8` matched the first blocked Execute
-on `cquery //app/slug_cli_v2:slug` (Linux O3, 565 local objects, 8.07 s).
-For the fixture above set `production_edge_profile=installed_no_admission`
-and run the sibling test `installed_ordinary_blocked_query_matches_pins`.
-It uses the ordinary daemon constructor and reads the reviewed admission
-(`1c2c7961…`) only for comparison.
+Clean `5db064118` plus tree `709867178` prepared and discarded the first
+locked Query on `cquery //app/slug_cli_v2:slug` in 9.64 s (Linux O3,
+565 local objects). Use the fixture above with the ordinary daemon
+constructor and these sibling tests. Both use `admission` (`1c2c7961…`)
+only for comparison.
+
+- `installed_ordinary_blocked_query_matches_pins` uses
+  `production_edge_profile=installed_no_admission`.
+- `installed_ordinary_prepares_locked_query_and_discards` uses
+  `production_edge_profile=installed_prepare_only`. Pin the separate
+  `prepare_admission` with `prepare_admission_sha256` (`95778a27…`,
+  reviewed runtime rows and only the ordinal-zero Query).
 
 The live owner `@@rules_rust++crate` reached ordinal zero at
 `@@rules_rust+//crate_universe/private:common_utils.bzl` (0.73.0, SHA-256
 `5f1d1693…`, bytes `[1875,1876)`). The executable download `482b82fc…`
 and 12-word Query grammar matched. DICE rechecked the root `Cargo.Bazel.lock`
 at argv 3 and the derived `bin/cargo` and `bin/rustc` at 9 and 11 in the
-same immutable generation. Changing either expected digest failed at
-the corresponding check. The installed launcher (`0007d4df…`) still
-refused in 8.03 s with identical stderr and empty stdout. This proves
-operand origins. File contents and authority to launch remain separate.
+same immutable generation. Preparation checked the tool images, lock,
+manifest and Cargo config. Swapped roles, an omitted Rustc slot, changed
+site or generator digests and a successor were refused before capture.
 
-The separate protected Cquery passed in 981 s (`84a57f43…`).
-Both lanes covered 184 SourceTargets. The 13 committed tag 26 pairs
-preserved the 11-pair prefix (`25714e01…`), tag 24 and all seven sections.
-At equal coverage, prefix visits fell from 37,430 to 31,797.
+Discard restored accepted state, cleared DICE policy and retired the
+session. A fresh request on that runtime still refused. The installed
+launcher (`916c27d0…`) reproduced the refusal with identical stderr and
+empty stdout in 8.02 s. Neither probe grants launch authority.
+
+Protected Cquery passed in 987 s (`2540ab92…`). Both lanes covered 184
+SourceTargets. The 13 committed tag 26 pairs preserved the six baseline
+pairs (`d0ec5e5a…`), eight unbatched pairs (`db42ad23…`), tag 24 and all
+seven sections. Through pair eight, visits fell from 37,403 to 23,060.
 
 Clean `359edc589` plus tree `a04da2b2c` passed the
 [installed launcher qualification](../../../../tests/v2_fixture_support/installed_repository_qualification/README.md)

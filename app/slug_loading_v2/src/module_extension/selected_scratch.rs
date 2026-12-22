@@ -26,6 +26,7 @@ pub(super) use context::CheckpointContext;
 use context::CheckpointRecorder;
 use context::DiscardPrint;
 use context::RecordingContext;
+use replay::DiscoveryPurpose;
 use replay::ReplayObservationMeter;
 use replay::SelectedExtensionCommandOrigin;
 use replay::SelectedExtensionDiscovery;
@@ -439,8 +440,8 @@ impl Key for ExtensionDiscoveryKey {
         cancellation: &CancellationContext,
     ) -> Self::Value {
         let authority = active_discovery(ctx, &self.0).await?;
-        let probe = authority.probe_scratch_child;
-        if probe && self.0.process_index() != 0 {
+        let child_only = authority.purpose() != DiscoveryPurpose::Ordinary;
+        if child_only && self.0.process_index() != 0 {
             return Err(ReplayError::Foreign.into());
         }
         let outcome = evaluate(
@@ -449,14 +450,14 @@ impl Key for ExtensionDiscoveryKey {
             cancellation,
             EvaluationMode::Discover {
                 authority: &authority,
-                checkpoint_only: probe
+                checkpoint_only: child_only
                     || self.0.process_index() < authority.completed(self.0.owner()),
             },
         )
         .await?;
         // No new demand (including a download) or terminal can escape the
         // retry. The recorded path must actually have a child operation.
-        if probe {
+        if child_only {
             let SourcePreparationOutcome::Complete(Evaluation::Checkpoint(observed)) = &outcome
             else {
                 return Err(SelectedScratchPrefixError::unsupported());
@@ -581,7 +582,7 @@ pub(crate) async fn ordinary_checkpoint_authority(
 ) -> Result<Option<(Arc<SelectedExtensionDiscovery>, Instant)>, SelectedScratchPrefixError> {
     if key.is_ordinary() {
         let authority = active_ordinary_checkpoint(ctx, key).await?;
-        if authority.probe_scratch_child {
+        if authority.purpose() == DiscoveryPurpose::ProbeScratchChild {
             return Err(ReplayError::Inactive.into());
         }
         return Ok(Some((authority, discovery_deadline(ctx)?)));
@@ -609,7 +610,7 @@ pub(crate) async fn reobserve_ordinary_checkpoint(
 ) -> Result<Outcome, SelectedScratchPrefixError> {
     let authority = active_ordinary_checkpoint(ctx, key).await?;
     // Only an explicit claim can re-observe the refusal-only checkpoint.
-    if authority.probe_scratch_child && expected_authority.is_none() {
+    if authority.purpose() == DiscoveryPurpose::ProbeScratchChild && expected_authority.is_none() {
         return Err(ReplayError::Inactive.into());
     }
     if expected_authority.is_some_and(|expected| {
@@ -699,7 +700,7 @@ pub(super) async fn compute_observed_owner(
             }
             SelectedExtensionProcessInput::First(key) => first_process_need(ctx, &key).await,
             SelectedExtensionProcessInput::Discover(discovery) => {
-                if discovery.probe_scratch_child
+                if discovery.purpose() != DiscoveryPurpose::Ordinary
                     && let Some(pure) =
                         try_owner_pure(ctx, owner, PureInvocationsMode::Observed, true).await
                 {

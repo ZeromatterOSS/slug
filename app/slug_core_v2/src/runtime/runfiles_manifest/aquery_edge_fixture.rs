@@ -549,16 +549,12 @@ pub(super) fn bazel_native_environment_text(fixture: &Value) -> Option<Result<Ve
     })
 }
 
-#[test]
-#[ignore = "requires the pinned offline installed self-workspace fixture"]
-fn installed_ordinary_blocked_query_matches_pins() {
-    let fixture = manifest();
-    assert_eq!(fixture["production_edge_profile"], "installed_no_admission");
+fn ordinary_query_inputs(fixture: &Value) -> FixtureInputs {
     let pair: [String; 2] = serde_json::from_value(fixture["registries"].clone()).unwrap();
     assert_ne!(pair[0], pair[1]);
     // Use the release configuration with the ordinary daemon's authority and clock.
-    let inputs = fixture_inputs_with_runtime(
-        &fixture,
+    fixture_inputs_with_runtime(
+        fixture,
         Vec::from(pair),
         true,
         |workspace, helper, expected| {
@@ -566,7 +562,61 @@ fn installed_ordinary_blocked_query_matches_pins() {
             runtime.compare_blocked_query(expected);
             Ok(runtime)
         },
+    )
+}
+
+#[test]
+#[ignore = "requires the pinned offline installed self-workspace fixture"]
+fn installed_ordinary_blocked_query_matches_pins() {
+    let fixture = manifest();
+    assert_eq!(fixture["production_edge_profile"], "installed_no_admission");
+    assert_ordinary_query_blocked(ordinary_query_inputs(&fixture));
+}
+
+#[test]
+#[ignore = "requires the offline installed self-workspace and separate preparation policy"]
+fn installed_ordinary_prepares_locked_query_and_discards() {
+    let fixture = manifest();
+    assert_eq!(fixture["production_edge_profile"], "installed_prepare_only");
+    let authorization = read_pinned(
+        &fixture,
+        "prepare_admission",
+        "prepare_admission_sha256",
+        ADMISSION_BYTES,
     );
+    let inputs = ordinary_query_inputs(&fixture);
+    let (request, root) = inputs
+        .runtime
+        .cquery_command_inputs(
+            "//app/slug_cli_v2:slug",
+            true,
+            true,
+            BzlmodCommandPolicyKey::from_flags(None, false).unwrap(),
+            BzlmodEnvironmentPolicyKey::from_bzlmod_allow_yanked_versions(None).unwrap(),
+            LockfileMode::Off,
+            &inputs.registries,
+            inputs.environment.clone(),
+            inputs.configuration.clone(),
+            inputs.archive_policy.clone(),
+        )
+        .unwrap();
+    let elapsed = inputs
+        .runtime
+        .qualify_locked_query_preparation(
+            request,
+            root,
+            Box::leak(authorization.into_boxed_slice()),
+        )
+        .unwrap_or_else(|error| panic!("locked Query preparation failed: {error}"));
+    // A fresh request on this same runtime must still refuse without admission.
+    assert_ordinary_query_blocked(inputs);
+    println!(
+        "SLUG_PREPARED_QUERY ordinal=0 discarded=true elapsed_ms={}",
+        elapsed.as_millis()
+    );
+}
+
+fn assert_ordinary_query_blocked(inputs: FixtureInputs) {
     let mut refused = false;
     let result = inputs.runtime.cquery_command_with_preparation_diagnostic(
         "//app/slug_cli_v2:slug",

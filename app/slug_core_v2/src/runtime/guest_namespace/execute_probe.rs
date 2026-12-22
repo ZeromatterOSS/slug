@@ -1660,6 +1660,84 @@ ext = module_extension(implementation=_ext)
     fixture
 }
 
+#[cfg(feature = "installed-cquery-diagnostic")]
+#[test]
+fn child_preparation_rejects_mixed_claim_and_terminal_before_publication() {
+    let mut fixture = Fixture::new(
+        r#"
+def _ext(ctx):
+    p = ctx.path('config').get_child('input')
+    ctx.execute(['generator', p])
+ext = module_extension(implementation=_ext)
+"#,
+    );
+    enable_ordinary_test_workspaces(&mut fixture);
+    let runtime = &fixture.runtime;
+    let start = || {
+        runtime
+            .start_child_preparation(NativeDemandRequestInputBundle {
+                lockfile_mode: LockfileMode::Off,
+                ..NativeDemandRequestInputBundle::normalized_initial()
+            })
+            .unwrap()
+    };
+    let path = fixture.workspace.path().join("other");
+    fs::write(&path, b"unrelated observation").unwrap();
+    let root = OrdinaryCheckpointWithObservation {
+        root: proof_query(&fixture),
+        path: Some(PathObservationDemand::new(
+            PathObservationNamespace::Host,
+            NormalizedAbsolutePath::new(path).unwrap(),
+            PathObservationOperation::FileBytes,
+        )),
+    };
+    assert!(matches!(
+        runtime.drive_guarded_command_attempts(root, start(), None, None, None),
+        Err(
+            NativeDemandSessionError::SelectedExtensionCheckpointRefused {
+                stage: "dispatch",
+                ordinal: 0,
+                ..
+            }
+        )
+    ));
+    fixture.replace(
+        r#"
+def _ext(ctx):
+    print("no publication")
+    fail("unexpected terminal")
+ext = module_extension(implementation=_ext)
+"#,
+    );
+    assert!(matches!(
+        runtime.drive_guarded_command_attempts(proof_query(&fixture), start(), None, None, None),
+        Err(NativeDemandSessionError::SelectedExtensionProcessRefused)
+    ));
+    let trace = runtime.native_demand_sessions.take_trace();
+    assert_eq!(
+        trace
+            .iter()
+            .filter(|e| **e == NativeDemandTestTrace::AttemptTransactionDroppedBeforeAbort)
+            .count(),
+        2
+    );
+    assert!(!trace.iter().any(|e| matches!(
+        e,
+        NativeDemandTestTrace::MaterializerAccepted
+            | NativeDemandTestTrace::AcceptedSnapshotReplaced
+            | NativeDemandTestTrace::OutputBufferMoved
+    )));
+    assert_selected_process_input_revoked(&fixture);
+    let mut guard = start();
+    let scope = guard.command().extension_discovery_scope().unwrap();
+    assert_eq!(
+        scope.check_network(),
+        Err(source_service::SourceServiceError::NetworkDisabled)
+    );
+    guard.discard().unwrap();
+    fixture.restored();
+}
+
 #[test]
 fn ordinary_query_claims_the_live_extension_checkpoint() {
     claimed_ordinary_checkpoint_fixture(false);

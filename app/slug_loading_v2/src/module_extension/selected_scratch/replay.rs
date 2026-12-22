@@ -42,8 +42,9 @@ impl SelectedExtensionReplay {
             CheckpointOrigin::Private => {
                 observed.prefix() == prefix && prefix.predecessor() == previous.map(Self::result)
             }
-            CheckpointOrigin::Ordinary(_) => {
-                observed.prefix().same_instance(prefix)
+            CheckpointOrigin::Ordinary(origin) => {
+                *origin.0 == DiscoveryPurpose::Ordinary
+                    && observed.prefix().same_instance(prefix)
                     && Self::matches_predecessor(previous, prefix)
             }
         };
@@ -180,12 +181,15 @@ pub struct SelectedExtensionDiscovery {
     pub(super) workspace: NormalizedAbsolutePath,
     pub(super) policy: slug_bzlmod_v2::SelectedScratchPolicy,
     pub(super) origin: SelectedExtensionCommandOrigin,
-    pub(super) probe_scratch_child: bool,
     generation: usize,
     histories: Option<BudgetedImageBlock<Vec<SelectedExtensionReplay>>>,
 }
 
 impl SelectedExtensionDiscovery {
+    pub(super) fn purpose(&self) -> DiscoveryPurpose {
+        *self.origin.0
+    }
+
     fn histories(&self) -> &[SelectedExtensionReplay] {
         self.histories
             .as_ref()
@@ -217,9 +221,17 @@ impl SelectedExtensionDiscovery {
     }
 }
 
-/// Provenance common to all preparation stages of one command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Allocative)]
+pub(super) enum DiscoveryPurpose {
+    Ordinary,
+    ProbeScratchChild,
+    PrepareScratchChild,
+}
+
+/// Keep the immutable purpose with the command identity so a prepared
+/// checkpoint cannot acquire replay authority after discovery has retired.
 #[derive(Debug, Clone, Allocative, Dupe)]
-pub(super) struct SelectedExtensionCommandOrigin(Arc<()>);
+pub(super) struct SelectedExtensionCommandOrigin(Arc<DiscoveryPurpose>);
 
 impl PartialEq for SelectedExtensionCommandOrigin {
     fn eq(&self, other: &Self) -> bool {
@@ -866,7 +878,7 @@ mod tests {
         assert!(admitted > shell);
 
         memo.0.get().state.lock().unwrap().stage = Some(MemoStage {
-            origin: SelectedExtensionCommandOrigin(Arc::new(())),
+            origin: SelectedExtensionCommandOrigin(Arc::new(DiscoveryPurpose::Ordinary)),
             generation: 2,
             authority: Weak::new(),
             deadline: Instant::now(),
@@ -952,7 +964,7 @@ mod tests {
         assert_eq!(memo.descriptor_usage(), (shell, shell));
         let slots = memo.reserve_slots(1).unwrap();
         memo.0.get().state.lock().unwrap().stage = Some(MemoStage {
-            origin: SelectedExtensionCommandOrigin(Arc::new(())),
+            origin: SelectedExtensionCommandOrigin(Arc::new(DiscoveryPurpose::Ordinary)),
             generation: 0,
             authority: Weak::new(),
             deadline: Instant::now(),
@@ -1006,29 +1018,48 @@ impl SelectedExtensionProcessInput {
         workspace: NormalizedAbsolutePath,
         policy: slug_bzlmod_v2::SelectedScratchPolicy,
     ) -> Self {
-        Self::discovery(workspace, policy, false)
+        Self::discovery(workspace, policy, DiscoveryPurpose::Ordinary)
     }
 
     /// Keep ordinary pure evaluation. A missing scratch get_child may only
     /// produce a first checkpoint for refusal by the owning command.
     pub fn probe_scratch_child(workspace: NormalizedAbsolutePath) -> Self {
-        Self::discovery(workspace, SelectedScratchPolicy::plain(), true)
+        Self::discovery(
+            workspace,
+            SelectedScratchPolicy::plain(),
+            DiscoveryPurpose::ProbeScratchChild,
+        )
     }
 
     pub fn probes_scratch_child(&self) -> bool {
-        matches!(self, Self::Discover(discovery) if discovery.probe_scratch_child)
+        matches!(self, Self::Discover(d) if d.purpose() == DiscoveryPurpose::ProbeScratchChild)
+    }
+
+    /// Start a fresh pure-first command that may prepare its first scratch
+    /// child checkpoint. It cannot extend a probe or record a process result.
+    #[doc(hidden)]
+    pub fn prepare_scratch_child(workspace: NormalizedAbsolutePath) -> Self {
+        Self::discovery(
+            workspace,
+            SelectedScratchPolicy::plain(),
+            DiscoveryPurpose::PrepareScratchChild,
+        )
+    }
+
+    #[doc(hidden)]
+    pub fn prepares_scratch_child(&self) -> bool {
+        matches!(self, Self::Discover(d) if d.purpose() == DiscoveryPurpose::PrepareScratchChild)
     }
 
     fn discovery(
         workspace: NormalizedAbsolutePath,
         policy: SelectedScratchPolicy,
-        probe_scratch_child: bool,
+        purpose: DiscoveryPurpose,
     ) -> Self {
         Self::Discover(Arc::new(SelectedExtensionDiscovery {
             workspace,
             policy,
-            origin: SelectedExtensionCommandOrigin(Arc::new(())),
-            probe_scratch_child,
+            origin: SelectedExtensionCommandOrigin(Arc::new(purpose)),
             generation: 0,
             histories: None,
         }))
@@ -1050,7 +1081,7 @@ impl SelectedExtensionProcessInput {
         let Self::Discover(discovery) = self else {
             return Err(ReplayError::Inactive.into());
         };
-        if discovery.probe_scratch_child {
+        if discovery.purpose() == DiscoveryPurpose::ProbeScratchChild {
             return Err(ReplayError::Inactive.into());
         }
         let key = observed.checkpoint_key();
@@ -1083,7 +1114,7 @@ impl SelectedExtensionProcessInput {
         let Self::Discover(discovery) = self else {
             return Err(ReplayError::Inactive.into());
         };
-        if discovery.probe_scratch_child {
+        if discovery.purpose() != DiscoveryPurpose::Ordinary {
             return Err(ReplayError::Inactive.into());
         }
         let prefix = next.result().prefix();
