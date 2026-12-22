@@ -6,17 +6,16 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 
 ## Next check
 
-Continue at `@@rules_java++toolchains+local_jdk`. Check the 9.1.0
-extension's 81 ordered calls, preserving repeated imports across modules.
-Grant only ordinal six. Verify absent `JAVA_HOME` and the command's
-missing `javac` observations on both entries of `PATH=/usr/bin:/bin`.
+Continue at `@@rules_java++toolchains+remote_jdk8_linux_toolchain_config_repo`.
+Verify the 37 configuration repositories as one ordered group. Follow
+MODULE registration order, starting with ordinals 10 and 8. Authenticate
+each individual request against the existing 81-call certificate. Admit
+only the configuration rule, never its paired JDK archive.
 
-On the [no-JDK path](wp1095-local-jdk-file-effects-2026-10-10.json),
-require 0755 `WORKSPACE`, `Exists("nosystemjdk/bin/java")` returning
-false without mutation, then 0644 `BUILD.bazel` with the live path
-in the diagnostic. Count two files and three records. Check the
-`fail_rule.bzl` load and both runtime registrations. Stop on a different
-host branch, before any Java process or remote JDK download.
+Check both executable files against the canonical workspace name and
+the rule's `build_file`. Require the original BUILD read, two settings,
+the select alias and both runtime declarations. Distinguish the target
+and execution constraints. Stop before unrelated work or downloads.
 
 Keep the reviewed scope fixed before discovery and check each complete
 request before I/O. Use the original offline writer, 27 s work plus 3 s
@@ -63,8 +62,8 @@ identity before comparing the old rows. Coverage can vary between runs.
 
 ## Current result and next checks
 
-Clean `b601e8e76` plus tree `dfb6da970` resumed `cquery //app/slug_cli_v2:slug`
-in 16.04 s (Linux O3, 565 local objects). The [original root](../../../../app/slug_core_v2/src/runtime/guest_namespace/configured.rs)
+Clean `b540ba739` plus tree `b60e94400` resumed `cquery //app/slug_cli_v2:slug`
+in 16.21 s (Linux O3, 565 local objects). The [original root](../../../../app/slug_core_v2/src/runtime/guest_namespace/configured.rs)
 requested `@@rules_rust++crate+slug_crates` at ordinal zero.
 The [writer](../../../../app/slug_core_v2/src/runtime/guest_namespace/file_writer.rs)
 completed 223 files in 30 batches. Each [batch](../../../../app/slug_core_v2/src/runtime/source_preparation/locked_query/hub_files.rs)
@@ -154,8 +153,19 @@ The proxy permit verified the extension's single call and one batch of
 two executable files, `BUILD.bazel` and `proxy.bzl`, then the empty 0644
 `REPO.bazel`. The [package check](../../../../app/slug_core_v2/src/runtime/guest_namespace/java_proxy_load.rs)
 matched the archive's `java_toolchain_alias.bzl` and `java_common.bzl`
-to the generated module and the root's original reads. After 125 path
-retries Cquery stopped at the sole `local_jdk` reservation.
+to the generated module and the root's original reads.
+
+The [local JDK permit](../../../../app/slug_core_v2/src/runtime/guest_namespace/jdk_reservation.rs)
+matched 81 ordered calls and 46 imports across two modules. Only ordinal
+six advanced. With `JAVA_HOME` absent, both [javac lookups](../../../../app/slug_core_v2/src/runtime/guest_namespace/jdk_lookup.rs)
+ended at missing leaves. Between the 0755 `WORKSPACE` and 0644 `BUILD.bazel`
+writes, [Exists](../../../../app/slug_core_v2/src/runtime/source_preparation/locked_query/jdk_files.rs)
+returned false for `nosystemjdk/bin/java` without changing the tree.
+The [package](../../../../app/slug_core_v2/src/runtime/guest_namespace/jdk_load.rs)
+matched the live root in the diagnostic, the fresh `fail_rule.bzl` load
+and both registrations on the [no-JDK path](wp1095-local-jdk-file-effects-2026-10-10.json).
+After 132 path retries the sole request was the Linux JDK 8 configuration
+repository. No Java process or JDK download ran.
 
 The same offline writer ran Query and Generate once each. The 903
 captured entries and `Cargo.Bazel.lock` (`b5283ccd…`) matched the hub,
@@ -163,7 +173,7 @@ captured entries and `Cargo.Bazel.lock` (`b5283ccd…`) matched the hub,
 verified nine root imports and the hub, Linux x86-64 protoc and Git
 routes. Selection covered their observations, four watched inputs and
 two ordered warnings. Discard restored DICE and accepted state. A fresh
-request refused, as did the ordinary launcher (`1839db94…`, 8.01 s).
+request refused, as did the ordinary launcher (`e65eb695…`, 8.01 s).
 
 Use the fixture above with the ordinary daemon constructor. These tests
 use `admission` (`1c2c7961…`) only for comparison. For each separate
@@ -189,6 +199,7 @@ policy file also pin its `<field>_sha256` in the manifest.
 | `installed_ordinary_consumes_locked_apple_and_discards` | `installed_locked_apple` | `apple_admission` `df68cbbc…` | Through the Apple archive and 36 registrations |
 | `installed_ordinary_consumes_locked_proto_java_and_discards` | `installed_locked_proto_java` | `proto_java_admission` `ecbd15d3…` | Through both Protobuf packages and Java toolchains |
 | `installed_ordinary_consumes_locked_java_proxy_and_discards` | `installed_locked_java_proxy` | `java_proxy_admission` `809527c6…` | Through the Java package’s generated proxy load |
+| `installed_ordinary_consumes_locked_local_jdk_and_discards` | `installed_locked_local_jdk` | `local_jdk_admission` `f7494347…` | Through both missing-JDK runtime declarations |
 
 Use the [reviewed policy](../../../../app/slug_core_v2/src/runtime/installed_cquery_admission.rs)
 with runtime rows and just the Query row for preparation. Prefix those
@@ -198,7 +209,7 @@ From handoff onward, prefix the full reviewed body with the exact
 header and LF. For these `installed_locked_<suffix>` modes, replace
 underscores in the suffix with hyphens and use `slug-locked-<suffix>-v1`
 (e.g. `slug-locked-proto-java-v1`). Check dispatch order and the receipt
-after discard and fresh refusal. All 247 altered policies stopped before
+after discard and fresh refusal. All 271 altered policies stopped before
 dispatch.
 
 Both calls from `@@rules_rust++crate` reached
@@ -209,11 +220,11 @@ matched 24 words with the workspace root from `MODULE.bazel` at 11 and
 Cargo and Rustc at 21 and 23. Both used the same config and splicing
 manifest at 5 and 7.
 
-Protected Cquery passed in 982 s (`8297d9ef…`). Both lanes covered 182
+Protected Cquery passed in 981 s (`72888ef1…`). Both lanes covered 182
 SourceTargets. The 13 committed tag 26 pairs preserved the baseline's
-first 11 pairs (`d05d4dee…`) and the unbatched run's first 11 (`d05d4dee…`).
+first 11 pairs (`68b0e559…`) and the unbatched run's first 11 (`68b0e559…`).
 Tag 24 and all seven sections agreed. Through pair 11, visits fell from
-37,474 to 31,841.
+37,183 to 31,549.
 
 Clean `359edc589` plus tree `a04da2b2c` passed the
 [installed launcher qualification](../../../../tests/v2_fixture_support/installed_repository_qualification/README.md)
@@ -471,7 +482,8 @@ requires admission. The installed diagnostic proves ordinary command
 custody through owner replay, the hub and registry loads, host constraints,
 the Rust toolchain inventory, shell rule imports, Linux WinSDK package,
 C++ declarations, shell and Apple registrations, the Protobuf and Java
-toolchain BUILD files and Java’s compatibility proxy.
+toolchain BUILD files, Java’s compatibility proxy and both missing-JDK
+runtime declarations.
 Full graph completion and publication remain open.
 
 The Stage 10 action graph comparison and isolated REAPI fixed point follow

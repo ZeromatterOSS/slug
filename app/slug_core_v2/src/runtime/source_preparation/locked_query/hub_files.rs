@@ -1,4 +1,4 @@
-//! Ordered File and Template proofs for the locked generated repositories.
+//! Ordered workspace proofs for the locked generated repositories.
 use std::sync::Arc;
 
 use sha2::Digest;
@@ -31,6 +31,14 @@ pub(in crate::runtime::dice) use cc_template::CC_TEMPLATE;
 pub(in crate::runtime::dice) use cc_template::verify_cc_build;
 pub(in crate::runtime::dice) use cc_template::verify_cc_source;
 pub(in crate::runtime::dice) use cc_template::verify_cc_spec;
+
+#[path = "jdk_files.rs"]
+mod jdk_files;
+pub(in crate::runtime::dice) use jdk_files::JDK_REPO;
+pub(in crate::runtime::dice) use jdk_files::jdk_message;
+pub(in crate::runtime::dice) use jdk_files::verify_jdk_build;
+pub(in crate::runtime::dice) use jdk_files::verify_jdk_prefix;
+pub(in crate::runtime::dice) use jdk_files::verify_jdk_spec;
 
 type Contents = SmallMap<Key, Value>;
 type Check<T> = Result<T, &'static str>;
@@ -358,6 +366,9 @@ pub(in crate::runtime::dice) fn verify_batch(
     if !transcript.is_exact_next_request(request) {
         return Err("foreign_generated_predecessor");
     }
+    if transcript.reservation().repository().as_str() == JDK_REPO {
+        return jdk_files::verify_offer(transcript, demand);
+    }
     let files = files(transcript)?;
     match files {
         Files::Cc => cc_template::verify_declaration(demand)?,
@@ -397,6 +408,16 @@ pub(in crate::runtime::dice) fn verify_realization(
         || realization.transcript() != transcript
     {
         return Err("foreign_generated_realization");
+    }
+    if transcript.reservation().repository().as_str() == JDK_REPO {
+        verify_jdk_prefix(transcript)?;
+        if transcript.records().len() != 3
+            || realization.created_repo_boundary().is_some()
+            || realization.final_state() != transcript.current()
+        {
+            return Err("incomplete_jdk_realization");
+        }
+        return Ok(());
     }
     let files = files(transcript)?;
     let state = realization.final_state();
@@ -533,11 +554,19 @@ mod tests {
     }
 
     fn transcript(repo: &str, spec: RepoSpec) -> RepositoryWorkspaceTranscript {
+        transcript_at(repo, spec, 0)
+    }
+
+    pub(super) fn transcript_at(
+        repo: &str,
+        spec: RepoSpec,
+        ordinal: usize,
+    ) -> RepositoryWorkspaceTranscript {
         let reservation = RepositoryWorkspaceReservation::new(
             NormalizedAbsolutePath::new("/workspace").unwrap(),
             crate::runtime::dice::physical_root_owner_for_test(),
             CanonicalRepoName::new(repo).unwrap(),
-            0,
+            ordinal,
             Arc::new(spec),
             NormalizedAbsolutePath::new("/external/hub").unwrap(),
             PathObservationInstanceId::new(1),
@@ -548,7 +577,7 @@ mod tests {
         RepositoryWorkspaceTranscript::new(Arc::new(reservation), 0o755).unwrap()
     }
 
-    fn file(path: &str, bytes: &[u8]) -> RepositoryWorkspaceOperation {
+    pub(super) fn file(path: &str, bytes: &[u8]) -> RepositoryWorkspaceOperation {
         RepositoryWorkspaceOperation::File {
             path: path.into(),
             body: bytes.to_vec().into(),
@@ -568,7 +597,7 @@ mod tests {
         ))
     }
 
-    fn append(
+    pub(super) fn append(
         tx: &RepositoryWorkspaceTranscript,
         op: RepositoryWorkspaceOperation,
     ) -> RepositoryWorkspaceTranscript {

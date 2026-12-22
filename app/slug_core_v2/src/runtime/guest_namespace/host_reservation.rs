@@ -40,6 +40,7 @@ use crate::runtime::dice::source_preparation::locked_query::APPLE_REPO;
 use crate::runtime::dice::source_preparation::locked_query::CC_REPO;
 use crate::runtime::dice::source_preparation::locked_query::HOST_REPO;
 use crate::runtime::dice::source_preparation::locked_query::JAVA_PROXY_REPO;
+use crate::runtime::dice::source_preparation::locked_query::JDK_REPO;
 use crate::runtime::dice::source_preparation::locked_query::SHELL_REPO;
 use crate::runtime::dice::source_preparation::locked_query::TOOLCHAINS_ORDINAL;
 use crate::runtime::dice::source_preparation::locked_query::TOOLCHAINS_REPO;
@@ -48,9 +49,13 @@ use crate::runtime::dice::source_preparation::locked_query::verify_apple_spec;
 use crate::runtime::dice::source_preparation::locked_query::verify_cc_spec;
 use crate::runtime::dice::source_preparation::locked_query::verify_host_spec;
 use crate::runtime::dice::source_preparation::locked_query::verify_java_proxy_spec;
+use crate::runtime::dice::source_preparation::locked_query::verify_jdk_spec;
 use crate::runtime::dice::source_preparation::locked_query::verify_shell_spec;
 use crate::runtime::dice::source_preparation::locked_query::verify_toolchains_spec;
 use crate::runtime::dice::source_preparation::locked_query::verify_winsdk_spec;
+
+#[path = "jdk_reservation.rs"]
+mod jdk;
 
 const NAME: &str = "host_platform";
 const TOOLCHAINS: &str = "rust_toolchains";
@@ -74,6 +79,7 @@ enum Selection {
     Shell,
     Apple,
     JavaProxy,
+    LocalJdk,
 }
 
 fn reservation(need: &SourcePreparationNeeds) -> Option<&RepositoryWorkspaceReservationDemand> {
@@ -158,6 +164,14 @@ pub(super) async fn verify_java_proxy(
     verify_selected(tx, command, need, Selection::JavaProxy).await
 }
 
+pub(super) async fn verify_local_jdk(
+    tx: &mut dice::DiceTransaction,
+    command: &NativeDemandCommand<'_>,
+    need: &SourcePreparationNeeds,
+) -> Result<(), NativeDemandSessionError> {
+    verify_selected(tx, command, need, Selection::LocalJdk).await
+}
+
 async fn verify_selected(
     tx: &mut dice::DiceTransaction,
     command: &NativeDemandCommand<'_>,
@@ -175,6 +189,7 @@ async fn verify_selected(
                 Selection::Shell => "locked_shell_reservation",
                 Selection::Apple => "locked_apple_reservation",
                 Selection::JavaProxy => "locked_java_proxy_reservation",
+                Selection::LocalJdk => "locked_local_jdk_reservation",
             },
             reason: reason.into(),
         };
@@ -201,6 +216,7 @@ async fn verify_selected(
             "rules_java++compatibility_proxy",
             0,
         ),
+        Selection::LocalJdk => (JDK_REPO, jdk::NAME, "rules_java++toolchains", jdk::ORDINAL),
     };
     let kind = match selection {
         Selection::Host
@@ -208,7 +224,8 @@ async fn verify_selected(
         | Selection::Cc
         | Selection::Shell
         | Selection::Apple
-        | Selection::JavaProxy => HostSelectedExtensionOwnerKind::ModuleExtension,
+        | Selection::JavaProxy
+        | Selection::LocalJdk => HostSelectedExtensionOwnerKind::ModuleExtension,
         Selection::Winsdk => HostSelectedExtensionOwnerKind::InnateRepositoryRule,
     };
     let demand = reservation(need).ok_or_else(|| refused("expected_single_reservation"))?;
@@ -230,6 +247,7 @@ async fn verify_selected(
         Selection::Shell => verify_shell_spec(demand.repo_spec()),
         Selection::Apple => verify_apple_spec(demand.repo_spec()),
         Selection::JavaProxy => verify_java_proxy_spec(demand.repo_spec()),
+        Selection::LocalJdk => verify_jdk_spec(demand.repo_spec()),
     }
     .map_err(refused)?;
     if !matches!(demand.find_in(epoch), Ok(None))
@@ -266,6 +284,7 @@ async fn verify_selected(
             | Selection::Shell
             | Selection::Apple
             | Selection::JavaProxy
+            | Selection::LocalJdk
     ) {
         let platform = tx
             .compute(&RepositoryPlatformKey::new(key.workspace().clone()))
@@ -354,6 +373,28 @@ async fn verify_selected(
             symbol == "apple_cc_configure_extension"
                 && label
                     == &CanonicalLabel::parse("@@apple_support+//crosstool:setup.bzl").unwrap(),
+        )
+    } else if matches!(selection, Selection::LocalJdk) {
+        let metadata = Profile::RulesJava.module();
+        if !matches!(module.identity(), HostCanonicalSelectedModuleIdentity::Module {
+            name, normalized_version
+        } if (name, normalized_version) == metadata)
+            || !selected_namespace(
+                owner,
+                route,
+                &[
+                    (metadata.0, Profile::RulesJava.repo()),
+                    (jdk::NAME, JDK_REPO),
+                ],
+            )
+        {
+            return Err(refused("jdk_owner_mapping"));
+        }
+        jdk::verify_imports(owner, route).map_err(refused)?;
+        (
+            metadata,
+            symbol == "toolchains"
+                && label == &CanonicalLabel::parse("@@rules_java+//java:extensions.bzl").unwrap(),
         )
     } else if matches!(selection, Selection::JavaProxy) {
         let profile = Profile::RulesJava;
@@ -456,6 +497,17 @@ async fn verify_selected(
         // Bind the original read witness to this route's observation too.
         for file in super::registry_read::APPLE_FILES {
             check_file(file.path, file.len, file.sha256)?;
+        }
+        return verify_certificate(tx, route, demand, name)
+            .await
+            .map_err(refused);
+    }
+    if matches!(selection, Selection::LocalJdk) {
+        Profile::RulesJava
+            .verify(command, &entry.request)
+            .map_err(refused)?;
+        for &(path, len, sha) in jdk::DECLARATIONS {
+            check_file(path, len, sha)?;
         }
         return verify_certificate(tx, route, demand, name)
             .await
@@ -564,8 +616,7 @@ async fn verify_certificate(
     let Some((repo, spec, internal, mapping)) = rows.nth(key.ordinal()) else {
         return Err("missing_owner_row");
     };
-    if rows.len() != usize::from(matches!(name, CC | APPLE))
-        || repo != key.repository()
+    if repo != key.repository()
         || spec != demand.repo_spec().as_ref()
         || internal != name
         || mapping.context_repo() != repo
@@ -575,6 +626,12 @@ async fn verify_certificate(
             .map(|(a, c)| (a, c))
             .eq(mapping.entries().iter())
     {
+        return Err("changed_owner_certificate");
+    }
+    if name == jdk::NAME {
+        return jdk::verify_calls(certificate);
+    }
+    if rows.len() != usize::from(matches!(name, CC | APPLE)) {
         return Err("changed_owner_certificate");
     }
     // cc/extensions.bzl:20-22 and crosstool/setup.bzl:7-8 call the

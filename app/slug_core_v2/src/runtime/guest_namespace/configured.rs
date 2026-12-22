@@ -25,6 +25,10 @@ mod host_reservation;
 mod hub_load;
 #[path = "java_proxy_load.rs"]
 mod java_proxy_load;
+#[path = "jdk_load.rs"]
+mod jdk_load;
+#[path = "jdk_lookup.rs"]
+mod jdk_lookup;
 #[path = "next_repository.rs"]
 mod next_repository;
 #[path = "registry_profile.rs"]
@@ -56,6 +60,7 @@ enum Stage {
     FromArchive(Writer, Rule, Option<rule_source::Issued>),
     Shell(Writer, PathObservationDemand),
     JavaProxy(Writer, PathObservationDemand),
+    LocalJdk(Writer, PathObservationDemand),
 }
 
 // The transaction authenticates exactly the next step. Only the drained
@@ -72,6 +77,8 @@ enum Grant {
     ShellWrite,
     Apple,
     JavaProxy,
+    LocalJdk,
+    JdkWrite,
 }
 
 impl Grant {
@@ -256,6 +263,22 @@ impl Stage {
                 writer.check_stop(need)?;
                 java_proxy_load::verify(tx, command, &writer.reservation, proxy).await?;
                 next_repository::report_frontier(need, "JAVA_PROXY")?;
+                if goal >= ConfiguredGoal::ConsumeLocalJdk {
+                    rule_environment::require_jdk_search(
+                        &command.inputs.request.repository_environment,
+                    )?;
+                    host_reservation::verify_local_jdk(tx, command, need).await?;
+                    return Ok(Grant::LocalJdk);
+                }
+            }
+            Self::LocalJdk(writer, module) if writer.materialized => {
+                writer.check_stop(need)?;
+                jdk_load::verify(tx, command, &writer.reservation, module).await?;
+                next_repository::report_frontier(need, "LOCAL_JDK")?;
+            }
+            Self::LocalJdk(_, _) if !need.workspace_operations().is_empty() => {
+                jdk_lookup::verify(tx, command).await?;
+                return Ok(Grant::JdkWrite);
             }
             _ => {}
         }
@@ -290,6 +313,8 @@ pub(super) fn resume(
         apple: None,
         apple_env_names: 0,
         java_proxy: None,
+        local_jdk: None,
+        jdk_env_names: 0,
     };
     loop {
         check(guard.command())?;
@@ -388,6 +413,20 @@ pub(super) fn resume(
                     return Err(refused("missing_shell_lookup"));
                 }
             }
+            Stage::LocalJdk(writer, _) if !writer.materialized => {
+                if rule_environment::retry(
+                    command,
+                    &need,
+                    rule_environment::JDK,
+                    writer.receipt().records != 0,
+                    &mut receipt.jdk_env_names,
+                )? {
+                    continue;
+                }
+                if !need.workspace_operations().is_empty() && !matches!(grant, Grant::JdkWrite) {
+                    return Err(refused("missing_javac_lookup"));
+                }
+            }
             _ => {}
         }
         if let Stage::Hub(writer)
@@ -396,7 +435,8 @@ pub(super) fn resume(
         | Stage::WinSdk(writer)
         | Stage::FromArchive(writer, _, _)
         | Stage::Shell(writer, _)
-        | Stage::JavaProxy(writer, _) = &mut stage
+        | Stage::JavaProxy(writer, _)
+        | Stage::LocalJdk(writer, _) = &mut stage
             && !writer.materialized
         {
             if !need.repository_materializations().is_empty() {
@@ -526,6 +566,18 @@ pub(super) fn resume(
             }
             Stage::JavaProxy(writer, _) => {
                 receipt.java_proxy = Some(writer.receipt());
+                if goal == ConfiguredGoal::ConsumeJavaProxy {
+                    return Ok(receipt);
+                }
+                if !matches!(grant, Grant::LocalJdk) {
+                    return Err(refused("missing_local_jdk_grant"));
+                }
+                let writer = Writer::reserve(command, &need)?;
+                let module = jdk_load::pending(command, &writer.reservation)?;
+                Stage::LocalJdk(writer, module)
+            }
+            Stage::LocalJdk(writer, _) => {
+                receipt.local_jdk = Some(writer.receipt());
                 return Ok(receipt);
             }
             // rules_cc is already present when its toolchain rule asks

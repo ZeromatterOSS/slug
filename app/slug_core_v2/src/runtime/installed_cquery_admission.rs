@@ -52,6 +52,7 @@ pub(super) enum ConfiguredGoal {
     ConsumeApple,
     ConsumeProtoJava,
     ConsumeJavaProxy,
+    ConsumeLocalJdk,
 }
 
 pub(super) struct InstalledCqueryAdmission {
@@ -306,6 +307,10 @@ impl InstalledCqueryAdmission {
                 "slug-locked-java-proxy-v1\n",
                 "missing locked java proxy authorization",
             ),
+            ConsumeLocalJdk => (
+                "slug-locked-local-jdk-v1\n",
+                "missing locked local jdk authorization",
+            ),
         };
         let body = bytes.strip_prefix(prefix.as_bytes()).context(reason)?;
         Self::parse_locked_pair(body, expected)
@@ -528,6 +533,7 @@ fn locked_pair_launch_requires_its_own_envelope_and_both_pins() {
         (ConsumeApple, "slug-locked-apple-v1\n"),
         (ConsumeProtoJava, "slug-locked-proto-java-v1\n"),
         (ConsumeJavaProxy, "slug-locked-java-proxy-v1\n"),
+        (ConsumeLocalJdk, "slug-locked-local-jdk-v1\n"),
     ];
     for (goal, header) in goals {
         let parse =

@@ -75,6 +75,10 @@ Protobuf BUILD reads before admitting Java, then require Java's
 toolchain BUILD in its own generation. The proxy permit continues through
 the Java compatibility repository. Check both executable writes and
 trace the generated module back to the original toolchain package.
+The local JDK permit checks the 81 ordered calls and grants only ordinal
+six. Require absent `JAVA_HOME`, both missing `javac` leaves and a nonmutating
+negative `Exists` between the two writes. Bind the diagnostic to the
+reserved root and check both registrations without analyzing `:jdk`.
 Compiler discovery and toolchain selection remain open.
 Locked archive acquisition checks the live offline command scope before
 and after I/O. The daemon retains its separate lifetime checks.

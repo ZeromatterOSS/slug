@@ -1,4 +1,4 @@
-//! Witness a selected MODULE wildcard and the generated package it reads.
+//! Witness selected MODULE registrations and the generated package they read.
 //! Other registration rows can still need unrelated repositories.
 use slug_bzlmod_v2::HostSelectedRegistrationPatterns;
 use slug_bzlmod_v2::HostSelectedRegistrationPatternsObservationKey;
@@ -32,7 +32,7 @@ pub(super) async fn registered_package(
     command: &NativeDemandCommand<'_>,
     reservation: &RepositoryWorkspaceReservationDemand,
     file: &'static str,
-    verify_build: fn(&[u8]) -> Result<(), &'static str>,
+    verify_build: impl FnOnce(&[u8]) -> Result<(), &'static str>,
     verify_registration: fn(&HostSelectedRegistrationPatterns) -> Result<(), &'static str>,
 ) -> Result<ObservedHostPackageInventory, NativeDemandSessionError> {
     let key = reservation.key();

@@ -4,6 +4,7 @@ use slug_bzlmod_v2::RepositoryMaterializationPathPolicy;
 use slug_bzlmod_v2::RepositoryMaterializationResult;
 use slug_bzlmod_v2::RepositoryMaterializationSuccess;
 use slug_bzlmod_v2::RepositoryWorkspaceNode;
+use slug_bzlmod_v2::RepositoryWorkspaceOperation;
 use slug_bzlmod_v2::RepositoryWorkspaceReservation;
 use slug_bzlmod_v2::RepositoryWorkspaceReservationDemand;
 use slug_bzlmod_v2::RepositoryWorkspaceTranscript;
@@ -15,6 +16,7 @@ use super::*;
 pub(super) struct Writer {
     pub(super) reservation: Arc<RepositoryWorkspaceReservationDemand>,
     pub(super) materialized: bool,
+    records: usize,
     files: usize,
     batches: usize,
 }
@@ -46,6 +48,7 @@ impl Writer {
         }
         let writer = Self {
             reservation: reservation.dupe(),
+            records: 0,
             files: 0,
             batches: 0,
             materialized: false,
@@ -72,7 +75,7 @@ impl Writer {
         need: &SourcePreparationNeeds,
     ) -> Result<(), NativeDemandSessionError> {
         let transcript = self.transcript(command)?;
-        if self.materialized || transcript.records().len() != self.files {
+        if self.materialized || transcript.records().len() != self.records {
             return Err(refused("stale_generated_progress"));
         }
         if !need.repository_materializations().is_empty() {
@@ -87,12 +90,29 @@ impl Writer {
         if command.progress_admitted_needs(need, false)? != NativeDemandProgress::Workspaces {
             return Err(refused("unexpected_generated_progress"));
         }
-        let actual = self.transcript(command)?.records().len();
-        if actual <= self.files || actual - self.files > offered {
+        let transcript = self.transcript(command)?;
+        let actual = transcript.records().len();
+        if actual <= self.records || actual - self.records > offered {
             return Err(refused("invalid_generated_record_count"));
         }
-        self.files = actual;
-        self.batches += 1;
+        // A read barrier advances the transcript without adding a file.
+        // Check its actual result before permitting another root attempt.
+        if self.reservation.key().repository().as_str() == locked_query::JDK_REPO {
+            locked_query::verify_jdk_prefix(transcript).map_err(refused)?;
+        }
+        let writes = transcript.records()[self.records..]
+            .iter()
+            .filter(|record| {
+                matches!(
+                    record.request().operation(),
+                    RepositoryWorkspaceOperation::File { .. }
+                        | RepositoryWorkspaceOperation::Template { .. }
+                )
+            })
+            .count();
+        self.records = actual;
+        self.files += writes;
+        self.batches += usize::from(writes != 0);
         Ok(())
     }
 
@@ -124,6 +144,7 @@ impl Writer {
 
     pub(super) fn receipt(&self) -> locked_query::FileReceipt {
         locked_query::FileReceipt {
+            records: self.records,
             files: self.files,
             batches: self.batches,
         }
@@ -200,10 +221,9 @@ pub(super) fn sealed_file(
     else {
         return Err(refused("missing_configured_generated_file"));
     };
-    let mode = if repository.as_str() == locked_query::WINSDK_REPO {
-        0o644
-    } else {
-        0o755
+    let mode = match (repository.as_str(), path) {
+        (locked_query::WINSDK_REPO, _) | (locked_query::JDK_REPO, "BUILD.bazel") => 0o644,
+        _ => 0o755,
     };
     if !realization.final_state().entry(path).is_some_and(|entry| {
         entry.mode() == mode

@@ -32,6 +32,7 @@ pub(super) const WINSDK: &[&str] = &[
 const DISABLE_CC: &str = "BAZEL_DO_NOT_DETECT_CPP_TOOLCHAIN";
 pub(super) const CC: &[&str] = &[DISABLE_CC];
 pub(super) const SHELL: &[&str] = &["BAZEL_SH", "PATH", "WINDIR"];
+pub(super) const JDK: &[&str] = &["JAVA_HOME"];
 pub(super) const APPLE: &[&str] = &[
     "BAZEL_NO_APPLE_CPP_TOOLCHAIN",
     "BAZEL_USE_CPP_ONLY_TOOLCHAIN",
@@ -55,6 +56,18 @@ pub(super) fn require_shell_search(
         || env.get("WINDIR").is_some()
     {
         return Err(refused("unexpected_shell_environment"));
+    }
+    Ok(())
+}
+
+// rules_java 9.1.0 local_java_repository.bzl checks membership, so even
+// JAVA_HOME="" would bypass the which("javac") search.
+pub(super) fn require_jdk_search(
+    env: &RepositoryEnvironmentSnapshot,
+) -> Result<(), NativeDemandSessionError> {
+    if env.get("JAVA_HOME").is_some() || env.get("PATH").map(AsRef::as_ref) != Some("/usr/bin:/bin")
+    {
+        return Err(refused("unexpected_local_jdk_environment"));
     }
     Ok(())
 }
@@ -125,6 +138,38 @@ pub(super) fn retry(
     }
     *observed = count;
     Ok(true)
+}
+
+#[test]
+fn locked_jdk_environment_requires_absent_home_and_the_reviewed_path() {
+    use slug_bzlmod_v2::NeedRepositoryEnvironmentNames;
+    use slug_bzlmod_v2::RepositoryEnvironmentEntry as Entry;
+
+    let path = Entry::new("PATH", "/usr/bin:/bin");
+    let snapshot = |rows| RepositoryEnvironmentSnapshot::from_canonical(rows).unwrap();
+    let env = snapshot(vec![path.clone()]);
+    assert!(require_jdk_search(&env).is_ok());
+    for rows in [
+        vec![],
+        vec![Entry::new("PATH", "/bin:/usr/bin")],
+        vec![Entry::new("JAVA_HOME", ""), path.clone()],
+        vec![Entry::new("JAVA_HOME", "/jdk"), path],
+    ] {
+        assert!(require_jdk_search(&snapshot(rows)).is_err());
+    }
+    let workspace = NormalizedAbsolutePath::new("/workspace").unwrap();
+    let count = |names: &[&str]| {
+        let names = RepositoryEnvironmentNameFrontier::from_unsorted(
+            names.iter().map(|name| (*name).into()),
+        );
+        let need = SourcePreparationNeeds::environment(
+            NeedRepositoryEnvironmentNames::new(workspace.clone(), names).unwrap(),
+        );
+        missing_count(JDK, &workspace, &env.present_name_frontier(), &need)
+    };
+    assert_eq!(count(&["JAVA_HOME"]), Some(1));
+    assert_eq!(count(&["JAVA_HOME", "PATH"]), None);
+    assert_eq!(count(&["JDK_HOME"]), None);
 }
 
 #[test]

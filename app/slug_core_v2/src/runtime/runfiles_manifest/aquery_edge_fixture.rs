@@ -863,6 +863,12 @@ fn installed_ordinary_consumes_locked_java_proxy_and_discards() {
     check_ordinary_platform(ConfiguredGoal::ConsumeJavaProxy);
 }
 
+#[test]
+#[ignore = "requires the offline self-workspace and reviewed Linux local JDK policy"]
+fn installed_ordinary_consumes_locked_local_jdk_and_discards() {
+    check_ordinary_platform(ConfiguredGoal::ConsumeLocalJdk);
+}
+
 fn check_ordinary_platform(goal: ConfiguredGoal) {
     let fixture = manifest();
     let (profile, field, sha, name) = match goal {
@@ -919,6 +925,12 @@ fn check_ordinary_platform(goal: ConfiguredGoal) {
             "java_proxy_admission",
             "java_proxy_admission_sha256",
             "JAVA_PROXY",
+        ),
+        ConfiguredGoal::ConsumeLocalJdk => (
+            "installed_locked_local_jdk",
+            "local_jdk_admission",
+            "local_jdk_admission_sha256",
+            "LOCAL_JDK",
         ),
         _ => unreachable!(),
     };
@@ -1018,6 +1030,19 @@ fn check_ordinary_platform(goal: ConfiguredGoal) {
             " java_proxy_files=2 java_proxy_batches={} java_load=proxy.bzl",
             proxy.batches
         ));
+    }
+    assert_eq!(
+        graph.local_jdk.is_some(),
+        goal >= ConfiguredGoal::ConsumeLocalJdk
+    );
+    if let Some(jdk) = graph.local_jdk {
+        assert_eq!((jdk.files, jdk.batches, jdk.records), (2, 2, 3));
+        assert_eq!(graph.jdk_env_names, 1);
+        detail.push_str(
+            " jdk_files=2 jdk_batches=2 jdk_records=3 jdk_env_names=1 javac_misses=2 java_exists=false jdk_toolchains=2",
+        );
+    } else {
+        assert_eq!(graph.jdk_env_names, 0);
     }
     println!(
         "SLUG_CONSUMED_{name} ordinals=0,1 entries={} repositories=455 watches={} events={} path_retries={} hub_ordinal={} files={} batches={} load=defs.bzl registry_reads={} host_files={} host_batches={} constraints=x86_64,linux{detail} discarded=true elapsed_ms={}",
