@@ -6,14 +6,20 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 
 ## Next check
 
-Check 46 more ordered Rustc commands in the two optional windows.
-A capture-only replay preserved every old row and offered 337 and 324
-commands (+8 and +38, 2,559 new words). Verify the 28 without an env
-File first. Six have a single extern and no tree. The other 22 have one
-`.linksearchpaths` File and its script tree. Keep `--extern proc_macro`
-literal. For the other 18, check one or two Cargo env Files and bind each
-search producer to its own tree. Additional trees can come from proc
-macros without link arguments (`rustc.bzl:288–292,1133–1147`).
+Check the four bootstrap Rustc commands in the last window (126 words).
+At word zero bind the declared `bootstrap_process_wrapper.sh` executable
+symlink to its exact Source and configuration on both graphs. Its
+producer is separate from the Rustc dependency roster. Expect no Rustc inputs
+for tinyjson and just tinyjson for process_wrapper. Bind the compiler,
+sysroot and optional extern to the same render. The multiline parameter
+file is conditional. Keep the forced-spill proof separate.
+
+Then tackle the 46 commands with 82–284 search directories. A capture
+trial found 30 with ordinary link arguments, nine with local Cargo
+outputs and seven with 37–39 argument Files. Meter exact directory and
+producer membership without quadratic scans. Keep prior controls stable.
+The CLI has two additional Rustc inputs outside its search paths
+(`repository_helper_image` and `native_support_worker`). Prove both.
 
 Keep the default capture unchanged. Pass `prior_prefix_count=127` and
 `ordered_words=True` to `capture_rustc`, then repeat with half-open
@@ -22,7 +28,10 @@ Keep the default capture unchanged. Pass `prior_prefix_count=127` and
 `bazel-rustc-family-commands-1.json` and `bazel-rustc-family-commands-2.json`
 in order. Each pass has 4 MiB for both sidecars, two million capture
 visits and 409 proofs in 16 KiB. Replay each baseline separately with
-`ordered_subset_sha256`. Require identical controls and disjoint new IDs.
+`ordered_subset_sha256`. After checking graph and sidecar pins, pass
+`(ordered report, requested primary map)` pairs and the ordered control
+IDs to `ordered_window_coverage`. Require identical controls and disjoint
+remaining primary IDs and ordinals on each side.
 
 Preserve the installed Cquery comparison on changes to this path. Use the
 Linux x86-64 O3 `slug_core_v2` library harness, pinned nightly, feature
@@ -41,24 +50,24 @@ identity before comparing the old rows. Coverage can vary between runs.
 
 ## Current result and next checks
 
-Clean `cf7bc8d1a` plus tree `52ddb4b18` passed
-`installed_production_generated_edges` in 1,411 s (Linux O3 image
-`28d9e8b1…`). Bazel 9.2 graph `f5ff09e7…` paired 4,027 actions, 80,160
+Clean `ba4cac6e8` plus tree `44f34f0b3` passed
+`installed_production_generated_edges` in 1,412 s (Linux O3 image
+`19b40fe1…`). Bazel 9.2 graph `7a685c9a…` paired 4,027 actions, 80,160
 generated and 305,850 Source memberships. All 126 Cargo and eight C++
-commands matched. Three independent renders of the same accepted
-Aquery matched literal projections on all 947 Rustc actions and every
-logical argument in order on 851 distinct actions.
+commands matched. Three renders of the accepted Aquery matched literal
+projections for all 947 Rustc actions and every logical argument in
+order on 897 distinct actions (45,260 words).
 
 | Capture | Literal rows | Ordered commands | Words | Ordered digest | Visits left |
 |---|---:|---:|---:|---|---:|
 | Default | 445 | 400 | 19,724 | `1d257a0e…` | 110,069 |
-| Cohorts 8–11 plus controls | 382 | 329 | 17,222 | `9bc22fdc…` | 461,638 |
-| Cohorts 12–15 plus controls | 374 | 286 | 14,081 | `ad72d3f5…` | 586,908 |
+| Cohorts 8–11 plus controls | 382 | 337 | 17,776 | `49d1fa9c…` | 414,105 |
+| Cohorts 12–15 plus controls | 374 | 324 | 16,086 | `428b51e0…` | 414,169 |
 
-No requested command was refused. The 127 shared IDs retained their
-paired digest `2b659187…` and the same 82 ordered proofs (`fa152271…`).
-Of 96 open commands, 46 exceed 64 search directories and four use the
-bootstrap script. Its compiler and primary roles matched. Execution
+All 851 prior commands replayed. The 127 shared IDs kept their paired
+digest `2b659187…` and 82 ordered proofs (`fa152271…`). No requests were
+refused. Added 28 commands without env Files and 18 with local Cargo
+outputs, including extra script trees from proc macros. Execution
 bytes, ActionKeys and ordinary production remain open.
 
 Clean `40373365a` plus tree `d1a440e80` (Linux O3 image `534aa2a6…`,

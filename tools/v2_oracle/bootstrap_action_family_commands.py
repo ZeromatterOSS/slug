@@ -377,6 +377,9 @@ def rustc_word_summary(words, roles):
     return [len(words), raw.hexdigest(), count, literal.hexdigest(), opened]
 
 
+_ORDERED_FRAME = struct.Struct(">IHH32s")
+
+
 def ordered_subset_sha256(ordered, expected, selected):
     """Replay a set of previously proved primary IDs in the current render order.
 
@@ -385,7 +388,7 @@ def ordered_subset_sha256(ordered, expected, selected):
     before projecting. Expand both ordinals and restore the held word count
     to reproduce the exact 44-byte digest input. No primary ID enters it.
     """
-    frame = struct.Struct(">IHH32s")
+    frame = _ORDERED_FRAME
     encoded = ordered.get("complete_frames")
     count = ordered.get("complete")
     if (type(count) is not int or count <= 0 or type(encoded) is not str
@@ -419,6 +422,48 @@ def ordered_subset_sha256(ordered, expected, selected):
     if full.hexdigest() != ordered.get("complete_sha256") or not wanted <= primaries:
         raise ValueError("Rustc ordered replay digest or coverage")
     return subset.hexdigest()
+
+
+def ordered_window_coverage(windows, controls):
+    """Count distinct complete commands across separately pinned renders.
+
+    Each pair contains an ordered report and its exact requested primary
+    map, in the format of ordered_subset_sha256. The caller checks graph and
+    sidecar pins. Only the specified ordered controls may repeat. Check both
+    action ordinals across reports without constructing a combined digest.
+    """
+    if not 2 <= len(windows) <= 3 or not 0 < len(controls) <= 127:
+        raise ValueError("Rustc ordered window scope")
+    shared = {graph.graph_id(key) for key in controls}
+    if len(shared) != len(controls):
+        raise ValueError("Rustc ordered window controls")
+    primaries, left, right = set(), set(), set()
+    prior = None
+    for report, expected in windows:
+        if (type(report) is not dict or type(expected) is not dict
+                or any(type(report.get(key)) is not int or report[key] != len(expected)
+                       for key in ("requested", "compared", "complete"))
+                or type(report.get("refused")) is not int or report["refused"] != 0):
+            raise ValueError("Rustc ordered window coverage")
+        digest = ordered_subset_sha256(report, expected, shared)
+        if any(type(key) is not int for key in expected):
+            raise ValueError("Rustc ordered window primary")
+        order = []
+        for key, bazel, slug, _ in _ORDERED_FRAME.iter_unpack(bytes.fromhex(report["complete_frames"])):
+            if key in shared:
+                # Primary IDs are deliberately absent from the digest.
+                order.append(key)
+                if prior is not None:
+                    continue
+            if key in primaries or bazel in left or slug in right:
+                raise ValueError("Rustc ordered window overlap")
+            primaries.add(key)
+            left.add(bazel)
+            right.add(slug)
+        if prior is not None and prior != (digest, order):
+            raise ValueError("Rustc ordered window controls")
+        prior = digest, order
+    return len(primaries)
 
 
 def rustc_cohorts(candidates):
@@ -692,13 +737,14 @@ def _cargo_tree_producer(tree, producer):
 def _extern_trees(words, delimiter, env_position, available, producer, *, allow_empty=False, arg_count=0):
     # rustc.bzl emits these after the literal substitutions in the order
     # of transitive_build_infos. Require the entire prefix through "--".
-    if env_position not in (None, 2) or arg_count == 1 and env_position is None:
+    if env_position not in (None, 2):
         return None
     # The paid word walk checked each contiguous --arg-file position.
     start = (1 if env_position is None else 3) + 2 * arg_count
     end = start + len(_WRAPPER_SUBSTITUTIONS)
     positions = range(end + 1, delimiter, 2)
     if (not arg_count <= len(positions) <= graph.MAX_TREE_ROLES or not allow_empty and not positions
+            or arg_count == 1 and env_position is None and len(positions) != 1
             or words[start:end] != _WRAPPER_SUBSTITUTIONS):
         return None
     return _substitution_trees(words, positions, available, producer)
@@ -731,10 +777,13 @@ def _linked_cargo_operands(words, delimiter, toml, arg_count, available, produce
     # rustc.bzl:1051–1056,1119–1149,2419–2485. After the one argument
     # list, OUT_DIR occurs once among the transitive substitutions and
     # once more as the final substitution. Keep both observed positions.
-    literals = 5 + 2 * arg_count
+    envs = 1 + int(toml is not None)
+    first = 1 + 2 * envs
+    literals = first + 2 * arg_count
     out = literals + len(_WRAPPER_SUBSTITUTIONS) + 1
-    if (not 3 <= arg_count <= graph.MAX_OPERANDS or delimiter != out + 2 * (arg_count - 1) + 1
-            or words[1:5:2] != ["--env-file", "--env-file"]
+    positions = range(out + 2, delimiter - 1, 2)
+    if (not 3 <= arg_count <= graph.MAX_OPERANDS or not arg_count - 2 <= len(positions) <= arg_count
+            or words[1:first:2] != ["--env-file"] * envs
             or words[literals:out - 1] != _WRAPPER_SUBSTITUTIONS or words[out - 1] != "--out-dir"
             or words[delimiter - 2] != "--subst"):
         return None
@@ -742,18 +791,20 @@ def _linked_cargo_operands(words, delimiter, toml, arg_count, available, produce
     tree = available.get((path, True))
     if tree is None or words[delimiter - 1] != path + "=" + path:
         return None
-    trees = _substitution_trees(words, range(out + 2, delimiter - 1, 2), available, producer)
+    trees = _substitution_trees(words, positions, available, producer)
     if trees is None:
         return None
     scripts = {key: producer[key] for _, key in trees}
     local = scripts.pop(tree, None)
     if local is None:
         return None
-    deps = _link_search_args(words, 6, arg_count - 3, available, producer, scripts)
-    if deps is None or scripts:
+    # A proc macro contributes transitive_build_infos but no link search
+    # arguments (rustc.bzl:288–292). Retain its proved tree in argv order.
+    deps = _link_search_args(words, first + 1, arg_count - 3, available, producer, scripts)
+    if deps is None:
         return None
-    files = []
-    for at, suffix in ((4, ".env"), (literals - 5, ".linksearchpaths"),
+    files = [] if toml is None else [toml]
+    for at, suffix in ((first - 1, ".env"), (literals - 5, ".linksearchpaths"),
                        (literals - 3, ".flags"), (literals - 1, ".linkflags")):
         path = words[at]
         artifact = available.get((path, False))
@@ -761,7 +812,7 @@ def _linked_cargo_operands(words, delimiter, toml, arg_count, available, produce
                 or any(c in path for c in ("\\", "\r", "\n"))):
             return None
         files.append([at, artifact])
-    return [toml, files[0], *deps, *files[1:], [out, tree], *trees, [delimiter - 1, tree]]
+    return [*files[:envs], *deps, *files[envs:], [out, tree], *trees, [delimiter - 1, tree]]
 
 
 def _ordered_word_row(offer, primary, words, roles, available, producer, tables, position, extern_at=None, trees=None):
@@ -846,10 +897,11 @@ def _cargo_wrapper_pairs(ids):
 class _LinkedRows:
     """Atomic ordered projections in admission order, after the plain and Cargo rows."""
 
-    SINGLE, TREES, MULTI, ARG, TWO_ARGS, MANY_ARGS, CARGO_LINK, PROC_MACRO, CARGO_PROC_MACRO, SCRIPT_ENV = range(10)
+    (SINGLE, TREES, MULTI, ARG, TWO_ARGS, MANY_ARGS, CARGO_LINK,
+     PROC_MACRO, CARGO_PROC_MACRO, SCRIPT_ENV, WINDOW_LINKS) = range(11)
 
     def __init__(self, enabled):
-        self.rows = [[] for _ in range(self.SCRIPT_ENV + 1)] if enabled else []
+        self.rows = [[] for _ in range(self.WINDOW_LINKS + 1)] if enabled else []
         self.wire = [0] * len(self.rows)
         self.discard()
 
@@ -1182,6 +1234,9 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
                 standalone_at = None
                 allow_standalone = linked.accepts(linked.PROC_MACRO)
                 cargo_crate_name = None
+                out_dir = False
+                window_links = (cohort_window is not None and prefix_ids is not None
+                                and len(prefix_ids) == prior_prefix_count and linked.accepts(linked.WINDOW_LINKS))
                 for i, word in enumerate(words):
                     if type(word) is not str:
                         raise ValueError("Rustc family word type")
@@ -1195,7 +1250,8 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
                         if proc_macro_extern or i + 1 >= len(words) or words[i + 1] != "proc_macro":
                             eligible = False
                         elif search_at is not None:
-                            if arg_count < 2 or i != after:
+                            if (i != after or arg_count < 2
+                                    and not (window_links and arg_count == 1 and env_position is None)):
                                 eligible = False
                         elif prefix or not (proc_macro and modern_edition):
                             eligible = False
@@ -1212,10 +1268,16 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
                     elif not prefix and env_position == 0 and (word == "--crate-name" or word.startswith("--crate-name=")):
                         cargo_crate_name = cargo_crate_name is None and i == 26 and len(word) > len("--crate-name=")
                     elif not prefix and word.startswith("--crate-type="):
+                        if proc_macro is not None or modern_edition is not None or extern_at is not None:
+                            window_links = False
                         proc_macro = proc_macro is None and extern_at is None and word == "--crate-type=proc-macro"
                     elif not prefix and word.startswith("--edition="):
+                        if modern_edition is not None or extern_at is not None:
+                            window_links = False
                         modern_edition = (modern_edition is None and extern_at is None
                                           and word in ("--edition=2018", "--edition=2021", "--edition=2024"))
+                    elif not prefix and (word == "--" or word == "proc_macro" and words[i - 1] != "--extern"):
+                        window_links = False
                     elif (word.startswith("-L=dependency=")
                             or i and words[i - 1] == "-L" and word.startswith("dependency=")):
                         eligible = False
@@ -1256,14 +1318,18 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
                             prefix = False
                         elif word == "--env-file":
                             env_position = i + 1 if env_position is None else 0
+                        elif word == "--out-dir":
+                            out_dir = True
                 if proc_macro_extern and not (proc_macro and modern_edition):
                     eligible = False
                 if standalone_at is not None and (not allow_standalone or not allow_extern or extern_at is not None):
                     eligible = False
                 direct_count = search_count = 0
-                cargo_link = extern_at is not None and env_position == 0
+                script_link = window_links and env_position == 2 and arg_count >= 3 and out_dir
+                cargo_link = extern_at is not None and (env_position == 0 or script_link)
                 if extern_at is not None:
-                    if search_at is None or not allow_extern or cargo_link and (arg_count < 3 or proc_macro_extern):
+                    if (search_at is None or not allow_extern or cargo_link and
+                            (arg_count < 3 or proc_macro_extern and (not window_links or script_link))):
                         eligible = False
                     else:
                         direct_count, search_count = search_at - extern_at, after - search_at
@@ -1286,7 +1352,18 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
                     # roster even when only one directory is searched.
                     if extern_at is None:
                         arg_count = 0
-                    blocks = search_count > 1 or arg_count > 0
+                    # A bare singleton still owes the whole dependency roster.
+                    # Three literal substitutions put its delimiter at seven.
+                    bare = env_position is None and search_count == 1 and not arg_count and offer[0][0] == 7
+                    blocks = search_count > 1 or arg_count > 0 or bare
+                    # The original two-env Cargo bundle has one substitution
+                    # per search File and the final local repeat.
+                    window_row = (bare or env_position is None and arg_count == 1
+                                  or cargo_link and (script_link or proc_macro_extern or offer[0][0] != 11 + 4 * arg_count))
+                    if window_row and proc_macro_extern:
+                        # rustc.bzl:1169–1171 emits root, name, then type.
+                        type_at = offer[0][0] + 4
+                        window_links = window_links and type_at < extern_at and words[type_at] == "--crate-type=proc-macro"
                     trees = None
                     if extern_at is not None and not cargo_link and linked.accepts(linked.TREES):
                         trees = _extern_trees(words, offer[0][0], env_position, available, producer,
@@ -1312,7 +1389,9 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
                             ordered = None
                     if blocks and ordered is not None:
                         if (not cargo_link and trees is None or extern_at <= offer[0][0] + 2
-                                or env_position is not None and ordered[3] is None):
+                                or env_position is not None and ordered[3] is None and not script_link
+                                or window_row and (not window_links or not allow_standalone
+                                                   or bool(proc_macro) != proc_macro_extern)):
                             ordered = None
                         else:
                             ordered = _extern_blocks(ordered, words, roles, available, producer, memo.rustc_inputs,
@@ -1327,6 +1406,8 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
                         if standalone_at is not None:
                             tier = linked.CARGO_PROC_MACRO if env_position == 0 else linked.PROC_MACRO
                             additions.append((tier, quote + 1, ordered))
+                        elif window_row:
+                            additions.append((linked.WINDOW_LINKS, quote + 1, ordered))
                         elif blocks:
                             tier = linked.CARGO_LINK if cargo_link else linked.block_tier(arg_count)
                             additions.append((tier, quote + 1, ordered))

@@ -559,6 +559,41 @@ class BootstrapFamilyCommandCaptureTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     replay(wire, held, [1])
 
+    def test_ordered_windows_share_only_the_same_paired_controls(self):
+        from tools.v2_oracle import bootstrap_action_family_commands as family
+
+        def window(*rows):
+            data = bytearray()
+            sha = hashlib.sha256(b"slug.stage103.ordered-rustc-family\0v1")
+            expected = {}
+            for key, bazel, slug in rows:
+                expected[key] = (bazel, 8)
+                data.extend(key.to_bytes(4, "big") + bazel.to_bytes(2, "big") + slug.to_bytes(2, "big") + bytes(32))
+                sha.update(bazel.to_bytes(4, "big") + slug.to_bytes(4, "big") + (8).to_bytes(4, "big") + bytes(32))
+            return dict(requested=len(rows), compared=len(rows), complete=len(rows), refused=0,
+                        complete_frames=data.hex(), complete_sha256=sha.hexdigest()), expected
+
+        a, b = (12, 1, 4), (13, 2, 3)
+        base = window(a, (14, 5, 8), b)
+        second = window(a, b, (15, 6, 7))
+        third = window((16, 7, 6), a, b)
+        coverage = family.ordered_window_coverage
+        self.assertEqual(coverage([base, second, third], [13, 12]), 5)
+        self.assertEqual(coverage([base, second], [12, 13]), 4)
+        # Every report below is locally consistent, even the relabelled
+        # control pair with the exact same digest as the original pair.
+        for invalid in (window(a, b, (14, 6, 7)), window(a, b, (15, 5, 7)),
+                        window(a, b, (15, 6, 8)), window(a, (13, 2, 9)),
+                        window((13, 1, 4), (12, 2, 3)), window(b, a), window(a)):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                coverage([base, invalid], [12, 13])
+        for change in (dict(requested=4), dict(refused=1), dict(compared=2), dict(complete_sha256="f" * 64)):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                coverage([base, ({**second[0], **change}, second[1])], [12, 13])
+        for controls in ([], [12, 12], [True], [12, 14]):
+            with self.assertRaises(ValueError):
+                coverage([base, second], controls)
+
     @staticmethod
     def _compiler_fixture():
         broad, _, paths = _fixture()
@@ -1980,6 +2015,149 @@ class BootstrapFamilyCommandCaptureTest(unittest.TestCase):
                 scripts[102]["aspectDescriptorIds"] = [1]
             with self.subTest(change=change):
                 self.assertEqual(capture(candidate, words), [])
+
+    def _window_link_fixture(self):
+        broad, multi, single, standalone = self._cargo_extern_fixture(extra=7)
+        broad["targets"].append({"id": 5, "label": "@@zzz+//pkg:end", "ruleClassId": 1})
+        for action in broad["actions"][-7:]:
+            primary = action["primaryOutputId"]
+            broad["depSetOfFiles"][0]["directArtifactIds"].remove(primary)
+            action["inputDepSetIds"] = [1 if primary in (204, 206) else 3]
+            if primary >= 206:
+                action["targetId"] = 5
+
+        def macro(words):
+            at = words.index("--") + 3
+            return (words[:at] + ["--crate-name=demo", "--crate-type=proc-macro"]
+                    + words[at:] + ["--extern", "proc_macro"])
+
+        # The same bare singleton in the prefix and the suffix tests the window boundary.
+        bare = single[:1] + single[15:21] + single[31:]
+        one = single[:1] + single[5:7] + single[15:21] + single[25:27]
+        peers = {7: ["rustc"], 9: bare, 10: ["rustc"], 201: bare, 202: one + single[31:],
+                 203: single[:1] + single[3:5] + single[9:], 204: macro(multi[:7] + multi[9:]),
+                 205: single, 206: macro(one + multi[31:]), 207: standalone[:1] + standalone[3:]}
+        return broad, multi, peers
+
+    def _window_links(self, broad, words, peers, *, window=(1, 3), **options):
+        from tools.v2_oracle import bootstrap_action_family_commands as family
+        with patch.object(family, "MAX_RUSTC_COHORT_ROWS", 5):
+            return self._family_capture(
+                broad, words, extra_words=peers, query_batches=[range(5), range(5, 10), (10, 11)],
+                prior_prefix_count=5, ordered_words=True, cohort_window=window,
+                narrow_ids={2: 20, 7: 70, 96: 700, 100: 800, 101: 901, 102: 902}, **options)
+
+    def test_family_window_links_keep_full_roster_and_rollback_after_previous_tiers(self):
+        broad, multi, peers = self._window_link_fixture()
+        default, previous = self._window_links(broad, multi, peers, window=None)
+        self.assertEqual([row[0] for row in default["ordered"]], [6, 205, 207])
+        old = copy.deepcopy(default)
+        old["ordered"][-1][3] = [[2, 100], [4, 99], [6, 98], [8, 97], [16, 101], [18, 101], [20, 101]]
+        full, stats = self._window_links(broad, multi, peers)
+        self.assertEqual(stats["work"], previous["work"])
+        self.assertEqual([row[0] for row in full["ordered"]], [6, *range(201, 208)])
+        rows = {row[0]: row for row in full["ordered"]}
+        self.assertEqual([rows[i] for i in (6, 205, 207)], old["ordered"])
+        for i in range(201, 208):
+            self.assertEqual(rows[i][1], self._word_hashes(peers[i]))
+        self.assertEqual(rows[201][3], {"env": None, "trees": [], "extern": [13, 7, "derive"]})
+        arg = {"env": None, "trees": [[10, 102]], "arg": [2, 96]}
+        self.assertEqual(rows[202][3], {**arg, "extern": [17, 7, "derive"]})
+        self.assertEqual(rows[206][3], {**arg, "externs": [[19, 10, "alias"], [20, 7, "derive"]],
+                                        "search": [[21, 7], [22, 9], [23, 10]]})
+        self.assertEqual(rows[203][3], {"cargo": [[2, 100], [4, 99], [6, 98], [8, 97], [16, 101],
+                                                       [18, 103], [20, 102], [22, 101], [24, 101]],
+                                       "extern": [31, 7, "derive"]})
+        self.assertEqual(rows[204][3]["cargo"], [[2, 2], [4, 100], [6, 96], [8, 99], [10, 98], [12, 97],
+                                                [20, 101], [22, 103], [24, 102], [26, 101], [28, 101]])
+        size = len(_encode(full))
+        offered, left, _, _ = previous["work"]
+        with patch.object(graph, "RUST_WORK_LIMIT", offered - left):
+            for cap in (size + 1, size, size - 1, len(_encode(old)), len(_encode(default))):
+                want = full if cap >= size else old if cap >= len(_encode(old)) else default
+                self.assertEqual(self._window_links(broad, multi, peers, max_wire=cap)[0], want)
+        peers[207] = [None]
+        refused, _ = self._window_links(broad, multi, peers)
+        self.assertEqual(refused["cohorts"][-1], [2, 0, "cohort_refused"])
+        self.assertEqual(refused["ordered"], full["ordered"][:-2])
+
+    def test_family_window_links_require_the_whole_roster_and_one_correlated_tree(self):
+        broad, multi, peers = self._window_link_fixture()
+
+        def offered(candidate, commands):
+            result, _ = self._window_links(candidate, multi, commands)
+            self.assertEqual(len(result["actions"]), 12)
+            return {r[0] for r in result["ordered"]}
+
+        # Even a bare 1/1 pair must account for every other Rustc input.
+        extra = copy.deepcopy(broad)
+        extra["depSetOfFiles"][2]["directArtifactIds"].append(10)
+        self.assertTrue({201, 202, 203}.isdisjoint(offered(extra, peers)))
+        bare, one = peers[201], peers[202]
+        other_tree = multi[23:25]
+        for index, argv in (
+            (201, bare[:2] + ["pwd=other"] + bare[3:]),
+            (201, bare + ["--subst", "extra=extra"]),
+            (202, one[:9] + one[11:]),
+            (202, one[:9] + other_tree + one[11:]),
+            (202, one[:9] + other_tree + one[9:]),
+            (202, one[:2] + [multi[8]] + one[3:]),
+            (202, one + ["--arg-file", one[2]]),
+        ):
+            with self.subTest(primary=index, argv=argv):
+                self.assertNotIn(index, offered(broad, {**peers, index: argv}))
+
+    def test_family_window_cargo_binds_each_search_and_bounds_additional_trees(self):
+        from tools.v2_oracle import bootstrap_action_family_commands as family
+
+        def capture(candidate, argv):
+            with patch.object(family, "MAX_RUSTC_COHORT_ROWS", 5):
+                report, _ = self._family_capture(
+                    candidate, ["rustc"], extra_words={7: ["rustc"], 9: ["rustc"], 10: ["rustc"], 201: argv},
+                    prior_prefix_count=5, ordered_words=True, split_after=5, cohort_window=(1, 2))
+            self.assertEqual(len(report["actions"]), 6)
+            return report["ordered"]
+
+        for count in (3, 29, 30):
+            broad, _, single, _ = self._cargo_extern_fixture(count, extra=1)
+            broad["actions"][-1]["inputDepSetIds"] = [3]
+            script = single[:1] + single[3:]
+            self.assertEqual(bool(capture(broad, script)), count <= 29)
+            # Each dropped dependency argument leaves its distinct tree.
+            for extra in (1, 2, 3):
+                argv = script[:3] + script[3 + 2 * extra:]
+                self.assertEqual(bool(capture(broad, argv)), extra <= 2)
+            if count == 3:
+                # Same cardinality, but the selected dependency's tree is absent.
+                at = script.index("--out-dir") + 2
+                invalid = script[:3] + script[5:at] + script[at + 2:]
+                self.assertEqual(capture(broad, invalid), [])
+                for i, value in ((2, single[2]), (4, script[6]), (6, script[10]),
+                                 (at + 1, script[at + 3]), (script.index("--") - 1, script[at + 1])):
+                    self.assertEqual(capture(broad, script[:i] + [value] + script[i + 1:]), [])
+                extra_tree = script[:3] + script[5:]
+                foreign = copy.deepcopy(broad)
+                next(a for a in foreign["actions"] if a["primaryOutputId"] == 102)["aspectDescriptorIds"] = [1]
+                self.assertEqual(capture(foreign, extra_tree), [])
+
+    def test_family_window_links_require_the_exact_proc_macro_suffix(self):
+        broad, multi, peers = self._window_link_fixture()
+        for primary in (204, 206):
+            argv = peers[primary]
+            at = argv.index("--crate-type=proc-macro")
+            edition = argv.index("--edition=2024")
+            for invalid in (
+                argv[:at] + argv[at + 1:], argv[:at] + ["--crate-type=rlib"] + argv[at + 1:],
+                argv[:at] + argv[at:at + 2][::-1] + argv[at + 2:],
+                argv[:edition] + ["--edition=2015"] + argv[edition + 1:], argv[:edition] + argv[edition + 1:],
+                argv[:-2], argv[:-1], argv[:-1] + ["proc_macro=path"], argv + argv[-2:],
+                argv[:-2] + ["--cfg=late"] + argv[-2:], argv[:-3] + argv[-2:] + argv[-3:-2],
+                argv + ["--edition=2021"], argv + ["--crate-type=rlib"], argv + ["proc_macro"],
+            ):
+                with self.subTest(primary=primary, argv=invalid):
+                    result, _ = self._window_links(broad, multi, {**peers, primary: invalid})
+                    self.assertEqual(len(result["actions"]), 12)
+                    self.assertNotIn(primary, [row[0] for row in result["ordered"]])
 
     def _cargo_wrapper_fixture(self):
         broad, argv = self._compiler_fixture()

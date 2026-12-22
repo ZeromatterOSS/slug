@@ -1785,6 +1785,26 @@ fn visit_stdlib_inputs(
 }
 
 #[cfg(feature = "installed-cquery-diagnostic")]
+fn cargo_operand_primary(
+    script: Option<(usize, usize, u32)>,
+    i: usize,
+    kind: crate::runtime::aquery_receipt::rustc_wrapper::WrapperOperand,
+    artifact: u32,
+) -> Option<u32> {
+    use crate::runtime::aquery_receipt::rustc_wrapper::WrapperOperand;
+    if let Some((env, out, directory)) = script
+        && (i == env || (out - 3..=out).contains(&i))
+    {
+        // Only the script env, the final three arguments and OUT_DIR
+        // itself are necessarily produced by the local build script.
+        return Some(directory);
+    }
+    // Every substitution identifies a primary tree in its own right,
+    // even when no link-search argument names its producer.
+    matches!(kind, WrapperOperand::Tree(_)).then_some(artifact)
+}
+
+#[cfg(feature = "installed-cquery-diagnostic")]
 fn bind_ordered_files(
     request: cargo_fields::ordered::Request,
     paths: &mut StdlibPaths<'_>,
@@ -1800,9 +1820,11 @@ fn bind_ordered_files(
     use crate::runtime::aquery_receipt::rustc_wrapper::WrapperOperand;
     let index = paths.index;
     let out = cargo_fields::ordered::cargo_directory(&request.operands);
-    let script_only = out == Some(4);
-    let check_suffix = script_only || request.link.is_some();
-    let directory = out.map(|i| request.operands[i].2);
+    let script_env = out.map(|_| cargo_fields::ordered::cargo_envs(&request.operands) - 1);
+    let check_suffix = script_env == Some(0) || request.link.is_some();
+    let script = script_env
+        .zip(out)
+        .map(|(env, i)| (env, i, request.operands[i].2));
     let file = |artifact: u32, family: &str, input: bool, script: Option<u32>, work: &mut usize| {
         let &(action, output) = producers.get(&artifact).ok_or(OPEN)?;
         let raw = originals[action];
@@ -1883,15 +1905,9 @@ fn bind_ordered_files(
         .try_reserve_exact(request.operands.len())
         .map_err(|_| OPEN)?;
     for (i, &(at, kind, artifact)) in request.operands.iter().enumerate() {
-        let local = script_only || out.is_some_and(|at| i == 1 || (at - 3..=at).contains(&i));
-        let (input, path, _) = if local {
-            // The script env File, search, flags and linker flags are all
-            // co-outputs of the local OUT_DIR, independent of dependency order.
-            file(artifact, "CargoBuildScriptRun", true, directory, work)?
-        } else if request.link.is_some() && matches!(kind, WrapperOperand::Tree(_)) {
-            // Each transitive substitution names its own script's primary
-            // directory. Do not borrow another operand's producer.
-            file(artifact, "CargoBuildScriptRun", true, Some(artifact), work)?
+        let primary = cargo_operand_primary(script, i, kind, artifact);
+        let (input, path, _) = if let Some(primary) = primary {
+            file(artifact, "CargoBuildScriptRun", true, Some(primary), work)?
         } else if request.link.is_some() && kind == WrapperOperand::Arg {
             // The registered argument Files may start at operand zero and
             // come from different scripts. Resolve each one's actual primary.
@@ -1906,11 +1922,11 @@ fn bind_ordered_files(
         } else if i == 0 {
             file(artifact, "ExtractCargoTomlEnvVars", true, None, work)?
         } else {
-            file(artifact, "CargoBuildScriptRun", true, directory, work)?
+            return Err(OPEN);
         };
         if check_suffix {
             let suffix = match kind {
-                WrapperOperand::Env if script_only || i == 1 => Some(".env"),
+                WrapperOperand::Env if script_env == Some(i) => Some(".env"),
                 WrapperOperand::Arg if out == Some(i + 2) => Some(".flags"),
                 WrapperOperand::Arg if out == Some(i + 1) => Some(".linkflags"),
                 WrapperOperand::Arg => Some(".linksearchpaths"),
@@ -2678,6 +2694,35 @@ fn bazel_environment_defaults_only_omitted_values_to_empty() {
         serde_json::json!({"key": "", "value": "text"}),
     ] {
         assert!(environment_pair(&pair).is_err());
+    }
+}
+
+#[cfg(feature = "installed-cquery-diagnostic")]
+#[test]
+fn bazel_linked_cargo_binds_extra_trees_to_their_own_primaries() {
+    use crate::runtime::aquery_receipt::rustc_wrapper::TreeRole;
+    use crate::runtime::aquery_receipt::rustc_wrapper::WrapperOperand::Arg;
+    use crate::runtime::aquery_receipt::rustc_wrapper::WrapperOperand::Env;
+    use crate::runtime::aquery_receipt::rustc_wrapper::WrapperOperand::Tree;
+    for env in [0, 1] {
+        // The first two arguments are dependency searches. Only the
+        // final three belong to the producer of OUT_DIR.
+        let out = env + 6;
+        let primary = |i, kind, id| cargo_operand_primary(Some((env, out, 41)), i, kind, id);
+        if env == 1 {
+            assert_eq!(primary(0, Env, 30), None);
+        }
+        assert_eq!(primary(env, Env, 31), Some(41));
+        for i in env + 1..out - 3 {
+            assert_eq!(primary(i, Arg, 32), None);
+        }
+        for i in out - 3..out {
+            assert_eq!(primary(i, Arg, 33), Some(41));
+        }
+        assert_eq!(primary(out, Tree(TreeRole::OutDir), 41), Some(41));
+        for (i, id) in [71, 72, 51, 52, 41, 41].into_iter().enumerate() {
+            assert_eq!(primary(out + 1 + i, Tree(TreeRole::SubstDir), id), Some(id));
+        }
     }
 }
 
