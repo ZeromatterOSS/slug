@@ -5,6 +5,7 @@ use slug_bzlmod_v2::SourcePreparationNeeds;
 use slug_loading_v2::HostSelectedExtensionOwnerCertificate;
 
 use self::file_writer::Writer;
+use self::host_reservation::python::Registration;
 use self::registry_profile::Profile;
 use self::rule_source::Rule;
 use super::*;
@@ -52,6 +53,8 @@ mod shell_load;
 mod shell_lookup;
 #[path = "toolchain_load.rs"]
 mod toolchain_load;
+#[path = "uv_load.rs"]
+mod uv_load;
 #[path = "winsdk_load.rs"]
 mod winsdk_load;
 
@@ -70,6 +73,7 @@ enum Stage {
     LocalJdk(Writer, PathObservationDemand),
     RemoteJdk(Writer, PathObservationDemand, usize),
     PythonHub(Writer, PathObservationDemand),
+    Uv(Writer, PathObservationDemand),
 }
 
 // The transaction authenticates exactly the next step. Only the drained
@@ -90,6 +94,7 @@ enum Grant {
     JdkWrite,
     RemoteJdk(usize),
     PythonHub(usize),
+    Uv,
 }
 
 impl Grant {
@@ -340,7 +345,9 @@ impl Stage {
             }
             Self::Registry(Profile::RulesPython, _) if need.repository_environment().is_none() => {
                 next_repository::report_frontier(need, "PYTHON")?;
-                let demand = host_reservation::python::verify(tx, command, need).await?;
+                let demand =
+                    host_reservation::python::verify(tx, command, need, Registration::Python)
+                        .await?;
                 if goal >= ConfiguredGoal::ConsumePythonHub {
                     python_hub_spec::verify(demand.repo_spec()).map_err(refused)?;
                     return Ok(Grant::PythonHub(demand.key().ordinal()));
@@ -350,6 +357,15 @@ impl Stage {
                 writer.check_stop(need)?;
                 next_repository::report_frontier(need, "PYTHON_HUB")?;
                 python_hub_load::verify(tx, command, &writer.reservation, build).await?;
+                if goal >= ConfiguredGoal::ConsumeUv {
+                    host_reservation::python::verify(tx, command, need, Registration::Uv).await?;
+                    return Ok(Grant::Uv);
+                }
+            }
+            Self::Uv(writer, build) if writer.materialized => {
+                writer.check_stop(need)?;
+                next_repository::report_frontier(need, "UV")?;
+                uv_load::verify(tx, command, &writer.reservation, build).await?;
             }
             _ => {}
         }
@@ -390,6 +406,7 @@ pub(super) fn resume(
         jdk_config_batches: 0,
         python_env_names: 0,
         python_hub: None,
+        uv: None,
     };
     loop {
         check(guard.command())?;
@@ -520,7 +537,8 @@ pub(super) fn resume(
         | Stage::JavaProxy(writer, _)
         | Stage::LocalJdk(writer, _)
         | Stage::RemoteJdk(writer, _, _)
-        | Stage::PythonHub(writer, _) = &mut stage
+        | Stage::PythonHub(writer, _)
+        | Stage::Uv(writer, _) = &mut stage
             && !writer.materialized
         {
             if !need.repository_materializations().is_empty() {
@@ -697,6 +715,18 @@ pub(super) fn resume(
             }
             Stage::PythonHub(writer, _) => {
                 receipt.python_hub = Some(writer.receipt());
+                if goal == ConfiguredGoal::ConsumePythonHub {
+                    return Ok(receipt);
+                }
+                if !matches!(grant, Grant::Uv) {
+                    return Err(refused("missing_uv_grant"));
+                }
+                let writer = Writer::reserve(command, &need)?;
+                let build = writer.pending_build(command, locked_query::UV_REPO, 0)?;
+                Stage::Uv(writer, build)
+            }
+            Stage::Uv(writer, _) => {
+                receipt.uv = Some(writer.receipt());
                 return Ok(receipt);
             }
             // rules_cc is already present when its toolchain rule asks

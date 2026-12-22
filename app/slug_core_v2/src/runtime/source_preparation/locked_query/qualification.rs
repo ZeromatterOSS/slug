@@ -64,6 +64,7 @@ pub(in crate::runtime::dice) struct ConfiguredReceipt {
     pub(in crate::runtime::dice) jdk_config_batches: usize,
     pub(in crate::runtime::dice) python_env_names: usize,
     pub(in crate::runtime::dice) python_hub: Option<FileReceipt>,
+    pub(in crate::runtime::dice) uv: Option<FileReceipt>,
 }
 
 pub(in crate::runtime::dice) struct FileReceipt {

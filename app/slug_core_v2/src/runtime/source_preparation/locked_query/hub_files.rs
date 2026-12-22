@@ -51,6 +51,12 @@ mod remote_jdk;
 pub(in crate::runtime::dice) use remote_jdk::REMOTE_JDKS;
 pub(in crate::runtime::dice) use remote_jdk::RemoteJdk;
 
+#[path = "uv.rs"]
+mod uv;
+pub(in crate::runtime::dice) use uv::UV_BUILD;
+pub(in crate::runtime::dice) use uv::UV_REPO;
+pub(in crate::runtime::dice) use uv::verify_uv_spec;
+
 type Contents = SmallMap<Key, Value>;
 type Check<T> = Result<T, &'static str>;
 const HUB: &str = "rules_rust++crate+slug_crates";
@@ -315,6 +321,13 @@ fn files(transcript: &RepositoryWorkspaceTranscript) -> Check<Files<'_>> {
             // its owner, ordinal and full RepoSpec against this reservation.
             verify_python_hub_rule(spec)?;
             Ok(Files::PythonHub)
+        }
+        UV_REPO if reservation.ordinal() == 0 => {
+            verify_uv_spec(spec)?;
+            Ok(Files::AutomaticBoundary {
+                writes: &uv::UV_FILES,
+                mode: 0o755,
+            })
         }
         super::TOOLCHAINS_REPO if reservation.ordinal() == super::TOOLCHAINS_ORDINAL => {
             super::verify_toolchains_spec(spec)?;

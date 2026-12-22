@@ -96,6 +96,10 @@ A separate test-only permit checks all hub arguments, three ordered
 and both direct loads. Compare the 30 declarations in source order,
 keeping execution constraints distinct from target constraints. Stop
 before acquiring any interpreter or granting the next repository.
+The UV permit checks the separate `rules_python++uv` owner. Require
+only defaults, one 0755 BUILD and the automatic marker. Match the
+original package's single incompatible registration. No interpreter,
+UV binary or compiler is needed.
 
 Locked archive acquisition checks the live offline command scope before
 and after I/O. The daemon retains its separate lifetime checks.

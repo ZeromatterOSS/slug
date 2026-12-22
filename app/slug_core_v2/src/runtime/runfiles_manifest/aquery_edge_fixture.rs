@@ -887,6 +887,12 @@ fn installed_ordinary_consumes_locked_python_hub_and_discards() {
     check_ordinary_platform(ConfiguredGoal::ConsumePythonHub);
 }
 
+#[test]
+#[ignore = "requires the offline self-workspace and reviewed UV policy"]
+fn installed_ordinary_consumes_locked_uv_and_discards() {
+    check_ordinary_platform(ConfiguredGoal::ConsumeUv);
+}
+
 fn check_ordinary_platform(goal: ConfiguredGoal) {
     let fixture = manifest();
     let (profile, field, sha, name) = match goal {
@@ -967,6 +973,12 @@ fn check_ordinary_platform(goal: ConfiguredGoal) {
             "python_hub_admission",
             "python_hub_admission_sha256",
             "PYTHON_HUB",
+        ),
+        ConfiguredGoal::ConsumeUv => (
+            "installed_locked_uv",
+            "uv_admission",
+            "uv_admission_sha256",
+            "UV",
         ),
         _ => unreachable!(),
     };
@@ -1109,6 +1121,11 @@ fn check_ordinary_platform(goal: ConfiguredGoal) {
             " python_hub_files=3 python_hub_batches={} python_toolchains=30",
             hub.batches
         ));
+    }
+    assert_eq!(graph.uv.is_some(), goal >= ConfiguredGoal::ConsumeUv);
+    if let Some(uv) = graph.uv {
+        assert_eq!((uv.files, uv.records, uv.batches), (1, 1, 1));
+        detail.push_str(" uv_files=1 uv_batches=1 uv_toolchains=1");
     }
     println!(
         "SLUG_CONSUMED_{name} ordinals=0,1 entries={} repositories=455 watches={} events={} path_retries={} hub_ordinal={} files={} batches={} load=defs.bzl registry_reads={} host_files={} host_batches={} constraints=x86_64,linux{detail} discarded=true elapsed_ms={}",
