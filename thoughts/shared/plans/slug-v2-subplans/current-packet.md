@@ -6,19 +6,19 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 
 ## Next check
 
-Resume through `@@rules_shell++sh_configure+local_config_shell`.
-Check the selected `rules_shell` 0.6.1 sources, mapping and sole
-`sh_config` call at ordinal zero. Verify the command's declared
-[environment](../../../../app/slug_core_v2/src/runtime/tests/platforms_module_preparation_tests.rs)
-with `PATH=/usr/bin:/bin` and absent `BAZEL_SH` and `WINDIR`. Require
-the [tracked result](../../../../app/slug_loading_v2/src/module_extension_repository_file_effect.rs)
-of `which("bash")` at `/usr/bin/bash` before the write. Do not run a shell.
+Resume through the selected `@@apple_support+` 1.24.2 archive and its
+toolchain registration repository. Verify the [second registry's mirror,
+archive and version patch](../../../../tests/v2_oracle/fixtures/configured-cli-authentic/fixture.toml).
+Require an empty archive prefix and patch strip level one. Check fresh
+reads of `crosstool/setup.bzl`, `setup_internal.bzl` and `osx_cc_configure.bzl`.
 
-Check one executable 1,599-byte `BUILD` (`6a60594d…`) and automatic
-empty 0644 `REPO.bazel`. Reject the earlier 1,586-byte empty-path result.
-Verify the fresh `sh_toolchain.bzl` load
-(`22495ba9…`) and `rules_shell+` wildcard. Check each of the five
-shell implementations and its matching toolchain declaration.
+Verify both extension calls and the `build_bazel_apple_support` mapping.
+Grant only `local_config_apple_cc_toolchains` at ordinal zero. Require
+`BAZEL_NO_APPLE_CPP_TOOLCHAIN` and `BAZEL_USE_CPP_ONLY_TOOLCHAIN` absent.
+Bind the Label read of `crosstool/BUILD.toolchains` to the selected source.
+Check one identical executable 734-byte `BUILD` (`d634b84b…`), empty
+0644 `REPO.bazel`, the `configs/platforms.bzl` load and 36 registrations
+in order. Keep Xcode and compiler discovery outside this Linux check.
 
 Keep the reviewed scope fixed before discovery and check each complete
 request before I/O. Use the original offline writer, 27 s work plus 3 s
@@ -65,8 +65,8 @@ identity before comparing the old rows. Coverage can vary between runs.
 
 ## Current result and next checks
 
-Clean `67b7c23d5` plus tree `dcbd155ee` resumed `cquery //app/slug_cli_v2:slug`
-in 14.69 s (Linux O3, 565 local objects). The [original root](../../../../app/slug_core_v2/src/runtime/guest_namespace/configured.rs)
+Clean `039e64145` plus tree `38646225b` resumed `cquery //app/slug_cli_v2:slug`
+in 14.67 s (Linux O3, 565 local objects). The [original root](../../../../app/slug_core_v2/src/runtime/guest_namespace/configured.rs)
 requested `@@rules_rust++crate+slug_crates` at ordinal zero.
 The [writer](../../../../app/slug_core_v2/src/runtime/guest_namespace/file_writer.rs)
 completed 223 files in 30 batches. Each [batch](../../../../app/slug_core_v2/src/runtime/source_preparation/locked_query/hub_files.rs)
@@ -124,8 +124,17 @@ One [Template](../../../../app/slug_core_v2/src/runtime/source_preparation/locke
 replaced only `%{name}` with `k8`. The executable [641-byte BUILD](wp1040-cc-toolchains-original-plan-readiness-2026-10-09.json)
 (`d5758b82…`) and empty 0644 `REPO.bazel` matched. The [wildcard check](../../../../app/slug_core_v2/src/runtime/guest_namespace/cc_load.rs)
 verified both constraints loads and both declarations without loading
-the compiler repository. After 65 path retries Cquery stopped at
-`@@rules_shell++sh_configure+local_config_shell`.
+the compiler repository.
+
+The shell permit verified the sole `sh_config` call and the command's
+`PATH=/usr/bin:/bin`. The two missing environment names were `BAZEL_SH`
+and `WINDIR`. The [tracked lookup](../../../../app/slug_core_v2/src/runtime/guest_namespace/shell_lookup.rs)
+found the executable `/usr/bin/bash` without running it. One File operation
+wrote the 1,599-byte executable `BUILD` (`6a60594d…`) and sealing added
+an empty 0644 `REPO.bazel`. The [package check](../../../../app/slug_core_v2/src/runtime/guest_namespace/shell_load.rs)
+verified the fresh `sh_toolchain.bzl` read (`22495ba9…`) and all five
+implementation and registration pairs. After 73 path retries Cquery
+stopped at the sole `@@apple_support+` archive request.
 
 The same offline writer ran Query and Generate once each. The 903
 captured entries and `Cargo.Bazel.lock` (`b5283ccd…`) matched the hub,
@@ -133,7 +142,7 @@ captured entries and `Cargo.Bazel.lock` (`b5283ccd…`) matched the hub,
 verified nine root imports and the hub, Linux x86-64 protoc and Git
 routes. Selection covered their observations, four watched inputs and
 two ordered warnings. Discard restored DICE and accepted state. A fresh
-request refused, as did the ordinary launcher (`e264c08f…`, 8.00 s).
+request refused, as did the ordinary launcher (`d53c961f…`, 8.01 s).
 
 Use the fixture above with the ordinary daemon constructor. These tests
 use `admission` (`1c2c7961…`) only for comparison. For each separate
@@ -155,6 +164,7 @@ policy file also pin its `<field>_sha256` in the manifest.
 | `installed_ordinary_consumes_locked_base_registry_and_discards` | `installed_locked_base_registry` | `base_registry_admission` `6cafa47a…` | Through the three shell rule files |
 | `installed_ordinary_consumes_locked_winsdk_and_discards` | `installed_locked_winsdk` | `winsdk_admission` `226354d4…` | Through the empty Linux WinSDK package |
 | `installed_ordinary_consumes_locked_cc_toolchains_and_discards` | `installed_locked_cc_toolchains` | `cc_toolchains_admission` `7f216bef…` | Through both C++ toolchain declarations |
+| `installed_ordinary_consumes_locked_shell_and_discards` | `installed_locked_shell` | `shell_admission` `e1efd7e2…` | Through shell discovery and five registrations |
 
 Use the [reviewed policy](../../../../app/slug_core_v2/src/runtime/installed_cquery_admission.rs)
 with runtime rows and just the Query row for preparation. Prefix those
@@ -163,10 +173,10 @@ the two-site modes prefix the full reviewed body with
 `slug-locked-query-handoff-v1`, `slug-locked-pair-launch-v1`,
 `slug-locked-owner-v1`, `slug-locked-configured-v1`, `slug-locked-hub-v1`,
 `slug-locked-registry-v1`, `slug-locked-host-v1`, `slug-locked-toolchains-v1`,
-`slug-locked-base-registry-v1`, `slug-locked-winsdk-v1` or
-`slug-locked-cc-toolchains-v1` and LF. Check dispatch order and the receipt
-after discard and fresh refusal. All 161 altered policies stopped before
-dispatch.
+`slug-locked-base-registry-v1`, `slug-locked-winsdk-v1`,
+`slug-locked-cc-toolchains-v1` or `slug-locked-shell-v1` and LF.
+Check dispatch order and the receipt after discard and fresh refusal.
+All 181 altered policies stopped before dispatch.
 
 Both calls from `@@rules_rust++crate` reached
 `@@rules_rust+//crate_universe/private:common_utils.bzl` (0.73.0, SHA-256
@@ -176,10 +186,11 @@ matched 24 words with the workspace root from `MODULE.bazel` at 11 and
 Cargo and Rustc at 21 and 23. Both used the same config and splicing
 manifest at 5 and 7.
 
-Protected Cquery passed in 983 s (`19cf296e…`). Both lanes covered 182
-SourceTargets. The 13 committed tag 26 pairs preserved the first 11
-pairs of both the baseline and unbatched runs (`4aa43cd4…`). Tag 24 and
-all seven sections agreed. Through pair 11, visits fell from 37,223 to 31,594.
+Protected Cquery passed in 982 s (`e31e70d2…`). Both lanes covered 182
+SourceTargets. The 13 committed tag 26 pairs preserved the baseline's
+first 6 pairs (`81ebd1e8…`) and the unbatched run's first 8 (`c65997a1…`).
+Tag 24 and all seven sections agreed. Through pair 8, visits fell from
+37,395 to 23,055.
 
 Clean `359edc589` plus tree `a04da2b2c` passed the
 [installed launcher qualification](../../../../tests/v2_fixture_support/installed_repository_qualification/README.md)
@@ -435,8 +446,8 @@ daemon admission and generation checks (`81e444ef8`), and Host edits above.
 These cover repository-rule Execute. Pinned extension Execute (`74b6100c1`)
 requires admission. The installed diagnostic proves ordinary command
 custody through owner replay, the hub and registry loads, host constraints,
-the Rust toolchain inventory, shell rule imports, Linux WinSDK package
-and C++ toolchain declarations.
+the Rust toolchain inventory, shell rule imports, Linux WinSDK package,
+C++ declarations and shell toolchain registrations.
 Full graph completion and publication remain open.
 
 The Stage 10 action graph comparison and isolated REAPI fixed point follow

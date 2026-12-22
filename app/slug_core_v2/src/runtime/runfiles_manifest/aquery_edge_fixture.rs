@@ -839,6 +839,12 @@ fn installed_ordinary_consumes_locked_cc_toolchains_and_discards() {
     check_ordinary_platform(ConfiguredGoal::ConsumeCcToolchains);
 }
 
+#[test]
+#[ignore = "requires the offline self-workspace and reviewed Linux shell policy"]
+fn installed_ordinary_consumes_locked_shell_and_discards() {
+    check_ordinary_platform(ConfiguredGoal::ConsumeShell);
+}
+
 fn check_ordinary_platform(goal: ConfiguredGoal) {
     let fixture = manifest();
     let (profile, field, sha, name) = match goal {
@@ -871,6 +877,12 @@ fn check_ordinary_platform(goal: ConfiguredGoal) {
             "cc_toolchains_admission",
             "cc_toolchains_admission_sha256",
             "CC_TOOLCHAINS",
+        ),
+        ConfiguredGoal::ConsumeShell => (
+            "installed_locked_shell",
+            "shell_admission",
+            "shell_admission_sha256",
+            "SHELL",
         ),
         _ => unreachable!(),
     };
@@ -921,7 +933,7 @@ fn check_ordinary_platform(goal: ConfiguredGoal) {
     }
     assert_eq!(
         graph.cc_toolchains.is_some(),
-        goal == ConfiguredGoal::ConsumeCcToolchains
+        goal >= ConfiguredGoal::ConsumeCcToolchains
     );
     if let Some(cc) = graph.cc_toolchains {
         assert_eq!((cc.files, cc.batches), (1, 1));
@@ -932,6 +944,17 @@ fn check_ordinary_platform(goal: ConfiguredGoal) {
         ));
     } else {
         assert_eq!(graph.cc_env_names, 0);
+    }
+    assert_eq!(graph.shell.is_some(), goal == ConfiguredGoal::ConsumeShell);
+    if let Some(shell) = graph.shell {
+        assert_eq!((shell.files, shell.batches), (1, 1));
+        assert!(graph.shell_env_names <= 3);
+        detail.push_str(&format!(
+            " shell_files=1 shell_batches=1 shell_env_names={} shell_lookup=/usr/bin/bash shell_toolchains=5",
+            graph.shell_env_names
+        ));
+    } else {
+        assert_eq!(graph.shell_env_names, 0);
     }
     println!(
         "SLUG_CONSUMED_{name} ordinals=0,1 entries={} repositories=455 watches={} events={} path_retries={} hub_ordinal={} files={} batches={} load=defs.bzl registry_reads={} host_files={} host_batches={} constraints=x86_64,linux{detail} discarded=true elapsed_ms={}",

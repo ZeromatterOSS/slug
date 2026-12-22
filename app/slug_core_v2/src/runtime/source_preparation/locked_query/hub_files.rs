@@ -74,6 +74,43 @@ pub(in crate::runtime::dice) fn verify_toolchains_build(bytes: &[u8]) -> Check<(
     })
 }
 
+// rules_shell 0.6.1 shell/private/repositories/sh_config.bzl:53–96,125–138.
+// The command separately verifies which("bash") resolved to /usr/bin/bash.
+pub(in crate::runtime::dice) const SHELL_REPO: &str =
+    "rules_shell++sh_configure+local_config_shell";
+const SHELL_BUILD_SHA256: [u8; 32] = [
+    0x6a, 0x60, 0x59, 0x4d, 0x48, 0xa8, 0x04, 0x6d, 0x32, 0xf3, 0x65, 0xd2, 0x61, 0xd8, 0xab, 0x0a,
+    0xb8, 0x0b, 0x48, 0x6a, 0x0e, 0xf7, 0xea, 0xe3, 0xbf, 0x9a, 0xb2, 0xf2, 0x2d, 0x83, 0xdf, 0x8a,
+];
+
+pub(in crate::runtime::dice) fn verify_shell_spec(spec: &RepoSpec) -> Check<()> {
+    if spec.rule_id.bzl_file
+        != CanonicalLabel::parse("@@rules_shell+//shell/private/repositories:sh_config.bzl")
+            .unwrap()
+        || spec.rule_id.rule_name != "sh_config"
+        || !spec.attributes.is_empty()
+    {
+        return Err("invalid_shell_spec");
+    }
+    Ok(())
+}
+
+fn verify_shell_file(
+    index: usize,
+    path: &str,
+    len: usize,
+    digest: impl FnOnce() -> [u8; 32],
+) -> Check<()> {
+    if index != 0 || path != "BUILD" || len != 1_599 || digest() != SHELL_BUILD_SHA256 {
+        return Err("unexpected_shell_file");
+    }
+    Ok(())
+}
+
+pub(in crate::runtime::dice) fn verify_shell_build(bytes: &[u8]) -> Check<()> {
+    verify_shell_file(0, "BUILD", bytes.len(), || Sha256::digest(bytes).into())
+}
+
 // platforms 1.1.0 host/extension.bzl, Linux x86_64. Both leading and
 // trailing newlines belong to the authored triple-quoted strings.
 pub(in crate::runtime::dice) const HOST_REPO: &str = "platforms+host_platform+host_platform";
@@ -134,13 +171,14 @@ enum Files<'a> {
     },
     Toolchains,
     Cc,
+    Shell,
 }
 
 impl Files<'_> {
     fn mode(self) -> u16 {
         match self {
             Self::AutomaticBoundary { mode, .. } => mode,
-            Self::Hub(_) | Self::Toolchains | Self::Cc => 0o755,
+            Self::Hub(_) | Self::Toolchains | Self::Cc | Self::Shell => 0o755,
         }
     }
 }
@@ -175,6 +213,10 @@ fn files(transcript: &RepositoryWorkspaceTranscript) -> Check<Files<'_>> {
             verify_cc_spec(spec)?;
             Ok(Files::Cc)
         }
+        SHELL_REPO if reservation.ordinal() == 0 => {
+            verify_shell_spec(spec)?;
+            Ok(Files::Shell)
+        }
         super::TOOLCHAINS_REPO if reservation.ordinal() == super::TOOLCHAINS_ORDINAL => {
             super::verify_toolchains_spec(spec)?;
             Ok(Files::Toolchains)
@@ -204,13 +246,18 @@ fn verify_file<'a>(
         Files::AutomaticBoundary { writes, .. } => {
             *writes.get(index).ok_or("unexpected_generated_file_index")?
         }
-        Files::Toolchains => {
+        Files::Toolchains | Files::Shell => {
             let (path, body) = file()?;
-            verify_toolchains_file(index, path, body.len(), || {
+            let digest = || {
                 let mut hash = Sha256::new();
                 body.for_each_chunk(&mut |chunk| hash.update(chunk));
                 hash.finalize().into()
-            })?;
+            };
+            if matches!(files, Files::Shell) {
+                verify_shell_file(index, path, body.len(), digest)?;
+            } else {
+                verify_toolchains_file(index, path, body.len(), digest)?;
+            }
             return Ok((path, body));
         }
     };
@@ -290,7 +337,7 @@ pub(in crate::runtime::dice) fn verify_realization(
         Files::Hub(contents) => (contents.len() + 1, false),
         Files::Toolchains => (TOOLCHAIN_FILES.len(), false),
         Files::AutomaticBoundary { writes, .. } => (writes.len(), true),
-        Files::Cc => (1, true),
+        Files::Cc | Files::Shell => (1, true),
     };
     let mut entries = match (automatic, realization.created_repo_boundary()) {
         (false, None) => 1,
@@ -394,6 +441,19 @@ mod tests {
                 bzl_file: CanonicalLabel::parse("@@bazel_tools//tools/res:winsdk_configure.bzl")
                     .unwrap(),
                 rule_name: "winsdk_configure".into(),
+            },
+            attributes: Arc::default(),
+        }
+    }
+
+    fn shell_spec() -> RepoSpec {
+        RepoSpec {
+            rule_id: RepoRuleId {
+                bzl_file: CanonicalLabel::parse(
+                    "@@rules_shell+//shell/private/repositories:sh_config.bzl",
+                )
+                .unwrap(),
+                rule_name: "sh_config".into(),
             },
             attributes: Arc::default(),
         }
@@ -647,6 +707,66 @@ toolchain(
                 cc_spec()
             ))
             .is_err()
+        );
+    }
+
+    #[test]
+    fn locked_shell_requires_the_empty_sh_config_call() {
+        let mut spec = shell_spec();
+        assert!(matches!(
+            files(&transcript(SHELL_REPO, spec.clone())),
+            Ok(Files::Shell)
+        ));
+        spec.rule_id.bzl_file =
+            CanonicalLabel::parse("@@rules_shell+//shell/private/extensions:sh_configure.bzl")
+                .unwrap();
+        assert!(verify_shell_spec(&spec).is_err());
+        spec = shell_spec();
+        spec.rule_id.rule_name = "sh_configure".into();
+        assert!(verify_shell_spec(&spec).is_err());
+        spec = shell_spec();
+        Arc::make_mut(&mut spec.attributes)
+            .insert("name".into(), Value::String("local_config_shell".into()));
+        assert!(files(&transcript(SHELL_REPO, spec)).is_err());
+        assert!(files(&transcript(SHELL_REPO, cc_spec())).is_err());
+    }
+
+    #[test]
+    fn locked_shell_requires_one_executable_build_and_rejects_empty_path() {
+        let sha = |hex: &str| {
+            let mut digest = [0; 32];
+            hex::decode_to_slice(hex, &mut digest).unwrap();
+            digest
+        };
+        let pinned = || sha("6a60594d48a8046d32f365d261d8ab0ab80b486a0ef7eae3bf9ab2f22d83df8a");
+        // The older GENERATED_SHELL_CONFIG_FILES signature has path = "" on Linux.
+        let empty = || sha("4f583137fa3a5db8ea7160d5ae07f877316429e01513222d93f3d784417b2e4e");
+        assert_eq!(verify_shell_file(0, "BUILD", 1_599, pinned), Ok(()));
+        assert!(verify_shell_file(1, "BUILD", 1_599, pinned).is_err());
+        assert!(verify_shell_file(0, "BUILD.bazel", 1_599, pinned).is_err());
+        assert!(verify_shell_file(0, "BUILD", 1_586, empty).is_err());
+        assert!(verify_shell_file(0, "BUILD", 1_586, pinned).is_err());
+        assert!(verify_shell_file(0, "BUILD", 1_599, empty).is_err());
+
+        let tx = transcript(SHELL_REPO, shell_spec());
+        let changed = [b'x'; 1_599];
+        assert!(verify_shell_build(&changed).is_err());
+        let mut build = file("BUILD", &changed);
+        assert_eq!(
+            verify_batch(&batch(&tx, build.clone(), vec![]), &tx),
+            Err("unexpected_shell_file")
+        );
+        let done = append(&tx, build.clone());
+        assert_eq!(
+            verify_realization(&realize(&done), &done),
+            Err("unexpected_shell_file")
+        );
+        if let RepositoryWorkspaceOperation::File { mode, .. } = &mut build {
+            *mode = 0o644;
+        }
+        assert_eq!(
+            verify_batch(&batch(&tx, build, vec![]), &tx),
+            Err("unexpected_generated_write")
         );
     }
 

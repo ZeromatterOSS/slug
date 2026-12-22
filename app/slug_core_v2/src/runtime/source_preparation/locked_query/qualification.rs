@@ -53,6 +53,8 @@ pub(in crate::runtime::dice) struct ConfiguredReceipt {
     pub(in crate::runtime::dice) winsdk_env_names: usize,
     pub(in crate::runtime::dice) cc_toolchains: Option<FileReceipt>,
     pub(in crate::runtime::dice) cc_env_names: usize,
+    pub(in crate::runtime::dice) shell: Option<FileReceipt>,
+    pub(in crate::runtime::dice) shell_env_names: usize,
 }
 
 pub(in crate::runtime::dice) struct FileReceipt {

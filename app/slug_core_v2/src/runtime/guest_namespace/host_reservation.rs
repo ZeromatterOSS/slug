@@ -35,13 +35,16 @@ use slug_workspace_v2::PathOperationResult;
 
 use super::NativeDemandCommand;
 use super::NativeDemandSessionError;
+use super::registry_profile::Profile;
 use crate::runtime::dice::source_preparation::locked_query::CC_REPO;
 use crate::runtime::dice::source_preparation::locked_query::HOST_REPO;
+use crate::runtime::dice::source_preparation::locked_query::SHELL_REPO;
 use crate::runtime::dice::source_preparation::locked_query::TOOLCHAINS_ORDINAL;
 use crate::runtime::dice::source_preparation::locked_query::TOOLCHAINS_REPO;
 use crate::runtime::dice::source_preparation::locked_query::WINSDK_REPO;
 use crate::runtime::dice::source_preparation::locked_query::verify_cc_spec;
 use crate::runtime::dice::source_preparation::locked_query::verify_host_spec;
+use crate::runtime::dice::source_preparation::locked_query::verify_shell_spec;
 use crate::runtime::dice::source_preparation::locked_query::verify_toolchains_spec;
 use crate::runtime::dice::source_preparation::locked_query::verify_winsdk_spec;
 
@@ -51,6 +54,7 @@ const WINSDK: &str = "local_config_winsdk";
 const CC: &str = "local_config_cc_toolchains";
 const COMPILER: &str = "local_config_cc";
 const COMPILER_REPO: &str = "rules_cc++cc_configure_extension+local_config_cc";
+const SHELL: &str = "local_config_shell";
 
 #[derive(Clone, Copy)]
 enum Selection {
@@ -58,6 +62,7 @@ enum Selection {
     Toolchains,
     Winsdk,
     Cc,
+    Shell,
 }
 
 fn reservation(need: &SourcePreparationNeeds) -> Option<&RepositoryWorkspaceReservationDemand> {
@@ -118,6 +123,14 @@ pub(super) async fn verify_cc(
     verify_selected(tx, command, need, Selection::Cc).await
 }
 
+pub(super) async fn verify_shell(
+    tx: &mut dice::DiceTransaction,
+    command: &NativeDemandCommand<'_>,
+    need: &SourcePreparationNeeds,
+) -> Result<(), NativeDemandSessionError> {
+    verify_selected(tx, command, need, Selection::Shell).await
+}
+
 async fn verify_selected(
     tx: &mut dice::DiceTransaction,
     command: &NativeDemandCommand<'_>,
@@ -132,6 +145,7 @@ async fn verify_selected(
                 Selection::Toolchains => "locked_toolchains_reservation",
                 Selection::Winsdk => "locked_winsdk_reservation",
                 Selection::Cc => "locked_cc_reservation",
+                Selection::Shell => "locked_shell_reservation",
             },
             reason: reason.into(),
         };
@@ -145,9 +159,10 @@ async fn verify_selected(
         ),
         Selection::Winsdk => (WINSDK_REPO, WINSDK, "bazel_tools+winsdk_configure", 0),
         Selection::Cc => (CC_REPO, CC, "rules_cc++cc_configure_extension", 0),
+        Selection::Shell => (SHELL_REPO, SHELL, "rules_shell++sh_configure", 0),
     };
     let kind = match selection {
-        Selection::Host | Selection::Toolchains | Selection::Cc => {
+        Selection::Host | Selection::Toolchains | Selection::Cc | Selection::Shell => {
             HostSelectedExtensionOwnerKind::ModuleExtension
         }
         Selection::Winsdk => HostSelectedExtensionOwnerKind::InnateRepositoryRule,
@@ -168,6 +183,7 @@ async fn verify_selected(
         Selection::Toolchains => verify_toolchains_spec(demand.repo_spec()),
         Selection::Winsdk => verify_winsdk_spec(demand.repo_spec()),
         Selection::Cc => verify_cc_spec(demand.repo_spec()),
+        Selection::Shell => verify_shell_spec(demand.repo_spec()),
     }
     .map_err(refused)?;
     if !matches!(demand.find_in(epoch), Ok(None))
@@ -197,7 +213,10 @@ async fn verify_selected(
     if !matches_route(route, demand, name) {
         return Err(refused("changed_route"));
     }
-    if matches!(selection, Selection::Winsdk | Selection::Cc) {
+    if matches!(
+        selection,
+        Selection::Winsdk | Selection::Cc | Selection::Shell
+    ) {
         let platform = tx
             .compute(&RepositoryPlatformKey::new(key.workspace().clone()))
             .await
@@ -240,15 +259,21 @@ async fn verify_selected(
             label == &demand.repo_spec().rule_id.bzl_file && symbol == NAME,
         )
     } else if matches!(selection, Selection::Cc) {
-        if !cc_namespace(owner, route)
-            || !matches!(
-                module.identity(),
-                HostCanonicalSelectedModuleIdentity::Module {
-                    name: "rules_cc",
-                    normalized_version: "0.2.17"
-                }
-            )
-        {
+        if !selected_namespace(
+            owner,
+            route,
+            &[
+                ("rules_cc", "rules_cc+"),
+                (CC, CC_REPO),
+                (COMPILER, COMPILER_REPO),
+            ],
+        ) || !matches!(
+            module.identity(),
+            HostCanonicalSelectedModuleIdentity::Module {
+                name: "rules_cc",
+                normalized_version: "0.2.17"
+            }
+        ) {
             return Err(refused("cc_owner_mapping"));
         }
         (
@@ -256,6 +281,29 @@ async fn verify_selected(
             symbol == "cc_configure_extension"
                 && label == &CanonicalLabel::parse("@@rules_cc+//cc:extensions.bzl").unwrap(),
         )
+    } else if matches!(selection, Selection::Shell) {
+        let profile = Profile::RulesShell;
+        let metadata = profile.module();
+        if !matches!(module.identity(), HostCanonicalSelectedModuleIdentity::Module {
+            name, normalized_version
+        } if (name, normalized_version) == metadata)
+            || !selected_namespace(
+                owner,
+                route,
+                &[
+                    (metadata.0, profile.repo()),
+                    (SHELL, SHELL_REPO),
+                    ("platforms", Profile::Platforms.repo()),
+                ],
+            )
+        {
+            return Err(refused("shell_owner_mapping"));
+        }
+        let imports = owner.request().validation_parts().0.iter().map(|import| {
+            let (local, generated, _) = import.parts();
+            (local, generated)
+        });
+        (metadata, shell_extension(label, symbol, imports))
     } else {
         (("rules_rust", "0.73.0"), rust_extension(label, symbol))
     };
@@ -306,6 +354,24 @@ async fn verify_selected(
             2620,
             "b7686f14f3dc03f586299247aa30b3eeb85da03ee02d8b7fca0b273c82ae56fb",
         );
+    }
+    if matches!(selection, Selection::Shell) {
+        Profile::RulesShell
+            .verify(command, &entry.request)
+            .map_err(refused)?;
+        check_file(
+            "shell/private/extensions/sh_configure.bzl",
+            1071,
+            "8e1a6f89d8aa44bfcc7d2fe44db0421dcb184affab66459cd50d465bc03dd26b",
+        )?;
+        check_file(
+            "shell/private/repositories/sh_config.bzl",
+            4401,
+            "795d028cf310d65265ad3d64cbf896567512dcb31b1d4cafa2f8c92eb65ec1a2",
+        )?;
+        return verify_certificate(tx, route, demand, name)
+            .await
+            .map_err(refused);
     }
     if matches!(selection, Selection::Cc) {
         // Members of the configured-cli-authentic rules_cc-0.2.17 archive.
@@ -404,9 +470,10 @@ async fn verify_certificate(
     Ok(())
 }
 
-fn cc_namespace(
+fn selected_namespace(
     owner: &HostSelectedExtensionOwnerInputs,
     route: &HostCanonicalRepositoryRoute,
+    aliases: &[(&str, &str)],
 ) -> bool {
     let (_, _, context, mapping) = owner.request().parts();
     let (unique, namespace, _, overrides) = owner.request().namespace_parts();
@@ -419,18 +486,26 @@ fn cc_namespace(
             let (repo, _, _, root, _, tags) = usage.parts();
             repo == context && !root && tags.is_empty()
         })
-        && [
-            ("rules_cc", "rules_cc+"),
-            (CC, CC_REPO),
-            (COMPILER, COMPILER_REPO),
-        ]
-        .into_iter()
-        .all(|(alias, repo)| {
+        && aliases.iter().all(|&(alias, repo)| {
             let alias = ApparentRepoName::new(alias).unwrap();
             mapping.get(&alias).is_some_and(|target| {
                 target.as_str() == repo && route.mapping_target(&alias) == Some(target)
             })
         })
+}
+
+// rules_shell 0.6.1 MODULE.bazel:10-11 imports the only call made by
+// shell/private/extensions/sh_configure.bzl:20-26 under its original name.
+fn shell_extension<'a>(
+    label: &CanonicalLabel,
+    symbol: &str,
+    imports: impl Iterator<Item = (&'a str, &'a str)>,
+) -> bool {
+    symbol == "sh_configure"
+        && label
+            == &CanonicalLabel::parse("@@rules_shell+//shell/private/extensions:sh_configure.bzl")
+                .unwrap()
+        && imports.eq([(SHELL, SHELL)])
 }
 
 fn cc_sibling(repo: &str, spec: &RepoSpec, name: &str, definition: &CanonicalLabel) -> bool {
@@ -625,6 +700,43 @@ fn locked_toolchains_reservation_distinguishes_extension_rule_and_export() {
         bzl,
         "toolchain_repository_hub",
     );
+}
+
+#[test]
+fn locked_shell_reservation_requires_one_unrenamed_import_and_the_extension_export() {
+    let extension =
+        CanonicalLabel::parse("@@rules_shell+//shell/private/extensions:sh_configure.bzl").unwrap();
+    let bzl = "@@rules_shell+//shell/private/repositories:sh_config.bzl";
+    let rule = CanonicalLabel::parse(bzl).unwrap();
+    let import = (SHELL, SHELL);
+    assert!(shell_extension(
+        &extension,
+        "sh_configure",
+        [import].into_iter()
+    ));
+    assert!(!shell_extension(
+        &rule,
+        "sh_configure",
+        [import].into_iter()
+    ));
+    assert!(!shell_extension(
+        &extension,
+        "sh_config",
+        [import].into_iter()
+    ));
+    for imports in [
+        &[][..],
+        &[(SHELL, "other")],
+        &[("other", SHELL)],
+        &[import, import],
+    ] {
+        assert!(!shell_extension(
+            &extension,
+            "sh_configure",
+            imports.iter().copied()
+        ));
+    }
+    check_reservation_route(SHELL_REPO, SHELL, 0, bzl, "sh_config");
 }
 
 #[test]

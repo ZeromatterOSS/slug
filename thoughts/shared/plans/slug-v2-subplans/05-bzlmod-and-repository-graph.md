@@ -65,8 +65,10 @@ missing declared names and verifies two non-executable writes. Require
 a fresh BUILD read and zero wildcard targets before discard. The C++
 permit adds only the first `cc_configure_extension` repository. Verify
 its declared switch, leased archive snapshot, single Template and
-both registered targets. Compiler discovery and toolchain selection
-remain open.
+both registered targets. The shell permit checks the command's first
+executable lookup before the BUILD write. Bind the fresh module load
+and all five registration pairs to the issued files. Compiler discovery
+and toolchain selection remain open.
 Locked archive acquisition checks the live offline command scope before
 and after I/O. The daemon retains its separate lifetime checks.
 

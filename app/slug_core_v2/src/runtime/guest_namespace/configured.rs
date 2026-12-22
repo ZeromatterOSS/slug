@@ -30,6 +30,10 @@ mod registry_profile;
 mod registry_read;
 #[path = "rule_environment.rs"]
 mod rule_environment;
+#[path = "shell_load.rs"]
+mod shell_load;
+#[path = "shell_lookup.rs"]
+mod shell_lookup;
 #[path = "toolchain_load.rs"]
 mod toolchain_load;
 #[path = "winsdk_load.rs"]
@@ -46,6 +50,7 @@ enum Stage {
     Toolchains(Writer),
     WinSdk(Writer),
     Cc(Writer, Option<cc_source::Issued>),
+    Shell(Writer, PathObservationDemand),
 }
 
 // The transaction authenticates exactly the next step. Only the drained
@@ -58,6 +63,8 @@ enum Grant {
     WinSdk,
     Cc,
     Snapshot(cc_source::Approved),
+    Shell,
+    ShellWrite,
 }
 
 impl Grant {
@@ -171,7 +178,7 @@ impl Stage {
                 writer.check_stop(need)?;
                 winsdk_load::verify(tx, command, &writer.reservation).await?;
                 next_repository::report_frontier(need, "WINSDK")?;
-                if goal == ConfiguredGoal::ConsumeCcToolchains {
+                if goal >= ConfiguredGoal::ConsumeCcToolchains {
                     rule_environment::require_cc_enabled(
                         &command.inputs.request.repository_environment,
                     )?;
@@ -183,11 +190,27 @@ impl Stage {
                 writer.check_stop(need)?;
                 cc_load::verify(tx, command, &writer.reservation).await?;
                 next_repository::report_frontier(need, "CC_TOOLCHAINS")?;
+                if goal == ConfiguredGoal::ConsumeShell {
+                    rule_environment::require_shell_search(
+                        &command.inputs.request.repository_environment,
+                    )?;
+                    host_reservation::verify_shell(tx, command, need).await?;
+                    return Ok(Grant::Shell);
+                }
             }
             Self::Cc(_, None) if !need.source_snapshots().is_empty() => {
                 return cc_source::admit(tx, command, need)
                     .await
                     .map(Grant::Snapshot);
+            }
+            Self::Shell(writer, module) if writer.materialized => {
+                writer.check_stop(need)?;
+                shell_load::verify(tx, command, &writer.reservation, module).await?;
+                next_repository::report_frontier(need, "SHELL")?;
+            }
+            Self::Shell(_, _) if !need.workspace_operations().is_empty() => {
+                shell_lookup::verify(tx, command).await?;
+                return Ok(Grant::ShellWrite);
             }
             _ => {}
         }
@@ -217,6 +240,8 @@ pub(super) fn resume(
         winsdk_env_names: 0,
         cc_toolchains: None,
         cc_env_names: 0,
+        shell: None,
+        shell_env_names: 0,
     };
     loop {
         check(guard.command())?;
@@ -303,13 +328,28 @@ pub(super) fn resume(
                     .ok_or_else(|| refused("missing_cc_snapshot_grant"))?
                     .verify(command, &need)?;
             }
+            Stage::Shell(writer, _) if !writer.materialized => {
+                if rule_environment::retry(
+                    command,
+                    &need,
+                    rule_environment::SHELL,
+                    writer.receipt().files != 0,
+                    &mut receipt.shell_env_names,
+                )? {
+                    continue;
+                }
+                if !need.workspace_operations().is_empty() && !matches!(grant, Grant::ShellWrite) {
+                    return Err(refused("missing_shell_lookup"));
+                }
+            }
             _ => {}
         }
         if let Stage::Hub(writer)
         | Stage::Host(writer)
         | Stage::Toolchains(writer)
         | Stage::WinSdk(writer)
-        | Stage::Cc(writer, _) = &mut stage
+        | Stage::Cc(writer, _)
+        | Stage::Shell(writer, _) = &mut stage
             && !writer.materialized
         {
             if !need.repository_materializations().is_empty() {
@@ -392,6 +432,17 @@ pub(super) fn resume(
             }
             Stage::Cc(writer, _) => {
                 receipt.cc_toolchains = Some(writer.receipt());
+                if goal == ConfiguredGoal::ConsumeCcToolchains {
+                    return Ok(receipt);
+                }
+                if !matches!(grant, Grant::Shell) {
+                    return Err(refused("missing_shell_grant"));
+                }
+                let module = shell_load::pending_module(command)?;
+                Stage::Shell(Writer::reserve(command, &need)?, module)
+            }
+            Stage::Shell(writer, _) => {
+                receipt.shell = Some(writer.receipt());
                 return Ok(receipt);
             }
         };

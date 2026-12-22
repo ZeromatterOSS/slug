@@ -9,8 +9,16 @@ use slug_bzlmod_v2::RegistryUrls;
 use slug_bzlmod_v2::RepoRuleId;
 use slug_bzlmod_v2::RepoSpec;
 use slug_bzlmod_v2::RepositoryMaterializationKind;
+use slug_bzlmod_v2::RepositoryMaterializationPathPolicy;
 use slug_bzlmod_v2::RepositoryMaterializationRequest;
+use slug_bzlmod_v2::RepositoryMaterializationResult;
+use slug_bzlmod_v2::RepositoryMaterializationSuccess;
 use slug_identity_v2::CanonicalLabel;
+use slug_identity_v2::CanonicalRepoName;
+use slug_workspace_v2::NormalizedAbsolutePath;
+use slug_workspace_v2::PathObservationDemand;
+use slug_workspace_v2::PathObservationNamespace;
+use slug_workspace_v2::PathObservationOperation;
 use starlark_map::small_map::SmallMap;
 
 use super::NativeDemandCommand;
@@ -89,6 +97,39 @@ impl Profile {
         self.check(&command.inputs.request.registry_urls, request)
     }
 
+    // Construct only an observation key. The original root must supply
+    // the bytes from this command's own verified archive generation.
+    pub(super) fn issued_file(
+        self,
+        command: &NativeDemandCommand<'_>,
+        path: &'static str,
+    ) -> Result<PathObservationDemand, &'static str> {
+        let repo = CanonicalRepoName::new(self.repo()).unwrap();
+        let archive = command
+            .repository_results
+            .entry_for_repository(&repo)
+            .ok_or("missing_registry_archive")?;
+        let RepositoryMaterializationResult::Success(RepositoryMaterializationSuccess::Immutable {
+            generation_root,
+            observation_instance,
+            path_policy: RepositoryMaterializationPathPolicy::VerifiedSelectedRegistryArchive,
+            ..
+        }) = &archive.result
+        else {
+            return Err("unverified_registry_archive");
+        };
+        if command.issued_requests.get(&archive.request.id) != Some(&archive.request) {
+            return Err("unissued_registry_archive");
+        }
+        self.verify(command, &archive.request)?;
+        Ok(PathObservationDemand::new(
+            PathObservationNamespace::Materialization(*observation_instance),
+            NormalizedAbsolutePath::new(generation_root.join(path))
+                .map_err(|_| "invalid_registry_path")?,
+            PathObservationOperation::FileBytes,
+        ))
+    }
+
     fn check(
         self,
         registries: &RegistryUrls,
@@ -134,13 +175,6 @@ const OVERLAYS: [(&str, &str); 3] = [
         "32ef35b625de6f61583fbfc3e5267a2031e7799a05f2e30f5fae684b785fbdd4",
     ),
 ];
-
-pub(super) fn verify(
-    command: &NativeDemandCommand<'_>,
-    request: &RepositoryMaterializationRequest,
-) -> Result<(), &'static str> {
-    Profile::Platforms.verify(command, request)
-}
 
 fn profile(pins: Pins, registry: &str) -> Result<RepoSpec, &'static str> {
     let sri = |digest: &str| {
@@ -215,8 +249,6 @@ fn profile(pins: Pins, registry: &str) -> Result<RepoSpec, &'static str> {
 #[cfg(test)]
 mod tests {
     use slug_bzlmod_v2::RepositoryMaterializationRequestId;
-    use slug_identity_v2::CanonicalRepoName;
-    use slug_workspace_v2::NormalizedAbsolutePath;
 
     use super::*;
 

@@ -48,6 +48,7 @@ pub(super) enum ConfiguredGoal {
     ConsumeBaseRegistry,
     ConsumeWinSdk,
     ConsumeCcToolchains,
+    ConsumeShell,
 }
 
 pub(super) struct InstalledCqueryAdmission {
@@ -286,6 +287,10 @@ impl InstalledCqueryAdmission {
                 "slug-locked-cc-toolchains-v1\n",
                 "missing locked cc toolchains authorization",
             ),
+            ConsumeShell => (
+                "slug-locked-shell-v1\n",
+                "missing locked shell authorization",
+            ),
         };
         let body = bytes.strip_prefix(prefix.as_bytes()).context(reason)?;
         Self::parse_locked_pair(body, expected)
@@ -504,6 +509,7 @@ fn locked_pair_launch_requires_its_own_envelope_and_both_pins() {
         (ConsumeBaseRegistry, "slug-locked-base-registry-v1\n"),
         (ConsumeWinSdk, "slug-locked-winsdk-v1\n"),
         (ConsumeCcToolchains, "slug-locked-cc-toolchains-v1\n"),
+        (ConsumeShell, "slug-locked-shell-v1\n"),
     ];
     for (goal, header) in goals {
         let parse =

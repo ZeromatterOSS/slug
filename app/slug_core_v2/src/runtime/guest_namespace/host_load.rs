@@ -1,10 +1,6 @@
 //! Bind the configured host platform's direct load to this command's two
 //! materializations. The generated module coordinate alone has no instance.
-use slug_bzlmod_v2::RepositoryMaterializationPathPolicy;
-use slug_bzlmod_v2::RepositoryMaterializationResult;
-use slug_bzlmod_v2::RepositoryMaterializationSuccess;
 use slug_bzlmod_v2::RepositoryWorkspaceReservationDemand;
-use slug_identity_v2::CanonicalRepoName;
 use slug_loading_v2::BzlModuleIdentity;
 use slug_loading_v2::HostPackageInventoryObservationKey;
 use slug_loading_v2::PackageTargetKind;
@@ -28,30 +24,9 @@ pub(super) fn platform_file(
     command: &NativeDemandCommand<'_>,
     path: &'static str,
 ) -> Result<PathObservationDemand, NativeDemandSessionError> {
-    let platforms = CanonicalRepoName::new("platforms").unwrap();
-    let archive = command
-        .repository_results
-        .entry_for_repository(&platforms)
-        .ok_or_else(|| invalid("missing_platforms_archive"))?;
-    let RepositoryMaterializationResult::Success(RepositoryMaterializationSuccess::Immutable {
-        generation_root,
-        observation_instance,
-        path_policy: RepositoryMaterializationPathPolicy::VerifiedSelectedRegistryArchive,
-        ..
-    }) = &archive.result
-    else {
-        return Err(invalid("unverified_platforms_archive"));
-    };
-    if command.issued_requests.get(&archive.request.id) != Some(&archive.request) {
-        return Err(invalid("unissued_platforms_archive"));
-    }
-    registry_profile::verify(command, &archive.request).map_err(invalid)?;
-    Ok(PathObservationDemand::new(
-        PathObservationNamespace::Materialization(*observation_instance),
-        NormalizedAbsolutePath::new(generation_root.join(path))
-            .map_err(|_| invalid("invalid_host_build_path"))?,
-        PathObservationOperation::FileBytes,
-    ))
+    Profile::Platforms
+        .issued_file(command, path)
+        .map_err(invalid)
 }
 
 pub(super) async fn verify(

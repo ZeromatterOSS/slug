@@ -31,6 +31,20 @@ pub(super) const WINSDK: &[&str] = &[
 
 const DISABLE_CC: &str = "BAZEL_DO_NOT_DETECT_CPP_TOOLCHAIN";
 pub(super) const CC: &[&str] = &[DISABLE_CC];
+pub(super) const SHELL: &[&str] = &["BAZEL_SH", "PATH", "WINDIR"];
+
+// A BAZEL_SH override could produce the same BUILD without calling which.
+pub(super) fn require_shell_search(
+    env: &RepositoryEnvironmentSnapshot,
+) -> Result<(), NativeDemandSessionError> {
+    if env.get("PATH").map(AsRef::as_ref) != Some("/usr/bin:/bin")
+        || env.get("BAZEL_SH").is_some()
+        || env.get("WINDIR").is_some()
+    {
+        return Err(refused("unexpected_shell_environment"));
+    }
+    Ok(())
+}
 
 pub(super) fn require_cc_enabled(
     env: &RepositoryEnvironmentSnapshot,
@@ -98,6 +112,40 @@ pub(super) fn retry(
     }
     *observed = count;
     Ok(true)
+}
+
+#[test]
+fn locked_shell_environment_requires_discovery_and_exact_missing_names() {
+    use slug_bzlmod_v2::NeedRepositoryEnvironmentNames;
+    use slug_bzlmod_v2::RepositoryEnvironmentEntry as Entry;
+
+    let workspace = NormalizedAbsolutePath::new("/workspace").unwrap();
+    let path = Entry::new("PATH", "/usr/bin:/bin");
+    let snapshot = |rows: Vec<Entry>| RepositoryEnvironmentSnapshot::from_canonical(rows).unwrap();
+    let env = snapshot(vec![path.clone()]);
+    assert!(require_shell_search(&env).is_ok());
+    for rows in [
+        vec![],
+        vec![Entry::new("PATH", "/bin:/usr/bin")],
+        vec![Entry::new("BAZEL_SH", "/usr/bin/bash"), path.clone()],
+        vec![Entry::new("BAZEL_SH", ""), path.clone()],
+        vec![path, Entry::new("WINDIR", "")],
+    ] {
+        assert!(require_shell_search(&snapshot(rows)).is_err());
+    }
+    let known = env.present_name_frontier();
+    let count = |names: &[&str]| {
+        let names = RepositoryEnvironmentNameFrontier::from_unsorted(
+            names.iter().map(|name| (*name).into()),
+        );
+        let need = SourcePreparationNeeds::environment(
+            NeedRepositoryEnvironmentNames::new(workspace.clone(), names).unwrap(),
+        );
+        missing_count(SHELL, &workspace, &known, &need)
+    };
+    assert_eq!(count(&["BAZEL_SH", "WINDIR"]), Some(2));
+    assert_eq!(count(&["BAZEL_SH"]), None);
+    assert_eq!(count(SHELL), None);
 }
 
 #[test]
