@@ -122,7 +122,10 @@ fn verify_route(
 
 // Report only the configured root's request. Do not add a diagnostic
 // computation or advance the next repository.
-pub(super) fn stop(need: &SourcePreparationNeeds) -> Result<(), NativeDemandSessionError> {
+pub(super) fn report_frontier(
+    need: &SourcePreparationNeeds,
+    after: &'static str,
+) -> Result<(), NativeDemandSessionError> {
     let requests = need.repository_materializations();
     if need.selected_extension_process_request().is_some()
         || !need.repository_executes().is_empty()
@@ -150,7 +153,7 @@ pub(super) fn stop(need: &SourcePreparationNeeds) -> Result<(), NativeDemandSess
         .next()
         .map_or("none", |key| token(key.repository().as_str()));
     eprintln!(
-        "SLUG_LOCKED_REGISTRY_STOP repo={repo} kind={kind} rule={rule} materializations={} reservation={reservation} reservations={} operations={} paths={}",
+        "SLUG_LOCKED_{after}_STOP repo={repo} kind={kind} rule={rule} materializations={} reservation={reservation} reservations={} operations={} paths={}",
         requests.len(),
         need.workspace_reservations().len(),
         need.workspace_operations().len(),

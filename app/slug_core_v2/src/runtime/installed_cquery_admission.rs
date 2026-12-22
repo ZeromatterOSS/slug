@@ -268,6 +268,17 @@ impl InstalledCqueryAdmission {
         Self::parse_locked_pair(body, expected)
     }
 
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    pub(super) fn parse_locked_host(
+        bytes: &'static [u8],
+        expected: SelectedToolSourcesPolicy,
+    ) -> anyhow::Result<Self> {
+        let body = bytes
+            .strip_prefix(b"slug-locked-host-v1\n")
+            .context("missing locked host authorization")?;
+        Self::parse_locked_pair(body, expected)
+    }
+
     // Only the reviewed rows are shared. Each caller requires its own authority.
     #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
     fn parse_locked_pair(
@@ -474,6 +485,23 @@ fn locked_pair_launch_requires_its_own_envelope_and_both_pins() {
     let configured = bytes("slug-locked-configured-v1\n", &rows);
     let hub = bytes("slug-locked-hub-v1\n", &rows);
     let registry = bytes("slug-locked-registry-v1\n", &rows);
+    let host = bytes("slug-locked-host-v1\n", &rows);
+    assert!(InstalledCqueryAdmission::parse_locked_host(host, expected).is_ok());
+    assert!(InstalledCqueryAdmission::parse_locked_registry(host, expected).is_err());
+    assert!(InstalledCqueryAdmission::parse_locked_hub(host, expected).is_err());
+    assert!(InstalledCqueryAdmission::parse(host).is_err());
+    for other in [
+        registry,
+        hub,
+        configured,
+        owner,
+        launch,
+        bytes("slug-locked-host-v1\r\n", &rows),
+        bytes("slug-locked-host-v1\n", &query),
+        bytes("slug-locked-host-v1\n", &format!("{generate}{query}")),
+    ] {
+        assert!(InstalledCqueryAdmission::parse_locked_host(other, expected).is_err());
+    }
     assert!(InstalledCqueryAdmission::parse_locked_registry(registry, expected).is_ok());
     assert!(InstalledCqueryAdmission::parse_locked_hub(registry, expected).is_err());
     assert!(InstalledCqueryAdmission::parse(registry).is_err());

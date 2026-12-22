@@ -1,13 +1,20 @@
 //! Resume the original root. Each installed policy fixes its stopping point
 //! before discovery. No result from these checks is published.
+use slug_bzlmod_v2::RepositoryMaterializationRequest;
+use slug_bzlmod_v2::SourcePreparationNeeds;
 use slug_loading_v2::HostSelectedExtensionOwnerCertificate;
 
+use self::file_writer::Writer;
 use super::*;
 use crate::runtime::dice::source_preparation::locked_query::ConfiguredGoal;
 use crate::runtime::dice::source_preparation::locked_query::ConfiguredReceipt;
 
-#[path = "hub.rs"]
-mod hub;
+#[path = "file_writer.rs"]
+mod file_writer;
+#[path = "host_load.rs"]
+mod host_load;
+#[path = "host_reservation.rs"]
+mod host_reservation;
 #[path = "hub_load.rs"]
 mod hub_load;
 #[path = "next_repository.rs"]
@@ -16,6 +23,63 @@ mod next_repository;
 mod registry_profile;
 #[path = "registry_read.rs"]
 mod registry_read;
+
+// Exactly one repository can own progress. Drop its writer or read witness
+// when moving to the next stage. The command retains the issued generations.
+enum Stage {
+    AwaitHub,
+    Hub(Writer),
+    Registry(registry_read::Issued),
+    Host(Writer),
+}
+
+impl Stage {
+    // Only the configured root produces progress requests. Witness keys
+    // must be complete with inputs already supplied to that root.
+    async fn observe(
+        &self,
+        tx: &mut dice::DiceTransaction,
+        command: &NativeDemandCommand<'_>,
+        goal: &ConfiguredGoal,
+        need: &SourcePreparationNeeds,
+    ) -> Result<Option<Arc<RepositoryMaterializationRequest>>, NativeDemandSessionError> {
+        match self {
+            Self::Hub(hub) if hub.materialized => {
+                hub.check_stop(need)?;
+                hub_load::verify(tx, command, &hub.reservation).await?;
+                eprintln!(
+                    "SLUG_LOCKED_HUB_STOP reservations={} operations={} materializations={} paths={}",
+                    need.workspace_reservations().len(),
+                    need.workspace_operations().len(),
+                    need.repository_materializations().len(),
+                    need.path_observations().map_or(0, |p| p.demands().len()),
+                );
+                if matches!(
+                    goal,
+                    ConfiguredGoal::ConsumeRegistry | ConfiguredGoal::ConsumeHost
+                ) {
+                    return next_repository::admit(tx, command, need).await.map(Some);
+                }
+            }
+            Self::Registry(issued) => {
+                // Freeze the original root's read evidence before checking
+                // the pending reservation with any auxiliary observation.
+                issued.verify(command)?;
+                next_repository::report_frontier(need, "REGISTRY")?;
+                if matches!(goal, ConfiguredGoal::ConsumeHost) {
+                    host_reservation::verify(tx, command, need).await?;
+                }
+            }
+            Self::Host(host) if host.materialized => {
+                host.check_stop(need)?;
+                host_load::verify(tx, command, &host.reservation).await?;
+                next_repository::report_frontier(need, "HOST")?;
+            }
+            _ => {}
+        }
+        Ok(None)
+    }
+}
 
 pub(super) fn resume(
     guard: &mut NativeDemandAbortGuard<'_>,
@@ -27,9 +91,14 @@ pub(super) fn resume(
     check: impl Fn(&NativeDemandCommand<'_>) -> Result<(), NativeDemandSessionError>,
 ) -> Result<ConfiguredReceipt, NativeDemandSessionError> {
     let runtime = guard.command().runtime;
-    let mut path_retries = 0;
-    let mut hub: Option<hub::Hub> = None;
-    let mut registry: Option<registry_read::Issued> = None;
+    let mut stage = Stage::AwaitHub;
+    let mut receipt = ConfiguredReceipt {
+        path_retries: 0,
+        ordinal: 0,
+        hub: None,
+        registry_reads: 0,
+        host: None,
+    };
     loop {
         check(guard.command())?;
         guard.begin_attempt()?;
@@ -40,19 +109,14 @@ pub(super) fn resume(
                 async {
                     let mut tx = start_attempt(runtime, guard).await?;
                     let outcome = root.compute(&mut tx).await?;
-                    let mut grant = None;
-                    if let Some(issued) = hub.as_ref().filter(|h| h.materialized)
-                        && registry.is_none()
-                        && let SourcePreparationOutcome::Need(need) = &outcome
-                        && need.only_path_observations().is_none()
-                    {
-                        issued.check_stop(need)?;
-                        hub_load::verify(&mut tx, guard.command(), &issued.reservation).await?;
-                        if matches!(goal, ConfiguredGoal::ConsumeRegistry) {
-                            grant =
-                                Some(next_repository::admit(&mut tx, guard.command(), need).await?);
+                    let grant = match &outcome {
+                        SourcePreparationOutcome::Need(need)
+                            if need.only_path_observations().is_none() =>
+                        {
+                            stage.observe(&mut tx, guard.command(), &goal, need).await?
                         }
-                    }
+                        _ => None,
+                    };
                     guard.seal_retry()?;
                     Ok((outcome, grant))
                 },
@@ -75,72 +139,69 @@ pub(super) fn resume(
             }
         };
         if need.only_path_observations().is_some() {
-            if let Some(issued) = &mut registry {
+            if let Stage::Registry(issued) = &mut stage {
                 issued.observe(guard.command(), &need)?;
             }
             if guard.progress(&need)? != NativeDemandProgress::Paths {
                 return Err(refused("unexpected_configured_progress"));
             }
-            path_retries += 1;
+            receipt.path_retries += 1;
             continue;
         }
         let command = guard.command.as_mut().expect("live configured command");
-        if let Some(active) = &mut hub {
-            if active.materialized {
-                refresh(command, scope)?;
-                check(command)?;
-                if let Some(issued) = &registry {
-                    // Only the original configured root ran after issuance.
-                    // Freeze its evidence before reporting the next frontier.
-                    issued.verify(command)?;
-                    next_repository::stop(&need)?;
-                    return Ok(active.receipt(path_retries, 1));
-                }
-                if let Some(request) = grant {
-                    if command.progress_admitted_needs(&need, false)?
-                        != NativeDemandProgress::Repositories
-                    {
-                        return Err(refused("unexpected_registry_progress"));
-                    }
-                    check(command)?;
-                    registry = Some(registry_read::Issued::new(command, &request)?);
-                    continue;
-                }
-                if !matches!(goal, ConfiguredGoal::ConsumeHub) {
-                    return Err(refused("missing_registry_grant"));
-                }
-                return Ok(active.receipt(path_retries, 0));
-            }
+        if let Stage::Hub(writer) | Stage::Host(writer) = &mut stage
+            && !writer.materialized
+        {
             if !need.repository_materializations().is_empty() {
                 refresh(command, scope)?;
                 check(command)?;
             }
-            active.advance(command, &need)?;
+            writer.advance(command, &need)?;
             continue;
         }
-        let ordinal =
-            locked_query::verify_frontier(&need, generate, certificate).map_err(|reason| {
-                NativeDemandSessionError::SelectedExtensionCheckpointRefused {
-                    ordinal: 2,
-                    stage: "locked_configured",
-                    reason,
-                }
-            })?;
         refresh(command, scope)?;
         check(command)?;
-        match goal {
-            ConfiguredGoal::ObserveReservation => {
-                return Ok(ConfiguredReceipt {
-                    path_retries,
-                    ordinal,
-                    hub: None,
-                    registry_reads: 0,
-                });
+        stage = match stage {
+            Stage::AwaitHub => {
+                receipt.ordinal = locked_query::verify_frontier(&need, generate, certificate)
+                    .map_err(|reason| {
+                        NativeDemandSessionError::SelectedExtensionCheckpointRefused {
+                            ordinal: 2,
+                            stage: "locked_configured",
+                            reason,
+                        }
+                    })?;
+                if matches!(goal, ConfiguredGoal::ObserveReservation) {
+                    return Ok(receipt);
+                }
+                Stage::Hub(Writer::reserve(command, &need)?)
             }
-            ConfiguredGoal::ConsumeHub | ConfiguredGoal::ConsumeRegistry => {
-                hub = Some(hub::Hub::reserve(command, &need)?)
+            Stage::Hub(hub) => {
+                receipt.hub = Some(hub.receipt());
+                if matches!(goal, ConfiguredGoal::ConsumeHub) {
+                    return Ok(receipt);
+                }
+                let request = grant.ok_or_else(|| refused("missing_registry_grant"))?;
+                if command.progress_admitted_needs(&need, false)?
+                    != NativeDemandProgress::Repositories
+                {
+                    return Err(refused("unexpected_registry_progress"));
+                }
+                check(command)?;
+                Stage::Registry(registry_read::Issued::new(command, &request)?)
             }
-        }
+            Stage::Registry(_) => {
+                receipt.registry_reads = 1;
+                if !matches!(goal, ConfiguredGoal::ConsumeHost) {
+                    return Ok(receipt);
+                }
+                Stage::Host(Writer::reserve(command, &need)?)
+            }
+            Stage::Host(host) => {
+                receipt.host = Some(host.receipt());
+                return Ok(receipt);
+            }
+        };
     }
 }
 

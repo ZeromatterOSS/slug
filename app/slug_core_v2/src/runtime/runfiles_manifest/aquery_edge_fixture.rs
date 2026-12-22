@@ -720,6 +720,7 @@ fn installed_ordinary_resumes_locked_configured_graph_and_discards() {
     let owner = generated.owner.expect("verified terminal owner");
     let graph = owner.configured.expect("verified configured graph request");
     assert!(graph.hub.is_none());
+    assert!(graph.host.is_none());
     assert_eq!(graph.registry_reads, 0);
     println!(
         "SLUG_RESUMED_CONFIGURED ordinals=0,1 entries={} repositories=455 watches={} events={} path_retries={} hub_ordinal={} discarded=true elapsed_ms={}",
@@ -752,6 +753,7 @@ fn installed_ordinary_consumes_locked_hub_and_discards() {
     let graph = owner.configured.expect("verified configured request");
     let hub = graph.hub.expect("verified CLI direct load");
     assert_eq!(graph.registry_reads, 0);
+    assert!(graph.host.is_none());
     println!(
         "SLUG_CONSUMED_HUB ordinals=0,1 entries={} repositories=455 watches={} events={} path_retries={} hub_ordinal={} files={} batches={} load=defs.bzl discarded=true elapsed_ms={}",
         generated.entries,
@@ -785,6 +787,7 @@ fn installed_ordinary_consumes_locked_registry_and_discards() {
     let graph = owner.configured.expect("verified configured request");
     let hub = graph.hub.expect("verified CLI direct load");
     assert_eq!(graph.registry_reads, 1);
+    assert!(graph.host.is_none());
     println!(
         "SLUG_CONSUMED_REGISTRY ordinals=0,1 entries={} repositories=455 watches={} events={} path_retries={} hub_ordinal={} files={} batches={} load=defs.bzl registry_reads={} discarded=true elapsed_ms={}",
         generated.entries,
@@ -795,6 +798,44 @@ fn installed_ordinary_consumes_locked_registry_and_discards() {
         hub.files,
         hub.batches,
         graph.registry_reads,
+        elapsed.as_millis()
+    );
+}
+
+#[test]
+#[ignore = "requires the offline self-workspace and locked host platform policy"]
+fn installed_ordinary_consumes_locked_host_and_discards() {
+    let fixture = manifest();
+    assert_eq!(fixture["production_edge_profile"], "installed_locked_host");
+    let authorization = read_pinned(
+        &fixture,
+        "host_admission",
+        "host_admission_sha256",
+        ADMISSION_BYTES,
+    );
+    let (elapsed, generated) = check_ordinary_command(
+        ordinary_query_inputs(&fixture),
+        LockedQueryRequest::ConsumeHost(authorization.leak()),
+    );
+    let generated = generated.expect("verified native Generate output");
+    let owner = generated.owner.expect("verified terminal owner");
+    let graph = owner.configured.expect("verified configured request");
+    let hub = graph.hub.expect("verified CLI direct load");
+    let host = graph.host.expect("verified host constraints");
+    assert_eq!(graph.registry_reads, 1);
+    assert_eq!(host.files, 2);
+    println!(
+        "SLUG_CONSUMED_HOST ordinals=0,1 entries={} repositories=455 watches={} events={} path_retries={} hub_ordinal={} files={} batches={} load=defs.bzl registry_reads={} host_files={} host_batches={} constraints=x86_64,linux discarded=true elapsed_ms={}",
+        generated.entries,
+        owner.watches,
+        owner.events,
+        graph.path_retries,
+        graph.ordinal,
+        hub.files,
+        hub.batches,
+        graph.registry_reads,
+        host.files,
+        host.batches,
         elapsed.as_millis()
     );
 }

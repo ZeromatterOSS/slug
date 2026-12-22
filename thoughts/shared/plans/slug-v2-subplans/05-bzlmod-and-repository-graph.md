@@ -52,7 +52,10 @@ watch digests and ordered warning batch before discard. The configured
 check stops at the certified hub reservation. The hub permit allows
 ordered File progress, provisional issuance and the CLI's direct
 `defs.bzl` load. The registry permit also allows the pinned `platforms`
-archive. Verify the root's fresh read in that generation before discard.
+archive. Verify the root's fresh read in that generation. The host
+permit continues through the selected host reservation, two ordered
+writes and the automatic empty boundary. Require the configured root's
+direct load and ordered constraints from the issued files before discard.
 Locked archive acquisition checks the live offline command scope before
 and after I/O. The daemon retains its separate lifetime checks.
 

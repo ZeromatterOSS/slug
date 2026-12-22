@@ -1,9 +1,9 @@
-//! The nonempty contents branch of rules_rust 0.73.0
-//! crate_universe/private/crates_vendor.bzl:722–750.
+//! Ordered File proofs for the locked crate hub and platforms host rule.
 use std::sync::Arc;
 
 use slug_bzlmod_v2::OverrideAttributeKey as Key;
 use slug_bzlmod_v2::OverrideAttributeValue as Value;
+use slug_bzlmod_v2::RepoSpec;
 use slug_bzlmod_v2::RepositoryMaterializationKind;
 use slug_bzlmod_v2::RepositoryWorkspaceMode;
 use slug_bzlmod_v2::RepositoryWorkspaceNode;
@@ -11,6 +11,7 @@ use slug_bzlmod_v2::RepositoryWorkspaceOperation;
 use slug_bzlmod_v2::RepositoryWorkspaceResult;
 use slug_bzlmod_v2::RepositoryWorkspaceTranscript;
 use slug_bzlmod_v2::SourcePreparationNeeds;
+use slug_identity_v2::CanonicalLabel;
 use starlark_map::small_map::SmallMap;
 
 type Contents = SmallMap<Key, Value>;
@@ -18,32 +19,73 @@ type Check<T> = Result<T, &'static str>;
 const HUB: &str = "rules_rust++crate+slug_crates";
 const TRAILER: &[u8] = br#"workspace(name = "rules_rust++crate+slug_crates")"#;
 
-// The reservation was matched to the locked certificate before issue. Reuse
-// its ordered, already decoded Starlark strings, including non-ASCII content.
-fn contents(transcript: &RepositoryWorkspaceTranscript) -> Check<&Contents> {
+// platforms 1.1.0 host/extension.bzl, Linux x86_64. Both leading and
+// trailing newlines belong to the authored triple-quoted strings.
+pub(in crate::runtime::dice) const HOST_REPO: &str = "platforms+host_platform+host_platform";
+const HOST_BUILD: &[u8] = br#"
+# DO NOT EDIT: automatically generated BUILD file
+exports_files(["constraints.bzl"])
+"#;
+pub(in crate::runtime::dice) const HOST_CONSTRAINTS: &[u8] = br#"
+# DO NOT EDIT: automatically generated constraints list
+HOST_CONSTRAINTS = [
+  '@platforms//cpu:x86_64',
+  '@platforms//os:linux',
+]
+"#;
+const HOST_FILES: [(&str, &[u8]); 2] = [
+    ("BUILD.bazel", HOST_BUILD),
+    ("constraints.bzl", HOST_CONSTRAINTS),
+];
+
+pub(in crate::runtime::dice) fn verify_host_spec(spec: &RepoSpec) -> Check<()> {
+    if spec.rule_id.bzl_file != CanonicalLabel::parse("@@platforms//host:extension.bzl").unwrap()
+        || spec.rule_id.rule_name != "host_platform_repo"
+        || !spec.attributes.is_empty()
+    {
+        return Err("invalid_host_spec");
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum Files<'a> {
+    Hub(&'a Contents),
+    Host,
+}
+
+// The caller authenticated the reservation before issuance. The hub reads
+// its ordered Starlark strings directly (crates_vendor.bzl:722–750).
+fn files(transcript: &RepositoryWorkspaceTranscript) -> Check<Files<'_>> {
     let reservation = transcript.reservation();
     let spec = reservation.expected_repo_spec();
-    match spec.attributes.get("contents") {
-        Some(Value::Map(files))
-            if reservation.repository().as_str() == HUB
-                && spec.attributes.len() == 1
-                && !files.is_empty() =>
-        {
-            Ok(files)
+    match reservation.repository().as_str() {
+        HUB => match spec.attributes.get("contents") {
+            Some(Value::Map(files)) if spec.attributes.len() == 1 && !files.is_empty() => {
+                Ok(Files::Hub(files))
+            }
+            _ => Err("invalid_hub_contents"),
+        },
+        HOST_REPO if reservation.ordinal() == 0 => {
+            verify_host_spec(spec)?;
+            Ok(Files::Host)
         }
-        _ => Err("invalid_hub_contents"),
+        _ => Err("unknown_generated_sequence"),
     }
 }
 
 fn verify_file<'a>(
-    files: &'a Contents,
+    files: Files<'a>,
     index: usize,
     operation: &RepositoryWorkspaceOperation,
 ) -> Check<(&'a str, &'a [u8])> {
-    let (name, bytes) = match files.get_index(index) {
-        Some((Key::String(path), Value::String(text))) => (path.as_str(), text.as_bytes()),
-        None if index == files.len() => ("WORKSPACE.bazel", TRAILER),
-        _ => return Err("unexpected_hub_file_index"),
+    let (name, bytes) = match files {
+        Files::Hub(contents) => match contents.get_index(index) {
+            Some((Key::String(path), Value::String(text))) => (path.as_str(), text.as_bytes()),
+            None if index == contents.len() => ("WORKSPACE.bazel", TRAILER),
+            _ => return Err("unexpected_hub_file_index"),
+        },
+        Files::Host => *HOST_FILES.get(index).ok_or("unexpected_host_file_index")?,
     };
     match operation {
         RepositoryWorkspaceOperation::File {
@@ -51,7 +93,7 @@ fn verify_file<'a>(
             body,
             mode: 0o755,
         } if path.as_str() == name && body.equals_slice(bytes) => Ok((name, bytes)),
-        _ => Err("unexpected_hub_write"),
+        _ => Err("unexpected_generated_write"),
     }
 }
 
@@ -60,19 +102,22 @@ pub(in crate::runtime::dice) fn verify_batch(
     transcript: &RepositoryWorkspaceTranscript,
 ) -> Check<usize> {
     let operations = need.workspace_operations();
-    let demand = operations.values().next().ok_or("missing_hub_write")?;
+    let demand = operations
+        .values()
+        .next()
+        .ok_or("missing_generated_write")?;
     if operations.len() != 1
         || *need != SourcePreparationNeeds::repository_workspace_operation(demand.clone())
         || !demand.selected_entries().is_empty()
         || !demand.declared_sources().is_empty()
     {
-        return Err("mixed_hub_write");
+        return Err("mixed_generated_write");
     }
     let request = demand.request();
     if !transcript.is_exact_next_request(request) {
-        return Err("foreign_hub_predecessor");
+        return Err("foreign_generated_predecessor");
     }
-    let files = contents(transcript)?;
+    let files = files(transcript)?;
     for (offset, operation) in std::iter::once(request.operation())
         .chain(demand.file_tail())
         .enumerate()
@@ -89,42 +134,58 @@ pub(in crate::runtime::dice) fn verify_realization(
     transcript: &RepositoryWorkspaceTranscript,
 ) -> Check<()> {
     let requests = need.repository_materializations();
-    let request = requests.values().next().ok_or("missing_hub_realization")?;
+    let request = requests
+        .values()
+        .next()
+        .ok_or("missing_generated_realization")?;
     let RepositoryMaterializationKind::GeneralWorkspace(realization) = &request.kind else {
-        return Err("wrong_hub_realization");
+        return Err("wrong_generated_realization");
     };
     if requests.len() != 1
         || *need != SourcePreparationNeeds::repository(request.as_ref().clone())
         || request.validate_general_workspace_binding().is_err()
-        || realization.created_repo_boundary().is_some()
         || !Arc::ptr_eq(realization.reservation(), transcript.reservation())
         || !Arc::ptr_eq(realization.transcript().initial(), transcript.initial())
         || !std::ptr::eq(realization.transcript().records(), transcript.records())
         || realization.transcript() != transcript
     {
-        return Err("foreign_hub_realization");
+        return Err("foreign_generated_realization");
     }
-    let files = contents(transcript)?;
+    let files = files(transcript)?;
     let state = realization.final_state();
     let [root] = transcript.initial().entries() else {
-        return Err("unexpected_hub_root");
+        return Err("unexpected_generated_root");
     };
-    if transcript.records().len() != files.len() + 1
+    // Slug adds the host marker when sealing, outside the authored history.
+    // A third request writing even the same bytes is a different transcript.
+    let (writes, mut entries) = match (files, realization.created_repo_boundary()) {
+        (Files::Hub(contents), None) => (contents.len() + 1, 1),
+        (Files::Host, Some(marker))
+            if marker.path() == "REPO.bazel"
+                && transcript.current().entry("REPO.bazel").is_none()
+                && state.entry("REPO.bazel") == Some(marker)
+                && marker.mode() == 0o644
+                && matches!(marker.node(), RepositoryWorkspaceNode::File(body) if body.equals_slice(b"")) =>
+        {
+            (HOST_FILES.len(), 2)
+        }
+        _ => return Err("unexpected_generated_boundary"),
+    };
+    if transcript.records().len() != writes
         || state.mode() != RepositoryWorkspaceMode::Archive
         || !state.source_bindings().is_empty()
         || state.entry("") != Some(root)
     {
-        return Err("incomplete_hub_realization");
+        return Err("incomplete_generated_realization");
     }
-    let mut entries = 1;
     for (index, record) in transcript.records().iter().enumerate() {
         let (path, bytes) = verify_file(files, index, record.request().operation())?;
-        let entry = state.entry(path).ok_or("missing_hub_file")?;
+        let entry = state.entry(path).ok_or("missing_generated_file")?;
         if !matches!(record.result(), RepositoryWorkspaceResult::Unit)
             || entry.mode() != 0o755
             || !matches!(entry.node(), RepositoryWorkspaceNode::File(body) if body.equals_slice(bytes))
         {
-            return Err("changed_hub_file");
+            return Err("changed_generated_file");
         }
         entries += 1;
         // Each validated alias contributes one distinct, single-component
@@ -141,7 +202,7 @@ pub(in crate::runtime::dice) fn verify_realization(
         }
     }
     if state.entries().len() != entries {
-        return Err("extra_hub_entries");
+        return Err("extra_generated_entries");
     }
     Ok(())
 }
@@ -149,14 +210,13 @@ pub(in crate::runtime::dice) fn verify_realization(
 #[cfg(test)]
 mod tests {
     use slug_bzlmod_v2::RepoRuleId;
-    use slug_bzlmod_v2::RepoSpec;
     use slug_bzlmod_v2::RepositoryMaterializationRequest;
     use slug_bzlmod_v2::RepositoryMaterializationRequestId;
     use slug_bzlmod_v2::RepositoryWorkspaceEntry;
     use slug_bzlmod_v2::RepositoryWorkspaceOperationDemand;
+    use slug_bzlmod_v2::RepositoryWorkspaceRealization;
     use slug_bzlmod_v2::RepositoryWorkspaceReservation;
     use slug_bzlmod_v2::RepositoryWorkspaceRetentionLimits;
-    use slug_identity_v2::CanonicalLabel;
     use slug_identity_v2::CanonicalRepoName;
     use slug_workspace_v2::NormalizedAbsolutePath;
     use slug_workspace_v2::PathObservationInstanceId;
@@ -181,10 +241,24 @@ mod tests {
                 Value::Map(Arc::new(files)),
             )])),
         };
+        transcript(HUB, spec)
+    }
+
+    fn host_spec() -> RepoSpec {
+        RepoSpec {
+            rule_id: RepoRuleId {
+                bzl_file: CanonicalLabel::parse("@@platforms//host:extension.bzl").unwrap(),
+                rule_name: "host_platform_repo".into(),
+            },
+            attributes: Arc::default(),
+        }
+    }
+
+    fn transcript(repo: &str, spec: RepoSpec) -> RepositoryWorkspaceTranscript {
         let reservation = RepositoryWorkspaceReservation::new(
             NormalizedAbsolutePath::new("/workspace").unwrap(),
             crate::runtime::dice::physical_root_owner_for_test(),
-            CanonicalRepoName::new(HUB).unwrap(),
+            CanonicalRepoName::new(repo).unwrap(),
             0,
             Arc::new(spec),
             NormalizedAbsolutePath::new("/external/hub").unwrap(),
@@ -254,10 +328,14 @@ mod tests {
     }
 
     fn realize(tx: &RepositoryWorkspaceTranscript) -> SourcePreparationNeeds {
-        let reservation = tx.reservation();
-        let realization = tx
-            .realize_successful_repository_for_seal(tx.records().len())
-            .unwrap();
+        materialization(
+            tx.realize_successful_repository_for_seal(tx.records().len())
+                .unwrap(),
+        )
+    }
+
+    fn materialization(realization: RepositoryWorkspaceRealization) -> SourcePreparationNeeds {
+        let reservation = realization.reservation();
         SourcePreparationNeeds::repository(RepositoryMaterializationRequest {
             id: RepositoryMaterializationRequestId {
                 workspace: reservation.workspace().clone(),
@@ -266,6 +344,99 @@ mod tests {
             repo_spec: reservation.expected_repo_spec().as_ref().clone(),
             kind: RepositoryMaterializationKind::GeneralWorkspace(realization),
         })
+    }
+
+    #[test]
+    fn locked_host_requires_the_declared_rule_and_canonical_repository() {
+        let mut spec = host_spec();
+        spec.rule_id.bzl_file = CanonicalLabel::parse("@@other//host:extension.bzl").unwrap();
+        assert!(verify_host_spec(&spec).is_err());
+        spec = host_spec();
+        spec.rule_id.rule_name = "other".into();
+        assert!(verify_host_spec(&spec).is_err());
+        spec = host_spec();
+        Arc::make_mut(&mut spec.attributes)
+            .insert("name".into(), Value::String("host_platform".into()));
+        for tx in [
+            transcript(HOST_REPO, spec),
+            transcript("other", host_spec()),
+        ] {
+            let build = file("BUILD.bazel", HOST_BUILD);
+            assert!(verify_batch(&batch(&tx, build.clone(), vec![]), &tx).is_err());
+            let done = append(
+                &append(&tx, build),
+                file("constraints.bzl", HOST_CONSTRAINTS),
+            );
+            assert!(verify_realization(&realize(&done), &done).is_err());
+        }
+    }
+
+    #[test]
+    fn locked_host_checks_both_executable_files_in_order() {
+        use sha2::Digest;
+        use sha2::Sha256;
+
+        // Pinned Bazel 9 Linux x86_64 external host repository.
+        assert_eq!(
+            hex::encode(Sha256::digest(HOST_BUILD)),
+            "d2d2d073873fac52400b05a56a0aa20fe817be459a9cc935ff46f5d80a19d9d5"
+        );
+        assert_eq!(
+            hex::encode(Sha256::digest(HOST_CONSTRAINTS)),
+            "633645e09527e509d9de5d33b42b85e508c67f42ebbbb50ec8b0b953cb8d4b44"
+        );
+        let tx = transcript(HOST_REPO, host_spec());
+        let build = file("BUILD.bazel", HOST_BUILD);
+        let constraints = file("constraints.bzl", HOST_CONSTRAINTS);
+        let both = batch(&tx, build.clone(), vec![constraints.clone()]);
+        assert_eq!(verify_batch(&both, &tx), Ok(2));
+        assert!(verify_batch(&batch(&tx, constraints.clone(), vec![build.clone()]), &tx).is_err());
+        assert!(
+            verify_batch(
+                &batch(&tx, file("BUILD.bazel", &HOST_BUILD[1..]), vec![]),
+                &tx
+            )
+            .is_err()
+        );
+        let one = append(&tx, build.clone());
+        assert_eq!(
+            verify_batch(&batch(&one, constraints.clone(), vec![]), &one),
+            Ok(1)
+        );
+        assert!(verify_batch(&both, &one).is_err());
+        assert!(verify_realization(&realize(&one), &one).is_err());
+        let mut wrong_mode = constraints;
+        if let RepositoryWorkspaceOperation::File { mode, .. } = &mut wrong_mode {
+            *mode = 0o644;
+        }
+        for wrong in [wrong_mode, file("constraints.bzl", &HOST_CONSTRAINTS[1..])] {
+            assert!(verify_batch(&batch(&tx, build.clone(), vec![wrong.clone()]), &tx).is_err());
+            let changed = append(&one, wrong);
+            assert!(verify_realization(&realize(&changed), &changed).is_err());
+        }
+    }
+
+    #[test]
+    fn locked_host_requires_an_automatic_empty_boundary() {
+        let tx = transcript(HOST_REPO, host_spec());
+        let one = append(&tx, file("BUILD.bazel", HOST_BUILD));
+        let done = append(&one, file("constraints.bzl", HOST_CONSTRAINTS));
+        assert_eq!(verify_realization(&realize(&done), &done), Ok(()));
+        let missing = materialization(done.realize_for_seal(2).unwrap());
+        assert!(verify_realization(&missing, &done).is_err());
+        let mut marker = file("REPO.bazel", b"");
+        if let RepositoryWorkspaceOperation::File { mode, .. } = &mut marker {
+            *mode = 0o644;
+        }
+        assert!(verify_batch(&batch(&done, marker.clone(), vec![]), &done).is_err());
+        let authored = append(&done, marker);
+        assert_eq!(
+            authored.realize_for_seal(3).unwrap().source_identity(),
+            done.realize_successful_repository_for_seal(2)
+                .unwrap()
+                .source_identity()
+        );
+        assert!(verify_realization(&realize(&authored), &authored).is_err());
     }
 
     #[test]
