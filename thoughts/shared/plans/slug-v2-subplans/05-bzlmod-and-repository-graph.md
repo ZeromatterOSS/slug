@@ -67,8 +67,10 @@ permit adds only the first `cc_configure_extension` repository. Verify
 its declared switch, leased archive snapshot, single Template and
 both registered targets. The shell permit checks the command's first
 executable lookup before the BUILD write. Bind the fresh module load
-and all five registration pairs to the issued files. Compiler discovery
-and toolchain selection remain open.
+and all five registration pairs to the issued files. The Apple permit
+adds `apple_support` and its first extension repository. Verify the
+source-bound BUILD copy and 36 macOS execution registrations. Compiler
+discovery and toolchain selection remain open.
 Locked archive acquisition checks the live offline command scope before
 and after I/O. The daemon retains its separate lifetime checks.
 

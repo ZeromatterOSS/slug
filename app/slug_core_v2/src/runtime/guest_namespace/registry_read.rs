@@ -86,6 +86,7 @@ impl Issued {
                 required: match request.id.canonical_repo.as_str() {
                     "platforms" => &[],
                     "rules_shell+" => SHELL_FILES,
+                    "apple_support+" => APPLE_FILES,
                     _ => return Err(refused("unexpected_archive")),
                 },
                 candidates: Vec::new(),
@@ -122,10 +123,10 @@ impl Issued {
     }
 }
 
-struct BaseFile {
-    path: &'static str,
-    len: usize,
-    sha256: &'static str,
+pub(super) struct BaseFile {
+    pub(super) path: &'static str,
+    pub(super) len: usize,
+    pub(super) sha256: &'static str,
 }
 
 // rules_shell 0.6.1 re-exports the private rule, which loads the
@@ -145,6 +146,26 @@ const SHELL_FILES: &[BaseFile] = &[
         path: "shell/private/sh_executable.bzl",
         len: 8497,
         sha256: "73b1fbd8278a7702c012830868293a8cbcf86c274841d16e7a074b200d8be39f",
+    },
+];
+
+// The extension re-exports its implementation, which loads the compiler
+// helper even on Linux. Loading that module does not run the compiler rule.
+pub(super) const APPLE_FILES: &[BaseFile] = &[
+    BaseFile {
+        path: "crosstool/setup.bzl",
+        len: 632,
+        sha256: "b3d7f59605ad6dc0ef46c71064eff9d6b2c7aea56e95af1aec85d01964f7c69b",
+    },
+    BaseFile {
+        path: "crosstool/setup_internal.bzl",
+        len: 3139,
+        sha256: "620a2b434e2ad6d3882775fe46660f01aca45362b23a859058afb49077ea78e0",
+    },
+    BaseFile {
+        path: "crosstool/osx_cc_configure.bzl",
+        len: 9201,
+        sha256: "a4edeff5366e471c2d50bdf087331e84b0e3febf785b3bd0310591533fd3a9c2",
     },
 ];
 
@@ -318,22 +339,43 @@ fn locked_shell_pins_match_the_callback_archive() {
 
 #[test]
 fn locked_shell_read_requires_the_binary_load_chain() {
-    use slug_workspace_v2::PathObservationInstanceId;
+    check_load_chain(
+        SHELL_FILES,
+        &[
+            ("/repo/shell/private/extensions/sh_configure.bzl", 0),
+            ("/repo/shell/sh_binary.bzl", 1),
+            ("/repo/shell/private/sh_binary.bzl", 2),
+            ("/repo/shell/private/sh_binary.bzl", 2),
+            ("/repo/shell/private/sh_executable.bzl", 3),
+        ],
+    );
+}
 
+#[test]
+fn locked_apple_read_requires_the_extension_load_chain_before_the_label_read() {
+    check_load_chain(
+        APPLE_FILES,
+        &[
+            ("/repo/crosstool/BUILD.toolchains", 0),
+            ("/repo/crosstool/setup.bzl", 1),
+            ("/repo/crosstool/setup_internal.bzl", 2),
+            ("/repo/crosstool/setup_internal.bzl", 2),
+            ("/repo/configs/platforms.bzl", 2),
+            ("/repo/crosstool/osx_cc_configure.bzl", 3),
+        ],
+    );
+}
+
+fn check_load_chain(required: &'static [BaseFile], expected: &[(&str, usize)]) {
+    use slug_workspace_v2::PathObservationInstanceId;
     let namespace = PathObservationNamespace::Materialization(PathObservationInstanceId::new(7));
     let mut reads = Reads {
         root: NormalizedAbsolutePath::new("/repo").unwrap(),
         namespace,
-        required: SHELL_FILES,
+        required,
         candidates: Vec::new(),
     };
-    for (path, count) in [
-        ("/repo/shell/private/extensions/sh_configure.bzl", 0),
-        ("/repo/shell/sh_binary.bzl", 1),
-        ("/repo/shell/private/sh_binary.bzl", 2),
-        ("/repo/shell/private/sh_binary.bzl", 2),
-        ("/repo/shell/private/sh_executable.bzl", 3),
-    ] {
+    for &(path, count) in expected {
         let demand = PathObservationDemand::new(
             namespace,
             NormalizedAbsolutePath::new(path).unwrap(),
@@ -347,6 +389,7 @@ fn locked_shell_read_requires_the_binary_load_chain() {
             .unwrap();
         assert_eq!(reads.candidates.len(), count);
     }
+    assert_eq!(reads.candidates.len(), required.len());
 }
 
 #[test]

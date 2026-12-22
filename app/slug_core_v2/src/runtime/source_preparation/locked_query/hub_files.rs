@@ -17,6 +17,13 @@ use slug_bzlmod_v2::SourcePreparationNeeds;
 use slug_identity_v2::CanonicalLabel;
 use starlark_map::small_map::SmallMap;
 
+#[path = "apple_files.rs"]
+mod apple_files;
+pub(in crate::runtime::dice) use apple_files::APPLE_REPO;
+pub(in crate::runtime::dice) use apple_files::APPLE_SOURCE;
+pub(in crate::runtime::dice) use apple_files::verify_apple_build;
+pub(in crate::runtime::dice) use apple_files::verify_apple_spec;
+
 #[path = "cc_template.rs"]
 mod cc_template;
 pub(in crate::runtime::dice) use cc_template::CC_REPO;
@@ -172,13 +179,14 @@ enum Files<'a> {
     Toolchains,
     Cc,
     Shell,
+    Apple,
 }
 
 impl Files<'_> {
     fn mode(self) -> u16 {
         match self {
             Self::AutomaticBoundary { mode, .. } => mode,
-            Self::Hub(_) | Self::Toolchains | Self::Cc | Self::Shell => 0o755,
+            Self::Hub(_) | Self::Toolchains | Self::Cc | Self::Shell | Self::Apple => 0o755,
         }
     }
 }
@@ -217,6 +225,10 @@ fn files(transcript: &RepositoryWorkspaceTranscript) -> Check<Files<'_>> {
             verify_shell_spec(spec)?;
             Ok(Files::Shell)
         }
+        APPLE_REPO if reservation.ordinal() == 0 => {
+            verify_apple_spec(spec)?;
+            Ok(Files::Apple)
+        }
         super::TOOLCHAINS_REPO if reservation.ordinal() == super::TOOLCHAINS_ORDINAL => {
             super::verify_toolchains_spec(spec)?;
             Ok(Files::Toolchains)
@@ -246,7 +258,7 @@ fn verify_file<'a>(
         Files::AutomaticBoundary { writes, .. } => {
             *writes.get(index).ok_or("unexpected_generated_file_index")?
         }
-        Files::Toolchains | Files::Shell => {
+        Files::Toolchains | Files::Shell | Files::Apple => {
             let (path, body) = file()?;
             let digest = || {
                 let mut hash = Sha256::new();
@@ -255,6 +267,8 @@ fn verify_file<'a>(
             };
             if matches!(files, Files::Shell) {
                 verify_shell_file(index, path, body.len(), digest)?;
+            } else if matches!(files, Files::Apple) {
+                apple_files::verify_file(index, path, body.len(), digest)?;
             } else {
                 verify_toolchains_file(index, path, body.len(), digest)?;
             }
@@ -288,10 +302,11 @@ pub(in crate::runtime::dice) fn verify_batch(
         return Err("foreign_generated_predecessor");
     }
     let files = files(transcript)?;
-    if matches!(files, Files::Cc) {
-        cc_template::verify_declaration(demand)?;
-    } else if !demand.declared_sources().is_empty() {
-        return Err("mixed_generated_write");
+    match files {
+        Files::Cc => cc_template::verify_declaration(demand)?,
+        Files::Apple => apple_files::verify_declaration(demand)?,
+        _ if !demand.declared_sources().is_empty() => return Err("mixed_generated_write"),
+        _ => {}
     }
     for (offset, operation) in std::iter::once(request.operation())
         .chain(demand.file_tail())
@@ -337,7 +352,7 @@ pub(in crate::runtime::dice) fn verify_realization(
         Files::Hub(contents) => (contents.len() + 1, false),
         Files::Toolchains => (TOOLCHAIN_FILES.len(), false),
         Files::AutomaticBoundary { writes, .. } => (writes.len(), true),
-        Files::Cc | Files::Shell => (1, true),
+        Files::Cc | Files::Shell | Files::Apple => (1, true),
     };
     let mut entries = match (automatic, realization.created_repo_boundary()) {
         (false, None) => 1,
@@ -708,6 +723,72 @@ toolchain(
             ))
             .is_err()
         );
+    }
+
+    fn apple_spec() -> RepoSpec {
+        RepoSpec {
+            rule_id: RepoRuleId {
+                bzl_file: CanonicalLabel::parse("@@apple_support+//crosstool:setup_internal.bzl")
+                    .unwrap(),
+                rule_name: "apple_cc_autoconf_toolchains".into(),
+            },
+            attributes: Arc::default(),
+        }
+    }
+
+    #[test]
+    fn locked_apple_rejects_compiler_discovery_and_rule_drift() {
+        let mut spec = apple_spec();
+        assert_eq!(verify_apple_spec(&spec), Ok(()));
+        spec.rule_id.rule_name = "apple_cc_autoconf".into();
+        assert!(files(&transcript(APPLE_REPO, spec)).is_err());
+        spec = apple_spec();
+        spec.rule_id.bzl_file =
+            CanonicalLabel::parse("@@apple_support+//crosstool:setup.bzl").unwrap();
+        assert!(verify_apple_spec(&spec).is_err());
+        spec = apple_spec();
+        Arc::make_mut(&mut spec.attributes).insert(
+            "name".into(),
+            Value::String("local_config_apple_cc_toolchains".into()),
+        );
+        assert!(verify_apple_spec(&spec).is_err());
+        assert!(
+            files(&transcript(
+                "apple_support++apple_cc_configure_extension+local_config_apple_cc",
+                apple_spec()
+            ))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn locked_apple_requires_a_source_bound_copy_and_automatic_boundary() {
+        let tx = transcript(APPLE_REPO, apple_spec());
+        let changed = [b'x'; 734];
+        assert!(verify_apple_build(&changed).is_err());
+        let mut build = file("BUILD", &changed);
+        // Check the Label read before attempting to match the emitted bytes.
+        assert_eq!(
+            verify_batch(&batch(&tx, build.clone(), vec![]), &tx),
+            Err("expected_one_apple_source")
+        );
+        let done = append(&tx, build.clone());
+        assert_eq!(
+            verify_realization(&realize(&done), &done),
+            Err("unexpected_apple_file")
+        );
+        let missing = materialization(done.realize_for_seal(1).unwrap());
+        assert_eq!(
+            verify_realization(&missing, &done),
+            Err("unexpected_generated_boundary")
+        );
+        if let RepositoryWorkspaceOperation::File { mode, .. } = &mut build {
+            *mode = 0o644;
+        }
+        assert!(matches!(
+            verify_file(Files::Apple, 0, &build),
+            Err("unexpected_generated_write")
+        ));
     }
 
     #[test]

@@ -31,6 +31,7 @@ pub(super) enum Profile {
     Platforms,
     RulesShell,
     RulesCc,
+    Apple,
 }
 
 struct Pins {
@@ -39,7 +40,10 @@ struct Pins {
     archive: &'static str,
     archive_sha: &'static str,
     module_sha: &'static str,
+    strip_prefix: &'static str,
     version_patch_sha: Option<&'static str>,
+    mirrored: bool,
+    overlays: &'static [(&'static str, &'static str)],
 }
 
 // MODULE.bazel.lock pins each MODULE and source.json. The archive and patch
@@ -53,11 +57,17 @@ impl Profile {
                 archive: "https://github.com/bazelbuild/platforms/releases/download/1.1.0/platforms-1.1.0.tar.gz",
                 archive_sha: "dbad4a23abcca6171e47b79edc53bd6a41067a3b75f9e8b104656b459ff25046",
                 module_sha: "1c0c09f5bdcf4b3f924720d2478a3711cb39f4977019ca5988685e5b7e18b3d2",
+                strip_prefix: "",
                 version_patch_sha: None,
+                mirrored: false,
+                overlays: &OVERLAYS,
             },
             Self::RulesShell => Pins {
                 repo: "rules_shell+",
                 module: ("rules_shell", "0.6.1"),
+                strip_prefix: "rules_shell-0.6.1",
+                mirrored: true,
+                overlays: &[],
                 archive: "https://github.com/bazelbuild/rules_shell/releases/download/v0.6.1/rules_shell-v0.6.1.tar.gz",
                 archive_sha: "e6b87c89bd0b27039e3af2c5da01147452f240f75d505f5b6880874f31036307",
                 module_sha: "72e76b0eea4e81611ef5452aa82b3da34caca0c8b7b5c0c9584338aa93bae26b",
@@ -68,11 +78,28 @@ impl Profile {
             Self::RulesCc => Pins {
                 repo: "rules_cc+",
                 module: ("rules_cc", "0.2.17"),
+                strip_prefix: "rules_cc-0.2.17",
+                mirrored: true,
+                overlays: &[],
                 archive: "https://github.com/bazelbuild/rules_cc/releases/download/0.2.17/rules_cc-0.2.17.tar.gz",
                 archive_sha: "283fa1cdaaf172337898749cf4b9b1ef5ea269da59540954e51fba0e7b8f277a",
                 module_sha: "1849602c86cb60da8613d2de887f9566a6d354a6df6d7009f9d04a14402f9a84",
                 version_patch_sha: Some(
                     "a89845ad52cb03845e5c57eb74a50d1fb4bc34e377555ad6dc08d00b460bf799",
+                ),
+            },
+            Self::Apple => Pins {
+                repo: "apple_support+",
+                module: ("apple_support", "1.24.2"),
+                // The patched archive has entries directly under ./.
+                strip_prefix: "",
+                mirrored: true,
+                overlays: &[],
+                archive: "https://github.com/bazelbuild/apple_support/releases/download/1.24.2/apple_support.1.24.2.tar.gz",
+                archive_sha: "8625cc7b7b2952e38101e17b4a9e7c043b3a79f55d26e4772819891998725e16",
+                module_sha: "0e62471818affb9f0b26f128831d5c40b074d32e6dda5a0d3852847215a41ca4",
+                version_patch_sha: Some(
+                    "037651b4a7e9463942177b2691e26b362294612e4c2c7abf7bde3133eae85a2e",
                 ),
             },
         }
@@ -84,6 +111,10 @@ impl Profile {
 
     pub(super) fn module(self) -> (&'static str, &'static str) {
         self.pins().module
+    }
+
+    pub(super) fn overlay_count(self) -> usize {
+        self.pins().overlays.len()
     }
 
     pub(super) fn verify(
@@ -135,9 +166,10 @@ impl Profile {
         registries: &RegistryUrls,
         request: &RepositoryMaterializationRequest,
     ) -> Result<(), &'static str> {
-        let registry = match (self, registries.as_slice()) {
-            (Self::Platforms, [first, ..]) => first.as_str(),
-            (Self::RulesShell | Self::RulesCc, [first, second]) if first != second => {
+        let pins = self.pins();
+        let registry = match (pins.mirrored, registries.as_slice()) {
+            (false, [first, ..]) => first.as_str(),
+            (true, [first, second]) if first != second => {
                 file_path(first.as_str()).map_err(|_| "invalid_profile_registry")?;
                 second.as_str()
             }
@@ -148,7 +180,7 @@ impl Profile {
         // archive parser normalizes, including a trailing prefix slash.
         if request.id.canonical_repo.as_str() != self.repo()
             || !matches!(request.kind, RepositoryMaterializationKind::Immutable)
-            || request.repo_spec != profile(self.pins(), registry)?
+            || request.repo_spec != profile(pins, registry)?
             || !matches!(
                 parse_archive_plan(&request.repo_spec),
                 Ok(ArchivePlan::SelectedBcrTarGz(_))
@@ -193,7 +225,7 @@ fn profile(pins: Pins, registry: &str) -> Result<RepoSpec, &'static str> {
     let mut sources = SmallMap::new();
     let mut hashes = SmallMap::new();
     let mut patches = SmallMap::new();
-    let (archives, prefix, strip) = if let Some(patch) = pins.version_patch_sha {
+    let archives = if pins.mirrored {
         // configured_cli_fixture.assemble puts mirror/ beside registry/.
         let parent = registry
             .strip_suffix("/registry")
@@ -202,27 +234,31 @@ fn profile(pins: Pins, registry: &str) -> Result<RepoSpec, &'static str> {
             .archive
             .strip_prefix("https://")
             .expect("reviewed upstream");
-        let archives = Value::Iterable(Arc::new([
+        Value::Iterable(Arc::new([
             Value::String(format!("{parent}/mirror/{source}").into()),
             Value::String(pins.archive.into()),
-        ]));
+        ]))
+    } else {
+        urls(pins.archive)
+    };
+    let strip = if let Some(patch) = pins.version_patch_sha {
         patches.insert(
             Key::String(format!("{metadata}/patches/module_dot_bazel_version.patch").into()),
             sri(patch),
         );
-        (archives, format!("{module}-{version}").into(), 1)
+        1
     } else {
-        for (name, digest) in OVERLAYS {
-            let destination = format!("slug_bootstrap_profile/{name}");
-            let key = Key::String(destination.as_str().into());
-            sources.insert(
-                key.clone(),
-                urls(&format!("{metadata}/overlay/{destination}")),
-            );
-            hashes.insert(key, sri(digest));
-        }
-        (urls(pins.archive), "".into(), 0)
+        0
     };
+    for &(name, digest) in pins.overlays {
+        let destination = format!("slug_bootstrap_profile/{name}");
+        let key = Key::String(destination.as_str().into());
+        sources.insert(
+            key.clone(),
+            urls(&format!("{metadata}/overlay/{destination}")),
+        );
+        hashes.insert(key, sri(digest));
+    }
     Ok(RepoSpec {
         rule_id: RepoRuleId {
             bzl_file: CanonicalLabel::parse("@@bazel_tools//tools/build_defs/repo:http.bzl")
@@ -232,7 +268,10 @@ fn profile(pins: Pins, registry: &str) -> Result<RepoSpec, &'static str> {
         attributes: Arc::new(SmallMap::from_iter([
             (compact_str::CompactString::new("urls"), archives),
             ("integrity".into(), sri(pins.archive_sha)),
-            ("strip_prefix".into(), Value::String(prefix)),
+            (
+                "strip_prefix".into(),
+                Value::String(pins.strip_prefix.into()),
+            ),
             ("remote_patches".into(), Value::Map(Arc::new(patches))),
             ("remote_file_urls".into(), Value::Map(Arc::new(sources))),
             ("remote_file_integrity".into(), Value::Map(Arc::new(hashes))),
@@ -272,7 +311,7 @@ mod tests {
 
     #[test]
     fn base_profiles_require_the_second_registry_and_ordered_sibling_mirror() {
-        for row in [Profile::RulesShell, Profile::RulesCc] {
+        for row in [Profile::RulesShell, Profile::RulesCc, Profile::Apple] {
             check_mirror(row);
         }
     }
@@ -319,6 +358,31 @@ mod tests {
             "rules_cc-0.2.17",
             "sha256-qJhFrVLLA4ReXFfrdKUNH7S8NON3VVrW3AjQC0YL95k=",
         );
+    }
+
+    #[test]
+    fn locked_apple_profile_requires_a_patch_without_a_prefix_or_overlays() {
+        let row = Profile::Apple;
+        check_patch(
+            row,
+            "",
+            "sha256-A3ZRtKfpRjlCF3smkeJrNiKUYS5MLHq/e94xM+roWi4=",
+        );
+        let req = expected(row, REGISTRY);
+        let pair = RegistryUrls::new([BASE, REGISTRY]);
+        for key in ["remote_file_urls", "remote_file_integrity"] {
+            assert_eq!(
+                req.repo_spec.attributes.get(key),
+                Some(&Value::Map(Arc::default()))
+            );
+        }
+        let mut prefixed = req;
+        Arc::make_mut(&mut prefixed.repo_spec.attributes).insert(
+            "strip_prefix".into(),
+            Value::String("apple_support-1.24.2".into()),
+        );
+        assert!(parse_archive_plan(&prefixed.repo_spec).is_ok());
+        assert!(row.check(&pair, &prefixed).is_err());
     }
 
     fn check_patch(row: Profile, prefix: &str, patch_sri: &str) {

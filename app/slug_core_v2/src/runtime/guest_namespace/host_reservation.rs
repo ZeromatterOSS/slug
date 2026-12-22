@@ -36,12 +36,14 @@ use slug_workspace_v2::PathOperationResult;
 use super::NativeDemandCommand;
 use super::NativeDemandSessionError;
 use super::registry_profile::Profile;
+use crate::runtime::dice::source_preparation::locked_query::APPLE_REPO;
 use crate::runtime::dice::source_preparation::locked_query::CC_REPO;
 use crate::runtime::dice::source_preparation::locked_query::HOST_REPO;
 use crate::runtime::dice::source_preparation::locked_query::SHELL_REPO;
 use crate::runtime::dice::source_preparation::locked_query::TOOLCHAINS_ORDINAL;
 use crate::runtime::dice::source_preparation::locked_query::TOOLCHAINS_REPO;
 use crate::runtime::dice::source_preparation::locked_query::WINSDK_REPO;
+use crate::runtime::dice::source_preparation::locked_query::verify_apple_spec;
 use crate::runtime::dice::source_preparation::locked_query::verify_cc_spec;
 use crate::runtime::dice::source_preparation::locked_query::verify_host_spec;
 use crate::runtime::dice::source_preparation::locked_query::verify_shell_spec;
@@ -55,6 +57,10 @@ const CC: &str = "local_config_cc_toolchains";
 const COMPILER: &str = "local_config_cc";
 const COMPILER_REPO: &str = "rules_cc++cc_configure_extension+local_config_cc";
 const SHELL: &str = "local_config_shell";
+const APPLE: &str = "local_config_apple_cc_toolchains";
+const APPLE_COMPILER: &str = "local_config_apple_cc";
+const APPLE_COMPILER_REPO: &str =
+    "apple_support++apple_cc_configure_extension+local_config_apple_cc";
 
 #[derive(Clone, Copy)]
 enum Selection {
@@ -63,6 +69,7 @@ enum Selection {
     Winsdk,
     Cc,
     Shell,
+    Apple,
 }
 
 fn reservation(need: &SourcePreparationNeeds) -> Option<&RepositoryWorkspaceReservationDemand> {
@@ -131,6 +138,14 @@ pub(super) async fn verify_shell(
     verify_selected(tx, command, need, Selection::Shell).await
 }
 
+pub(super) async fn verify_apple(
+    tx: &mut dice::DiceTransaction,
+    command: &NativeDemandCommand<'_>,
+    need: &SourcePreparationNeeds,
+) -> Result<(), NativeDemandSessionError> {
+    verify_selected(tx, command, need, Selection::Apple).await
+}
+
 async fn verify_selected(
     tx: &mut dice::DiceTransaction,
     command: &NativeDemandCommand<'_>,
@@ -146,6 +161,7 @@ async fn verify_selected(
                 Selection::Winsdk => "locked_winsdk_reservation",
                 Selection::Cc => "locked_cc_reservation",
                 Selection::Shell => "locked_shell_reservation",
+                Selection::Apple => "locked_apple_reservation",
             },
             reason: reason.into(),
         };
@@ -160,11 +176,19 @@ async fn verify_selected(
         Selection::Winsdk => (WINSDK_REPO, WINSDK, "bazel_tools+winsdk_configure", 0),
         Selection::Cc => (CC_REPO, CC, "rules_cc++cc_configure_extension", 0),
         Selection::Shell => (SHELL_REPO, SHELL, "rules_shell++sh_configure", 0),
+        Selection::Apple => (
+            APPLE_REPO,
+            APPLE,
+            "apple_support++apple_cc_configure_extension",
+            0,
+        ),
     };
     let kind = match selection {
-        Selection::Host | Selection::Toolchains | Selection::Cc | Selection::Shell => {
-            HostSelectedExtensionOwnerKind::ModuleExtension
-        }
+        Selection::Host
+        | Selection::Toolchains
+        | Selection::Cc
+        | Selection::Shell
+        | Selection::Apple => HostSelectedExtensionOwnerKind::ModuleExtension,
         Selection::Winsdk => HostSelectedExtensionOwnerKind::InnateRepositoryRule,
     };
     let demand = reservation(need).ok_or_else(|| refused("expected_single_reservation"))?;
@@ -184,6 +208,7 @@ async fn verify_selected(
         Selection::Winsdk => verify_winsdk_spec(demand.repo_spec()),
         Selection::Cc => verify_cc_spec(demand.repo_spec()),
         Selection::Shell => verify_shell_spec(demand.repo_spec()),
+        Selection::Apple => verify_apple_spec(demand.repo_spec()),
     }
     .map_err(refused)?;
     if !matches!(demand.find_in(epoch), Ok(None))
@@ -215,7 +240,7 @@ async fn verify_selected(
     }
     if matches!(
         selection,
-        Selection::Winsdk | Selection::Cc | Selection::Shell
+        Selection::Winsdk | Selection::Cc | Selection::Shell | Selection::Apple
     ) {
         let platform = tx
             .compute(&RepositoryPlatformKey::new(key.workspace().clone()))
@@ -280,6 +305,30 @@ async fn verify_selected(
             ("rules_cc", "0.2.17"),
             symbol == "cc_configure_extension"
                 && label == &CanonicalLabel::parse("@@rules_cc+//cc:extensions.bzl").unwrap(),
+        )
+    } else if matches!(selection, Selection::Apple) {
+        let profile = Profile::Apple;
+        let metadata = profile.module();
+        if !matches!(module.identity(), HostCanonicalSelectedModuleIdentity::Module {
+            name, normalized_version
+        } if (name, normalized_version) == metadata)
+            || !selected_namespace(
+                owner,
+                route,
+                &[
+                    ("build_bazel_apple_support", profile.repo()),
+                    (APPLE, APPLE_REPO),
+                    (APPLE_COMPILER, APPLE_COMPILER_REPO),
+                ],
+            )
+        {
+            return Err(refused("apple_owner_mapping"));
+        }
+        (
+            metadata,
+            symbol == "apple_cc_configure_extension"
+                && label
+                    == &CanonicalLabel::parse("@@apple_support+//crosstool:setup.bzl").unwrap(),
         )
     } else if matches!(selection, Selection::Shell) {
         let profile = Profile::RulesShell;
@@ -354,6 +403,18 @@ async fn verify_selected(
             2620,
             "b7686f14f3dc03f586299247aa30b3eeb85da03ee02d8b7fca0b273c82ae56fb",
         );
+    }
+    if matches!(selection, Selection::Apple) {
+        Profile::Apple
+            .verify(command, &entry.request)
+            .map_err(refused)?;
+        // Bind the original read witness to this route's observation too.
+        for file in super::registry_read::APPLE_FILES {
+            check_file(file.path, file.len, file.sha256)?;
+        }
+        return verify_certificate(tx, route, demand, name)
+            .await
+            .map_err(refused);
     }
     if matches!(selection, Selection::Shell) {
         Profile::RulesShell
@@ -445,7 +506,7 @@ async fn verify_certificate(
     let Some((repo, spec, internal, mapping)) = rows.nth(key.ordinal()) else {
         return Err("missing_owner_row");
     };
-    if rows.len() != usize::from(name == CC)
+    if rows.len() != usize::from(matches!(name, CC | APPLE))
         || repo != key.repository()
         || spec != demand.repo_spec().as_ref()
         || internal != name
@@ -458,11 +519,16 @@ async fn verify_certificate(
     {
         return Err("changed_owner_certificate");
     }
-    // cc/extensions.bzl:20-22 calls the toolchains rule first, opposite
-    // the import order in MODULE.bazel. Only that first row gets a writer.
+    // cc/extensions.bzl:20-22 and crosstool/setup.bzl:7-8 call the
+    // toolchains rule first, opposite the import order in MODULE.bazel.
     if let Some((sibling, other, internal, namespace)) = rows.next()
-        && (!cc_sibling(sibling.as_str(), other, internal, &spec.rule_id.bzl_file)
-            || namespace.context_repo() != sibling
+        && (!cc_sibling(
+            name,
+            sibling.as_str(),
+            other,
+            internal,
+            &spec.rule_id.bzl_file,
+        ) || namespace.context_repo() != sibling
             || !namespace.entries().iter().eq(mapping.entries().iter()))
     {
         return Err("changed_cc_sibling");
@@ -477,8 +543,8 @@ fn selected_namespace(
 ) -> bool {
     let (_, _, context, mapping) = owner.request().parts();
     let (unique, namespace, _, overrides) = owner.request().namespace_parts();
-    // rules_cc imports both names. Other modules (including protobuf)
-    // can also import the compiler, so check the defining module's usage.
+    // Other modules can also import the compiler, so check the defining
+    // module's usage without imposing a singleton on all importers.
     unique == owner.owner().unique_name()
         && namespace == context
         && overrides.is_empty()
@@ -508,11 +574,20 @@ fn shell_extension<'a>(
         && imports.eq([(SHELL, SHELL)])
 }
 
-fn cc_sibling(repo: &str, spec: &RepoSpec, name: &str, definition: &CanonicalLabel) -> bool {
-    repo == COMPILER_REPO
-        && name == COMPILER
+fn cc_sibling(
+    first: &str,
+    repo: &str,
+    spec: &RepoSpec,
+    name: &str,
+    definition: &CanonicalLabel,
+) -> bool {
+    let expected = match first {
+        CC => (COMPILER_REPO, COMPILER, "cc_autoconf"),
+        APPLE => (APPLE_COMPILER_REPO, APPLE_COMPILER, "apple_cc_autoconf"),
+        _ => return false,
+    };
+    (repo, name, spec.rule_id.rule_name.as_str()) == expected
         && &spec.rule_id.bzl_file == definition
-        && spec.rule_id.rule_name == "cc_autoconf"
         && spec.attributes.is_empty()
 }
 
@@ -755,7 +830,7 @@ fn locked_cc_reservation_distinguishes_first_call_and_compiler_sibling() {
         },
         attributes: Arc::default(),
     };
-    let matches = |repo, spec: &RepoSpec, name| cc_sibling(repo, spec, name, &definition);
+    let matches = |repo, spec: &RepoSpec, name| cc_sibling(CC, repo, spec, name, &definition);
     assert!(matches(COMPILER_REPO, &spec, COMPILER));
     assert!(!matches(CC_REPO, &spec, COMPILER));
     assert!(!matches(COMPILER_REPO, &spec, CC));
@@ -770,6 +845,44 @@ fn locked_cc_reservation_distinguishes_first_call_and_compiler_sibling() {
     assert!(!matches(COMPILER_REPO, &spec, COMPILER));
     assert!(verify_cc_spec(&spec).is_ok());
     check_reservation_route(CC_REPO, CC, 0, bzl, "cc_autoconf_toolchains");
+}
+
+#[test]
+fn locked_apple_reservation_distinguishes_toolchains_and_the_ungranted_compiler() {
+    use std::sync::Arc;
+
+    use slug_bzlmod_v2::RepoRuleId;
+
+    let bzl = "@@apple_support+//crosstool:setup_internal.bzl";
+    let definition = CanonicalLabel::parse(bzl).unwrap();
+    let mut spec = RepoSpec {
+        rule_id: RepoRuleId {
+            bzl_file: definition.clone(),
+            rule_name: "apple_cc_autoconf".into(),
+        },
+        attributes: Arc::default(),
+    };
+    let sibling = |first, spec: &RepoSpec| {
+        cc_sibling(
+            first,
+            APPLE_COMPILER_REPO,
+            spec,
+            APPLE_COMPILER,
+            &definition,
+        )
+    };
+    assert!(sibling(APPLE, &spec));
+    assert!(!sibling(CC, &spec));
+    assert!(verify_apple_spec(&spec).is_err());
+    spec.rule_id.bzl_file = CanonicalLabel::parse("@@apple_support+//crosstool:setup.bzl").unwrap();
+    assert!(!sibling(APPLE, &spec));
+    spec.rule_id.bzl_file = definition.clone();
+    spec.rule_id.rule_name = "cc_autoconf".into();
+    assert!(!sibling(APPLE, &spec));
+    spec.rule_id.rule_name = "apple_cc_autoconf_toolchains".into();
+    assert!(!sibling(APPLE, &spec));
+    assert!(verify_apple_spec(&spec).is_ok());
+    check_reservation_route(APPLE_REPO, APPLE, 0, bzl, "apple_cc_autoconf_toolchains");
 }
 
 #[test]

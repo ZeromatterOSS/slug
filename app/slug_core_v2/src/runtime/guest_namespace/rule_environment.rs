@@ -32,6 +32,19 @@ pub(super) const WINSDK: &[&str] = &[
 const DISABLE_CC: &str = "BAZEL_DO_NOT_DETECT_CPP_TOOLCHAIN";
 pub(super) const CC: &[&str] = &[DISABLE_CC];
 pub(super) const SHELL: &[&str] = &["BAZEL_SH", "PATH", "WINDIR"];
+pub(super) const APPLE: &[&str] = &[
+    "BAZEL_NO_APPLE_CPP_TOOLCHAIN",
+    "BAZEL_USE_CPP_ONLY_TOOLCHAIN",
+];
+
+pub(super) fn require_apple_defaults(
+    env: &RepositoryEnvironmentSnapshot,
+) -> Result<(), NativeDemandSessionError> {
+    if APPLE.iter().any(|name| env.get(name).is_some()) {
+        return Err(refused("unexpected_apple_environment"));
+    }
+    Ok(())
+}
 
 // A BAZEL_SH override could produce the same BUILD without calling which.
 pub(super) fn require_shell_search(
@@ -112,6 +125,37 @@ pub(super) fn retry(
     }
     *observed = count;
     Ok(true)
+}
+
+#[test]
+fn locked_apple_environment_requires_both_switches_absent() {
+    use slug_bzlmod_v2::NeedRepositoryEnvironmentNames;
+    use slug_bzlmod_v2::RepositoryEnvironmentEntry as Entry;
+
+    let workspace = NormalizedAbsolutePath::new("/workspace").unwrap();
+    let env = RepositoryEnvironmentSnapshot::empty();
+    assert!(require_apple_defaults(&env).is_ok());
+    let count = |names: &[&str]| {
+        let names = RepositoryEnvironmentNameFrontier::from_unsorted(
+            names.iter().map(|name| (*name).into()),
+        );
+        let need = SourcePreparationNeeds::environment(
+            NeedRepositoryEnvironmentNames::new(workspace.clone(), names).unwrap(),
+        );
+        missing_count(APPLE, &workspace, &env.present_name_frontier(), &need)
+    };
+    assert_eq!(count(APPLE), Some(2));
+    for name in [
+        "BAZEL_NO_APPLE_CPP_TOOLCHAIN",
+        "BAZEL_USE_CPP_ONLY_TOOLCHAIN",
+    ] {
+        assert_eq!(count(&[name]), None);
+        for value in ["", "0", "1"] {
+            let set = RepositoryEnvironmentSnapshot::from_canonical(vec![Entry::new(name, value)])
+                .unwrap();
+            assert!(require_apple_defaults(&set).is_err());
+        }
+    }
 }
 
 #[test]

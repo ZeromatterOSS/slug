@@ -6,14 +6,15 @@ use slug_loading_v2::HostSelectedExtensionOwnerCertificate;
 
 use self::file_writer::Writer;
 use self::registry_profile::Profile;
+use self::rule_source::Rule;
 use super::*;
 use crate::runtime::dice::source_preparation::locked_query::ConfiguredGoal;
 use crate::runtime::dice::source_preparation::locked_query::ConfiguredReceipt;
 
+#[path = "apple_load.rs"]
+mod apple_load;
 #[path = "cc_load.rs"]
 mod cc_load;
-#[path = "cc_source.rs"]
-mod cc_source;
 #[path = "file_writer.rs"]
 mod file_writer;
 #[path = "host_load.rs"]
@@ -30,6 +31,8 @@ mod registry_profile;
 mod registry_read;
 #[path = "rule_environment.rs"]
 mod rule_environment;
+#[path = "rule_source.rs"]
+mod rule_source;
 #[path = "shell_load.rs"]
 mod shell_load;
 #[path = "shell_lookup.rs"]
@@ -49,8 +52,9 @@ enum Stage {
     Host(Writer),
     Toolchains(Writer),
     WinSdk(Writer),
-    Cc(Writer, Option<cc_source::Issued>),
+    FromArchive(Writer, Rule, Option<rule_source::Issued>),
     Shell(Writer, PathObservationDemand),
+    AppleRegistry(registry_read::Issued),
 }
 
 // The transaction authenticates exactly the next step. Only the drained
@@ -62,9 +66,10 @@ enum Grant {
     Toolchains,
     WinSdk,
     Cc,
-    Snapshot(cc_source::Approved),
+    Snapshot(rule_source::Approved),
     Shell,
     ShellWrite,
+    Apple,
 }
 
 impl Grant {
@@ -186,11 +191,11 @@ impl Stage {
                     return Ok(Grant::Cc);
                 }
             }
-            Self::Cc(writer, _) if writer.materialized => {
+            Self::FromArchive(writer, Rule::Cc, _) if writer.materialized => {
                 writer.check_stop(need)?;
                 cc_load::verify(tx, command, &writer.reservation).await?;
                 next_repository::report_frontier(need, "CC_TOOLCHAINS")?;
-                if goal == ConfiguredGoal::ConsumeShell {
+                if goal >= ConfiguredGoal::ConsumeShell {
                     rule_environment::require_shell_search(
                         &command.inputs.request.repository_environment,
                     )?;
@@ -198,8 +203,8 @@ impl Stage {
                     return Ok(Grant::Shell);
                 }
             }
-            Self::Cc(_, None) if !need.source_snapshots().is_empty() => {
-                return cc_source::admit(tx, command, need)
+            Self::FromArchive(_, rule, None) if !need.source_snapshots().is_empty() => {
+                return rule_source::admit(rule, tx, command, need)
                     .await
                     .map(Grant::Snapshot);
             }
@@ -207,10 +212,26 @@ impl Stage {
                 writer.check_stop(need)?;
                 shell_load::verify(tx, command, &writer.reservation, module).await?;
                 next_repository::report_frontier(need, "SHELL")?;
+                if goal >= ConfiguredGoal::ConsumeApple {
+                    return Grant::archive(tx, command, need, Profile::Apple).await;
+                }
             }
             Self::Shell(_, _) if !need.workspace_operations().is_empty() => {
                 shell_lookup::verify(tx, command).await?;
                 return Ok(Grant::ShellWrite);
+            }
+            Self::AppleRegistry(issued) => {
+                issued.verify(command)?;
+                rule_environment::require_apple_defaults(
+                    &command.inputs.request.repository_environment,
+                )?;
+                host_reservation::verify_apple(tx, command, need).await?;
+                return Ok(Grant::Apple);
+            }
+            Self::FromArchive(writer, Rule::Apple(module), _) if writer.materialized => {
+                writer.check_stop(need)?;
+                apple_load::verify(tx, command, &writer.reservation, module).await?;
+                next_repository::report_frontier(need, "APPLE")?;
             }
             _ => {}
         }
@@ -242,6 +263,8 @@ pub(super) fn resume(
         cc_env_names: 0,
         shell: None,
         shell_env_names: 0,
+        apple: None,
+        apple_env_names: 0,
     };
     loop {
         check(guard.command())?;
@@ -283,7 +306,10 @@ pub(super) fn resume(
             }
         };
         if need.only_path_observations().is_some() {
-            if let Stage::Platforms(issued) | Stage::RulesShell(issued) = &mut stage {
+            if let Stage::Platforms(issued)
+            | Stage::RulesShell(issued)
+            | Stage::AppleRegistry(issued) = &mut stage
+            {
                 issued.observe(guard.command(), &need)?;
             }
             if guard.progress(&need)? != NativeDemandProgress::Paths {
@@ -305,19 +331,17 @@ pub(super) fn resume(
                     continue;
                 }
             }
-            Stage::Cc(writer, source) if !writer.materialized => {
-                if rule_environment::retry(
-                    command,
-                    &need,
-                    rule_environment::CC,
-                    source.is_some(),
-                    &mut receipt.cc_env_names,
-                )? {
+            Stage::FromArchive(writer, rule, source) if !writer.materialized => {
+                let (names, observed) = match rule {
+                    Rule::Cc => (rule_environment::CC, &mut receipt.cc_env_names),
+                    Rule::Apple(_) => (rule_environment::APPLE, &mut receipt.apple_env_names),
+                };
+                if rule_environment::retry(command, &need, names, source.is_some(), observed)? {
                     continue;
                 }
                 if let Grant::Snapshot(approved) = grant {
                     if source.is_some() || writer.receipt().files != 0 {
-                        return Err(refused("late_cc_snapshot"));
+                        return Err(refused("late_rule_snapshot"));
                     }
                     *source = Some(approved.issue(command, &need)?);
                     check(command)?;
@@ -325,8 +349,8 @@ pub(super) fn resume(
                 }
                 source
                     .as_ref()
-                    .ok_or_else(|| refused("missing_cc_snapshot_grant"))?
-                    .verify(command, &need)?;
+                    .ok_or_else(|| refused("missing_rule_snapshot_grant"))?
+                    .verify(rule, command, &need)?;
             }
             Stage::Shell(writer, _) if !writer.materialized => {
                 if rule_environment::retry(
@@ -348,7 +372,7 @@ pub(super) fn resume(
         | Stage::Host(writer)
         | Stage::Toolchains(writer)
         | Stage::WinSdk(writer)
-        | Stage::Cc(writer, _)
+        | Stage::FromArchive(writer, _, _)
         | Stage::Shell(writer, _) = &mut stage
             && !writer.materialized
         {
@@ -428,9 +452,9 @@ pub(super) fn resume(
                 if !matches!(grant, Grant::Cc) {
                     return Err(refused("missing_cc_grant"));
                 }
-                Stage::Cc(Writer::reserve(command, &need)?, None)
+                Stage::FromArchive(Writer::reserve(command, &need)?, Rule::Cc, None)
             }
-            Stage::Cc(writer, _) => {
+            Stage::FromArchive(writer, Rule::Cc, _) => {
                 receipt.cc_toolchains = Some(writer.receipt());
                 if goal == ConfiguredGoal::ConsumeCcToolchains {
                     return Ok(receipt);
@@ -443,6 +467,21 @@ pub(super) fn resume(
             }
             Stage::Shell(writer, _) => {
                 receipt.shell = Some(writer.receipt());
+                if goal == ConfiguredGoal::ConsumeShell {
+                    return Ok(receipt);
+                }
+                Stage::AppleRegistry(grant.issue(Profile::Apple, command, &need, &check)?)
+            }
+            Stage::AppleRegistry(_) => {
+                receipt.registry_reads += 1;
+                if !matches!(grant, Grant::Apple) {
+                    return Err(refused("missing_apple_grant"));
+                }
+                let module = apple_load::pending_module(command)?;
+                Stage::FromArchive(Writer::reserve(command, &need)?, Rule::Apple(module), None)
+            }
+            Stage::FromArchive(writer, Rule::Apple(_), _) => {
+                receipt.apple = Some(writer.receipt());
                 return Ok(receipt);
             }
         };

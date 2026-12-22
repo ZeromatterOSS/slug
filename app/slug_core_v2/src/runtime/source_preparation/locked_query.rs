@@ -38,12 +38,16 @@ mod routes;
 mod toolchain_spec;
 
 pub(in crate::runtime::dice) use frontier::verify_frontier;
+pub(in crate::runtime::dice) use hub_files::APPLE_REPO;
+pub(in crate::runtime::dice) use hub_files::APPLE_SOURCE;
 pub(in crate::runtime::dice) use hub_files::CC_REPO;
 pub(in crate::runtime::dice) use hub_files::CC_TEMPLATE;
 pub(in crate::runtime::dice) use hub_files::HOST_CONSTRAINTS;
 pub(in crate::runtime::dice) use hub_files::HOST_REPO;
 pub(in crate::runtime::dice) use hub_files::SHELL_REPO;
 pub(in crate::runtime::dice) use hub_files::WINSDK_REPO;
+pub(in crate::runtime::dice) use hub_files::verify_apple_build;
+pub(in crate::runtime::dice) use hub_files::verify_apple_spec;
 pub(in crate::runtime::dice) use hub_files::verify_batch;
 pub(in crate::runtime::dice) use hub_files::verify_cc_build;
 pub(in crate::runtime::dice) use hub_files::verify_cc_source;

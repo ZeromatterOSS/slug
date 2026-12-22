@@ -845,6 +845,12 @@ fn installed_ordinary_consumes_locked_shell_and_discards() {
     check_ordinary_platform(ConfiguredGoal::ConsumeShell);
 }
 
+#[test]
+#[ignore = "requires the offline self-workspace and reviewed Apple registration policy"]
+fn installed_ordinary_consumes_locked_apple_and_discards() {
+    check_ordinary_platform(ConfiguredGoal::ConsumeApple);
+}
+
 fn check_ordinary_platform(goal: ConfiguredGoal) {
     let fixture = manifest();
     let (profile, field, sha, name) = match goal {
@@ -884,6 +890,12 @@ fn check_ordinary_platform(goal: ConfiguredGoal) {
             "shell_admission_sha256",
             "SHELL",
         ),
+        ConfiguredGoal::ConsumeApple => (
+            "installed_locked_apple",
+            "apple_admission",
+            "apple_admission_sha256",
+            "APPLE",
+        ),
         _ => unreachable!(),
     };
     assert_eq!(fixture["production_edge_profile"], profile);
@@ -897,7 +909,9 @@ fn check_ordinary_platform(goal: ConfiguredGoal) {
     let graph = owner.configured.expect("verified configured request");
     let hub = graph.hub.expect("verified CLI direct load");
     let host = graph.host.expect("verified host constraints");
-    if goal >= ConfiguredGoal::ConsumeBaseRegistry {
+    if goal >= ConfiguredGoal::ConsumeApple {
+        assert_eq!(graph.registry_reads, 3);
+    } else if goal >= ConfiguredGoal::ConsumeBaseRegistry {
         assert_eq!(graph.registry_reads, 2);
     } else {
         assert_eq!(graph.registry_reads, 1);
@@ -945,7 +959,7 @@ fn check_ordinary_platform(goal: ConfiguredGoal) {
     } else {
         assert_eq!(graph.cc_env_names, 0);
     }
-    assert_eq!(graph.shell.is_some(), goal == ConfiguredGoal::ConsumeShell);
+    assert_eq!(graph.shell.is_some(), goal >= ConfiguredGoal::ConsumeShell);
     if let Some(shell) = graph.shell {
         assert_eq!((shell.files, shell.batches), (1, 1));
         assert!(graph.shell_env_names <= 3);
@@ -955,6 +969,17 @@ fn check_ordinary_platform(goal: ConfiguredGoal) {
         ));
     } else {
         assert_eq!(graph.shell_env_names, 0);
+    }
+    assert_eq!(graph.apple.is_some(), goal >= ConfiguredGoal::ConsumeApple);
+    if let Some(apple) = graph.apple {
+        assert_eq!((apple.files, apple.batches), (1, 1));
+        assert!(graph.apple_env_names <= 2);
+        detail.push_str(&format!(
+            " apple_files=1 apple_batches=1 apple_env_names={} apple_snapshots=1 apple_toolchains=36",
+            graph.apple_env_names
+        ));
+    } else {
+        assert_eq!(graph.apple_env_names, 0);
     }
     println!(
         "SLUG_CONSUMED_{name} ordinals=0,1 entries={} repositories=455 watches={} events={} path_retries={} hub_ordinal={} files={} batches={} load=defs.bzl registry_reads={} host_files={} host_batches={} constraints=x86_64,linux{detail} discarded=true elapsed_ms={}",

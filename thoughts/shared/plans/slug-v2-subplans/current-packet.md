@@ -6,19 +6,16 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 
 ## Next check
 
-Resume through the selected `@@apple_support+` 1.24.2 archive and its
-toolchain registration repository. Verify the [second registry's mirror,
-archive and version patch](../../../../tests/v2_oracle/fixtures/configured-cli-authentic/fixture.toml).
-Require an empty archive prefix and patch strip level one. Check fresh
-reads of `crosstool/setup.bzl`, `setup_internal.bzl` and `osx_cc_configure.bzl`.
+Continue at the sole `@@protobuf+` 33.4 archive. Use the [fixture](../../../../tests/v2_oracle/fixtures/configured-cli-authentic/fixture.toml)
+to authenticate the second registry, ordered mirror and raw
+`protobuf-33.4` prefix. Verify fresh reads of both
+`bazel/private/toolchains/{prebuilt/,}BUILD.bazel` files in that generation.
 
-Verify both extension calls and the `build_bazel_apple_support` mapping.
-Grant only `local_config_apple_cc_toolchains` at ordinal zero. Require
-`BAZEL_NO_APPLE_CPP_TOOLCHAIN` and `BAZEL_USE_CPP_ONLY_TOOLCHAIN` absent.
-Bind the Label read of `crosstool/BUILD.toolchains` to the selected source.
-Check one identical executable 734-byte `BUILD` (`d634b84b…`), empty
-0644 `REPO.bazel`, the `configs/platforms.bzl` load and 36 registrations
-in order. Keep Xcode and compiler discovery outside this Linux check.
+Only if the next request is exactly `@@rules_java+` 9.1.0, apply the same
+checks with its own pins and empty prefix. Require a fresh read of
+`toolchains/BUILD`. Neither archive takes patches or overlays. Confirm
+the [historical order](wp1084-original-offline-archive-cohort-2026-10-10.json)
+on the current root before issuing the second request.
 
 Keep the reviewed scope fixed before discovery and check each complete
 request before I/O. Use the original offline writer, 27 s work plus 3 s
@@ -65,8 +62,8 @@ identity before comparing the old rows. Coverage can vary between runs.
 
 ## Current result and next checks
 
-Clean `039e64145` plus tree `38646225b` resumed `cquery //app/slug_cli_v2:slug`
-in 14.67 s (Linux O3, 565 local objects). The [original root](../../../../app/slug_core_v2/src/runtime/guest_namespace/configured.rs)
+Clean `32a9836d9` plus tree `d94c4bb1e` resumed `cquery //app/slug_cli_v2:slug`
+in 15.17 s (Linux O3, 565 local objects). The [original root](../../../../app/slug_core_v2/src/runtime/guest_namespace/configured.rs)
 requested `@@rules_rust++crate+slug_crates` at ordinal zero.
 The [writer](../../../../app/slug_core_v2/src/runtime/guest_namespace/file_writer.rs)
 completed 223 files in 30 batches. Each [batch](../../../../app/slug_core_v2/src/runtime/source_preparation/locked_query/hub_files.rs)
@@ -117,7 +114,7 @@ matched the same generation's empty package.
 The C++ permit checked both `rules_cc` 0.2.17 declarations and issued
 only ordinal zero. The command observed that
 `BAZEL_DO_NOT_DETECT_CPP_TOOLCHAIN` was absent.
-The [source snapshot](../../../../app/slug_core_v2/src/runtime/guest_namespace/cc_source.rs)
+The [source snapshot](../../../../app/slug_core_v2/src/runtime/guest_namespace/rule_source.rs)
 matched the selected archive request and current lease. Cquery read
 the 651-byte `BUILD.toolchains.tpl` (`81826434…`) in the new snapshot.
 One [Template](../../../../app/slug_core_v2/src/runtime/source_preparation/locked_query/cc_template.rs)
@@ -133,8 +130,18 @@ found the executable `/usr/bin/bash` without running it. One File operation
 wrote the 1,599-byte executable `BUILD` (`6a60594d…`) and sealing added
 an empty 0644 `REPO.bazel`. The [package check](../../../../app/slug_core_v2/src/runtime/guest_namespace/shell_load.rs)
 verified the fresh `sh_toolchain.bzl` read (`22495ba9…`) and all five
-implementation and registration pairs. After 73 path retries Cquery
-stopped at the sole `@@apple_support+` archive request.
+implementation and registration pairs.
+
+The Apple permit verified `apple_support` 1.24.2, its empty prefix and
+version patch, then three fresh extension reads. Both extension calls
+and the self-alias matched. Only `local_config_apple_cc_toolchains` at
+ordinal zero received a reservation. With both disable switches absent,
+the [Label read](../../../../app/slug_core_v2/src/runtime/guest_namespace/rule_source.rs)
+and executable `BUILD` matched the same 734 bytes (`d634b84b…`). Sealing
+added an empty 0644 `REPO.bazel`. The [package check](../../../../app/slug_core_v2/src/runtime/guest_namespace/apple_load.rs)
+verified the fresh `configs/platforms.bzl` load and all 36 registrations
+in order without configuring Xcode. After 89 path retries Cquery
+stopped at the sole `@@protobuf+` archive request.
 
 The same offline writer ran Query and Generate once each. The 903
 captured entries and `Cargo.Bazel.lock` (`b5283ccd…`) matched the hub,
@@ -142,7 +149,7 @@ captured entries and `Cargo.Bazel.lock` (`b5283ccd…`) matched the hub,
 verified nine root imports and the hub, Linux x86-64 protoc and Git
 routes. Selection covered their observations, four watched inputs and
 two ordered warnings. Discard restored DICE and accepted state. A fresh
-request refused, as did the ordinary launcher (`d53c961f…`, 8.01 s).
+request refused, as did the ordinary launcher (`b1e385a3…`, 8.00 s).
 
 Use the fixture above with the ordinary daemon constructor. These tests
 use `admission` (`1c2c7961…`) only for comparison. For each separate
@@ -165,6 +172,7 @@ policy file also pin its `<field>_sha256` in the manifest.
 | `installed_ordinary_consumes_locked_winsdk_and_discards` | `installed_locked_winsdk` | `winsdk_admission` `226354d4…` | Through the empty Linux WinSDK package |
 | `installed_ordinary_consumes_locked_cc_toolchains_and_discards` | `installed_locked_cc_toolchains` | `cc_toolchains_admission` `7f216bef…` | Through both C++ toolchain declarations |
 | `installed_ordinary_consumes_locked_shell_and_discards` | `installed_locked_shell` | `shell_admission` `e1efd7e2…` | Through shell discovery and five registrations |
+| `installed_ordinary_consumes_locked_apple_and_discards` | `installed_locked_apple` | `apple_admission` `df68cbbc…` | Through the Apple archive and 36 registrations |
 
 Use the [reviewed policy](../../../../app/slug_core_v2/src/runtime/installed_cquery_admission.rs)
 with runtime rows and just the Query row for preparation. Prefix those
@@ -174,9 +182,9 @@ the two-site modes prefix the full reviewed body with
 `slug-locked-owner-v1`, `slug-locked-configured-v1`, `slug-locked-hub-v1`,
 `slug-locked-registry-v1`, `slug-locked-host-v1`, `slug-locked-toolchains-v1`,
 `slug-locked-base-registry-v1`, `slug-locked-winsdk-v1`,
-`slug-locked-cc-toolchains-v1` or `slug-locked-shell-v1` and LF.
-Check dispatch order and the receipt after discard and fresh refusal.
-All 181 altered policies stopped before dispatch.
+`slug-locked-cc-toolchains-v1`, `slug-locked-shell-v1` or `slug-locked-apple-v1`
+and LF. Check dispatch order and the receipt after discard and fresh
+refusal. All 202 altered policies stopped before dispatch.
 
 Both calls from `@@rules_rust++crate` reached
 `@@rules_rust+//crate_universe/private:common_utils.bzl` (0.73.0, SHA-256
@@ -186,11 +194,11 @@ matched 24 words with the workspace root from `MODULE.bazel` at 11 and
 Cargo and Rustc at 21 and 23. Both used the same config and splicing
 manifest at 5 and 7.
 
-Protected Cquery passed in 982 s (`e31e70d2…`). Both lanes covered 182
+Protected Cquery passed in 980 s (`2f63311c…`). Both lanes covered 182
 SourceTargets. The 13 committed tag 26 pairs preserved the baseline's
-first 6 pairs (`81ebd1e8…`) and the unbatched run's first 8 (`c65997a1…`).
-Tag 24 and all seven sections agreed. Through pair 8, visits fell from
-37,395 to 23,055.
+first 11 pairs (`ebf9e524…`) and the unbatched run's first 11 (`ebf9e524…`).
+Tag 24 and all seven sections agreed. Through pair 11, visits fell from
+37,316 to 31,683.
 
 Clean `359edc589` plus tree `a04da2b2c` passed the
 [installed launcher qualification](../../../../tests/v2_fixture_support/installed_repository_qualification/README.md)
@@ -447,7 +455,7 @@ These cover repository-rule Execute. Pinned extension Execute (`74b6100c1`)
 requires admission. The installed diagnostic proves ordinary command
 custody through owner replay, the hub and registry loads, host constraints,
 the Rust toolchain inventory, shell rule imports, Linux WinSDK package,
-C++ declarations and shell toolchain registrations.
+C++ declarations and the shell and Apple toolchain registrations.
 Full graph completion and publication remain open.
 
 The Stage 10 action graph comparison and isolated REAPI fixed point follow

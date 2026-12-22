@@ -69,7 +69,7 @@ pub(super) async fn admit(
         .await
         .map_err(refuse)?;
     let (module, version) = profile.module();
-    let overlays = if profile == Profile::Platforms { 3 } else { 0 };
+    let overlays = profile.overlay_count();
     eprintln!(
         "SLUG_LOCKED_REGISTRY repo={module} version={version} route=selected_registry overlays={overlays}"
     );
