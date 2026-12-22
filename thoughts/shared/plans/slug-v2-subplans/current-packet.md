@@ -6,14 +6,14 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 
 ## Next check
 
-Generalize the selected registry checks for the next immutable request,
-`@@rules_shell+` 0.6.1. Match the [pinned source](../../../../tests/v2_oracle/fixtures/configured-cli-authentic/registry/modules/rules_shell/0.6.1/source.json),
-second file registry, sibling mirror and upstream URL in order. Pin the
-archive, prefix, MODULE and patch with strip level one. Reject a corrupt patch even
-on an archive hit. [Module placement](../../../../app/slug_core_v2/src/runtime/repository_archive_realize.rs)
-follows patching and can mask a skipped edit. Verify a fresh root read
-from that issued generation before allowing any further repository.
-Keep host shell discovery and execution outside this grant.
+On Linux, authenticate the [built-in WinSDK rule](../../../../app/slug_bzlmod_v2/builtin/bazel_tools/tools/res/winsdk_configure.bzl)
+for `@@bazel_tools+winsdk_configure+local_config_winsdk`. Verify its
+innate owner, ordinal zero, empty attributes and sole reservation.
+Use the [existing retry](../../../../app/slug_loading_v2/src/module_extension_repository_file_effect.rs)
+for any missing names among its 13 declared environment inputs.
+Check the empty `BUILD`, 91-byte `toolchains.bzl` and automatic empty
+`REPO.bazel` at 0644. Preserve earlier executable modes. Require a fresh
+BUILD read and empty wildcard expansion. Keep Windows probes out of scope.
 
 Keep the reviewed scope fixed before discovery and check each complete
 request before I/O. Use the original offline writer, 27 s work plus 3 s
@@ -60,8 +60,8 @@ identity before comparing the old rows. Coverage can vary between runs.
 
 ## Current result and next checks
 
-Clean `2055f90d8` plus tree `a4336f75b` resumed `cquery //app/slug_cli_v2:slug`
-in 14.16 s (Linux O3, 565 local objects). The [original root](../../../../app/slug_core_v2/src/runtime/guest_namespace/configured.rs)
+Clean `1ec79ea80` plus tree `a53a3acb0` resumed `cquery //app/slug_cli_v2:slug`
+in 14.24 s (Linux O3, 565 local objects). The [original root](../../../../app/slug_core_v2/src/runtime/guest_namespace/configured.rs)
 requested `@@rules_rust++crate+slug_crates` at ordinal zero.
 The [writer](../../../../app/slug_core_v2/src/runtime/guest_namespace/file_writer.rs)
 completed 223 files in 30 batches. Each [batch](../../../../app/slug_core_v2/src/runtime/source_preparation/locked_query/hub_files.rs)
@@ -89,8 +89,18 @@ then `BUILD.bazel` (`7a366ce0…`, 34,099 bytes). The root pins rustfmt
 [WP1018](wp1018-toolchain-hub-plan-readiness-2026-10-08.json) (`84373538…`).
 The [inventory check](../../../../app/slug_core_v2/src/runtime/guest_namespace/toolchain_load.rs)
 verified the root's `@rust_toolchains//:all` mapping, fresh BUILD bytes,
-78 declarations and the Linux x86_64 nightly entry. After 37 path retries
-Cquery stopped before acquiring `@@rules_shell+`. Toolchain selection remains open.
+78 declarations and the Linux x86_64 nightly entry.
+
+The [base registry](../../../../app/slug_core_v2/src/runtime/guest_namespace/registry_profile.rs)
+check matched `@@rules_shell+` 0.6.1 in the second file registry. It verified
+the mirror and upstream URLs in order, archive, prefix, MODULE and patch
+with strip level one. Slug rejected a corrupt patch even on an archive hit.
+A [separate payload edit](../../../../app/slug_core_v2/src/runtime/repository_io/command_archive_tests.rs)
+proved patching independently of MODULE replacement.
+`@@bazel_tools//tools/test:all` required three [pinned files](../../../../app/slug_core_v2/src/runtime/tests/rust_toolchain_callback_sources.json).
+Cquery read the public and private `sh_binary.bzl` and private `sh_executable.bzl`
+from the issued generation. After 41 path retries it stopped before the
+WinSDK reservation. Shell discovery and toolchain selection remain open.
 
 The same offline writer ran Query and Generate once each. The 903
 captured entries and `Cargo.Bazel.lock` (`b5283ccd…`) matched the hub,
@@ -98,7 +108,7 @@ captured entries and `Cargo.Bazel.lock` (`b5283ccd…`) matched the hub,
 verified nine root imports and the hub, Linux x86-64 protoc and Git
 routes. Selection covered their observations, four watched inputs and
 two ordered warnings. Discard restored DICE and accepted state. A fresh
-request refused, as did the ordinary launcher (`abcc7a89…`, 8.01 s).
+request refused, as did the ordinary launcher (`fe900056…`, 8.01 s).
 
 Use the fixture above with the ordinary daemon constructor. These tests
 use `admission` (`1c2c7961…`) only for comparison. For each separate
@@ -117,6 +127,7 @@ policy file also pin its `<field>_sha256` in the manifest.
 | `installed_ordinary_consumes_locked_registry_and_discards` | `installed_locked_registry` | `registry_admission` `33616f72…` | Through hub and verified platforms archive |
 | `installed_ordinary_consumes_locked_host_and_discards` | `installed_locked_host` | `host_admission` `896a2e63…` | Through the configured host platform load |
 | `installed_ordinary_consumes_locked_toolchains_and_discards` | `installed_locked_toolchains` | `toolchains_admission` `4c12d239…` | Through the Rust toolchain inventory |
+| `installed_ordinary_consumes_locked_base_registry_and_discards` | `installed_locked_base_registry` | `base_registry_admission` `6cafa47a…` | Through the three shell rule files |
 
 Use the [reviewed policy](../../../../app/slug_core_v2/src/runtime/installed_cquery_admission.rs)
 with runtime rows and just the Query row for preparation. Prefix those
@@ -124,10 +135,10 @@ bytes with `slug-locked-query-launch-v1` and LF for Query alone. For
 the two-site modes prefix the full reviewed body with
 `slug-locked-query-handoff-v1`, `slug-locked-pair-launch-v1`,
 `slug-locked-owner-v1`, `slug-locked-configured-v1`, `slug-locked-hub-v1`,
-`slug-locked-registry-v1`, `slug-locked-host-v1` or
-`slug-locked-toolchains-v1` and LF.
+`slug-locked-registry-v1`, `slug-locked-host-v1`, `slug-locked-toolchains-v1` or
+`slug-locked-base-registry-v1` and LF.
 Check dispatch order and the receipt after discard and fresh refusal.
-All 107 altered policies stopped before dispatch.
+All 124 altered policies stopped before dispatch.
 
 Both calls from `@@rules_rust++crate` reached
 `@@rules_rust+//crate_universe/private:common_utils.bzl` (0.73.0, SHA-256
@@ -137,11 +148,11 @@ matched 24 words with the workspace root from `MODULE.bazel` at 11 and
 Cargo and Rustc at 21 and 23. Both used the same config and splicing
 manifest at 5 and 7.
 
-Protected Cquery passed in 982 s (`b55b1bcf…`). Both lanes covered 182
+Protected Cquery passed in 980 s (`4b817d3c…`). Both lanes covered 182
 SourceTargets. The 13 committed tag 26 pairs preserved the baseline's
-first 6 pairs (`89846ac5…`) and the unbatched run's first 8 (`ec51285f…`).
+first 6 pairs (`772fde84…`) and the unbatched run's first 8 (`9bd3563d…`).
 Tag 24 and all seven sections agreed. Through pair 8, visits fell from
-37,320 to 22,982.
+37,389 to 23,053.
 
 Clean `359edc589` plus tree `a04da2b2c` passed the
 [installed launcher qualification](../../../../tests/v2_fixture_support/installed_repository_qualification/README.md)
@@ -396,8 +407,8 @@ Reuse the [installed lease and quota sweep](wp1225-installed-lease-quota-sweep-2
 daemon admission and generation checks (`81e444ef8`), and Host edits above.
 These cover repository-rule Execute. Pinned extension Execute (`74b6100c1`)
 requires admission. The installed diagnostic proves ordinary command
-custody through owner replay, the hub and registry loads, host constraints
-and the Rust toolchain inventory.
+custody through owner replay, the hub and registry loads, host constraints,
+the Rust toolchain inventory and shell rule imports.
 Full graph completion and publication remain open.
 
 The Stage 10 action graph comparison and isolated REAPI fixed point follow

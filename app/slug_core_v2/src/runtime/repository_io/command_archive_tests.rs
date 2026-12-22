@@ -5,6 +5,7 @@ use std::time::Duration;
 use std::time::Instant;
 
 use base64::Engine;
+use slug_bzlmod_v2::OverrideAttributeKey;
 use slug_bzlmod_v2::RepoRuleId;
 use slug_identity_v2::CanonicalLabel;
 use starlark_map::small_map::SmallMap;
@@ -17,6 +18,25 @@ use crate::runtime::repository_physical_root::RepositoryRootResources;
 
 const PAYLOAD: &[u8] = b"verified command-local archive\n";
 const MODULE: &[u8] = b"module(name = 'probe')\n";
+// Same separator and -p1 paths as rules_shell's version patch. Patch a
+// different file so final registry MODULE placement cannot hide a skipped edit.
+const PATCH: &str = "===================================================================
+--- a/payload
++++ b/payload
+@@ -1,1 +1,1 @@
+-verified command-local archive
++patched
+";
+
+fn sri(bytes: &[u8]) -> OverrideAttributeValue {
+    OverrideAttributeValue::String(
+        format!(
+            "sha256-{}",
+            base64::engine::general_purpose::STANDARD.encode(Sha256::digest(bytes))
+        )
+        .into(),
+    )
+}
 
 fn request(workspace: &NormalizedAbsolutePath) -> Arc<RepositoryMaterializationRequest> {
     let root = workspace.as_path();
@@ -36,12 +56,6 @@ fn request(workspace: &NormalizedAbsolutePath) -> Arc<RepositoryMaterializationR
     let string = |s: &str| OverrideAttributeValue::String(s.into());
     let urls = |s: &str| OverrideAttributeValue::Iterable(Arc::new([string(s)]));
     let empty = || OverrideAttributeValue::Map(Arc::new(SmallMap::new()));
-    let sri = |bytes: &[u8]| {
-        string(&format!(
-            "sha256-{}",
-            base64::engine::general_purpose::STANDARD.encode(Sha256::digest(bytes))
-        ))
-    };
     let module = url::Url::from_file_path(root.join("MODULE.bazel")).unwrap();
     tests::native_request(
         workspace,
@@ -119,6 +133,25 @@ impl Fixture {
         }
     }
 
+    fn patched(contents: &str) -> Self {
+        let mut f = Self::new(false);
+        let path = f.actor.workspace().as_path().join("version.patch");
+        fs::write(&path, contents).unwrap();
+        let url = url::Url::from_file_path(path).unwrap();
+        let patches = SmallMap::from_iter([(
+            OverrideAttributeKey::String(url.as_str().into()),
+            sri(PATCH.as_bytes()),
+        )]);
+        let spec = &mut Arc::make_mut(&mut f.request).repo_spec;
+        let attrs = Arc::make_mut(&mut spec.attributes);
+        attrs.insert(
+            "remote_patches".into(),
+            OverrideAttributeValue::Map(Arc::new(patches)),
+        );
+        attrs.insert("remote_patch_strip".into(), OverrideAttributeValue::Int(1));
+        f
+    }
+
     fn acquire(
         &self,
         scope: &Arc<SourceServiceScope>,
@@ -181,7 +214,15 @@ fn offline_archive_miss_and_bad_hash_stop_before_network() {
 
 #[test]
 fn offline_archive_distdir_hit_is_charged_verified_and_discarded() {
-    let f = Fixture::new(false);
+    assert_distdir_hit(Fixture::new(false), PAYLOAD, 2);
+}
+
+#[test]
+fn offline_archive_distdir_hit_applies_the_pinned_patch() {
+    assert_distdir_hit(Fixture::patched(PATCH), b"patched\n", 3);
+}
+
+fn assert_distdir_hit(f: Fixture, payload: &[u8], attempts: u64) {
     let epoch = f.acquire(&f.owner).unwrap();
     let entry = epoch
         .entry_for_repository(&f.request.id.canonical_repo)
@@ -195,16 +236,42 @@ fn offline_archive_distdir_hit_is_charged_verified_and_discarded() {
     else {
         panic!("expected a verified archive, got {:?}", entry.result);
     };
-    assert_eq!(fs::read(generation_root.join("payload")).unwrap(), PAYLOAD);
+    assert_eq!(fs::read(generation_root.join("payload")).unwrap(), payload);
     assert_eq!(
         fs::read(generation_root.join("MODULE.bazel")).unwrap(),
         MODULE
     );
     assert_eq!(f.owner.first_error(), None);
-    assert_eq!(f.owner.snapshot().source_attempts, 2);
+    assert_eq!(f.owner.snapshot().source_attempts, attempts);
     assert!(f.owner.snapshot().decoded_bytes > 0);
     f.actor.discard(f.token).unwrap();
     assert!(!generation_root.exists());
+}
+
+#[test]
+fn offline_archive_distdir_hit_rejects_corrupt_patch_before_extraction() {
+    // Still a valid patch against this archive with the same byte length.
+    let f = Fixture::patched(&PATCH.replace("+patched", "+changed"));
+    let epoch = f.acquire(&f.owner).unwrap();
+    let entry = epoch
+        .entry_for_repository(&f.request.id.canonical_repo)
+        .unwrap();
+    assert!(matches!(
+        &entry.result,
+        RepositoryMaterializationResult::TransportError {
+            generation: RepositoryMaterializationGeneration(1), message,
+        } if message.as_str() == "BCR patch SHA-256 SRI mismatch"
+    ));
+    assert_eq!(f.owner.first_error(), None);
+    let counts = f.owner.snapshot();
+    assert_eq!(counts.source_attempts, 2); // distdir and patch only
+    assert_eq!(counts.decoded_bytes, 0);
+    {
+        let state = f.actor.state.lock().unwrap();
+        assert!(state.active.as_ref().unwrap().provisional_roots.is_empty());
+        assert!(state.accepted.is_empty());
+    }
+    f.actor.discard(f.token).unwrap();
 }
 
 #[test]

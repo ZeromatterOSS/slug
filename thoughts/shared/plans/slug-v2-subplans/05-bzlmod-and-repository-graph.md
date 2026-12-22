@@ -57,7 +57,9 @@ permit continues through the selected host reservation, two ordered
 writes and the automatic empty boundary. Require the configured root's
 direct load and ordered constraints from the issued files. The toolchain
 permit continues through the Rust hub's ordered files and the root's
-wildcard registration. Check the same generation's BUILD and inventory
+wildcard registration. Check the same generation's BUILD and inventory.
+The base registry permit adds the patched `rules_shell` archive. Verify
+all three fresh shell rule reads and stop at the sole WinSDK reservation
 before discard. Full toolchain selection remains open.
 Locked archive acquisition checks the live offline command scope before
 and after I/O. The daemon retains its separate lifetime checks.

@@ -5,6 +5,7 @@ use slug_bzlmod_v2::SourcePreparationNeeds;
 use slug_loading_v2::HostSelectedExtensionOwnerCertificate;
 
 use self::file_writer::Writer;
+use self::registry_profile::Profile;
 use super::*;
 use crate::runtime::dice::source_preparation::locked_query::ConfiguredGoal;
 use crate::runtime::dice::source_preparation::locked_query::ConfiguredReceipt;
@@ -31,7 +32,7 @@ mod toolchain_load;
 enum Stage {
     AwaitHub,
     Hub(Writer),
-    Registry(registry_read::Issued),
+    Registry(Profile, registry_read::Issued),
     Host(Writer),
     Toolchains(Writer),
 }
@@ -40,9 +41,46 @@ enum Stage {
 // command below can act on it, after rechecking the scope and inputs.
 enum Grant {
     None,
-    Registry(Arc<RepositoryMaterializationRequest>),
+    Registry(Profile, Arc<RepositoryMaterializationRequest>),
     Host,
     Toolchains,
+}
+
+impl Grant {
+    async fn archive(
+        tx: &mut dice::DiceTransaction,
+        command: &NativeDemandCommand<'_>,
+        need: &SourcePreparationNeeds,
+        profile: Profile,
+    ) -> Result<Self, NativeDemandSessionError> {
+        let request = next_repository::admit(tx, command, need, profile).await?;
+        Ok(Self::Registry(profile, request))
+    }
+
+    fn issue(
+        self,
+        expected: Profile,
+        command: &mut NativeDemandCommand<'_>,
+        need: &SourcePreparationNeeds,
+        check: &impl Fn(&NativeDemandCommand<'_>) -> Result<(), NativeDemandSessionError>,
+    ) -> Result<Stage, NativeDemandSessionError> {
+        let Self::Registry(profile, request) = self else {
+            return Err(refused("missing_registry_grant"));
+        };
+        if profile != expected
+            || need.repository_materializations().get(&request.id) != Some(&request)
+        {
+            return Err(refused("changed_registry_grant"));
+        }
+        if command.progress_admitted_needs(need, false)? != NativeDemandProgress::Repositories {
+            return Err(refused("unexpected_registry_progress"));
+        }
+        check(command)?;
+        Ok(Stage::Registry(
+            profile,
+            registry_read::Issued::new(command, &request)?,
+        ))
+    }
 }
 
 impl Stage {
@@ -71,20 +109,21 @@ impl Stage {
                     ConfiguredGoal::ConsumeRegistry
                         | ConfiguredGoal::ConsumeHost
                         | ConfiguredGoal::ConsumeToolchains
+                        | ConfiguredGoal::ConsumeBaseRegistry
                 ) {
-                    return next_repository::admit(tx, command, need)
-                        .await
-                        .map(Grant::Registry);
+                    return Grant::archive(tx, command, need, Profile::Platforms).await;
                 }
             }
-            Self::Registry(issued) => {
+            Self::Registry(Profile::Platforms, issued) => {
                 // Freeze the original root's read evidence before checking
                 // the pending reservation with any auxiliary observation.
                 issued.verify(command)?;
                 next_repository::report_frontier(need, "REGISTRY")?;
                 if matches!(
                     goal,
-                    ConfiguredGoal::ConsumeHost | ConfiguredGoal::ConsumeToolchains
+                    ConfiguredGoal::ConsumeHost
+                        | ConfiguredGoal::ConsumeToolchains
+                        | ConfiguredGoal::ConsumeBaseRegistry
                 ) {
                     host_reservation::verify(tx, command, need).await?;
                     return Ok(Grant::Host);
@@ -94,7 +133,10 @@ impl Stage {
                 host.check_stop(need)?;
                 host_load::verify(tx, command, &host.reservation).await?;
                 next_repository::report_frontier(need, "HOST")?;
-                if goal == ConfiguredGoal::ConsumeToolchains {
+                if matches!(
+                    goal,
+                    ConfiguredGoal::ConsumeToolchains | ConfiguredGoal::ConsumeBaseRegistry
+                ) {
                     host_reservation::verify_toolchains(tx, command, need).await?;
                     return Ok(Grant::Toolchains);
                 }
@@ -103,6 +145,27 @@ impl Stage {
                 hub.check_stop(need)?;
                 toolchain_load::verify(tx, command, &hub.reservation).await?;
                 next_repository::report_frontier(need, "TOOLCHAINS")?;
+                if goal == ConfiguredGoal::ConsumeBaseRegistry {
+                    return Grant::archive(tx, command, need, Profile::RulesShell).await;
+                }
+            }
+            Self::Registry(Profile::RulesShell, issued) => {
+                issued.verify(command)?;
+                // Stop at the next reservation. Observing it grants no writer.
+                let demand = need
+                    .workspace_reservations()
+                    .values()
+                    .next()
+                    .ok_or_else(|| refused("missing_winsdk_reservation"))?;
+                if *need != SourcePreparationNeeds::repository_workspace_reservation(demand.clone())
+                    || demand.key().workspace()
+                        != command.runtime.repository_materializer.workspace()
+                    || demand.key().repository().as_str()
+                        != "bazel_tools+winsdk_configure+local_config_winsdk"
+                {
+                    return Err(refused("unexpected_base_registry_successor"));
+                }
+                next_repository::report_frontier(need, "BASE_REGISTRY")?;
             }
             _ => {}
         }
@@ -169,7 +232,7 @@ pub(super) fn resume(
             }
         };
         if need.only_path_observations().is_some() {
-            if let Stage::Registry(issued) = &mut stage {
+            if let Stage::Registry(_, issued) = &mut stage {
                 issued.observe(guard.command(), &need)?;
             }
             if guard.progress(&need)? != NativeDemandProgress::Paths {
@@ -211,18 +274,9 @@ pub(super) fn resume(
                 if matches!(goal, ConfiguredGoal::ConsumeHub) {
                     return Ok(receipt);
                 }
-                let Grant::Registry(request) = grant else {
-                    return Err(refused("missing_registry_grant"));
-                };
-                if command.progress_admitted_needs(&need, false)?
-                    != NativeDemandProgress::Repositories
-                {
-                    return Err(refused("unexpected_registry_progress"));
-                }
-                check(command)?;
-                Stage::Registry(registry_read::Issued::new(command, &request)?)
+                grant.issue(Profile::Platforms, command, &need, &check)?
             }
-            Stage::Registry(_) => {
+            Stage::Registry(Profile::Platforms, _) => {
                 receipt.registry_reads = 1;
                 if goal == ConfiguredGoal::ConsumeRegistry {
                     return Ok(receipt);
@@ -244,6 +298,13 @@ pub(super) fn resume(
             }
             Stage::Toolchains(hub) => {
                 receipt.toolchains = Some(hub.receipt());
+                if goal == ConfiguredGoal::ConsumeToolchains {
+                    return Ok(receipt);
+                }
+                grant.issue(Profile::RulesShell, command, &need, &check)?
+            }
+            Stage::Registry(Profile::RulesShell, _) => {
+                receipt.registry_reads += 1;
                 return Ok(receipt);
             }
         };

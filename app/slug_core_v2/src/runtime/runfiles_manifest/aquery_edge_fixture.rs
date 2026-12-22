@@ -821,6 +821,12 @@ fn installed_ordinary_consumes_locked_toolchains_and_discards() {
     check_ordinary_platform(ConfiguredGoal::ConsumeToolchains);
 }
 
+#[test]
+#[ignore = "requires the offline self-workspace and reviewed base registry policy"]
+fn installed_ordinary_consumes_locked_base_registry_and_discards() {
+    check_ordinary_platform(ConfiguredGoal::ConsumeBaseRegistry);
+}
+
 fn check_ordinary_platform(goal: ConfiguredGoal) {
     let fixture = manifest();
     let (profile, field, sha) = match goal {
@@ -833,6 +839,11 @@ fn check_ordinary_platform(goal: ConfiguredGoal) {
             "installed_locked_toolchains",
             "toolchains_admission",
             "toolchains_admission_sha256",
+        ),
+        ConfiguredGoal::ConsumeBaseRegistry => (
+            "installed_locked_base_registry",
+            "base_registry_admission",
+            "base_registry_admission_sha256",
         ),
         _ => unreachable!(),
     };
@@ -847,15 +858,23 @@ fn check_ordinary_platform(goal: ConfiguredGoal) {
     let graph = owner.configured.expect("verified configured request");
     let hub = graph.hub.expect("verified CLI direct load");
     let host = graph.host.expect("verified host constraints");
-    assert_eq!(graph.registry_reads, 1);
+    if goal == ConfiguredGoal::ConsumeBaseRegistry {
+        assert_eq!(graph.registry_reads, 2);
+    } else {
+        assert_eq!(graph.registry_reads, 1);
+    }
     assert_eq!(host.files, 2);
     let (name, detail) = match (goal, graph.toolchains) {
         (ConfiguredGoal::ConsumeHost, None) => ("HOST", String::new()),
-        (ConfiguredGoal::ConsumeToolchains, Some(hub)) => {
+        (ConfiguredGoal::ConsumeToolchains | ConfiguredGoal::ConsumeBaseRegistry, Some(hub)) => {
             assert_eq!(hub.files, 2);
             assert!((1..=2).contains(&hub.batches));
             (
-                "TOOLCHAINS",
+                if goal == ConfiguredGoal::ConsumeBaseRegistry {
+                    "BASE_REGISTRY"
+                } else {
+                    "TOOLCHAINS"
+                },
                 format!(
                     " toolchain_files=2 toolchain_batches={} toolchains=78",
                     hub.batches

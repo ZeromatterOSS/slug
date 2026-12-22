@@ -16,7 +16,7 @@ use slug_loading_v2::HostCanonicalRepositoryRouteObservationKey;
 use super::NativeDemandCommand;
 use super::NativeDemandSessionError;
 use super::refused;
-use super::registry_profile;
+use super::registry_profile::Profile;
 
 fn token(text: &str) -> &str {
     if (1..=160).contains(&text.len())
@@ -34,6 +34,7 @@ pub(super) async fn admit(
     tx: &mut dice::DiceTransaction,
     command: &NativeDemandCommand<'_>,
     need: &SourcePreparationNeeds,
+    profile: Profile,
 ) -> Result<Arc<RepositoryMaterializationRequest>, NativeDemandSessionError> {
     let workspace = command.runtime.repository_materializer.workspace();
     let requests = need.repository_materializations();
@@ -50,6 +51,7 @@ pub(super) async fn admit(
     if requests.len() != 1
         || *need != SourcePreparationNeeds::repository(request.as_ref().clone())
         || &request.id.workspace != workspace
+        || request.id.canonical_repo.as_str() != profile.repo()
     {
         return Err(refuse("unexpected_frontier"));
     }
@@ -81,10 +83,12 @@ pub(super) async fn admit(
         .as_ref()
         .as_ref()
         .map_err(|_| refuse("route_error"))?;
-    verify_route(route, request).map_err(refuse)?;
-    registry_profile::verify(command, request).map_err(refuse)?;
+    verify_route(route, request, profile).map_err(refuse)?;
+    profile.verify(command, request).map_err(refuse)?;
+    let (module, version) = profile.module();
+    let overlays = if profile == Profile::Platforms { 3 } else { 0 };
     eprintln!(
-        "SLUG_LOCKED_REGISTRY repo=platforms version=1.1.0 route=selected_registry overlays=3"
+        "SLUG_LOCKED_REGISTRY repo={module} version={version} route=selected_registry overlays={overlays}"
     );
     Ok(request.clone())
 }
@@ -92,6 +96,7 @@ pub(super) async fn admit(
 fn verify_route(
     route: &HostCanonicalRepositoryRoute,
     request: &RepositoryMaterializationRequest,
+    profile: Profile,
 ) -> Result<(), &'static str> {
     let view = route.view();
     if view.workspace() != &request.id.workspace
@@ -101,13 +106,14 @@ fn verify_route(
     {
         return Err("route_mismatch");
     }
+    let (module, version) = profile.module();
     if view.kind() != Route::SelectedRegistry
         || !matches!(request.kind, Kind::Immutable)
-        || view.canonical_repo().as_str() != "platforms"
+        || view.canonical_repo().as_str() != profile.repo()
         || !matches!(view.selected_module_identity(),
             Some(Module::Module { name, normalized_version })
-                if name == "platforms" && normalized_version == "1.1.0")
-        || view.associated_module_metadata() != Some(("platforms", "1.1.0"))
+                if name == module && normalized_version == version)
+        || view.associated_module_metadata() != Some((module, version))
     {
         return Err("registry_identity");
     }

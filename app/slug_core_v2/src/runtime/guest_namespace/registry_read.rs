@@ -2,6 +2,8 @@
 //! itself. This witness neither adds DICE roots nor asks for any observations.
 use std::sync::Arc;
 
+use sha2::Digest;
+use sha2::Sha256;
 use slug_bzlmod_v2::RepositoryMaterializationKind;
 use slug_bzlmod_v2::RepositoryMaterializationPathPolicy::VerifiedSelectedRegistryArchive;
 use slug_bzlmod_v2::RepositoryMaterializationRequest;
@@ -81,6 +83,11 @@ impl Issued {
             reads: Reads {
                 root,
                 namespace: PathObservationNamespace::Materialization(*observation_instance),
+                required: match request.id.canonical_repo.as_str() {
+                    "platforms" => &[],
+                    "rules_shell+" => SHELL_FILES,
+                    _ => return Err(refused("unexpected_archive")),
+                },
                 candidates: Vec::new(),
             },
         })
@@ -111,13 +118,40 @@ impl Issued {
         if !self.reads.present(&command.path_observations) {
             return Err(refused("missing_configured_archive_read"));
         }
-        Ok(())
+        self.reads.verify_required(&command.path_observations)
     }
 }
+
+struct BaseFile {
+    path: &'static str,
+    len: usize,
+    sha256: &'static str,
+}
+
+// rules_shell 0.6.1 re-exports the private rule, which loads the
+// executable implementation. The shell configuration extension is separate.
+const SHELL_FILES: &[BaseFile] = &[
+    BaseFile {
+        path: "shell/sh_binary.bzl",
+        len: 777,
+        sha256: "ab8ff142abbefef817b9cf1c311f3be15dc361b5b4b2a8320c340eb2e9aeeef3",
+    },
+    BaseFile {
+        path: "shell/private/sh_binary.bzl",
+        len: 1653,
+        sha256: "eb9765a5a82092410e843fa6ccc6c7cad13dd3f7094ae22cc7a8313183ac870b",
+    },
+    BaseFile {
+        path: "shell/private/sh_executable.bzl",
+        len: 8497,
+        sha256: "73b1fbd8278a7702c012830868293a8cbcf86c274841d16e7a074b200d8be39f",
+    },
+];
 
 struct Reads {
     root: NormalizedAbsolutePath,
     namespace: PathObservationNamespace,
+    required: &'static [BaseFile],
     candidates: Vec<PathObservationDemand>,
 }
 
@@ -127,7 +161,7 @@ impl Reads {
         paths: &NeedPathObservations,
         before: &PathObservationEpoch,
     ) -> Result<(), NativeDemandSessionError> {
-        if self.present(before) {
+        if self.required.is_empty() && self.present(before) {
             return Ok(());
         }
         // anchored_file_reads::extend may fulfill an explicit file read in
@@ -155,6 +189,14 @@ impl Reads {
             if path == self.root.as_path() || !path.starts_with(self.root.as_path()) {
                 return Err(refused("foreign_archive_path"));
             }
+            if !self.required.is_empty()
+                && !self.required.iter().any(|file| {
+                    path.strip_prefix(self.root.as_path()).ok()
+                        == Some(std::path::Path::new(file.path))
+                })
+            {
+                continue;
+            }
             if before.get(demand).is_none() && !self.candidates.contains(demand) {
                 if self.candidates.len() == 32 || path.as_os_str().len() > 4096 {
                     return Err(refused("archive_read_limit"));
@@ -174,6 +216,136 @@ impl Reads {
                 ))
             )
         })
+    }
+
+    fn verify_required(
+        &self,
+        epoch: &PathObservationEpoch,
+    ) -> Result<(), NativeDemandSessionError> {
+        for file in self.required {
+            let demand = self
+                .candidates
+                .iter()
+                .find(|demand| {
+                    demand
+                        .path()
+                        .as_path()
+                        .strip_prefix(self.root.as_path())
+                        .ok()
+                        == Some(std::path::Path::new(file.path))
+                })
+                .ok_or_else(|| refused("missing_base_archive_read"))?;
+            let Some(PathObservationResult::FileBytes(PathOperationResult::Present(bytes))) =
+                epoch.get(demand).map(Arc::as_ref)
+            else {
+                return Err(refused("missing_base_archive_bytes"));
+            };
+            if bytes.len() != file.len || hex::encode(Sha256::digest(bytes)) != file.sha256 {
+                return Err(refused("changed_base_archive_bytes"));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn locked_base_read_requires_every_fresh_leaf_and_matching_bytes() {
+    use slug_workspace_v2::PathObservationInstanceId;
+
+    let namespace = PathObservationNamespace::Materialization(PathObservationInstanceId::new(7));
+    let demand = |path: &str| {
+        PathObservationDemand::new(
+            namespace,
+            NormalizedAbsolutePath::new(path).unwrap(),
+            FileBytes,
+        )
+    };
+    let first = demand("/repo/public");
+    let last = demand("/repo/private");
+    let bytes =
+        |b: &[u8]| PathObservationResult::FileBytes(PathOperationResult::Present(Arc::from(b)));
+    let before = PathObservationEpoch::new([(first.clone(), bytes(b"abc"))]).unwrap();
+    let after = |b: &[u8]| {
+        PathObservationEpoch::new([(first.clone(), bytes(b"abc")), (last.clone(), bytes(b))])
+            .unwrap()
+    };
+    const ABC: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    let mut reads = Reads {
+        root: NormalizedAbsolutePath::new("/repo").unwrap(),
+        namespace,
+        required: &[
+            BaseFile {
+                path: "public",
+                len: 3,
+                sha256: ABC,
+            },
+            BaseFile {
+                path: "private",
+                len: 3,
+                sha256: ABC,
+            },
+        ],
+        candidates: Vec::new(),
+    };
+    let public = NeedPathObservations::singleton(first.clone());
+    let private = NeedPathObservations::singleton(last.clone());
+    reads
+        .record(&public, &PathObservationEpoch::empty())
+        .unwrap();
+    // An existing observation for the second leaf cannot fill the gap.
+    reads.record(&private, &after(b"abc")).unwrap();
+    assert!(reads.verify_required(&after(b"abc")).is_err());
+    reads.record(&private, &before).unwrap();
+    assert!(reads.verify_required(&before).is_err());
+    assert!(reads.verify_required(&after(b"abd")).is_err());
+    reads.verify_required(&after(b"abc")).unwrap();
+}
+
+#[test]
+fn locked_shell_pins_match_the_callback_archive() {
+    const ROWS: &[[&str; 5]] = &include!("../tests/rust_toolchain_callback_sources.json");
+    for file in SHELL_FILES {
+        let path = format!("rules_shell-0.6.1/{}", file.path);
+        let mut rows = ROWS
+            .iter()
+            .filter(|row| row[0] == "rules_shell" && row[1] == path);
+        let row = rows.next().expect("pinned callback source");
+        assert!(rows.next().is_none());
+        assert_eq!(row[3], file.sha256);
+        assert_eq!(row[4].parse::<usize>().unwrap(), file.len);
+    }
+}
+
+#[test]
+fn locked_shell_read_requires_the_binary_load_chain() {
+    use slug_workspace_v2::PathObservationInstanceId;
+
+    let namespace = PathObservationNamespace::Materialization(PathObservationInstanceId::new(7));
+    let mut reads = Reads {
+        root: NormalizedAbsolutePath::new("/repo").unwrap(),
+        namespace,
+        required: SHELL_FILES,
+        candidates: Vec::new(),
+    };
+    for (path, count) in [
+        ("/repo/shell/private/extensions/sh_configure.bzl", 0),
+        ("/repo/shell/sh_binary.bzl", 1),
+        ("/repo/shell/private/sh_binary.bzl", 2),
+        ("/repo/shell/private/sh_binary.bzl", 2),
+        ("/repo/shell/private/sh_executable.bzl", 3),
+    ] {
+        let demand = PathObservationDemand::new(
+            namespace,
+            NormalizedAbsolutePath::new(path).unwrap(),
+            FileBytes,
+        );
+        reads
+            .record(
+                &NeedPathObservations::singleton(demand),
+                &PathObservationEpoch::empty(),
+            )
+            .unwrap();
+        assert_eq!(reads.candidates.len(), count);
     }
 }
 
@@ -198,6 +370,7 @@ fn locked_registry_read_requires_fresh_exact_bytes_in_the_issued_namespace() {
     let mut reads = Reads {
         root: NormalizedAbsolutePath::new("/repo").unwrap(),
         namespace,
+        required: &[],
         candidates: Vec::new(),
     };
     let paths = NeedPathObservations::singleton(leaf.clone());
@@ -246,6 +419,7 @@ fn locked_registry_read_distinguishes_file_continuation_from_metadata() {
     let mut reads = Reads {
         root,
         namespace,
+        required: &[],
         candidates: Vec::new(),
     };
     let epoch = PathObservationEpoch::empty();

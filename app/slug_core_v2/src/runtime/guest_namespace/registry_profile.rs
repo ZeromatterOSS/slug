@@ -1,5 +1,5 @@
-//! Match the reviewed tools/v2_oracle/bootstrap_profile.py projection.
-//! Only the command's first file registry may supply the staged profile.
+//! Stage 0 has a platforms overlay and a separate, mirrored base registry.
+//! Select the approved row before inspecting the request.
 use std::sync::Arc;
 
 use base64::Engine;
@@ -18,10 +18,97 @@ use crate::runtime::repository_archive::ArchivePlan;
 use crate::runtime::repository_archive::parse_archive_plan;
 use crate::runtime::repository_archive_file::file_path;
 
-const ARCHIVE: &str =
-    "https://github.com/bazelbuild/platforms/releases/download/1.1.0/platforms-1.1.0.tar.gz";
-const ARCHIVE_SHA: &str = "dbad4a23abcca6171e47b79edc53bd6a41067a3b75f9e8b104656b459ff25046";
-const MODULE_SHA: &str = "1c0c09f5bdcf4b3f924720d2478a3711cb39f4977019ca5988685e5b7e18b3d2";
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Profile {
+    Platforms,
+    RulesShell,
+}
+
+struct Pins {
+    repo: &'static str,
+    module: (&'static str, &'static str),
+    archive: &'static str,
+    archive_sha: &'static str,
+    module_sha: &'static str,
+    version_patch_sha: Option<&'static str>,
+}
+
+// MODULE.bazel.lock pins each MODULE and source.json. The archive and patch
+// digests follow bootstrap_profile.py and configured-cli-authentic/fixture.toml.
+impl Profile {
+    fn pins(self) -> Pins {
+        match self {
+            Self::Platforms => Pins {
+                repo: "platforms",
+                module: ("platforms", "1.1.0"),
+                archive: "https://github.com/bazelbuild/platforms/releases/download/1.1.0/platforms-1.1.0.tar.gz",
+                archive_sha: "dbad4a23abcca6171e47b79edc53bd6a41067a3b75f9e8b104656b459ff25046",
+                module_sha: "1c0c09f5bdcf4b3f924720d2478a3711cb39f4977019ca5988685e5b7e18b3d2",
+                version_patch_sha: None,
+            },
+            Self::RulesShell => Pins {
+                repo: "rules_shell+",
+                module: ("rules_shell", "0.6.1"),
+                archive: "https://github.com/bazelbuild/rules_shell/releases/download/v0.6.1/rules_shell-v0.6.1.tar.gz",
+                archive_sha: "e6b87c89bd0b27039e3af2c5da01147452f240f75d505f5b6880874f31036307",
+                module_sha: "72e76b0eea4e81611ef5452aa82b3da34caca0c8b7b5c0c9584338aa93bae26b",
+                version_patch_sha: Some(
+                    "5f0700eaa9a33770aae4ae8b06bec8e433f518eb50711378c8cd3a5d7854ff2d",
+                ),
+            },
+        }
+    }
+
+    pub(super) fn repo(self) -> &'static str {
+        self.pins().repo
+    }
+
+    pub(super) fn module(self) -> (&'static str, &'static str) {
+        self.pins().module
+    }
+
+    pub(super) fn verify(
+        self,
+        command: &NativeDemandCommand<'_>,
+        request: &RepositoryMaterializationRequest,
+    ) -> Result<(), &'static str> {
+        if &request.id.workspace != command.runtime.repository_materializer.workspace() {
+            return Err("foreign_profile_workspace");
+        }
+        self.check(&command.inputs.request.registry_urls, request)
+    }
+
+    fn check(
+        self,
+        registries: &RegistryUrls,
+        request: &RepositoryMaterializationRequest,
+    ) -> Result<(), &'static str> {
+        let registry = match (self, registries.as_slice()) {
+            (Self::Platforms, [first, ..]) => first.as_str(),
+            (Self::RulesShell, [first, second]) if first != second => {
+                file_path(first.as_str()).map_err(|_| "invalid_profile_registry")?;
+                second.as_str()
+            }
+            _ => return Err("missing_profile_registry"),
+        };
+        file_path(registry).map_err(|_| "invalid_profile_registry")?;
+        // Exact equality preserves nested order and raw fields that the
+        // archive parser normalizes, including a trailing prefix slash.
+        if request.id.canonical_repo.as_str() != self.repo()
+            || !matches!(request.kind, RepositoryMaterializationKind::Immutable)
+            || request.repo_spec != profile(self.pins(), registry)?
+            || !matches!(
+                parse_archive_plan(&request.repo_spec),
+                Ok(ArchivePlan::SelectedBcrTarGz(_))
+            )
+        {
+            return Err("unexpected_registry_profile");
+        }
+        Ok(())
+    }
+}
+
+// tools/v2_oracle/bootstrap_profile.py stages only these three overlays.
 const OVERLAYS: [(&str, &str); 3] = [
     (
         "BUILD.bazel",
@@ -41,38 +128,10 @@ pub(super) fn verify(
     command: &NativeDemandCommand<'_>,
     request: &RepositoryMaterializationRequest,
 ) -> Result<(), &'static str> {
-    if &request.id.workspace != command.runtime.repository_materializer.workspace() {
-        return Err("foreign_profile_workspace");
-    }
-    check(&command.inputs.request.registry_urls, request)
+    Profile::Platforms.verify(command, request)
 }
 
-fn check(
-    registries: &RegistryUrls,
-    request: &RepositoryMaterializationRequest,
-) -> Result<(), &'static str> {
-    let registry = registries
-        .as_slice()
-        .first()
-        .ok_or("missing_profile_registry")?
-        .as_str();
-    file_path(registry).map_err(|_| "invalid_profile_registry")?;
-    // RepoSpec equality preserves both nested map orders and raw attributes
-    // that the archive parser normalizes, including a trailing slash.
-    if request.id.canonical_repo.as_str() != "platforms"
-        || !matches!(request.kind, RepositoryMaterializationKind::Immutable)
-        || request.repo_spec != profile(registry)
-        || !matches!(
-            parse_archive_plan(&request.repo_spec),
-            Ok(ArchivePlan::SelectedBcrTarGz(_))
-        )
-    {
-        return Err("unexpected_platforms_profile");
-    }
-    Ok(())
-}
-
-fn profile(registry: &str) -> RepoSpec {
+fn profile(pins: Pins, registry: &str) -> Result<RepoSpec, &'static str> {
     let sri = |digest: &str| {
         let bytes = hex::decode(digest).expect("reviewed SHA-256");
         Value::String(
@@ -84,42 +143,62 @@ fn profile(registry: &str) -> RepoSpec {
         )
     };
     let urls = |url: &str| Value::Iterable(Arc::new([Value::String(url.into())]));
-    let metadata = format!("{registry}/modules/platforms/1.1.0");
+    let (module, version) = pins.module;
+    let metadata = format!("{registry}/modules/{module}/{version}");
     let mut sources = SmallMap::new();
     let mut hashes = SmallMap::new();
-    for (name, digest) in OVERLAYS {
-        let destination = format!("slug_bootstrap_profile/{name}");
-        let key = Key::String(destination.as_str().into());
-        sources.insert(
-            key.clone(),
-            urls(&format!("{metadata}/overlay/{destination}")),
+    let mut patches = SmallMap::new();
+    let (archives, prefix, strip) = if let Some(patch) = pins.version_patch_sha {
+        // configured_cli_fixture.assemble puts mirror/ beside registry/.
+        let parent = registry
+            .strip_suffix("/registry")
+            .ok_or("invalid_base_registry")?;
+        let source = pins
+            .archive
+            .strip_prefix("https://")
+            .expect("reviewed upstream");
+        let archives = Value::Iterable(Arc::new([
+            Value::String(format!("{parent}/mirror/{source}").into()),
+            Value::String(pins.archive.into()),
+        ]));
+        patches.insert(
+            Key::String(format!("{metadata}/patches/module_dot_bazel_version.patch").into()),
+            sri(patch),
         );
-        hashes.insert(key, sri(digest));
-    }
-    RepoSpec {
+        (archives, format!("{module}-{version}").into(), 1)
+    } else {
+        for (name, digest) in OVERLAYS {
+            let destination = format!("slug_bootstrap_profile/{name}");
+            let key = Key::String(destination.as_str().into());
+            sources.insert(
+                key.clone(),
+                urls(&format!("{metadata}/overlay/{destination}")),
+            );
+            hashes.insert(key, sri(digest));
+        }
+        (urls(pins.archive), "".into(), 0)
+    };
+    Ok(RepoSpec {
         rule_id: RepoRuleId {
             bzl_file: CanonicalLabel::parse("@@bazel_tools//tools/build_defs/repo:http.bzl")
                 .unwrap(),
             rule_name: "http_archive".into(),
         },
         attributes: Arc::new(SmallMap::from_iter([
-            (compact_str::CompactString::new("urls"), urls(ARCHIVE)),
-            ("integrity".into(), sri(ARCHIVE_SHA)),
-            ("strip_prefix".into(), Value::String("".into())),
-            (
-                "remote_patches".into(),
-                Value::Map(Arc::new(SmallMap::new())),
-            ),
+            (compact_str::CompactString::new("urls"), archives),
+            ("integrity".into(), sri(pins.archive_sha)),
+            ("strip_prefix".into(), Value::String(prefix)),
+            ("remote_patches".into(), Value::Map(Arc::new(patches))),
             ("remote_file_urls".into(), Value::Map(Arc::new(sources))),
             ("remote_file_integrity".into(), Value::Map(Arc::new(hashes))),
             (
                 "remote_module_file_urls".into(),
                 urls(&format!("{metadata}/MODULE.bazel")),
             ),
-            ("remote_module_file_integrity".into(), sri(MODULE_SHA)),
-            ("remote_patch_strip".into(), Value::Int(0)),
+            ("remote_module_file_integrity".into(), sri(pins.module_sha)),
+            ("remote_patch_strip".into(), Value::Int(strip)),
         ])),
-    }
+    })
 }
 
 #[cfg(test)]
@@ -131,15 +210,100 @@ mod tests {
     use super::*;
 
     const BASE: &str = "file:///scratch/stage0-profile-registry";
+    const REGISTRY: &str = "file:///scratch/inputs/registry";
 
     fn request() -> RepositoryMaterializationRequest {
+        expected(Profile::Platforms, BASE)
+    }
+
+    fn expected(row: Profile, registry: &str) -> RepositoryMaterializationRequest {
         RepositoryMaterializationRequest {
             id: RepositoryMaterializationRequestId {
                 workspace: NormalizedAbsolutePath::new("/workspace").unwrap(),
-                canonical_repo: CanonicalRepoName::new("platforms").unwrap(),
+                canonical_repo: CanonicalRepoName::new(row.repo()).unwrap(),
             },
             kind: RepositoryMaterializationKind::Immutable,
-            repo_spec: profile(BASE),
+            repo_spec: profile(row.pins(), registry).unwrap(),
+        }
+    }
+
+    #[test]
+    fn base_profiles_require_the_second_registry_and_ordered_sibling_mirror() {
+        let pair = RegistryUrls::new([BASE, REGISTRY]);
+        let row = Profile::RulesShell;
+        let mut req = expected(row, REGISTRY);
+        row.check(&pair, &req).unwrap();
+        assert!(Profile::Platforms.check(&pair, &req).is_err());
+        assert!(row.check(&RegistryUrls::new([REGISTRY]), &req).is_err());
+        assert!(
+            row.check(&RegistryUrls::new([REGISTRY, BASE]), &req)
+                .is_err()
+        );
+        let Value::Iterable(urls) = Arc::make_mut(&mut req.repo_spec.attributes)
+            .get_mut("urls")
+            .unwrap()
+        else {
+            panic!()
+        };
+        let [Value::String(mirror), Value::String(upstream)] = urls.as_ref() else {
+            panic!()
+        };
+        assert_eq!(
+            mirror
+                .strip_prefix("file:///scratch/inputs/mirror/")
+                .unwrap(),
+            upstream.strip_prefix("https://").unwrap()
+        );
+        Arc::make_mut(urls).swap(0, 1);
+        assert!(parse_archive_plan(&req.repo_spec).is_ok());
+        assert!(row.check(&pair, &req).is_err());
+    }
+
+    #[test]
+    fn base_profiles_require_exact_version_patch_module_and_strip() {
+        let pair = RegistryUrls::new([BASE, REGISTRY]);
+        let row = Profile::RulesShell;
+        let prefix = "rules_shell-0.6.1";
+        let patch_sri = "sha256-XwcA6qmjN3Cq5K6LBr7I5DP1GOtQcRN4yM06XXhU/y0=";
+        let req = expected(row, REGISTRY);
+        let metadata = format!("{REGISTRY}/modules/rules_shell/0.6.1");
+        let patch = |digest| {
+            Value::Map(Arc::new(SmallMap::from_iter([(
+                Key::String(format!("{metadata}/patches/module_dot_bazel_version.patch").into()),
+                digest,
+            )])))
+        };
+        let attrs = &req.repo_spec.attributes;
+        assert_eq!(
+            attrs.get("remote_patches"),
+            Some(&patch(Value::String(patch_sri.into())))
+        );
+        assert_eq!(attrs.get("remote_patch_strip"), Some(&Value::Int(1)));
+        assert_eq!(
+            attrs.get("strip_prefix"),
+            Some(&Value::String(prefix.into()))
+        );
+        let other = profile(row.pins(), "file:///other/registry").unwrap();
+        let replaced = |key: &str| other.attributes.get(key).unwrap().clone();
+        let archive = attrs.get("integrity").unwrap();
+        for (key, changed) in [
+            ("remote_patches", patch(archive.clone())),
+            ("remote_patches", replaced("remote_patches")),
+            ("remote_patches", Value::Map(Arc::default())),
+            ("remote_patch_strip", Value::Int(0)),
+            ("strip_prefix", Value::String(format!("{prefix}/").into())),
+            (
+                "remote_module_file_urls",
+                replaced("remote_module_file_urls"),
+            ),
+            ("remote_module_file_integrity", archive.clone()),
+            ("integrity", replaced("remote_module_file_integrity")),
+            ("type", Value::String("tar.gz".into())),
+        ] {
+            let mut changed_req = req.clone();
+            Arc::make_mut(&mut changed_req.repo_spec.attributes).insert(key.into(), changed);
+            assert!(parse_archive_plan(&changed_req.repo_spec).is_ok(), "{key}");
+            assert!(row.check(&pair, &changed_req).is_err(), "{key}");
         }
     }
 
@@ -147,28 +311,36 @@ mod tests {
     fn platforms_profile_requires_the_first_file_registry_and_exact_rule() {
         let registries = RegistryUrls::new([BASE, "file:///other"]);
         let mut req = request();
-        check(&registries, &req).unwrap();
-        assert!(check(&RegistryUrls::new(["file:///other", BASE]), &req).is_err());
+        Profile::Platforms.check(&registries, &req).unwrap();
+        assert!(
+            Profile::Platforms
+                .check(&RegistryUrls::new(["file:///other", BASE]), &req)
+                .is_err()
+        );
         let remote = "https://example.invalid";
-        req.repo_spec = profile(remote);
-        assert!(check(&RegistryUrls::new([remote]), &req).is_err());
+        req.repo_spec = profile(Profile::Platforms.pins(), remote).unwrap();
+        assert!(
+            Profile::Platforms
+                .check(&RegistryUrls::new([remote]), &req)
+                .is_err()
+        );
         req = request();
         req.id.canonical_repo = CanonicalRepoName::new("other").unwrap();
-        assert!(check(&registries, &req).is_err());
+        assert!(Profile::Platforms.check(&registries, &req).is_err());
         req = request();
         req.repo_spec.rule_id.rule_name = "other".into();
-        assert!(check(&registries, &req).is_err());
+        assert!(Profile::Platforms.check(&registries, &req).is_err());
         req = request();
         req.kind = RepositoryMaterializationKind::Local {
             logical_root: req.id.workspace.clone(),
         };
-        assert!(check(&registries, &req).is_err());
+        assert!(Profile::Platforms.check(&registries, &req).is_err());
     }
 
     #[test]
     fn platforms_profile_rejects_changed_archive_module_and_transforms() {
         let registries = RegistryUrls::new([BASE]);
-        let spec = profile("file:///other");
+        let spec = profile(Profile::Platforms.pins(), "file:///other").unwrap();
         let other = |key: &str| spec.attributes.get(key).unwrap().clone();
         let patch = Value::Map(Arc::new(SmallMap::from_iter([(
             Key::String("file:///other/add.patch".into()),
@@ -193,7 +365,10 @@ mod tests {
             let mut req = request();
             Arc::make_mut(&mut req.repo_spec.attributes).insert(key.into(), value);
             assert!(parse_archive_plan(&req.repo_spec).is_ok(), "{key}");
-            assert!(check(&registries, &req).is_err(), "{key}");
+            assert!(
+                Profile::Platforms.check(&registries, &req).is_err(),
+                "{key}"
+            );
         }
     }
 
@@ -213,7 +388,10 @@ mod tests {
             entries.swap(0, 1);
             *map = Arc::new(SmallMap::from_iter(entries));
             assert!(parse_archive_plan(&req.repo_spec).is_ok());
-            assert!(check(&registries, &req).is_err(), "{field}");
+            assert!(
+                Profile::Platforms.check(&registries, &req).is_err(),
+                "{field}"
+            );
         }
         for (name, _) in OVERLAYS {
             let mut req = request();
@@ -225,7 +403,10 @@ mod tests {
             let key = Key::String(format!("slug_bootstrap_profile/{name}").into());
             *Arc::make_mut(hashes).get_mut(&key).unwrap() = wrong;
             assert!(parse_archive_plan(&req.repo_spec).is_ok());
-            assert!(check(&registries, &req).is_err(), "{name}");
+            assert!(
+                Profile::Platforms.check(&registries, &req).is_err(),
+                "{name}"
+            );
         }
     }
 }
