@@ -593,7 +593,7 @@ impl Fixture<'_> {
     }
 }
 
-fn has_crate_root_edges(graph: &EdgeGraph, coords: Coordinates) -> bool {
+pub(super) fn has_crate_root_edges(graph: &EdgeGraph, coords: Coordinates) -> bool {
     let (Some(rustc), Some(symlink)) = (
         graph.actions.get(coords.action),
         graph.actions.get(coords.producer),

@@ -720,6 +720,10 @@ class BootstrapFamilyCommandCaptureTest(unittest.TestCase):
                 with self.subTest(flag=flag), self.assertRaisesRegex(family.RustcFamilyCaptureRefusal, "scope"):
                     self._family_capture(broad, words, prior_prefix_count=5, ordered_words=True,
                                          cohort_window=window, wide_search=flag)
+            for long, wide in ((True, False), (1, True), (None, True)):
+                with self.subTest(long=long), self.assertRaisesRegex(family.RustcFamilyCaptureRefusal, "scope"):
+                    self._family_capture(broad, words, prior_prefix_count=5, ordered_words=True,
+                                         cohort_window=(1, 2), wide_search=wide, long_args=long)
             query.assert_not_called()
 
     @staticmethod
@@ -2295,6 +2299,209 @@ class BootstrapFamilyCommandCaptureTest(unittest.TestCase):
         broad, link, peers = self._wide_fixture(search=214)
         report, _ = self._wide_capture(broad, link[:-1], peers)
         self.assertEqual([row[0] for row in report["ordered"]], [7])
+
+    def test_family_long_roles_commit_only_with_both_ordered_rows_after_wide_tiers(self):
+        from tools.v2_oracle import bootstrap_action_family_commands as family
+
+        broad, _, peers = self._wide_fixture(search=214, trees=33, args=33)
+        long = peers[201]
+        # Both ordinary wide groups appear after the long offers. Each
+        # declares one fewer library and uses one fewer argument File.
+        broad["depSetOfFiles"].append({"id": 4, "directArtifactIds":
+            [i for i in broad["depSetOfFiles"][0]["directArtifactIds"] if i != 414]})
+        for action in broad["actions"]:
+            if action["primaryOutputId"] in (202, 203):
+                action["inputDepSetIds"] = [4]
+        peers[202] = peers[202][:3] + peers[202][5:-1]
+        peers[203] = long[:1] + long[3:-1]
+        fixture = broad, long, peers
+        prior, before = self._wide_capture(*fixture)
+        full, stats = self._wide_capture(*fixture, long_args=True)
+        self.assertEqual([r[0] for r in prior["ordered"]], [7, 202, 203])
+        self.assertEqual([r[0] for r in full["ordered"]], [6, 7, 201, 202, 203])
+        self.assertEqual(stats["work"], before["work"])
+        projected = copy.deepcopy(full)
+        projected["ordered"] = [r for r in projected["ordered"] if r[0] not in (6, 201)]
+        for raw in projected["actions"]:
+            if raw[0] in (6, 201):
+                self.assertEqual([role[1] for role in raw[7]][:2], ["wrapper", "compiler"])
+                self.assertEqual(raw[6], family.rustc_word_summary(long, raw[7]))
+                raw[6][4][2] += len(raw[7])
+                raw[7] = []
+        self.assertEqual(projected, prior)
+        offered, left = before["work"][:2]
+        with patch.object(graph, "RUST_WORK_LIMIT", offered - left):
+            for cap, wanted in ((len(_encode(full)), full), (len(_encode(full)) - 1, prior),
+                                (len(_encode(prior)), prior)):
+                self.assertEqual(self._wide_capture(*fixture, long_args=True, max_wire=cap)[0], wanted)
+        with patch.object(graph, "RUST_WORK_LIMIT", offered - left - 1):
+            refused, _ = self._wide_capture(*fixture, long_args=True)
+            self.assertEqual(refused["cohorts"][-1], [3, 0, "work_bound"])
+            self.assertEqual(refused["ordered"], full["ordered"][:2])
+            self.assertEqual(refused["actions"], [r for r in full["actions"] if r[0] in full["prior_prefix"]])
+
+    def test_family_long_envless_bounds_preserve_cache_and_legacy_roles(self):
+        for search, direct, trees, args, valid in (
+            (214, 1, 33, 33, True), (283, 43, 64, 39, True), (284, 43, 64, 39, False),
+            (213, 1, 33, 33, False), (214, 44, 33, 33, False), (214, 1, 65, 39, False),
+            (214, 1, 40, 40, False), (214, 1, 33, 32, False),
+        ):
+            with self.subTest(search=search, direct=direct, trees=trees, args=args):
+                broad, link, peers = self._wide_fixture(search, direct, trees, args)
+                long = peers[201]
+                if args > 32:
+                    with self.assertRaisesRegex(ValueError, "wrapper operand count"):
+                        graph._wrapper_operands(long, graph.PATH_LIMIT)
+                else:
+                    self.assertEqual(len(graph._wrapper_operands(long, graph.PATH_LIMIT)[1]), 32)
+                prior, _ = self._wide_capture(broad, link, peers)
+                report, _ = self._wide_capture(broad, link, peers, long_args=True)
+                if not valid:
+                    self.assertEqual(report, prior)
+                    continue
+                self.assertEqual([r[0] for r in report["ordered"]], [7, 201])
+                self.assertTrue(all(not r[7] for r in report["actions"] if r[0] in (6, 202)))
+                self.assertEqual(report["ordered"][-1][1], self._word_hashes(long))
+                bundle = report["ordered"][-1][3]
+                self.assertIsNone(bundle["env"])
+                self.assertEqual([len(bundle[k]) for k in ("search", "externs", "trees", "args")],
+                                 [search, direct, trees, args])
+
+    def test_family_long_rejected_proofs_cannot_publish_partial_roles(self):
+        broad, link, peers = self._wide_fixture(search=214, trees=34, args=33)
+        long = peers[201]
+        for invalid in (link, peers[202], long[:-1], long[:-1] + long[-2:-1],
+                        long[:2] + [long[4]] + long[3:],
+                        long[:1] + ["--env-file", link[2]] + long[1:],
+                        long + ["--arg-file", long[2]]):
+            fixture = broad, invalid, {**peers, 201: invalid}
+            self.assertEqual(self._wide_capture(*fixture, long_args=True)[0], self._wide_capture(*fixture)[0])
+
+    def _cli_fixture(self):
+        broad, _, peers = self._wide_fixture(search=284, trees=51, args=39)
+        directory = "bazel-out/target/bin/app/slug_cli_v2"
+        root = directory + "/bootstrap_main.rs"
+        broad["targets"][1]["label"] = log.CLI_OWNER
+        for i, label in enumerate(("@@//app/slug_cli_v2:slug_cli_v2",
+                                   "@@//app/slug_repository_helper_v2:repository_helper_image",
+                                   "@@//app/slug_reapi_v2/worker:native_support_worker"), 6):
+            broad["targets"].append({"id": i, "label": label, "ruleClassId": 1})
+        broad["configuration"].append({"id": 3, "checksum": "e" * 64})
+        fragments = broad["pathFragments"]
+        for artifact, path in (
+            (6, directory + "/slug"), (801, root), (802, "app/slug_cli_v2/bootstrap_main.rs"),
+            (803, "bazel-out/release/bin/app/slug_repository_helper_v2/repository_helper_image"),
+            (804, "bazel-out/target/bin/app/slug_reapi_v2/worker/native_support_worker"),
+        ):
+            parent = 0
+            for label in path.split("/"):
+                fragments.append({"id": len(fragments) + 1, "label": label, "parentId": parent})
+                parent = len(fragments)
+            if artifact == 6:
+                broad["artifacts"][5]["pathFragmentId"] = parent
+            else:
+                broad["artifacts"].append({"id": artifact, "pathFragmentId": parent})
+        # An earlier-tier 283-directory peer shares the whole prefix but
+        # retains its original Source, without the CLI compile_data inputs.
+        inputs = broad["depSetOfFiles"][0]["directArtifactIds"]
+        broad["depSetOfFiles"].extend([{"id": 4, "directArtifactIds": [x for x in inputs if x != 484]},
+                                       {"id": 5, "directArtifactIds": [802]}])
+        inputs.remove(5)
+        inputs.extend([804, 801, 803])
+        actions = {a["primaryOutputId"]: a for a in broad["actions"]}
+        for key in (7, 9, 10):
+            actions[key]["targetId"] = 6
+        actions[201]["inputDepSetIds"] = [4]
+        for key, owner, config, deps in ((801, 2, 2, [5]), (804, 8, 2, []), (803, 7, 3, [])):
+            broad["actions"].append({**actions[6], "mnemonic": "Symlink" if key == 801 else "Rustc",
+                                     "targetId": owner, "configurationId": config, "inputDepSetIds": deps,
+                                     "outputIds": [key], "primaryOutputId": key})
+        old = peers[201]
+        peers.update({201: old[:-1], 202: ["rustc"], 203: ["rustc"], 803: ["rustc"], 804: ["rustc"]})
+        words = old[:85] + ["--subst", "cargo_manifest_dir=" + directory] + old[85:old.index("--") + 2]
+        words.extend([root, "--crate-name=slug", "--crate-type=bin", "--edition=2024", "--out-dir=" + directory])
+        words.extend(["--cfg=feature"] * (224 - len(words)))
+        words[202] = "--emit=link=" + directory + "/slug"
+        words.extend([old[-285].replace("derive=", "slug_cli_v2="), *old[-284:], "--sysroot=bazel-out/tool/bin/sysroot"])
+        self.assertEqual((len(words), words.index("--")), (510, 189))
+        return broad, words, peers
+
+    def _cli_capture(self, broad, words, peers, **options):
+        from tools.v2_oracle import bootstrap_action_family_commands as family
+        with patch.object(family, "MAX_RUSTC_COHORT_ROWS", 7):
+            return self._family_capture(
+                broad, words, extra_words=peers, prior_prefix_count=7, ordered_words=True,
+                query_batches=[[*range(5), 289, 290], range(5, 8)], cohort_window=(1, 2),
+                wide_search=True, long_args=True, narrow_ids={801: 1801, 803: 1803, 804: 1804}, **options)
+
+    def test_family_cli_commits_generated_root_and_compile_data_after_long_roles(self):
+        fixture = self._cli_fixture()
+        full, stats = self._cli_capture(*fixture)
+        self.assertEqual([r[0] for r in full["ordered"]], [6, 7, 201])
+        row = full["ordered"][0]
+        self.assertEqual(row[1], self._word_hashes(fixture[1]))
+        self.assertEqual(row[3]["cli"], {"root": [191, 801], "manifest": 86, "files": [803, 804]})
+        self.assertEqual(row[3]["externs"], [[224, 7, "slug_cli_v2"]])
+        self.assertEqual(row[3]["trees"][0][0], 88)
+        self.assertEqual(len(row[3]["search"]), 284)
+        prior = copy.deepcopy(full)
+        del prior["ordered"][0]
+        raw = next(r for r in prior["actions"] if r[0] == 6)
+        self.assertEqual([r[:2] for r in raw[7]], [
+            [0, "wrapper"], [190, "compiler"], [195, "primary_out_dir"], [202, "emit_link"]])
+        raw[6][4][2] += len(raw[7])
+        raw[7] = []
+        self.assertEqual(self._cli_capture(*fixture, max_wire=len(_encode(full)))[0], full)
+        short, census = self._cli_capture(*fixture, max_wire=len(_encode(full)) - 1)
+        self.assertEqual(short, prior)
+        self.assertNotIn("cli_source", census["work"][2])
+        offered, left = stats["work"][:2]
+        for budget, wanted in ((offered - left, full), (offered - left - 1, prior)):
+            with patch.object(graph, "RUST_WORK_LIMIT", budget):
+                self.assertEqual(self._cli_capture(*fixture)[0], wanted)
+
+    def test_family_cli_requires_exact_root_manifest_and_two_declared_binaries(self):
+        broad, words, peers = self._cli_fixture()
+
+        def refused(candidate, argv):
+            report, _ = self._cli_capture(candidate, argv, peers)
+            self.assertEqual([r[0] for r in report["ordered"]], [7, 201])
+            self.assertEqual(next(r[7] for r in report["actions"] if r[0] == 6), [])
+
+        for at in (85, 86, 191, 192, 193, 195, 202, 224):
+            bad = words[:]
+            bad[at] = bad[at].replace("slug_cli_v2=", "other=") if at == 224 else bad[at] + "x"
+            refused(broad, bad)
+        for at in (195, 202, 509):
+            bad = words[:]
+            bad[at], bad[211] = bad[211], bad[at]
+            refused(broad, bad)
+        for missing in (801, 803, 804, None):
+            candidate = copy.deepcopy(broad)
+            inputs = candidate["depSetOfFiles"][0]["directArtifactIds"]
+            if missing is None:
+                inputs.append(203)
+            else:
+                inputs.remove(missing)
+            refused(candidate, words)
+        for key, field, value in ((7, "targetId", 2), (7, "configurationId", 1),
+                                  (801, "configurationId", 3), (801, "targetId", 6),
+                                  (803, "configurationId", 2), (804, "configurationId", 3),
+                                  (804, "targetId", 7), (803, "mnemonic", "RustcMetadata")):
+            candidate = copy.deepcopy(broad)
+            next(a for a in candidate["actions"] if a["primaryOutputId"] == key)[field] = value
+            refused(candidate, words)
+        for key in (803, 804):
+            candidate = copy.deepcopy(broad)
+            fragments = candidate["pathFragments"]
+            fragments.append({"id": len(fragments) + 1, "label": "extra.rmeta"})
+            candidate["artifacts"].append({"id": 805, "pathFragmentId": len(fragments)})
+            next(a for a in candidate["actions"] if a["primaryOutputId"] == key)["outputIds"].append(805)
+            refused(candidate, words)
+        for ids in ([], [5], [802, 5], [802, 801]):
+            candidate = copy.deepcopy(broad)
+            candidate["depSetOfFiles"][-1]["directArtifactIds"] = ids
+            refused(candidate, words)
 
     def _bootstrap_window_fixture(self):
         broad, multi, peers = self._window_link_fixture()

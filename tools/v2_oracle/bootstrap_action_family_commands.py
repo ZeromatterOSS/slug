@@ -16,12 +16,20 @@ MAX_RUSTC_SEARCH = 64
 MAX_WIDE_SEARCH = 213
 MAX_WIDE_DIRECT = 32
 MAX_WIDE_CARGO_TREES = 36
+MAX_LONG_ARGS = 39
+MAX_LONG_SEARCH = 283
+MAX_LONG_DIRECT = 43
+CLI_SEARCH = 284
+CLI_SOURCE = "app/slug_cli_v2/bootstrap_main.rs"
 
 
 class FamilyGraphJoin:
-    def __init__(self, *, census=False, wide_search=False):
+    def __init__(self, *, census=False, wide_search=False, long_args=False):
         self.work = graph.RUST_WORK_LIMIT
-        self.rustc_roster_limit = 1 + (MAX_WIDE_SEARCH if wide_search else MAX_RUSTC_SEARCH)
+        searches = MAX_WIDE_SEARCH if wide_search else MAX_RUSTC_SEARCH
+        # The CLI has two extra Rustc compile_data binaries in addition
+        # to its compiled wrapper. All retained keys still pay scratch.
+        self.rustc_roster_limit = 1 + (CLI_SEARCH + 2 if long_args else searches)
         self.spent = {} if census else None
         self.exhausted = None
         self.cache_hits = [0, 0, 0, 0]  # full path, parent, identical roots, carried coordinates
@@ -585,12 +593,15 @@ def _rustc_compiler(words, delimiter, available, producer, tables):
 
 
 def rustc_roles(words, primary, primary_path, available, producer, broad_tables, *, observe_ordered=None,
-                bootstrap=False):
+                bootstrap=False, long=False):
     # Pin the existing process-wrapper CLI, exact broad File IDs, and actual
     # producer family. Unknown launch forms still contribute raw/literal evidence.
     import hashlib
     try:
-        wrapper, _, delimiter = graph._wrapper_operands(words, graph.PATH_LIMIT)
+        if long:
+            wrapper, _, delimiter = graph._bounded_wrapper_operands(words, graph.PATH_LIMIT, MAX_LONG_ARGS)
+        else:
+            wrapper, _, delimiter = graph._wrapper_operands(words, graph.PATH_LIMIT)
     except ValueError:
         return []
     result = []
@@ -666,11 +677,64 @@ def _link_search_args(words, first, count, available, producer, scripts):
     return args
 
 
+def _cli_root(key, action, words, roles, available, producer, tables):
+    # rules_rust utils.bzl:954–964 transforms the source into a sibling
+    # of the binary. rustc.bzl:1098–1105 maps that binary's dirname.
+    from tools.v2_oracle import bootstrap_cli_crate_root as cli
+    primary, tree = key[7]
+    directory = primary.rpartition("/")[0]
+    if (key[1] != "@@" + cli.TARGET or key[4] or tree
+            or [(at, name) for at, name, *_ in roles] != [
+                (0, "wrapper"), (190, "compiler"), (195, "primary_out_dir"), (202, "emit_link")]
+            or words[85:87] != ["--subst", "cargo_manifest_dir=" + directory]
+            or words[191:194] != [directory + "/bootstrap_main.rs", "--crate-name=slug", "--crate-type=bin"]):
+        return None
+    root = available.get((words[191], False))
+    try:
+        cli._check_primary(primary)
+        link = _sole_file(root, "Symlink", producer, tables)
+        if any(graph.graph_id(link[k]) != graph.graph_id(action[k]) for k in ("targetId", "configurationId")):
+            return None
+        return root
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def _cli_binary(path, artifact, primary, directory, producer, tables):
+    # app/slug_cli_v2/BUILD.bazel:71–90 declares these exact compile_data
+    # binaries. Only the helper goes through the release transition.
+    try:
+        action = _sole_file(artifact, "Rustc", producer, tables)
+        owner = graph._label(tables["targets"][graph.graph_id(action["targetId"])]["label"], graph.PATH_LIMIT)
+        config = graph.graph_id(action["configurationId"])
+        target = graph.graph_id(producer[primary]["configurationId"])
+        row = tables["configuration"][config]
+        if graph.flag(row, "isTool") or not graph.SHA256.fullmatch(row["checksum"]):
+            return None
+        root, _, output = path.partition("/bin/")
+        common = directory.partition("/bin/")[0]
+        if not root.startswith("bazel-out/") or root.count("/") != 1:
+            return None
+        if (owner == "@@//app/slug_repository_helper_v2:repository_helper_image"
+                and output == "app/slug_repository_helper_v2/repository_helper_image"
+                and root != common and config != target
+                and row["checksum"] != tables["configuration"][target]["checksum"]):
+            return 0
+        if (owner == "@@//app/slug_reapi_v2/worker:native_support_worker"
+                and output == "app/slug_reapi_v2/worker/native_support_worker"
+                and root == common and config == target):
+            return 1
+    except (KeyError, TypeError, ValueError):
+        return None
+    return None
+
+
 def _extern_blocks(ordered, words, roles, available, producer, roster, trees, start, search, end, *,
-                   arg_count, cargo_end=None):
-    # The wrapper itself is a Rustc output. Every other Rustc-family input
-    # must be the sole primary in exactly one requested directory.
-    if (len(roster) != 1 + end - search or ordered[2][0] in range(start, end)
+                   arg_count, cargo_end=None, cli_root=None, tables=None):
+    # Apart from the compiled wrapper and the two exact CLI binaries,
+    # require one Rustc primary per directory across the entire roster.
+    files = [None, None] if cli_root is not None else []
+    if (len(roster) != 1 + len(files) + end - search or ordered[2][0] in range(start, end)
             or any(role[0] in range(start, end) for role in roles)):
         return None
     parents = {}
@@ -679,6 +743,12 @@ def _extern_blocks(ordered, words, roles, available, producer, roster, trees, st
         if artifact == roles[0][2]:
             continue
         path, tree = coordinate
+        if files and not tree and not path.endswith((".rlib", ".so")):
+            index = _cli_binary(path, artifact, ordered[0], words[191], producer, tables)
+            if index is None or files[index] is not None:
+                return None
+            files[index] = artifact
+            continue
         if tree or not _rustc_library(path, artifact, producer, ordered[0]):
             return None
         parent = path.rpartition("/")[0]
@@ -727,6 +797,18 @@ def _extern_blocks(ordered, words, roles, available, producer, roster, trees, st
         fields["extern"] = direct[0]
     else:
         fields.update(externs=direct, search=directories)
+    if cli_root is not None:
+        if None in files or direct[0][2] != "slug_cli_v2":
+            return None
+        try:
+            library = producer[direct[0][1]]
+            owner = tables["targets"][graph.graph_id(library["targetId"])]["label"]
+            config = tables["configuration"][graph.graph_id(library["configurationId"])]
+            if graph._label(owner, graph.PATH_LIMIT) != "@@//app/slug_cli_v2:slug_cli_v2" or graph.flag(config, "isTool"):
+                return None
+        except (KeyError, TypeError, ValueError):
+            return None
+        fields["cli"] = {"root": [191, cli_root], "manifest": 86, "files": files}
     ordered[3] = fields
     return ordered
 
@@ -743,7 +825,7 @@ def _cargo_tree_producer(tree, producer):
     return script
 
 
-def _extern_trees(words, delimiter, env_position, available, producer, *, allow_empty=False, arg_count=0):
+def _extern_trees(words, delimiter, env_position, available, producer, *, allow_empty=False, arg_count=0, cli=False):
     # rustc.bzl emits these after the literal substitutions in the order
     # of transitive_build_infos. Require the entire prefix through "--".
     if env_position not in (None, 2):
@@ -751,7 +833,7 @@ def _extern_trees(words, delimiter, env_position, available, producer, *, allow_
     # The paid word walk checked each contiguous --arg-file position.
     start = (1 if env_position is None else 3) + 2 * arg_count
     end = start + len(_WRAPPER_SUBSTITUTIONS)
-    positions = range(end + 1, delimiter, 2)
+    positions = range(end + (3 if cli else 1), delimiter, 2)
     if (not arg_count <= len(positions) <= graph.MAX_TREE_ROLES or not allow_empty and not positions
             or arg_count == 1 and env_position is None and len(positions) != 1
             or words[start:end] != _WRAPPER_SUBSTITUTIONS):
@@ -826,13 +908,14 @@ def _linked_cargo_operands(words, delimiter, toml, arg_count, available, produce
     return [*files[:envs], *deps, *files[envs:], [out, tree], *trees, [delimiter - 1, tree]]
 
 
-def _ordered_word_row(offer, primary, words, roles, available, producer, tables, position, extern_at=None, trees=None):
+def _ordered_word_row(offer, primary, words, roles, available, producer, tables, position, extern_at=None, trees=None,
+                      *, cli_root=None):
     delimiter, sysroot, marker, hashes = offer
     source = delimiter + 2
     if source >= sysroot or any(role[0] in (source, sysroot) for role in roles):
         return None
     source_id = available.get((words[source], False))
-    if source_id is None or source_id in producer:
+    if source_id is None or source_id in producer and source_id != cli_root:
         return None
     # The base v3 projection offers only a single generated env operand.
     # Keep its exact wire quote until all whole cohorts have been admitted.
@@ -895,16 +978,17 @@ def _bootstrap_ordered(offer, primary, primary_path, words, roles, available, pr
     return row
 
 
-def _bootstrap_source(row, producer, tables, join):
+def _symlink_source(row, producer, tables, join):
     # Defer this additional walk until every previous tier has been priced.
     # A short final quote cannot displace a captured cohort or earlier proof.
     try:
-        join.debit("bootstrap_source", 4)
-        script = producer[row[3]["bootstrap"][1]]
-        source, = graph.input_artifact_ids(script, tables["depSetOfFiles"], tables["artifacts"],
+        cli = row[3].get("cli")
+        join.debit("cli_source" if cli else "bootstrap_source", 4)
+        output = cli["root"][1] if cli else row[3]["bootstrap"][1]
+        expected = CLI_SOURCE if cli else _BOOTSTRAP_DIR + "private/process_wrapper.sh"
+        source, = graph.input_artifact_ids(producer[output], tables["depSetOfFiles"], tables["artifacts"],
                                            join.debit, limit=1)
-        return (source not in producer
-                and join.coordinate(tables, source) == (_BOOTSTRAP_DIR + "private/process_wrapper.sh", False))
+        return source not in producer and join.coordinate(tables, source) == (expected, False)
     except (KeyError, TypeError, ValueError):
         return False
 
@@ -962,10 +1046,11 @@ class _LinkedRows:
     """Atomic ordered projections in admission order, after the plain and Cargo rows."""
 
     (SINGLE, TREES, MULTI, ARG, TWO_ARGS, MANY_ARGS, CARGO_LINK,
-     PROC_MACRO, CARGO_PROC_MACRO, SCRIPT_ENV, WINDOW_LINKS, BOOTSTRAP, WIDE_LINK, WIDE_CARGO) = range(14)
+     PROC_MACRO, CARGO_PROC_MACRO, SCRIPT_ENV, WINDOW_LINKS, BOOTSTRAP,
+     WIDE_LINK, WIDE_CARGO, LONG_ARGS, CLI) = range(16)
 
-    def __init__(self, enabled, wide_search=False):
-        last = self.WIDE_CARGO if wide_search else self.BOOTSTRAP
+    def __init__(self, enabled, wide_search=False, long_args=False):
+        last = self.CLI if long_args else self.WIDE_CARGO if wide_search else self.BOOTSTRAP
         self.rows = [[] for _ in range(last + 1)] if enabled else []
         self.wire = [0] * len(self.rows)
         self.discard()
@@ -1024,13 +1109,15 @@ class _LinkedRows:
             self.rows[tier].extend(batch)
             self.wire[tier] += self.pending_wire[tier]
 
-    def append_to(self, ordered, room, bootstrap_source):
+    def append_to(self, ordered, room, symlink_source):
         credit = int(not ordered)
         size = 0
         for tier, rows in enumerate(self.rows):
             if size + self.wire[tier] > room + credit:
                 break
-            if tier == self.BOOTSTRAP and not all(bootstrap_source(row) for row in rows):
+            if tier == self.BOOTSTRAP and not all(symlink_source(row) for row in rows):
+                break
+            if tier == self.CLI and rows and (len(rows) != 1 or not symlink_source(rows[0][0])):
                 break
             size += self.wire[tier]
             if tier == self.TREES:
@@ -1043,6 +1130,13 @@ class _LinkedRows:
             elif tier == self.SCRIPT_ENV:
                 for row, ids in rows:
                     row[3] = _cargo_wrapper_pairs(ids)
+            elif tier in (self.LONG_ARGS, self.CLI):
+                # The cache parser had no roles for these commands. Replace
+                # only the charged open words, together with the full proof.
+                for row, raw, roles in rows:
+                    raw[6][4][2] -= len(roles)
+                    raw[7] = roles
+                    ordered.append(row)
             else:
                 ordered.extend(rows)
         return max(0, size - credit)
@@ -1062,14 +1156,15 @@ RUSTC_CAPTURE_REFUSALS = frozenset((
 def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release_sha256,
                   edge_tools, *, max_wire, observe_roster=None, observe_progress=None,
                   observe_capture=None, prior_prefix_count=None, observe_prefix=None, ordered_words=False,
-                  cohort_window=None, wide_search=False):
+                  cohort_window=None, wide_search=False, long_args=False):
     """One held Stage0 base, complete broad roster, bounded compact cohorts.
 
     Refused cohorts admit no partial rows. The full original primary roster
     remains in the report, including every action not captured within the cap.
     An ordered window retains the same control prefix and then visits
     zero-based cohorts [start, stop) in the original owner order. A wide
-    window requests only old prefix controls and the two wide link groups.
+    window requests only old prefix controls and wide link groups. Optional
+    long argument proofs carry their own raw role upgrades in the last tier.
     """
     def phase(name):
         if observe_progress is not None:
@@ -1077,7 +1172,8 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
 
     phase("scope")
     if (type(ordered_words) is not bool or ordered_words and prior_prefix_count is None
-            or type(wide_search) is not bool or wide_search and cohort_window is None):
+            or type(wide_search) is not bool or wide_search and cohort_window is None
+            or type(long_args) is not bool or long_args and not wide_search):
         raise RustcFamilyCaptureRefusal("scope")
     if cohort_window is not None and (
             not ordered_words or type(cohort_window) is not tuple or len(cohort_window) != 2
@@ -1094,7 +1190,7 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
         raise RustcFamilyCaptureRefusal("release_digest")
     broad = graph._json(data, graph.CAPTURE_BYTES)
     del data
-    join = FamilyGraphJoin(census=observe_capture is not None, wide_search=wide_search)
+    join = FamilyGraphJoin(census=observe_capture is not None, wide_search=wide_search, long_args=long_args)
     actions = graph.rows(broad, "actions")
     phase("roster")
     if not 0 < len(actions) <= graph.ACTION_LIMIT:
@@ -1199,7 +1295,7 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
     ordered_active = ordered_words
     ordered_wire = 0
     wrapper_offers = []
-    linked = _LinkedRows(ordered_words, wide_search)
+    linked = _LinkedRows(ordered_words, wide_search, long_args)
     def encode(value):
         return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
     # Bound aggregate materialized compact wire before appending each cohort.
@@ -1372,7 +1468,8 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
                         # Its complete prefix is checked after the charged walk.
                         first = 5 if env_position == 0 else 1 + (env_position or 0)
                         tier = linked.CARGO_LINK if env_position == 0 else linked.block_tier(arg_count + 1)
-                        if (prefix and arg_count < graph.MAX_OPERANDS and i == first + 2 * arg_count
+                        limit = MAX_LONG_ARGS if long_args and env_position is None else graph.MAX_OPERANDS
+                        if (prefix and arg_count < limit and i == first + 2 * arg_count
                                 and linked.accepts(tier)):
                             arg_count += 1
                         else:
@@ -1402,6 +1499,8 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
                 # window can add wide rows in the prefix itself. It must
                 # never repeat an ordinary suffix proof from another pass.
                 wide = wide_search and search_at is not None and after - search_at > MAX_RUSTC_SEARCH
+                long = long_args and wide and arg_count > graph.MAX_OPERANDS
+                cli = long and after - search_at == CLI_SEARCH
                 if wide_search and not wide:
                     window_links = False
                     if suffix:
@@ -1414,7 +1513,18 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
                         eligible = False
                     else:
                         direct_count, search_count = search_at - extern_at, after - search_at
-                        if wide:
+                        if long:
+                            wide_tier = linked.CLI if cli else linked.LONG_ARGS
+                            if (not linked.accepts(wide_tier) or not window_links or env_position is not None
+                                    or out_dir or not 1 <= direct_count <= MAX_LONG_DIRECT):
+                                eligible = False
+                            elif cli:
+                                if (arg_count != 39 or len(words) != 510 or extern_at != 224
+                                        or direct_count != 1 or proc_macro_extern):
+                                    eligible = False
+                            elif not MAX_WIDE_SEARCH < search_count <= MAX_LONG_SEARCH:
+                                eligible = False
+                        elif wide:
                             wide_tier = linked.WIDE_CARGO if cargo_link else linked.WIDE_LINK
                             if (not linked.accepts(wide_tier) or not window_links or env_position == 0
                                     or not 3 <= arg_count <= graph.MAX_OPERANDS
@@ -1431,9 +1541,22 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
                 else:
                     offer = []
                     roles = rustc_roles(words, primary, key[7][0], available, producer, tables,
-                                        observe_ordered=offer.append, bootstrap=bootstrap)
-                summary = rustc_word_summary(words, roles)
-                rows.append([primary, key[0], key[2], key[3], key[6], key[9], summary, roles])
+                                        observe_ordered=offer.append, bootstrap=bootstrap, long=long)
+                raw_roles = [] if long else roles
+                summary = rustc_word_summary(words, raw_roles)
+                rows.append([primary, key[0], key[2], key[3], key[6], key[9], summary, raw_roles])
+                # The unextended raw projection has no roles above the cache
+                # operand bound. Only other-open positions may change, so its
+                # raw and literal commitments remain exact without a rescan.
+                if long and offer and any(rustc_literal(words[at]) or words[at].startswith(("--extern=", "-Ldependency="))
+                                          for at, *_ in roles):
+                    offer = None
+                cli_root = None
+                if cli and offer:
+                    if offer[0][:2] == (189, 509):
+                        cli_root = _cli_root(key, previous, words, roles, available, producer, tables)
+                    if cli_root is None:
+                        offer = None
                 if offer and summary[4][:2] == [direct_count, search_count]:
                     if bootstrap and roles[0][1] == "compiler":
                         if (window_links and allow_extern and allow_standalone and not proc_macro_extern
@@ -1465,9 +1588,10 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
                     trees = None
                     if extern_at is not None and not cargo_link and linked.accepts(linked.TREES):
                         trees = _extern_trees(words, offer[0][0], env_position, available, producer,
-                                              allow_empty=not arg_count and blocks, arg_count=arg_count)
+                                              allow_empty=not arg_count and blocks, arg_count=arg_count, cli=cli)
                     ordered = _ordered_word_row(offer[0], primary, words, roles, available, producer, tables,
-                                                2 if cargo_link else env_position, None if blocks else extern_at, trees)
+                                                2 if cargo_link else env_position, None if blocks else extern_at, trees,
+                                                cli_root=cli_root)
                     if standalone_at is not None and ordered is not None:
                         # rustc.bzl:1169–1171 puts the joined Source before the
                         # crate name and type. The literal pair precedes sysroot.
@@ -1494,7 +1618,8 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
                         else:
                             ordered = _extern_blocks(ordered, words, roles, available, producer, memo.rustc_inputs,
                                                      trees, extern_at, search_at, after, arg_count=arg_count,
-                                                     cargo_end=offer[0][0] if cargo_link else None)
+                                                     cargo_end=offer[0][0] if cargo_link else None,
+                                                     cli_root=cli_root, tables=tables)
                         trees = None  # Already included in the complete block.
                     if ordered is not None:
                         # The hexadecimal payload is already materialized for
@@ -1504,6 +1629,10 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
                         if standalone_at is not None:
                             tier = linked.CARGO_PROC_MACRO if env_position == 0 else linked.PROC_MACRO
                             additions.append((tier, quote + 1, ordered))
+                        elif long:
+                            opened = summary[4][2]
+                            extra = len(encode(roles)) - len(b"[]") + len(str(opened - len(roles))) - len(str(opened))
+                            additions.append((wide_tier, quote + 1 + extra, (ordered, rows[-1], roles)))
                         elif wide:
                             additions.append((wide_tier, quote + 1, ordered))
                         elif window_row:
@@ -1592,7 +1721,7 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
                 break
         finally:
             # No raw narrow capture, word array or graph-local table survives to the next cohort.
-            selected = narrow = nt = narrow_actions = rows = available = words = word = action = roles = memo = None
+            selected = narrow = nt = narrow_actions = rows = available = words = word = action = roles = raw_roles = memo = None
             linked.discard()
             ordered_rows = cohort_wrappers = offer = ordered = trees = additions = None
     phase("serialize")
@@ -1615,7 +1744,7 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
                     row[3] = _cargo_wrapper_pairs(ids)
                 wire += extra
             wire += linked.append_to(report["ordered"], ordered_room(),
-                                     lambda row: _bootstrap_source(row, producer, tables, join))
+                                     lambda row: _symlink_source(row, producer, tables, join))
             report["ordered"].sort(key=lambda row: row[0])
             wire += ordered_wire
         linked = None

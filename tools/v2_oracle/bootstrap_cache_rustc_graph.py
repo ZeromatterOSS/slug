@@ -175,6 +175,10 @@ def _label(value, limit):
 
 
 def _wrapper_operands(argv, path_limit):
+    return _bounded_wrapper_operands(argv, path_limit, MAX_OPERANDS)
+
+
+def _bounded_wrapper_operands(argv, path_limit, operand_limit):
     if not 3 <= len(argv) <= MAX_ARGV:
         raise ValueError("cache Rustc argv count")
     for word in argv:
@@ -191,7 +195,7 @@ def _wrapper_operands(argv, path_limit):
         if flag not in PREFIX_OPTIONS or option + 1 >= len(argv) or argv[option + 1] == "--":
             raise ValueError("unrecognized cache Rustc wrapper prefix")
         if flag == "--arg-file":
-            if len(operands) >= MAX_OPERANDS:
+            if len(operands) >= operand_limit:
                 raise ValueError("cache Rustc wrapper operand count")
             operands.append((option + 1, _word(argv[option + 1], path_limit)))
     raise ValueError("cache Rustc compiler boundary absent")

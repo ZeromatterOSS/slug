@@ -1917,6 +1917,31 @@ fn bind_ordered_files(
     } else {
         None
     };
+    let cli = if let Some(cli) = request.cli {
+        // The root is a generated input. Its backing Source and the two
+        // compile_data configurations are checked on both paired graphs.
+        let (primary, path, rustc) = file(cli.primary, "Rustc", false, None, work)?;
+        let (root, source, symlink) = file(cli.root, "Symlink", true, None, work)?;
+        debit(work, 8 + 4 * source.len().div_ceil(64), OPEN).map_err(|_| OPEN)?;
+        if id(&rustc["targetId"]).map_err(|_| OPEN)? != id(&symlink["targetId"]).map_err(|_| OPEN)?
+            || id(&rustc["configurationId"]).map_err(|_| OPEN)?
+                != id(&symlink["configurationId"]).map_err(|_| OPEN)?
+        {
+            return Err(OPEN);
+        }
+        let hashes = cargo_fields::ordered::cli_hashes(&path, &source)?;
+        let bound = cargo_fields::ordered::Cli {
+            primary,
+            root,
+            files: [
+                file(cli.files[0], "Rustc", true, None, work)?.0,
+                file(cli.files[1], "Rustc", true, None, work)?.0,
+            ],
+        };
+        Some((bound, hashes))
+    } else {
+        None
+    };
     let (anchor, marker_path, marker) = file(request.marker, "FileWrite", false, None, work)?;
     let root = marker_path
         .strip_suffix("/rust.sysroot")
@@ -1997,6 +2022,7 @@ fn bind_ordered_files(
         anchor,
         root,
         bootstrap,
+        cli,
         operands,
         &files,
         work,

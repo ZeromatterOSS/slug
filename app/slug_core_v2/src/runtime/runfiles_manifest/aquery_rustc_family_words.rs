@@ -13,6 +13,7 @@ use sha2::Sha256;
 use super::super::edges::EdgeGraph;
 use super::super::edges::InputRef;
 use super::super::edges::PackedInputRef;
+use super::super::rustc_crate_root;
 use super::super::rustc_wrapper_pair::WordIdentity;
 use super::super::rustc_wrapper_pair::WordRole;
 use super::super::rustc_wrapper_pair::{self as pair};
@@ -23,12 +24,16 @@ use super::debit_role_quote;
 use super::rustc_sha;
 use crate::runtime::aquery_receipt::RUSTC_FILE_ROLE_VISITS;
 use crate::runtime::aquery_receipt::rustc_wrapper::ArtifactSlot;
+use crate::runtime::aquery_receipt::rustc_wrapper::CliPaths;
 use crate::runtime::aquery_receipt::rustc_wrapper::FamilyLinks;
 use crate::runtime::aquery_receipt::rustc_wrapper::FamilyPaths;
 use crate::runtime::aquery_receipt::rustc_wrapper::FamilyRequest;
 use crate::runtime::aquery_receipt::rustc_wrapper::LogicalWords;
 use crate::runtime::aquery_receipt::rustc_wrapper::MAX_FILES;
 use crate::runtime::aquery_receipt::rustc_wrapper::MAX_LINK_ROLES;
+use crate::runtime::aquery_receipt::rustc_wrapper::MAX_LONG_ARGS;
+use crate::runtime::aquery_receipt::rustc_wrapper::MAX_LONG_DIRECT;
+use crate::runtime::aquery_receipt::rustc_wrapper::MAX_LONG_SEARCH;
 use crate::runtime::aquery_receipt::rustc_wrapper::MAX_TREE_ROLES;
 use crate::runtime::aquery_receipt::rustc_wrapper::MAX_WIDE_SEARCH;
 use crate::runtime::aquery_receipt::rustc_wrapper::MAX_WIDE_TREES;
@@ -254,6 +259,12 @@ fn extern_operands(
     hashes: &[Hash],
 ) -> Result<Vec<(usize, WrapperOperand, u32)>, &'static str> {
     let multi = link.search.len() > 1;
+    let long = link.search.len() > MAX_WIDE_SEARCH;
+    // Only the envless transitive prefix has a larger argument batch.
+    // Keep the local Cargo and ordinary wrapper limits independent.
+    if long && (fields.contains_key("cargo") || fields.get("env") != Some(&Value::Null)) {
+        return Err(INVALID);
+    }
     if let Some(cargo) = fields.remove("cargo") {
         if !fields.is_empty() {
             return Err(INVALID);
@@ -276,10 +287,15 @@ fn extern_operands(
     // One registered AddAll follows the optional environment File. Keep
     // the singleton representation unambiguous and require all flags in
     // the original command, even if a sidecar leaves a pair out.
+    let array_size = if long {
+        MAX_FILES + 1..=MAX_LONG_ARGS
+    } else {
+        2..=MAX_FILES
+    };
     let args = match (fields.remove("arg"), fields.remove("args")) {
         (None, None) => Vec::new(),
         (Some(arg), None) => vec![arg],
-        (None, Some(Value::Array(rows))) if (2..=MAX_FILES).contains(&rows.len()) => rows,
+        (None, Some(Value::Array(rows))) if array_size.contains(&rows.len()) => rows,
         _ => return Err(INVALID),
     };
     let start = operands.len();
@@ -311,13 +327,25 @@ fn extern_operands(
     };
     let count = trees.as_array().ok_or(INVALID)?.len();
     let first = 8 + 2 * operands.len();
+    // The release binary alone has a generated crate root and one
+    // cargo_manifest_dir substitution before the transitive trees.
+    if !literal_substitutions(hashes, first - 7) {
+        return Err(INVALID);
+    }
+    let first = if link.search.len() == CLI_SEARCH {
+        if first != CLI_MANIFEST || count != 51 || hashes.get(first - 1) != Some(&hash("--subst")) {
+            return Err(INVALID);
+        }
+        first + 2
+    } else {
+        first
+    };
     if count > MAX_TREE_ROLES
         || count < arg_count
         || count == 0 && !multi && has_env
         || !has_env && arg_count == 1 && count != 1
         || has_env && operands[0].0 != 2
         || launch != first + 2 * count
-        || !literal_substitutions(hashes, first - 7)
     {
         return Err(INVALID);
     }
@@ -359,9 +387,17 @@ impl Links<u32> {
         hashes: &[Hash],
     ) -> Result<Self, &'static str> {
         let [direct, search, _] = row.6.4;
-        if !(1..=MAX_WIDE_SEARCH).contains(&search)
-            || !(1..=search).contains(&direct)
-            || search > MAX_LINK_ROLES && direct > MAX_FILES
+        let max_direct = if search > MAX_WIDE_SEARCH {
+            MAX_LONG_DIRECT
+        } else if search > MAX_LINK_ROLES {
+            MAX_FILES
+        } else {
+            search
+        };
+        let cli = fields.contains_key("cli");
+        if cli && (direct != 1 || search != CLI_SEARCH)
+            || !cli
+                && (!(1..=MAX_LONG_SEARCH).contains(&search) || !(1..=max_direct).contains(&direct))
         {
             return Err(INVALID);
         }
@@ -459,11 +495,83 @@ impl Links<u32> {
     }
 }
 
+const CLI_SEARCH: usize = 284;
+const CLI_MANIFEST: usize = 86;
+const CLI_ROOT: usize = 191;
+
+#[derive(Clone, Copy)]
+pub(in super::super) struct Cli<T> {
+    pub(in super::super) primary: T,
+    pub(in super::super) root: T,
+    pub(in super::super) files: [T; 2],
+}
+
+impl Cli<u32> {
+    fn read(
+        value: Value,
+        row: &RustcRawRow,
+        (position, marker): (usize, u32),
+        hashes: &[Hash],
+        link: &Links<u32>,
+        operands: &[(usize, WrapperOperand, u32)],
+    ) -> Result<Self, &'static str> {
+        let Value::Object(mut fields) = value else {
+            return Err(INVALID);
+        };
+        let (at, root): (usize, u32) =
+            serde_json::from_value(fields.remove("root").ok_or(INVALID)?).map_err(|_| INVALID)?;
+        let files: [u32; 2] =
+            serde_json::from_value(fields.remove("files").ok_or(INVALID)?).map_err(|_| INVALID)?;
+        let pinned = [
+            (0, "wrapper"),
+            (190, "compiler"),
+            (195, "primary_out_dir"),
+            (202, "emit_link"),
+        ];
+        // rustc.bzl:1169-1171 emits the generated root, name and type.
+        // The held CLI has one direct extern followed by exactly 284
+        // search words and the final sysroot. No proc-macro literal pair.
+        if fields.len() != 1
+            || fields.get("manifest").and_then(Value::as_u64) != Some(CLI_MANIFEST as u64)
+            || at != CLI_ROOT
+            || row.6.0 != 510
+            || !row
+                .7
+                .iter()
+                .map(|role| (role.0, role.1.as_str()))
+                .eq(pinned)
+            || hashes[192] != hash("--crate-name=slug")
+            || hashes[193] != hash("--crate-type=bin")
+            || !clean_wrapper_slots(hashes, 190, None)
+            || !matches!(link.direct.as_slice(), [(224, _, alias)] if alias == "slug_cli_v2")
+            || position != 509
+            || files[0] == files[1]
+            || files.contains(&root)
+            || [root, files[0], files[1]].iter().any(|&id| {
+                id == 0
+                    || id == row.0
+                    || id == marker
+                    || row.7.iter().any(|r| r.2 == id)
+                    || operands.iter().any(|e| e.2 == id)
+                    || link.search.iter().any(|s| s.1 == id)
+            })
+        {
+            return Err(INVALID);
+        }
+        Ok(Self {
+            primary: row.0,
+            root,
+            files,
+        })
+    }
+}
+
 pub(in super::super) struct Request {
     pub(in super::super) primary: u32,
     pub(in super::super) compiler: u32,
     pub(in super::super) marker: u32,
     pub(in super::super) bootstrap: Option<u32>,
+    pub(in super::super) cli: Option<Cli<u32>>,
     pub(in super::super) operands: Vec<(usize, WrapperOperand, u32)>,
     pub(in super::super) link: Option<Links<u32>>,
     source: usize,
@@ -477,6 +585,7 @@ pub(in super::super) struct Bound {
     position: usize,
     donor: PackedInputRef,
     bootstrap: Option<PackedInputRef>,
+    cli: Option<Cli<PackedInputRef>>,
     operands: Vec<(usize, WrapperOperand, PackedInputRef)>,
     link: Option<Links<PackedInputRef>>,
     stdlib: pair::BoundStdlibSearch,
@@ -533,6 +642,7 @@ pub(super) fn read(
             return Err(INVALID);
         }
         let mut bootstrap = None;
+        let mut cli = None;
         let (operands, link) = match wrapper {
             Some(Value::Object(mut fields)) if script => {
                 let (at, id): (usize, u32) =
@@ -568,7 +678,18 @@ pub(super) fn read(
             }
             Some(Value::Object(mut fields)) => {
                 let link = Links::read(&mut fields, row, source, position, &hashes)?;
+                let extra = fields.remove("cli");
                 let operands = extern_operands(fields, &link, *launch, &hashes)?;
+                if let Some(extra) = extra {
+                    cli = Some(Cli::read(
+                        extra,
+                        row,
+                        (position, marker),
+                        &hashes,
+                        &link,
+                        &operands,
+                    )?);
+                }
                 let overlap = if link.search.len() > MAX_LINK_ROLES {
                     let ids = operands.iter().map(|e| e.2).collect::<BTreeSet<_>>();
                     link.search.iter().any(|s| ids.contains(&s.1))
@@ -607,6 +728,7 @@ pub(super) fn read(
                 compiler: *compiler,
                 marker,
                 bootstrap,
+                cli,
                 position,
                 source,
                 words,
@@ -637,6 +759,7 @@ impl Request {
         donor: PackedInputRef,
         root: &str,
         bootstrap: Option<(PackedInputRef, Hash)>,
+        cli: Option<(Cli<PackedInputRef>, [Hash; 2])>,
         inputs: Vec<(usize, PackedInputRef, Hash)>,
         extern_files: &[(PackedInputRef, String)],
         work: &mut usize,
@@ -650,6 +773,16 @@ impl Request {
         {
             return Err(INVALID);
         }
+        let cli = match (self.cli, cli) {
+            (Some(_), Some((bound, [root, manifest])))
+                if self.words.hashes[CLI_ROOT] == root
+                    && self.words.hashes[CLI_MANIFEST] == manifest =>
+            {
+                Some(bound)
+            }
+            (None, None) => None,
+            _ => return Err(INVALID),
+        };
         let bootstrap = match (self.bootstrap, bootstrap) {
             (Some(_), Some((input, digest))) if self.words.hashes[0] == digest => Some(input),
             (None, None) => None,
@@ -714,6 +847,7 @@ impl Request {
             position: self.position,
             donor,
             bootstrap,
+            cli,
             operands,
             link,
             stdlib,
@@ -815,9 +949,23 @@ fn link_args<T>(operands: &[(usize, WrapperOperand, T)]) -> &[(usize, WrapperOpe
         .count()]
 }
 
+// The wire reader has already checked the positions of every prefix
+// option. Classify the old parser's limit before resolving the Files so
+// a failed binding cannot add new roles to the historical digest.
+pub(super) fn extends_wrapper_limit<T>(operands: &[(usize, WrapperOperand, T)]) -> bool {
+    operands
+        .first()
+        .is_some_and(|op| op.1 == WrapperOperand::Arg)
+        && operands
+            .get(MAX_FILES)
+            .is_some_and(|op| op.1 == WrapperOperand::Arg)
+}
+
 impl Bound {
     pub(super) fn reserve(&mut self, work: &mut usize) -> Option<FamilyRequest> {
-        let request = if self.bootstrap.is_some() {
+        let request = if self.cli.is_some() {
+            FamilyRequest::Cli
+        } else if self.bootstrap.is_some() {
             FamilyRequest::Bootstrap {
                 link: self.link.is_some(),
             }
@@ -829,7 +977,7 @@ impl Bound {
             let args = link_args(&self.operands).len();
             let count = u8::try_from(self.operands.len() - usize::from(env) - args).ok()?;
             let direct = u8::try_from(link.direct.len()).ok()?;
-            let search = u8::try_from(link.search.len()).ok()?;
+            let search = u16::try_from(link.search.len()).ok()?;
             if let Some(out) = cargo_directory(&self.operands) {
                 FamilyRequest::CargoLinks {
                     toml: cargo_envs(&self.operands) == 2,
@@ -1096,8 +1244,148 @@ fn pair_bootstrap(
     })
 }
 
-// Only a compiled wrapper contributes an extra Rustc primary. For the
-// bootstrap script every Rustc input must be an attested search File.
+// rustc.bzl:1099-1106 derives the manifest substitution from the primary,
+// independently of the generated crate root passed to the compiler.
+pub(in super::super) fn cli_hashes(primary: &str, root: &str) -> Result<[Hash; 2], &'static str> {
+    let parent = primary.strip_suffix("/slug").ok_or(ROLE)?;
+    if !parent.ends_with("/app/slug_cli_v2")
+        || root.strip_suffix("/bootstrap_main.rs") != Some(parent)
+        || root.contains(['%', '=', '\\', '\r', '\n'])
+    {
+        return Err(ROLE);
+    }
+    Ok([hash(root), hash(&format!("cargo_manifest_dir={parent}"))])
+}
+
+type CompileData = [(PackedInputRef, PackedInputRef); 2];
+
+fn cli_inputs(
+    graph: &EdgeGraph,
+    consumer: usize,
+    cli: Cli<PackedInputRef>,
+    library: usize,
+) -> Result<(), &'static str> {
+    use super::super::inventory::ConfigurationRole;
+
+    let InputRef::Produced {
+        action: producer,
+        output,
+    } = cli.root.unpack()
+    else {
+        return Err(ROLE);
+    };
+    let rustc = graph.actions.get(consumer).ok_or(ROLE)?;
+    let link = graph.actions.get(producer).ok_or(ROLE)?;
+    let library = graph.actions.get(library).ok_or(ROLE)?;
+    if !matches!(cli.primary.unpack(), InputRef::Produced { action, .. } if action == consumer)
+        || !rustc_crate_root::has_crate_root_edges(
+            graph,
+            rustc_crate_root::Coordinates {
+                action: consumer,
+                producer,
+                output,
+            },
+        )
+        || rustc.role != ConfigurationRole::Target
+        || rustc.config_id == 0
+        || link.role != rustc.role
+        || link.config_id != rustc.config_id
+        || link.owner != rustc.owner
+        || link.repeated != 0
+        || library.family != "Rustc"
+        || library.role != ConfigurationRole::Target
+        || library.owner != "@@//app/slug_cli_v2:slug_cli_v2"
+    {
+        return Err(ROLE);
+    }
+    // The release-image transition applies only to the helper. Compare
+    // configuration identity within each graph, never across languages.
+    let owners = [
+        "@@//app/slug_repository_helper_v2:repository_helper_image",
+        "@@//app/slug_reapi_v2/worker:native_support_worker",
+    ];
+    for (i, file) in cli.files.into_iter().enumerate() {
+        let InputRef::Produced { action, output: 0 } = file.unpack() else {
+            return Err(ROLE);
+        };
+        let producer = graph.actions.get(action).ok_or(ROLE)?;
+        if producer.owner != owners[i]
+            || producer.family != "Rustc"
+            || producer.outputs.len() != 1
+            || producer.role != ConfigurationRole::Target
+            || producer.config_id == 0
+            || (producer.config_id == rustc.config_id) != (i == 1)
+        {
+            return Err(ROLE);
+        }
+    }
+    Ok(())
+}
+
+fn pair_cli(
+    (bazel, slug, counterparts): (&EdgeGraph, &EdgeGraph, &[usize]),
+    [left, right]: [usize; 2],
+    cli: Cli<PackedInputRef>,
+    paths: &CliPaths<'_>,
+    links: &Links<PackedInputRef>,
+    words: &LogicalWords,
+    paired: &mut Vec<WordRole<'_>>,
+    work: &mut usize,
+) -> Result<CompileData, &'static str> {
+    // Two membership searches, fixed declaration checks, and four
+    // translations including binary searches over <=32,768 output names.
+    if !debit_role_quote(work, 2 * (20 + 32) + 8 * 2) {
+        return Err(LIMIT);
+    }
+    let mut translate = |input, file: &ArtifactSlot<'_>| {
+        if !debit_role_quote(work, 24 * file.output.path().len().div_ceil(64)) {
+            return Err(LIMIT);
+        }
+        if file.output.kind() != slug_build_api_v2::ActionOutputKind::File {
+            return Err(ROLE);
+        }
+        pair::pair_output(bazel, slug, counterparts, input, file)
+    };
+    let other = Cli {
+        primary: translate(cli.primary, &paths.primary)?,
+        root: translate(cli.root, &paths.root)?,
+        files: [
+            translate(cli.files[0], &paths.files[0])?,
+            translate(cli.files[1], &paths.files[1])?,
+        ],
+    };
+    let InputRef::Produced {
+        action: library, ..
+    } = links.direct[0].1.unpack()
+    else {
+        return Err(ROLE);
+    };
+    cli_inputs(bazel, left, cli, library)?;
+    cli_inputs(slug, right, other, *counterparts.get(library).ok_or(ROLE)?)?;
+    let [root, manifest] = cli_hashes(paths.primary.output.path(), paths.root.output.path())?;
+    if words.hashes.get(CLI_ROOT) != Some(&root)
+        || words.hashes.get(CLI_MANIFEST) != Some(&manifest)
+    {
+        return Err(ROLE);
+    }
+    paired.push(WordRole {
+        position: CLI_ROOT,
+        identity: pair::logical_artifact(cli.root)?,
+        affix: "crate_root",
+    });
+    paired.push(WordRole {
+        position: CLI_MANIFEST,
+        identity: pair::logical_artifact(cli.primary)?,
+        affix: "cargo_manifest_dir=dirname",
+    });
+    Ok([
+        (cli.files[0], other.files[0]),
+        (cli.files[1], other.files[1]),
+    ])
+}
+
+// The wrapper, attested search Files and (for the release CLI only)
+// compile_data must account for every Rustc input in each graph.
 fn dependency_roster(
     graph: &EdgeGraph,
     action: usize,
@@ -1131,6 +1419,7 @@ impl Links<PackedInputRef> {
         [left, right]: [usize; 2],
         wrapper: Option<&RustcRole>,
         require_roster: bool,
+        compile_data: Option<CompileData>,
         observed: FamilyLinks<'_>,
         affixes: &'a [String],
         paired: &mut Vec<WordRole<'a>>,
@@ -1210,6 +1499,16 @@ impl Links<PackedInputRef> {
                 .pack()?,
             ) {
                 return Err(ROLE);
+            }
+        }
+        if let Some(files) = compile_data {
+            if !check_roster || self.search.len() != CLI_SEARCH {
+                return Err(ROLE);
+            }
+            for (left, right) in files {
+                if !expected.insert(left) || !actual.insert(right) {
+                    return Err(ROLE);
+                }
             }
         }
         if check_roster {
@@ -1385,9 +1684,24 @@ impl Totals {
                         + bound.operands.len()
                         + direct
                         + search
-                        + usize::from(bound.bootstrap.is_some()),
+                        + usize::from(bound.bootstrap.is_some())
+                        + 2 * usize::from(bound.cli.is_some()),
                 )
                 .map_err(|_| LIMIT)?;
+            let compile_data = match (bound.cli, paths.cli.as_ref()) {
+                (Some(cli), Some(observed)) => Some(pair_cli(
+                    graphs,
+                    actions,
+                    cli,
+                    observed,
+                    bound.link.as_ref().ok_or(ROLE)?,
+                    &actual,
+                    &mut paired,
+                    &mut self.work,
+                )?),
+                (None, None) => None,
+                _ => return Err(ROLE),
+            };
             match (bound.bootstrap, paths.bootstrap.as_ref()) {
                 (Some(input), Some(file)) => {
                     paired.push(pair_bootstrap(
@@ -1458,6 +1772,7 @@ impl Totals {
                             Some(roles.first().ok_or(ROLE)?)
                         },
                         args != 0 || bound.operands.is_empty(),
+                        compile_data,
                         observed,
                         &extern_affixes,
                         &mut paired,
@@ -1698,6 +2013,7 @@ mod tests {
             input(1),
             "tc",
             Some((input(3), hash("script"))),
+            None,
             Vec::new(),
             &files,
             &mut 20_000,
@@ -1757,6 +2073,7 @@ mod tests {
             input(1),
             root,
             None,
+            None,
             vec![(2, input(3), hash(env))],
             &[],
             &mut work,
@@ -1776,6 +2093,7 @@ mod tests {
             read(opened, json!({"env":[2,12], "extern":[9,15,name]}))?.bind(
                 input(1),
                 "tc",
+                None,
                 None,
                 vec![(2, input(3), hash("env"))],
                 &[(input(6), path.to_owned())],
@@ -1822,6 +2140,7 @@ mod tests {
                 .bind(
                     input(1),
                     "tc",
+                    None,
                     None,
                     vec![(2, input(3), hash("env"))],
                     &[(input(6), "dir/libother.rlib".into())],
@@ -1944,6 +2263,8 @@ mod tests {
         scripts: &[usize],
         edit: impl FnOnce(&mut Value, &mut Vec<String>),
     ) -> Result<Bound, &'static str> {
+        let multi = multi.into();
+        let cli = matches!(multi, FixtureLinks::Cli);
         let mut words = vec!["wrapper".to_owned()];
         let mut operands = Vec::new();
         if env {
@@ -1977,6 +2298,9 @@ mod tests {
             ]
             .map(str::to_owned),
         );
+        if cli {
+            words.extend(["--subst", "cargo_manifest_dir=bin/app/slug_cli_v2"].map(str::to_owned));
+        }
         let mut trees = Vec::new();
         for i in 0..count {
             let dir = format!("bin/tree{i}");
@@ -1987,6 +2311,9 @@ mod tests {
             words.push(format!("{dir}={dir}"));
         }
         let mut bundle = json!({"env":env.then_some([2,12]), "trees":trees});
+        if cli {
+            bundle["cli"] = json!({"root":[191,300], "manifest":86, "files":[301,302]});
+        }
         match args.as_slice() {
             [] => {}
             [arg] => bundle["arg"] = json!(arg),
@@ -1998,6 +2325,7 @@ mod tests {
     enum FixtureLinks {
         Ordinary(bool),
         Wide(usize, usize),
+        Cli,
     }
 
     impl From<bool> for FixtureLinks {
@@ -2017,15 +2345,65 @@ mod tests {
         let launch = words.len();
         words
             .extend(["tc/bin/rustc", "root.rs", "--sysroot=tc", "-L", "tc/lib"].map(str::to_owned));
+        let multi = multi.into();
+        let cli = matches!(multi, FixtureLinks::Cli);
+        let mut roles = vec![
+            (0, "wrapper".into(), 13, hex::encode(hash("wrapper"))),
+            (
+                launch,
+                "compiler".into(),
+                14,
+                hex::encode(hash("tc/bin/rustc")),
+            ),
+        ];
+        let binding = if cli {
+            words[191] = "bin/app/slug_cli_v2/bootstrap_main.rs".into();
+            words.resize(224, "literal".into());
+            words[192] = "--crate-name=slug".into();
+            words[193] = "--crate-type=bin".into();
+            words[194] = "literal".into();
+            words[195] = "--out-dir=bin/app/slug_cli_v2".into();
+            words[196] = "-L".into();
+            words[197] = "tc/lib".into();
+            words[202] = "--emit=link=bin/app/slug_cli_v2/slug".into();
+            roles.extend([
+                (
+                    195,
+                    "primary_out_dir".into(),
+                    50,
+                    hex::encode(hash(&words[195])),
+                ),
+                (202, "emit_link".into(), 50, hex::encode(hash(&words[202]))),
+            ]);
+            Some((
+                Cli {
+                    primary: input(0),
+                    root: input(60),
+                    files: [input(61), input(62)],
+                },
+                cli_hashes("bin/app/slug_cli_v2/slug", &words[191])?,
+            ))
+        } else {
+            None
+        };
         let at = words.len();
         let mut files = Vec::new();
-        let opened = match multi.into() {
-            FixtureLinks::Wide(direct, search) => {
+        let opened = match multi {
+            FixtureLinks::Wide(..) | FixtureLinks::Cli => {
+                let (direct, search) = match multi {
+                    FixtureLinks::Wide(d, s) => (d, s),
+                    _ => (1, CLI_SEARCH),
+                };
                 let mut aliases = Vec::new();
                 let mut directories = Vec::new();
                 for i in (search - direct..search).rev() {
-                    aliases.push((words.len(), 2000 + i, format!("dep{i}")));
-                    words.push(format!("--extern=dep{i}=bin/{i}/libdep.rlib"));
+                    let alias = if cli {
+                        "slug_cli_v2".to_owned()
+                    } else {
+                        format!("dep{i}")
+                    };
+                    words.push(format!("--extern={alias}=bin/{i}/libdep.rlib"));
+                    aliases.push((words.len() - 1, 2000 + i, alias));
                 }
                 for i in 0..search {
                     directories.push((words.len(), 2000 + i));
@@ -2034,7 +2412,10 @@ mod tests {
                 }
                 bundle["externs"] = json!(aliases);
                 bundle["search"] = json!(directories);
-                [direct, search, at - 3]
+                if cli {
+                    words.push("--sysroot=tc".into());
+                }
+                [direct, search, at + usize::from(cli) - roles.len() - 1]
             }
             FixtureLinks::Ordinary(multi) => {
                 files.push((input(6), "bin/libdep.so".into()));
@@ -2072,20 +2453,12 @@ mod tests {
             (
                 50,
                 "Rustc".into(),
-                "rust_library".into(),
+                if cli { "rust_binary" } else { "rust_library" }.into(),
                 digest.clone(),
                 digest.clone(),
                 false,
                 (words.len(), digest.clone(), 1, digest, opened),
-                vec![
-                    (0, "wrapper".into(), 13, hex::encode(hash("wrapper"))),
-                    (
-                        launch,
-                        "compiler".into(),
-                        14,
-                        hex::encode(hash("tc/bin/rustc")),
-                    ),
-                ],
+                roles,
             ),
         )]);
         let sysroot = words
@@ -2097,6 +2470,7 @@ mod tests {
             input(1),
             "tc",
             None,
+            binding,
             operands,
             &files,
             &mut 20_000,
@@ -2346,12 +2720,13 @@ mod tests {
             for env in [false, true] {
                 let mut bound =
                     link_fixture(env, trees, Wide(direct, search), &scripts, |_, _| {}).unwrap();
+                assert!(!extends_wrapper_limit(&bound.operands));
                 let request = FamilyRequest::LinkArg {
                     env,
                     args: args as u8,
                     count: trees as u8,
                     direct: direct as u8,
-                    search: search as u8,
+                    search: search as u16,
                 };
                 assert_eq!(bound.reserve(&mut (request.quote() - 1)), None);
                 assert_eq!(bound.reserve(&mut request.quote()), Some(request));
@@ -2390,11 +2765,241 @@ mod tests {
     }
 
     #[test]
+    fn long_search_requires_envless_arguments_beyond_the_prior_wrapper_limit() {
+        use FixtureLinks::Wide;
+        for (direct, search, args, trees) in [
+            (1, 214, 33, 33),
+            (37, 255, 37, 49),
+            (40, 256, 39, 51),
+            (43, 283, 39, 64),
+        ] {
+            let scripts = (7..7 + args).rev().collect::<Vec<_>>();
+            let mut bound =
+                link_fixture(false, trees, Wide(direct, search), &scripts, |_, _| {}).unwrap();
+            let request = FamilyRequest::LinkArg {
+                env: false,
+                count: trees as u8,
+                args: args as u8,
+                direct: direct as u8,
+                search: search as u16,
+            };
+            assert!(extends_wrapper_limit(&bound.operands));
+            assert_eq!(bound.reserve(&mut (request.quote() - 1)), None);
+            assert_eq!(bound.reserve(&mut request.quote()), Some(request));
+            assert_eq!(bound.link.as_ref().unwrap().search.len(), search);
+            assert!(link_fixture(true, trees, Wide(direct, search), &scripts, |_, _| {}).is_err());
+        }
+        for (direct, search, args, trees) in [
+            (1, 213, 33, 33),
+            (1, 214, 32, 33),
+            (1, 214, 40, 40),
+            (1, 214, 39, 38),
+            (1, 214, 39, 65),
+            (0, 214, 33, 33),
+            (44, 214, 33, 33),
+            (43, 284, 39, 51),
+        ] {
+            let scripts = (7..7 + args).collect::<Vec<_>>();
+            assert!(link_fixture(false, trees, Wide(direct, search), &scripts, |_, _| {}).is_err());
+        }
+        assert!(varied_local_link_fixture(29, Wide(2, 214), false, 6, |_, _| {}).is_err());
+        let scripts = (7..46).collect::<Vec<_>>();
+        for change in 0..5 {
+            assert!(
+                link_fixture(false, 51, Wide(43, 283), &scripts, |row, words| {
+                    match change {
+                        0 => {
+                            row.as_object_mut().unwrap().remove("env");
+                        }
+                        1 => row["args"][38][1] = row["args"][0][1].clone(),
+                        2 => row["search"][282][1] = row["search"][0][1].clone(),
+                        3 => row["externs"][42][1] = row["externs"][0][1].clone(),
+                        _ => *words.last_mut().unwrap() = "-Ldependency=bin/0".into(),
+                    }
+                })
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn cli_capture_requires_the_exact_extra_substitution_root_and_files() {
+        let scripts = (7..46).collect::<Vec<_>>();
+        let capture = |change| {
+            link_fixture(
+                false,
+                51,
+                FixtureLinks::Cli,
+                &scripts,
+                |row, words| match change {
+                    0 => (),
+                    1 => {
+                        row.as_object_mut().unwrap().remove("cli");
+                    }
+                    2 => row["cli"]["root"][0] = json!(190),
+                    3 => row["cli"]["files"][0] = json!(302),
+                    4 => row["cli"]["files"][1] = row["search"][0][1].clone(),
+                    5 => row["cli"]["root"][1] = row["args"][0][1].clone(),
+                    6 => row["cli"]["manifest"] = json!(88),
+                    7 => row["cli"]["extra"] = json!(1),
+                    8 => row["trees"][0][0] = json!(86),
+                    9 => words[85] = "--other".into(),
+                    10 => words[86] = "cargo_manifest_dir=other".into(),
+                    11 => words[191] = "other.rs".into(),
+                    12 => row["externs"][0][2] = json!("other"),
+                    13 => words[192] = "--crate-name=foreign".into(),
+                    14 => words[193] = "--crate-type=rlib".into(),
+                    15 => words.swap(223, 509),
+                    16 => {
+                        // Shift the otherwise coherent link block by one.
+                        row["externs"][0][0] = json!(223);
+                        for (i, search) in
+                            row["search"].as_array_mut().unwrap().iter_mut().enumerate()
+                        {
+                            search[0] = json!(224 + i);
+                        }
+                        words[223..509].rotate_left(1);
+                    }
+                    17 => words[223] = "--extern".into(),
+                    _ => words.push("extra".into()),
+                },
+            )
+        };
+        let mut bound = capture(0).unwrap();
+        assert_eq!(
+            bound.reserve(&mut FamilyRequest::Cli.quote()),
+            Some(FamilyRequest::Cli)
+        );
+        assert!(extends_wrapper_limit(&bound.operands));
+        assert_eq!(bound.operands[39].0, 88);
+        for change in 1..=18 {
+            assert!(capture(change).is_err(), "mutation {change}");
+        }
+        assert!(cli_hashes("bin/app/slug_cli_v2/slug", "other/bootstrap_main.rs").is_err());
+        assert!(cli_hashes("bin/app/slug_cli_v2/slug", "bin/app/slug_cli_v2/main.rs").is_err());
+    }
+
+    #[test]
+    fn cli_pair_checks_source_and_both_compile_data_configurations() {
+        let root = crate::runtime::configured_output::test_root();
+        let outputs = [
+            "app/slug_cli_v2/slug",
+            "app/slug_cli_v2/bootstrap_main.rs",
+            "helper",
+            "worker",
+            "lib.rlib",
+        ]
+        .map(|path| ActionOutput::new(root.clone(), path, ActionOutputKind::File));
+        let slot = |i| ArtifactSlot {
+            producer: i,
+            output: &outputs[i],
+        };
+        let paths = CliPaths {
+            primary: slot(0),
+            root: slot(1),
+            files: [slot(2), slot(3)],
+        };
+        let graph = || EdgeGraph {
+            actions: [
+                rustc_crate_root::OWNER,
+                rustc_crate_root::OWNER,
+                "@@//app/slug_repository_helper_v2:repository_helper_image",
+                "@@//app/slug_reapi_v2/worker:native_support_worker",
+                "@@//app/slug_cli_v2:slug_cli_v2",
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(i, owner)| EdgeAction {
+                owner: owner.into(),
+                owner_id: if i == 1 { 0 } else { i },
+                config_id: if i == 2 { 9 } else { 3 },
+                role: ConfigurationRole::Target,
+                family: if i == 1 { "Symlink" } else { "Rustc" }.into(),
+                outputs: vec![OutputPath::Bin(outputs[i].root_relative_path().into())],
+                solib_portable_output: None,
+                inputs: Some(if i == 0 {
+                    (1..5).map(input).collect()
+                } else {
+                    Box::default()
+                }),
+                source_inputs: if i == 1 {
+                    vec![0].into()
+                } else {
+                    Box::default()
+                },
+                source_symlink: None,
+                repeated: 0,
+            })
+            .collect(),
+            source_paths: vec!["app/slug_cli_v2/bootstrap_main.rs".into()],
+            source_visits: 0,
+        };
+        let cli = Cli {
+            primary: input(0),
+            root: input(1),
+            files: [input(2), input(3)],
+        };
+        let links = Links {
+            direct: vec![(224, input(4), "slug_cli_v2".into())],
+            search: vec![(225, input(4))],
+        };
+        let mut hashes = vec![[0; 32]; 510];
+        let [source, parent] = cli_hashes(outputs[0].path(), outputs[1].path()).unwrap();
+        hashes[191] = source;
+        hashes[86] = parent;
+        let mut words = LogicalWords {
+            hashes,
+            raw_sha256: [0; 32],
+            primary_roles: Vec::new(),
+            grammar: None,
+        };
+        let check = |a: &EdgeGraph, b: &EdgeGraph, words: &LogicalWords, mut work| {
+            let mut roles = Vec::new();
+            let data = pair_cli(
+                (a, b, &[0, 1, 2, 3, 4]),
+                [0, 0],
+                cli,
+                &paths,
+                &links,
+                words,
+                &mut roles,
+                &mut work,
+            )?;
+            assert_eq!(data, [(input(2), input(2)), (input(3), input(3))]);
+            assert_eq!(roles.len(), 2);
+            assert_eq!(roles[0].position, 191);
+            assert_eq!(roles[1].position, 86);
+            Ok::<_, &'static str>(work)
+        };
+        let good = graph();
+        let cost = 4096 - check(&good, &good, &words, 4096).unwrap();
+        assert_eq!(check(&good, &good, &words, cost), Ok(0));
+        assert_eq!(check(&good, &good, &words, cost - 1), Err(LIMIT));
+        for change in 0..7 {
+            let mut bad = graph();
+            match change {
+                0 => bad.actions[2].config_id = 3,
+                1 => bad.actions[3].config_id = 9,
+                2 => bad.actions[3].role = ConfigurationRole::Exec,
+                3 => bad.source_paths[0].push('x'),
+                4 => bad.actions[0].inputs = Some((2..5).map(input).collect()),
+                5 => bad.actions[4].owner.push('x'),
+                _ => bad.actions[2].owner.push('x'),
+            }
+            assert!(check(&bad, &good, &words, cost).is_err());
+            assert!(check(&good, &bad, &words, cost).is_err());
+        }
+        words.hashes[86] = source;
+        assert!(check(&good, &good, &words, cost).is_err());
+    }
+
+    #[test]
     fn wide_cargo_accepts_only_script_env_and_bounds_extra_transitive_trees() {
         use FixtureLinks::Wide;
         for (deps, extra) in [(0, 0), (0, 35), (29, 0), (29, 6)] {
             let mut bound =
                 varied_local_link_fixture(deps, Wide(2, 213), false, extra, |_, _| {}).unwrap();
+            assert!(!extends_wrapper_limit(&bound.operands));
             let request = FamilyRequest::CargoLinks {
                 toml: false,
                 trees: (deps + 1 + extra) as u8,
@@ -2480,6 +3085,7 @@ mod tests {
                 [0, 0],
                 Some(&wrapper),
                 true,
+                None,
                 observed,
                 &affixes,
                 &mut paired,
@@ -3186,6 +3792,7 @@ mod tests {
             let argv: Vec<_> = argv.into_iter().map(str::to_owned).collect();
             assert!(bound.admit(&mut totals.work, 100, 0));
             let paths = FamilyPaths {
+                cli: None,
                 bootstrap: script.map(file),
                 primary_has_plus: false,
                 unused_visits: [0; 4],
@@ -3348,6 +3955,7 @@ mod tests {
                 output: &outputs[i],
             };
             let paths = FamilyPaths {
+                cli: None,
                 bootstrap: None,
                 primary_has_plus,
                 unused_visits: [500, 1200, 0, 0],

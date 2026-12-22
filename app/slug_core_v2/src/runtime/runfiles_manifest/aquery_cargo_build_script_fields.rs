@@ -1804,6 +1804,7 @@ impl BazelFamilyCommands {
         };
         let offered = ordered_allowance(*work, capture.remaining_roles, max_output_depth);
         let mut left = offered;
+        row.extended = ordered::extends_wrapper_limit(&request.operands);
         row.ordered = Some(bind(request, &mut left));
         *work -= offered - left;
     }
@@ -2123,8 +2124,8 @@ impl FamilyCommandObserver for FamilyComparison<'_> {
         plan.summary=true;
         plan.prior_summary=prior_summary;
         if expected.roles.is_empty() {return plan;}
-        if prior_summary && let Some(prefix)=capture.prior_prefix.as_mut() {
-            plan.prior_roles = debit_role_quote(&mut prefix.work,4096+2*256+2*4096+16+7*scan);
+        if prior_summary && let Some(prefix) = capture.prior_prefix.as_mut() {
+            plan.prior_roles = prefix.admit_roles(scan, expected.extended);
         }
         // Only attempt the independent donor proof for an offered compiler.
         plan.wrapper=debit_role_quote(&mut capture.work,16+scan);
@@ -2160,12 +2161,7 @@ impl FamilyCommandObserver for FamilyComparison<'_> {
         for role in &expected.roles { if !plan.evaluated(role.role) { capture.unpaid[role.role]+=1; } }
         let mut prefix=if expected.prior_prefix {capture.prior_prefix.as_mut()} else {None};
         if let Some(prefix)=prefix.as_deref_mut() {
-            prefix.rows+=1;
-            prefix.prior_summary+=usize::from(plan.prior_summary);
-            prefix.prior_roles+=usize::from(plan.prior_roles);
-            if !plan.summary || plan.prior_roles && expected.roles.iter().any(|r| r.role != 1 && !plan.evaluated(r.role)) {
-                prefix.incomplete += 1;
-            }
+            prefix.observe(&plan, &expected);
         }
         if !plan.summary {total.first_open.get_or_insert(([left,ordinal],"rustc_family_work_bound"));return;}
         let mut roles=Vec::new();
@@ -2403,6 +2399,7 @@ struct RustcFingerprint {
     summary: RustcSummary,
     roles: Vec<RustcRole>,
     prior_prefix: bool,
+    extended: bool,
     ordered: Option<Result<ordered::Bound, &'static str>>,
 }
 struct RustcFamilyCapture {
@@ -2517,7 +2514,7 @@ impl RustcFamilyCapture {
                 roles.push(RustcRole { position, role, producer, slot });
             }
             let prior_prefix=self.prior_prefix.as_ref().is_some_and(|ids|ids.binary_search(&primary).is_ok());
-            Ok(RustcFingerprint { summary: RustcSummary { words: row.6.0, raw: rustc_sha(&row.6.1)?, literal_count: row.6.2, literal: rustc_sha(&row.6.3)?, opened: row.6.4 }, roles, prior_prefix, ordered: None })
+            Ok(RustcFingerprint { summary: RustcSummary { words: row.6.0, raw: rustc_sha(&row.6.1)?, literal_count: row.6.2, literal: rustc_sha(&row.6.3)?, opened: row.6.4 }, roles, prior_prefix, extended: false, ordered: None })
         }).transpose()?;
         if self.bound.insert(ordinal, (family, fingerprint)).is_some() { return Err(RUSTC_FAMILY_REFUSAL); }
         Ok(())
@@ -2538,6 +2535,30 @@ struct RustcPriorPrefix {
     old:[usize;8], new:[usize;8], old_hash:sha2::Sha256, new_hash:sha2::Sha256,
 }
 impl RustcPriorPrefix {
+    // The original wrapper parser stopped at the 33rd argument File.
+    // Those rows paid for the summary but offered no roles. Keep the old
+    // schedule and digest intact while the new stream pays for and records
+    // each added role. The validated prefix determines the old limit.
+    fn admit_roles(&mut self, scan: usize, extended: bool) -> bool {
+        !extended && debit_role_quote(&mut self.work, 4096 + 2 * 256 + 2 * 4096 + 16 + 7 * scan)
+    }
+
+    fn observe(&mut self, plan: &FamilyRustcRolePlan, expected: &RustcFingerprint) {
+        self.rows += 1;
+        self.prior_summary += usize::from(plan.prior_summary);
+        self.prior_roles += usize::from(plan.prior_roles);
+        if !plan.summary
+            || expected.extended && !matches!(&expected.ordered, Some(Ok(_)))
+            || plan.prior_roles
+                && expected
+                    .roles
+                    .iter()
+                    .any(|r| r.role != 1 && !plan.evaluated(r.role))
+        {
+            self.incomplete += 1;
+        }
+    }
+
     fn new(ids:&[u32])->Self {
         use sha2::{Digest,Sha256};
         let mut ident=Sha256::new();ident.update(b"slug.stage103.rustc-role-prefix\0v1");
@@ -2747,6 +2768,29 @@ fn rustc_family_compiler_reserves_two_windows_and_charges_partial_attempts() {
 }
 
 #[test]
+fn rustc_family_long_args_preserve_the_old_role_schedule_and_digest() {
+    let wrapper = RustcRole { position: 0, role: 0, producer: 7, slot: 0 };
+    let mut baseline = RustcPriorPrefix::new(&[1, 2]);
+    let mut candidate = RustcPriorPrefix::new(&[1, 2]);
+    let before = candidate.work;
+    assert!(!candidate.admit_roles(2000, true));
+    assert_eq!(candidate.work, before);
+    candidate.matched(3, 4, &wrapper, false);
+    for prefix in [&mut baseline, &mut candidate] {
+        assert!(prefix.admit_roles(128, false));
+        prefix.matched(5, 6, &wrapper, true);
+    }
+    assert_eq!(baseline.work, candidate.work);
+    assert!(candidate.work < before);
+    let prior = baseline.finish();
+    let next = candidate.finish();
+    assert_eq!(prior["membership_sha256"][0], next["membership_sha256"][0]);
+    assert_ne!(next["membership_sha256"][0], next["membership_sha256"][1]);
+    assert_eq!(next["old_roles"][0], 1);
+    assert_eq!(next["new_roles"][0], 2);
+}
+
+#[test]
 fn rustc_family_compact_literal_and_exact_role_controls() {
     use sha2::{Digest, Sha256};
     let words = ["wrapper", "--edition=2024", "--extern=x=foreign/obj", "-Ldependency=foreign/lib", "unknown/path"]
@@ -2859,6 +2903,15 @@ fn rustc_family_compact_literal_and_exact_role_controls() {
     let mut scoped=RustcFamilyCapture::read(&serde_json::to_vec(&prefix_wire).unwrap(),&graph).unwrap();
     scoped.bind(1,0,0,&digest,&digest,"rust_library",false,|_,_|Some((2,0,"wrapper".into()))).unwrap();
     assert!(scoped.bound[&0].1.as_ref().unwrap().prior_prefix);
+    let row = scoped.bound.get_mut(&0).unwrap().1.as_mut().unwrap();
+    row.extended = true;
+    row.ordered = Some(Err("failed long argument binding"));
+    let mut failed = RustcPriorPrefix::new(&[1, 2]);
+    failed.rows = 1;
+    failed.matched(2, 3, &roles[0], true);
+    failed.observe(&plan, row);
+    assert_eq!(failed.incomplete, 1);
+    assert_eq!(failed.finish()["preserved"], false);
     for invalid in [serde_json::json!([3]),serde_json::json!([1,1]),serde_json::json!([])] {
         prefix_wire["prior_prefix"]=invalid;
         assert!(RustcFamilyCapture::read(&serde_json::to_vec(&prefix_wire).unwrap(),&graph).is_err());

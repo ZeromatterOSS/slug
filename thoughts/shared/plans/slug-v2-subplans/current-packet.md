@@ -6,23 +6,20 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 
 ## Next check
 
-Extend the fourth capture to six envless commands with 37–39 argument
-Files, 49–51 trees, 1–43 direct Files and 248–283 search paths. A trial
-fit all six (2,962 words) in 1,405,008 Rustc sidecar bytes. Preserve the
-32-File cache parser. Its seven over-limit rows offered no roles. Charge
-their old summaries separately and publish any new roles together with
-the ordered proof. Replay the old 127-row digest and all 940 commands.
+Check the release Rustc fixed environment and SymlinkTree constructors
+in a separate installed comparison. Use `compare_fixed_environment_map`
+with the pinned native text witness and omit `rustc_family_windows`.
+For the CLI require map and declaration order equality, both source
+pins and both generated Files. Within each graph the worker shares the
+CLI configuration and the helper uses the release transition. Check the
+reported verdicts for the CLI and all 255 constructors even when the
+test exits successfully. ActionKey fingerprints remain open.
 
-Handle the remaining CLI separately. Prove its generated crate root at
-word 191 and `cargo_manifest_dir` at 86. The latter uses the primary
-File's dirname (pinned `rustc.bzl` lines 1099–1106). Bind all 284 search
-paths and the two additional Rustc inputs from `compile_data`. The helper
-`repository_helper_image` uses the release transition. The worker
-`native_support_worker` shares the CLI configuration.
-
-For `capture_rustc` set `prior_prefix_count=127` and `ordered_words=True`.
+Replay ordered arguments separately. For `capture_rustc` set
+`prior_prefix_count=127` and `ordered_words=True`.
 Repeat with half-open `cohort_window=(7,11)`, then `(11,15)`, then
-`(11,12)` with `wide_search=True`. Pin the three numbered siblings
+`(11,12)` with both `wide_search=True` and `long_args=True`.
+Pin the three numbered siblings
 `bazel-rustc-family-commands-{1,2,3}.json` in `rustc_family_windows` in
 that order. Each pass has 4 MiB for both sidecars, two million capture
 visits and 409 proofs in 16 KiB. Check graph and sidecar pins, replay
@@ -47,28 +44,33 @@ identity before comparing the old rows. Coverage can vary between runs.
 
 ## Current result and next checks
 
-Clean `91000fa47` plus tree `08477ef8b` passed
-`installed_production_generated_edges` in 1,412 s (Linux O3 image
-`72f75ae6…`). Bazel 9.2 graph `bd230d08…` paired 4,027 actions, 80,160
+Clean `7e177e8d7` plus tree `4f75079e2` passed
+`installed_production_generated_edges` in 1,410 s (Linux O3 image
+`e802e33c…`). Bazel 9.2 graph `ede8d566…` paired 4,027 actions, 80,160
 generated and 305,850 Source memberships. All 126 Cargo and eight C++
-commands matched. Four renders matched literal projections for all 947
-Rustc actions and every logical argument in order on 940 distinct actions
-(56,182 words).
+commands matched. Across four renders all 947 Rustc actions matched their
+literal projections and all 59,654 logical arguments matched in order.
 
 | Capture | Literal rows | Ordered commands | Words | Ordered digest | Visits left |
 |---|---:|---:|---:|---|---:|
 | Default | 445 | 400 | 19,724 | `1d257a0e…` | 110,069 |
 | Cohorts 8–11 plus controls | 382 | 337 | 17,776 | `49d1fa9c…` | 414,105 |
 | Cohorts 12–15 plus controls | 374 | 328 | 16,212 | `1a1e2d9c…` | 400,518 |
-| Wide searches plus controls | 190 | 121 | 14,959 | `76154106…` | 577,975 |
+| Wide searches plus controls | 190 | 128 | 18,431 | `36ebef6e…` | 219,594 |
 
-The first three reports replayed unchanged. The wide pass added 39
-commands with 5,100 search paths. An initial run refused nine during
-argument preflight. Charging each shared depset body once and every
-incoming edge preserved all 112 earlier matches and admitted all nine.
-The 127 shared IDs kept their paired digest `2b659187…` and 82 ordered
-proofs (`fa152271…`). Execution bytes, ActionKeys and ordinary production
-remain open.
+The first three reports replayed unchanged. The fourth preserved all
+121 prior proofs. The seven additions had 37–39 argument Files and
+49–51 trees. Three initially exhausted the input allowance. Their
+membership walk now uses unspent link visits within the same
+16,384-visit ceiling. The cache parser keeps its 32-File limit.
+The 127-row control replayed `2b659187…` alongside `260098f3…` for the
+extended roles. The 82 shared ordered proofs kept digest `fa152271…`.
+
+For the 510-word CLI, word 86 uses the primary File's dirname and word
+191 uses the generated crate-root symlink. Both graphs proved all 284
+search directories and the helper and worker from `compile_data`.
+This covers logical arguments across four renders. Environment values,
+execution bytes, ActionKeys and ordinary production remain separate.
 
 Clean `40373365a` plus tree `d1a440e80` (Linux O3 image `534aa2a6…`,
 2,556 s) passed `installed_production_generated_edges`. Bazel 9.2 graph

@@ -3357,6 +3357,145 @@ fn pinned_rustc_source_crate_root<'a>(
     })
 }
 
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+fn cli_compile_data(
+    providers: &slug_build_api_v2::ProviderCollection,
+    work: &mut usize,
+) -> Result<[AnalysisArtifact; 2], &'static str> {
+    use slug_build_api_v2::AnalysisDepsetSuccessor;
+    use slug_build_api_v2::DepsetOrder;
+    use slug_build_api_v2::ProviderId;
+
+    const INVALID: &str = "rustc_cli_compile_data";
+    rustc_contributors::debit(work, providers.len())?;
+    let id = ProviderId::new("@@rules_rust+//rust/private:providers.bzl", "CrateInfo")
+        .map_err(|_| INVALID)?;
+    let provider = providers.user(&id).ok_or(INVALID)?;
+    rustc_contributors::debit(work, provider.fields().len())?;
+    let AnalysisValueKind::Depset(files) = provider.field("compile_data").ok_or(INVALID)?.kind()
+    else {
+        return Err(INVALID);
+    };
+    // rust_binary publishes depset(compile_data) directly. The two pin files
+    // are sources. Only the two binaries contribute extra Rustc producers.
+    let slots = files.successors();
+    if files.order() != DepsetOrder::Default || slots.len() != 4 {
+        return Err(INVALID);
+    }
+    rustc_contributors::debit(work, slots.len())?;
+    let mut binaries = [None, None];
+    for slot in slots {
+        let AnalysisDepsetSuccessor::Direct(value) = slot else {
+            return Err(INVALID);
+        };
+        let AnalysisValueKind::Artifact(file) = value.kind() else {
+            return Err(INVALID);
+        };
+        let (owner, output) = match file {
+            AnalysisArtifact::Source(_) => continue,
+            AnalysisArtifact::Derived { owner, output }
+                if output.kind() == ActionOutputKind::File =>
+            {
+                (owner, output)
+            }
+            _ => return Err(INVALID),
+        };
+        let (index, label) = match output.root_relative_path() {
+            "app/slug_repository_helper_v2/repository_helper_image" => (
+                0,
+                "@@//app/slug_repository_helper_v2:repository_helper_image",
+            ),
+            "app/slug_reapi_v2/worker/native_support_worker" => {
+                (1, "@@//app/slug_reapi_v2/worker:native_support_worker")
+            }
+            _ => return Err(INVALID),
+        };
+        if owner.label() != &CanonicalLabel::parse(label).map_err(|_| INVALID)?
+            || binaries[index].replace(file).is_some()
+        {
+            return Err(INVALID);
+        }
+    }
+    let [Some(helper), Some(worker)] = binaries else {
+        return Err(INVALID);
+    };
+    Ok([helper.clone(), worker.clone()])
+}
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+#[test]
+fn cli_compile_data_requires_the_exact_binary_inputs() {
+    use slug_build_api_v2::AnalysisDepset;
+    use slug_build_api_v2::AnalysisValue;
+    use slug_build_api_v2::DepsetOrder;
+    use slug_build_api_v2::ProviderCollection;
+    use slug_build_api_v2::ProviderId;
+    use slug_build_api_v2::ProviderIdentity;
+    use slug_build_api_v2::ProviderOccurrence;
+    use slug_build_api_v2::ProviderValue;
+
+    let root = crate::runtime::configured_output::test_root();
+    let binary = |label, path: &'static str, kind| AnalysisArtifact::Derived {
+        owner: AnalysisConfiguredTargetKey::new(
+            CanonicalLabel::parse(label).unwrap(),
+            root.configuration().canonical_bytes(),
+        ),
+        output: ActionOutput::new(root.clone(), path, kind),
+    };
+    let helper_label = "@@//app/slug_repository_helper_v2:repository_helper_image";
+    let helper_path = "app/slug_repository_helper_v2/repository_helper_image";
+    let helper = binary(helper_label, helper_path, ActionOutputKind::File);
+    let worker = binary(
+        "@@//app/slug_reapi_v2/worker:native_support_worker",
+        "app/slug_reapi_v2/worker/native_support_worker",
+        ActionOutputKind::File,
+    );
+    let source = |label| AnalysisArtifact::Source(CanonicalLabel::parse(label).unwrap());
+    let providers = |other| {
+        let files = [
+            source("@@//:admission"),
+            worker.clone(),
+            source("@@//:pin"),
+            other,
+        ];
+        let data = AnalysisDepset::new(
+            DepsetOrder::Default,
+            files.into_iter().map(AnalysisValue::artifact).collect(),
+            vec![],
+        )
+        .unwrap();
+        let id = ProviderId::new("@@rules_rust+//rust/private:providers.bzl", "CrateInfo").unwrap();
+        let provider = ProviderOccurrence::new(
+            ProviderIdentity::user(id),
+            [("compile_data", AnalysisValue::depset(data))],
+        );
+        ProviderCollection::from_values(vec![ProviderValue::Occurrence(provider)], false).unwrap()
+    };
+    let valid = providers(helper.clone());
+    let mut work = 6;
+    assert_eq!(
+        cli_compile_data(&valid, &mut work).unwrap(),
+        [helper, worker.clone()]
+    );
+    assert_eq!(work, 0);
+    assert_eq!(
+        cli_compile_data(&valid, &mut 5),
+        Err("rustc_contributor_work_limit")
+    );
+    for invalid in [
+        binary("@@//:other", helper_path, ActionOutputKind::File),
+        binary(helper_label, "other", ActionOutputKind::File),
+        binary(helper_label, helper_path, ActionOutputKind::Directory),
+        worker.clone(),
+        source("@@//:third"),
+    ] {
+        assert_eq!(
+            cli_compile_data(&providers(invalid), &mut 6),
+            Err("rustc_cli_compile_data")
+        );
+    }
+}
+
 fn pinned_rustc_crate_root_mapper(code: &slug_build_api_v2::CallableCode) -> bool {
     // DefP::signature_span covers the name through the last parameter.
     code.name == "_get_crate_root_path"
