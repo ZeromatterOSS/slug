@@ -9,6 +9,7 @@ use slug_bzlmod_v2::RepositoryEnvironmentSnapshotKey;
 use slug_bzlmod_v2::SelectedLabelSourceKey;
 use slug_bzlmod_v2::SelectedScratchError;
 use slug_bzlmod_v2::SelectedScratchExternalPath;
+use slug_bzlmod_v2::SelectedScratchOperation;
 use slug_bzlmod_v2::SelectedScratchPolicy;
 use slug_bzlmod_v2::SelectedScratchPrefix;
 use slug_bzlmod_v2::SelectedScratchResources;
@@ -423,16 +424,38 @@ impl Key for ExtensionDiscoveryKey {
         cancellation: &CancellationContext,
     ) -> Self::Value {
         let authority = active_discovery(ctx, &self.0).await?;
-        evaluate(
+        let probe = authority.probe_scratch_child;
+        if probe && self.0.process_index() != 0 {
+            return Err(ReplayError::Foreign.into());
+        }
+        let outcome = evaluate(
             ctx,
             &self.0,
             cancellation,
             EvaluationMode::Discover {
                 authority: &authority,
-                checkpoint_only: self.0.process_index() < authority.completed(self.0.owner()),
+                checkpoint_only: probe
+                    || self.0.process_index() < authority.completed(self.0.owner()),
             },
         )
-        .await
+        .await?;
+        // No new demand (including a download) or terminal can escape the
+        // retry. The recorded path must actually have a child operation.
+        if probe {
+            let SourcePreparationOutcome::Complete(Evaluation::Checkpoint(observed)) = &outcome
+            else {
+                return Err(SelectedScratchPrefixError::unsupported());
+            };
+            let prefix = observed.prefix();
+            if prefix.process_index() != 0
+                || !prefix
+                    .operations()
+                    .any(|op| matches!(op, SelectedScratchOperation::Child { .. }))
+            {
+                return Err(SelectedScratchPrefixError::unsupported());
+            }
+        }
+        Ok(outcome)
     }
 
     fn equality(_: &Self::Value, _: &Self::Value) -> bool {
@@ -543,6 +566,9 @@ pub(crate) async fn ordinary_checkpoint_authority(
 ) -> Result<Option<(Arc<SelectedExtensionDiscovery>, Instant)>, SelectedScratchPrefixError> {
     if key.is_ordinary() {
         let authority = active_ordinary_checkpoint(ctx, key).await?;
+        if authority.probe_scratch_child {
+            return Err(ReplayError::Inactive.into());
+        }
         return Ok(Some((authority, discovery_deadline(ctx)?)));
     }
     Ok(None)
@@ -567,6 +593,10 @@ pub(crate) async fn reobserve_ordinary_checkpoint(
     expected_authority: Option<&SelectedExtensionProcessInput>,
 ) -> Result<Outcome, SelectedScratchPrefixError> {
     let authority = active_ordinary_checkpoint(ctx, key).await?;
+    // Only an explicit claim can re-observe the refusal-only checkpoint.
+    if authority.probe_scratch_child && expected_authority.is_none() {
+        return Err(ReplayError::Inactive.into());
+    }
     if expected_authority.is_some_and(|expected| {
         !matches!(expected, SelectedExtensionProcessInput::Discover(expected)
             if Arc::ptr_eq(expected, &authority))
@@ -619,6 +649,10 @@ pub async fn claim_discovered_extension_checkpoint(
     }
 }
 
+pub(super) fn discard_print() -> &'static dyn PrintHandler {
+    &DiscardPrint
+}
+
 pub(super) async fn compute_observed_owner(
     ctx: &mut DiceComputations<'_>,
     owner: &HostSelectedExtensionOwnerPureKey,
@@ -650,6 +684,12 @@ pub(super) async fn compute_observed_owner(
             }
             SelectedExtensionProcessInput::First(key) => first_process_need(ctx, &key).await,
             SelectedExtensionProcessInput::Discover(discovery) => {
+                if discovery.probe_scratch_child
+                    && let Some(pure) =
+                        try_owner_pure(ctx, owner, PureInvocationsMode::Observed, true).await
+                {
+                    return (pure, false);
+                }
                 let key = HostSelectedExtensionScratchPrefixKey::ordinary(
                     owner.workspace.dupe(),
                     owner.owner.clone(),

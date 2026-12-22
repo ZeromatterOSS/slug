@@ -1300,6 +1300,11 @@ mod native {
                 && matches!(self.launcher, RepositoryWorkspaceLauncher::Installed(_))
         }
 
+        pub(in crate::runtime::dice) fn has_unstaged_installed_launcher(&self) -> bool {
+            self.workspace_staging.is_none()
+                && matches!(self.launcher, RepositoryWorkspaceLauncher::Installed(_))
+        }
+
         pub(in crate::runtime::dice) fn installed_with_cquery_staging(
             helper: &'static [u8],
             retain_decoded_archives: bool,

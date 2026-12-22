@@ -180,6 +180,7 @@ pub struct SelectedExtensionDiscovery {
     pub(super) workspace: NormalizedAbsolutePath,
     pub(super) policy: slug_bzlmod_v2::SelectedScratchPolicy,
     pub(super) origin: SelectedExtensionCommandOrigin,
+    pub(super) probe_scratch_child: bool,
     generation: usize,
     histories: Option<BudgetedImageBlock<Vec<SelectedExtensionReplay>>>,
 }
@@ -1005,10 +1006,29 @@ impl SelectedExtensionProcessInput {
         workspace: NormalizedAbsolutePath,
         policy: slug_bzlmod_v2::SelectedScratchPolicy,
     ) -> Self {
+        Self::discovery(workspace, policy, false)
+    }
+
+    /// Keep ordinary pure evaluation. A missing scratch get_child may only
+    /// produce a first checkpoint for refusal by the owning command.
+    pub fn probe_scratch_child(workspace: NormalizedAbsolutePath) -> Self {
+        Self::discovery(workspace, SelectedScratchPolicy::plain(), true)
+    }
+
+    pub fn probes_scratch_child(&self) -> bool {
+        matches!(self, Self::Discover(discovery) if discovery.probe_scratch_child)
+    }
+
+    fn discovery(
+        workspace: NormalizedAbsolutePath,
+        policy: SelectedScratchPolicy,
+        probe_scratch_child: bool,
+    ) -> Self {
         Self::Discover(Arc::new(SelectedExtensionDiscovery {
             workspace,
             policy,
             origin: SelectedExtensionCommandOrigin(Arc::new(())),
+            probe_scratch_child,
             generation: 0,
             histories: None,
         }))
@@ -1030,6 +1050,9 @@ impl SelectedExtensionProcessInput {
         let Self::Discover(discovery) = self else {
             return Err(ReplayError::Inactive.into());
         };
+        if discovery.probe_scratch_child {
+            return Err(ReplayError::Inactive.into());
+        }
         let key = observed.checkpoint_key();
         let previous = discovery.history(key.owner());
         if key.workspace() != &discovery.workspace
@@ -1060,6 +1083,9 @@ impl SelectedExtensionProcessInput {
         let Self::Discover(discovery) = self else {
             return Err(ReplayError::Inactive.into());
         };
+        if discovery.probe_scratch_child {
+            return Err(ReplayError::Inactive.into());
+        }
         let prefix = next.result().prefix();
         if prefix.workspace().normalized_ref() != &discovery.workspace
             || prefix.policy() != &discovery.policy

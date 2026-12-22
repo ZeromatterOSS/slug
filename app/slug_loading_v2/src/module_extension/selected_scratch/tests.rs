@@ -699,3 +699,181 @@ ext = module_extension(implementation=impl, environ=['FACTOR', 'MISSING', 'FACTO
         assert_eq!(ordinary_checkpoint_prints(&tracker, "ordinary terminal"), 0);
     }
 }
+
+async fn enable_scratch_child_probe(
+    tx: dice::DiceTransaction,
+    key: &HostSelectedExtensionOwnerPureObservationKey,
+    tracker: &Arc<RepositoryRuleActivationTracker>,
+    resources: &slug_bzlmod_v2::SelectedScratchResources,
+) -> (dice::DiceTransaction, SelectedExtensionProcessInput) {
+    let probe = SelectedExtensionProcessInput::probe_scratch_child(key.0.workspace.dupe());
+    let tx = set_scratch_test_process(
+        tx,
+        tracker,
+        resources,
+        Some(&probe),
+        Some(probe.dupe()),
+        Some(std::time::Instant::now() + std::time::Duration::from_secs(60)),
+    )
+    .await;
+    (tx, probe)
+}
+
+#[tokio::test]
+async fn scratch_child_probe_claims_only_the_current_first_execute_without_replay_authority() {
+    use slug_bzlmod_v2::SelectedScratchOperation;
+
+    let extension = SCRATCH_TEST_EXTENSION.replace("    p =", "    ctx.getenv('MISSING')\n    p =");
+    let (mut tx, key, tracker, resources) =
+        ordinary_checkpoint_test(SCRATCH_TEST_MODULE, &extension).await;
+    let original = tx.compute(&key).await.unwrap();
+    assert!(
+        matches!(&original, SourcePreparationOutcome::Complete(Ok(owner))
+        if owner.result().as_ref().is_err())
+    );
+    tracker.take();
+    let (mut tx, probe) = enable_scratch_child_probe(tx, &key, &tracker, &resources).await;
+    let SourcePreparationOutcome::Need(needs) = tx.compute(&key).await.unwrap() else {
+        panic!("expected the first Execute after the scratch child");
+    };
+    let prefix = needs.only_selected_extension_process_request().unwrap();
+    let claimed = crate::claim_discovered_extension_checkpoint(&mut tx, &probe, prefix)
+        .await
+        .unwrap();
+    assert!(claimed.prefix().same_instance(prefix));
+    assert_eq!(prefix.owner(), &key.0.owner);
+    assert_eq!(prefix.process_index(), 0);
+    assert!(prefix.predecessor().is_none());
+    assert_eq!(
+        claimed.execute_site().unwrap().label(),
+        &CanonicalLabel::parse("@@dep+//:ext.bzl").unwrap()
+    );
+    let operations = prefix.operations().collect::<Vec<_>>();
+    assert!(matches!(operations.as_slice(), [
+        SelectedScratchOperation::Path { .. },
+        SelectedScratchOperation::Child { result, .. },
+        SelectedScratchOperation::File { path: first, blob: before, executable: false },
+        SelectedScratchOperation::File { path: last, blob: after, executable: true },
+    ] if result == first && first == last && result.relative() == "crate/config.json"
+        && before.bytes() == b"earlier" && after.bytes() == b"final"));
+    assert_eq!(
+        prefix.process().arguments()[2].spelling(),
+        "/__slug_module/crate/config.json"
+    );
+    assert!(probe.ordinary_predecessor(&claimed, &resources).is_err());
+    let checkpoint = claimed.checkpoint_key();
+    assert!(
+        crate::compute_selected_scratch_prefix(&mut tx, &checkpoint)
+            .await
+            .is_err()
+    );
+    let tools = crate::SelectedExtensionToolSourceRequestsKey::new(
+        checkpoint,
+        slug_bzlmod_v2::SelectedToolSourcesPolicy::new(
+            &[slug_bzlmod_v2::SelectedToolOperand {
+                role: slug_bzlmod_v2::SelectedToolRole::Generator,
+                argument_index: 0,
+            }],
+            slug_workspace_v2::ElfMetadataPolicy::default(),
+        )
+        .unwrap(),
+    );
+    assert!(
+        crate::compute_selected_tool_source_requests(&mut tx, &tools)
+            .await
+            .is_err()
+    );
+    let fresh = SelectedExtensionProcessInput::probe_scratch_child(key.0.workspace.dupe());
+    assert!(
+        crate::claim_discovered_extension_checkpoint(&mut tx, &fresh, prefix)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        ordinary_checkpoint_prints(&tracker, "private attempt must not publish"),
+        0
+    );
+    tx = set_scratch_test_process(tx, &tracker, &resources, None, None, None).await;
+    let restored = tx.compute(&key).await.unwrap();
+    assert!(HostSelectedExtensionOwnerPureObservationKey::equality(
+        &original, &restored
+    ));
+}
+
+#[tokio::test]
+async fn scratch_child_probe_preserves_pure_paths_reflection_errors_and_prints() {
+    for (body, success) in [
+        (
+            "if str(p) != 'crate' or hasattr(p, 'get_child') or hasattr(ctx, 'file'):\n        fail('changed pure receiver')",
+            true,
+        ),
+        (
+            "fail('Object of type `module_extension_scratch_path` has no attribute `get_child`')",
+            false,
+        ),
+        ("p.other_child('x')", false),
+        ("str(p).get_child('x')", false),
+    ] {
+        let extension = format!(
+            "def impl(ctx):\n    print('pure')\n    p = ctx.path('crate')\n    {body}\next = module_extension(implementation=impl, environ=['FACTOR','MISSING','FACTOR'])\n"
+        );
+        let (mut tx, key, tracker, resources) =
+            ordinary_checkpoint_test(SCRATCH_PROVENANCE_DOWNLOAD_MODULE, &extension).await;
+        let original = tx.compute(&key).await.unwrap();
+        assert!(
+            matches!(&original, SourcePreparationOutcome::Complete(Ok(owner))
+            if owner.result().is_ok() == success),
+            "{body}: {original:?}"
+        );
+        assert_eq!(ordinary_checkpoint_prints(&tracker, "pure"), 1);
+        let (mut tx, _) = enable_scratch_child_probe(tx, &key, &tracker, &resources).await;
+        let observed = tx.compute(&key).await.unwrap();
+        assert!(
+            HostSelectedExtensionOwnerPureObservationKey::equality(&original, &observed),
+            "{body}: {observed:?}"
+        );
+        assert_eq!(ordinary_checkpoint_prints(&tracker, "pure"), 1);
+    }
+}
+
+#[tokio::test]
+async fn scratch_child_probe_refuses_new_needs_early_execute_and_scratch_only_completion() {
+    const DOWNLOAD: &str =
+        "ctx.download(url='file:///generator', output=ctx.path('tool'), sha256='00' * 32)";
+    for (before, after, ordinary_download) in [
+        (DOWNLOAD, "ctx.execute(['generator'])", true),
+        ("", DOWNLOAD, false),
+        ("", "ctx.getenv('UNOBSERVED')", false),
+        (
+            "if hasattr(ctx, 'execute'):\n        ctx.execute(['generator'])",
+            "pass",
+            false,
+        ),
+        ("", "ctx.file(p, 'scratch only')", false),
+        (
+            "if hasattr(ctx, 'file'):\n        return None",
+            "pass",
+            false,
+        ),
+    ] {
+        let extension = format!(
+            "def impl(ctx):\n    print('speculative')\n    {before}\n    p = ctx.path('crate').get_child('config.json')\n    {after}\next = module_extension(implementation=impl, environ=['FACTOR','MISSING','FACTOR'])\n"
+        );
+        let (tx, key, tracker, resources) =
+            ordinary_checkpoint_test(SCRATCH_PROVENANCE_DOWNLOAD_MODULE, &extension).await;
+        let (mut tx, _) = enable_scratch_child_probe(tx, &key, &tracker, &resources).await;
+        let outcome = tx.compute(&key).await.unwrap();
+        if ordinary_download {
+            assert!(matches!(&outcome, SourcePreparationOutcome::Need(needs)
+                if needs.selected_extension_downloads().len() == 1
+                    && needs.selected_extension_process_request().is_none()));
+        } else {
+            assert!(
+                matches!(&outcome, SourcePreparationOutcome::Complete(Ok(owner))
+                if owner.result().as_ref().is_err()),
+                "{extension}: {outcome:?}"
+            );
+        }
+        assert_eq!(ordinary_checkpoint_prints(&tracker, "speculative"), 0);
+    }
+}

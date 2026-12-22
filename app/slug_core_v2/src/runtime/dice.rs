@@ -9448,6 +9448,13 @@ impl WorkspaceRuntime {
         ))]
         let driven = match &self.installed_cquery_admission {
             Some(admission) => self.drive_installed_configured_replay(request, root, admission),
+            None if self
+                .general_workspaces
+                .as_ref()
+                .is_some_and(|runtime| runtime.has_unstaged_installed_launcher()) =>
+            {
+                self.drive_installed_cquery_without_admission(request, root)
+            }
             None => self.drive_command(request, root),
         };
         #[cfg(not(all(
@@ -10290,7 +10297,7 @@ impl NativeDemandCommand<'_> {
         if let Some(memo) = &self.extension_replay_memo {
             data.data.set(memo.clone());
         }
-        if self.is_ordinary_extension_command() {
+        if self.has_extension_discovery_input() {
             let scope = self.extension_discovery_scope()?;
             data.data
                 .set(slug_loading_v2::SelectedScratchPreparationDeadline::new(

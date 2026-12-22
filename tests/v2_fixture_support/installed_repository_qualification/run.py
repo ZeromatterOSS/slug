@@ -2,6 +2,7 @@
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 import fcntl
 import json
 import mmap
@@ -24,6 +25,10 @@ from tools.v2_oracle_lib.bounded_process import capture
 
 LABEL = re.compile(rb"//:installed_qualification \(slugcfg-v2:[0-9a-f]{64}\)\n")
 WITNESS = re.compile(rb"confinement-ok ([AB]) ([0-9a-f]{32})\n")
+REFUSAL = (b'{"error":"cquery_runtime_error","command":"cquery","message":"typed cquery command failed: '
+           b'selected extension process checkpoint was refused '
+           b'(ordinal=0 stage=admission reason=selected extension execution is disabled)","runtime_mode":"')
+DAEMON_REFUSAL = re.compile(re.escape(REFUSAL) + rb'daemon","invalidated_files":(?:0|[1-9][0-9]*)}\n')
 HELPER_LIMIT = 1024 * 1024
 HELPER_SEALS = fcntl.F_SEAL_SEAL | fcntl.F_SEAL_WRITE | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_GROW
 
@@ -78,7 +83,8 @@ def qualify(binary, parent):
     check_host()
     with supervised_scratch_directory(parent) as evidence:
         pid, contender_pid = _run_checks(binary, evidence)
-    print(f"Passed one-shot, retained A/A/B/A on daemon {pid}, and contended daemon {contender_pid}")
+    print(f"Passed one-shot, retained A/A/B/A and checkpoint refusal/recovery on daemon {pid}, "
+          f"and contended daemon {contender_pid}")
 
 
 def prepare_workspace(destination, host_input):
@@ -99,6 +105,36 @@ def check_witness(name, stderr, expected, seen):
     if match[2] in seen:
         raise RuntimeError(f"{name} repeated an earlier Execute witness")
     seen.add(match[2])
+
+
+@contextmanager
+def pending_extension(workspace):
+    extension = workspace / "ext.bzl"
+    original = extension.read_bytes()
+    marker = b'def _extension(_ctx):\n    _proof(name = "proof")\n'
+    if original.count(marker) != 1:
+        raise ValueError("expected one qualification extension")
+    pending = b'''def _extension(ctx):
+    print("speculative extension print")
+    p = ctx.path("config").get_child("input")
+    ctx.file(p, "earlier", executable = False)
+    ctx.file(p, "final", executable = True)
+    _proof(name = "proof")
+    ctx.execute(["generator", p])
+    fail("unexpected extension continuation")
+'''
+    try:
+        extension.write_bytes(original.replace(marker, pending))
+        yield
+    finally:
+        extension.write_bytes(original)
+
+
+def check_checkpoint(result, *, daemon):
+    # Match the full error frame to exclude speculative prints and repository witnesses.
+    refused = DAEMON_REFUSAL.fullmatch(result.stderr) if daemon else result.stderr == REFUSAL + b'one-shot"}\n'
+    if result.returncode != 2 or result.stdout or not refused:
+        raise RuntimeError(f"expected extension admission refusal ({result.returncode}): {result.stderr[-512:]!r}")
 
 
 def _run_checks(binary: Path, evidence: Path) -> tuple[int, int]:
@@ -139,6 +175,8 @@ def _run_checks(binary: Path, evidence: Path) -> tuple[int, int]:
     one_shot = prepare_workspace(evidence / "one-shot", host_input)
     target, witness = cquery("one-shot", one_shot)
     check_witness("one-shot", witness, b"A", seen)
+    with pending_extension(one_shot):
+        check_checkpoint(invoke(one_shot), daemon=False)
 
     workspace = prepare_workspace(evidence / "daemon-workspace", host_input)
     foreign = prepare_workspace(evidence / "other-workspace", host_input)
@@ -156,18 +194,29 @@ def _run_checks(binary: Path, evidence: Path) -> tuple[int, int]:
                 or error.get("runtime_mode") != "daemon"
                 or error.get("message") != "managed daemon workspace mismatch"):
             raise RuntimeError("installed daemon accepted a foreign workspace")
-        # Keep the first retry byte-for-byte unchanged, then edit only the
-        # sibling Host file. Its absolute path in the rule stays constant.
-        for name, expected in (("unchanged", b"A"), ("edited", b"B"), ("restored", b"A")):
-            if name != "unchanged":
-                host_input.write_bytes(expected)
-            current, witness = cquery(name, workspace, base=base)
-            check_witness(name, witness, expected, seen)
+
+        def check_generation():
             daemon.sample()
             if bundled_helper(pid, binary) != helper:
                 raise RuntimeError("installed daemon replaced its bundled helper after startup")
+
+        def retained(name, expected):
+            current, witness = cquery(name, workspace, base=base)
+            check_witness(name, witness, expected, seen)
+            check_generation()
             if current != first:
                 raise RuntimeError("retained Cquery changed the qualification target projection")
+
+        # Keep the first retry byte-for-byte unchanged, then edit only the sibling Host file.
+        retained("unchanged", b"A")
+        for name, expected in (("edited", b"B"), ("restored", b"A")):
+            host_input.write_bytes(expected)
+            retained(name, expected)
+        with pending_extension(workspace):
+            for _ in range(2):
+                check_checkpoint(invoke(workspace, base=base), daemon=True)
+                check_generation()
+        retained("recovered", b"A")
 
     base = evidence / "contended"
     with InstalledDaemon(base, binary) as daemon:

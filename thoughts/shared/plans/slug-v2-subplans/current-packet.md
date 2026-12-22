@@ -6,15 +6,14 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 
 ## Next check
 
-Use the installed no-admission Cquery fixture from `e9f7ced67` to reach
-the [blocked scratch consumer](wp1225-production-crate-scratch-2026-11-30.json).
-Preserve pure owners. Only a typed missing scratch `get_child` may trigger
-a second evaluation of that owner under live checkpoint authority.
-Require a Child and the first Execute, then refuse before preparation.
-Reject new Needs and terminal results from the retry. On failure, separate
-an earlier observation or budget refusal from recorder divergence.
-Check for leaked output and verify fresh recovery on the same daemon.
-Keep protected replay, generic Disabled and the command clock unchanged.
+On the installed no-admission `cquery //app/slug_cli_v2:slug` below,
+identify the first blocked Execute from the live owner, source digest,
+call span and ordinal. Compare the executable member, verb and issued tool
+operands with the [pinned admission](../../../../app/slug_core_v2/src/runtime/installed_cquery_admission.rs).
+Expect the locked Query. Distinguish an absent witness from a different
+branch or a resource refusal. Reuse existing checks and keep this comparison
+outside launch authority. Review the ordinary source and runtime policy
+before permitting preparation. Keep the 27 s clock and generic Disabled.
 
 ## Protected replay
 
@@ -56,14 +55,25 @@ identity before comparing the old rows. Coverage can vary between runs.
 
 ## Current result and next checks
 
-Clean `bf9904d6e` plus fixture tree `7d8151ee7` passed the
+Clean `359edc589` plus tree `a04da2b2c` passed the
 [installed launcher qualification](../../../../tests/v2_fixture_support/installed_repository_qualification/README.md)
-in 0.68 s (Linux O3 image `9aa5dd8c…`, bundled helper, no bootstrap or
-Cquery admission). The same daemon, helper, workspace, command and target
-observed the Host file as A, A, B, A. All seven successful requests,
-including one-shot and two contending clients, forwarded distinct child
-nonces. Foreign workspace refusal, confinement and retirement passed.
-Generic startup still uses Disabled Execute.
+in 0.76 s (Linux O3 image `78b799e0…`, bundled helper, no admission).
+Image `9aa5dd8c…` reproduced the prior missing scratch `get_child`.
+The new one-shot and two retained requests refused ordinal zero at
+admission with no speculative print, witness or target. A/A/B/A and
+recovery used the same daemon and sealed helper. All eight successful
+requests including contention produced fresh nonces. Foreign workspace
+refusal, confinement and retirement passed.
+
+The same image ran retained `cquery //app/slug_cli_v2:slug` on the clean
+tree with the 565-object local fixture, lockfile mode off and nightly
+release flags. It reached the same refusal in 8.00 s (exit 2, empty stdout,
+265 stderr bytes, `80d53be3…`). This advances the [previous frontier](wp1225-production-crate-scratch-2026-11-30.json).
+The Slug-native check retries only an owner's typed missing scratch child
+after pure observations settle. It requires a recorded Child and first
+Execute, suppresses new Needs, calls and events, and denies preparation
+and replay. Reflection can change branches. Neither source-site agreement
+nor a successful launch follows from the refusal.
 
 Clean `e9f7ced67` plus tree `427c3a74d` passed the installed comparison
 in 1,410 s (Linux O3 image `221c5d51…`). Bazel 9.2 graph `6a2eefc0…`

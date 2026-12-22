@@ -764,6 +764,34 @@ fn bootstrap_graph_clock_admits_only_the_exact_graph_selectors() {
 }
 
 impl WorkspaceRuntime {
+    /// Record a first blocked scratch consumer without granting tool preparation,
+    /// a staging directory, replay or a different Source clock.
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    pub(super) fn drive_installed_cquery_without_admission(
+        &self,
+        request: NativeDemandRequestInputBundle,
+        root: CqueryCommandRoot,
+    ) -> Result<DrivenCommand<CqueryCommandTerminal>, NativeDemandSessionError> {
+        let preflight = self.begin_native_demand_command_with_inputs(request)?;
+        let mut guard = NativeDemandAbortGuard::new(preflight.into_command());
+        let command = guard.command.as_mut().expect("live installed cquery");
+        command.selected_extension_process = Some(
+            slug_loading_v2::SelectedExtensionProcessInput::probe_scratch_child(
+                self.repository_materializer.workspace().dupe(),
+            ),
+        );
+        match self.drive_guarded_command_attempts(root, guard, None, None, None)? {
+            NativeCommandOutcome::Complete(command) => Ok(command),
+            NativeCommandOutcome::Prepared(_) | NativeCommandOutcome::Claimed(_) => {
+                Err(NativeDemandSessionError::SelectedExtensionProcessRefused)
+            }
+        }
+    }
+
     #[cfg(all(
         target_os = "linux",
         target_arch = "x86_64",
@@ -1256,6 +1284,14 @@ impl NativeDemandCommand<'_> {
         self.extension_stage_parent.is_some()
     }
 
+    pub(super) fn has_extension_discovery_input(&self) -> bool {
+        self.is_ordinary_extension_command()
+            || self
+                .selected_extension_process
+                .as_ref()
+                .is_some_and(slug_loading_v2::SelectedExtensionProcessInput::probes_scratch_child)
+    }
+
     #[cfg(all(
         target_os = "linux",
         target_arch = "x86_64",
@@ -1312,7 +1348,7 @@ impl NativeDemandCommand<'_> {
         prefix: &slug_bzlmod_v2::SelectedScratchPrefix,
     ) -> Result<slug_loading_v2::ObservedSelectedExtensionScratchPrefix, NativeDemandSessionError>
     {
-        if self.is_ordinary_extension_command() {
+        if self.has_extension_discovery_input() {
             let refused = |reason: String| {
                 NativeDemandSessionError::SelectedExtensionCheckpointRefused {
                     ordinal: prefix.process_index(),
@@ -1333,6 +1369,17 @@ impl NativeDemandCommand<'_> {
                     .await
                     .map_err(|error| refused(format!("{error:?}")))?;
             self.runtime.validate_selected_command_scope(scope)?;
+            if input.probes_scratch_child() {
+                // Fail inside the attempt. Its owner drops the transaction and
+                // drains and aborts the command before returning this error.
+                return Err(
+                    NativeDemandSessionError::SelectedExtensionCheckpointRefused {
+                        ordinal: observed.prefix().process_index(),
+                        stage: "admission",
+                        reason: "selected extension execution is disabled".into(),
+                    },
+                );
+            }
             return Ok(observed);
         }
         let Some(slug_loading_v2::SelectedExtensionProcessInput::First(key)) =

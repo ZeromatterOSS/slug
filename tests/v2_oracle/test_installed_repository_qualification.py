@@ -1,9 +1,34 @@
+import json
+from subprocess import CompletedProcess
 import unittest
 
+from tests.v2_fixture_support.installed_repository_qualification.run import check_checkpoint
 from tests.v2_fixture_support.installed_repository_qualification.run import check_witness
 
 
 class InstalledRepositoryWitnessTest(unittest.TestCase):
+    def test_only_the_ordinal_zero_admission_refusal_may_reach_the_client(self):
+        error = dict(error="cquery_runtime_error", command="cquery",
+                     message="typed cquery command failed: selected extension process checkpoint was refused "
+                             "(ordinal=0 stage=admission reason=selected extension execution is disabled)",
+                     runtime_mode="one-shot")
+        one = json.dumps(error, separators=(",", ":")).encode() + b"\n"
+        error.update(runtime_mode="daemon", invalidated_files=12)
+        retained = json.dumps(error, separators=(",", ":")).encode() + b"\n"
+        check_checkpoint(CompletedProcess([], 2, b"", one), daemon=False)
+        check_checkpoint(CompletedProcess([], 2, b"", retained), daemon=True)
+        for status, stdout, stderr in (
+            (0, b"", retained), (2, b"target\n", retained), (2, b"", one),
+            (2, b"", retained.replace(b"ordinal=0", b"ordinal=1")),
+            (2, b"", retained.replace(b"stage=admission", b"stage=claim")),
+            (2, b"", retained.replace(b"disabled", b"unavailable")),
+            (2, b"", retained.replace(b"12}", b"true}")),
+            (2, b"", b"speculative extension print\n" + retained),
+            (2, b"", retained + b"confinement-ok A " + b"0" * 32 + b"\n"),
+        ):
+            with self.subTest(stderr=stderr), self.assertRaises(RuntimeError):
+                check_checkpoint(CompletedProcess([], status, stdout, stderr), daemon=True)
+
     def test_same_bytes_require_a_new_execution_after_reuse_and_reversion(self):
         seen = set()
         first = b"confinement-ok A " + b"0" * 32 + b"\n"

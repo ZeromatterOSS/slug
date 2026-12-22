@@ -1250,14 +1250,35 @@ fn generated_repository_label_refusal(label: &CanonicalLabel, site: &str) -> Str
     )
 }
 
+fn missing_scratch_child(error: &starlark::Error) -> bool {
+    let starlark::ErrorKind::Value(source) = error.kind() else {
+        return false;
+    };
+    matches!(source.downcast_ref::<starlark::values::ValueError>(),
+        Some(starlark::values::ValueError::NoAttr(receiver, attribute))
+            if receiver == "module_extension_scratch_path" && attribute == "get_child")
+}
+
 #[rustfmt::skip]
 async fn compute_owner_pure(ctx: &mut DiceComputations<'_>, key: &HostSelectedExtensionOwnerPureKey, mode: PureInvocationsMode) -> OwnerPureDriver {
+    try_owner_pure(ctx, key, mode, false).await.expect("pure evaluation cannot request discovery")
+}
+
+// None is the private handoff to checkpoint-only discovery. Every pending
+// input, sticky operation error and ordinary terminal keeps its usual priority.
+#[rustfmt::skip]
+async fn try_owner_pure(
+    ctx: &mut DiceComputations<'_>,
+    key: &HostSelectedExtensionOwnerPureKey,
+    mode: PureInvocationsMode,
+    probe_child: bool,
+) -> Option<OwnerPureDriver> {
     let owner_invocation::PreparedOwnerInvocation {
         inputs, first, host, factors, modules, owner, ready, module,
         mut observations, root_usage,
     } = match owner_invocation::prepare_owner_invocation(ctx, key, mode).await {
         Ok(value) => value,
-        Err(outcome) => return outcome,
+        Err(outcome) => return Some(outcome),
     };
     let definition = module.module.get_assigned(inputs.request().parts().1).expect("projection authenticated export").0.downcast::<FrozenModuleExtensionDefinition>().expect("projection authenticated kind");
     let mut ready_paths = SelectedPathReady::default();
@@ -1269,7 +1290,7 @@ async fn compute_owner_pure(ctx: &mut DiceComputations<'_>, key: &HostSelectedEx
         let selected_watch = Arc::new(SelectedWatchInvocation::new());
         let selected_path = match SelectedPathInvocation::new(ready_paths.clone()) {
             Ok(value) => value,
-            Err(error) => return factor_owner_terminal(&factors, owner_complete(Err(source_owner_after(&inputs, Arc::from([]), error)), observations)),
+            Err(error) => return Some(factor_owner_terminal(&factors, owner_complete(Err(source_owner_after(&inputs, Arc::from([]), error)), observations))),
         };
         let selected_getenv = Arc::new(SelectedGetenvInvocation::new(ready_environment.clone()));
         let (returned, calls, capture, pending_download, pending_path, pending_getenv, reads) = {
@@ -1288,27 +1309,31 @@ async fn compute_owner_pure(ctx: &mut DiceComputations<'_>, key: &HostSelectedEx
             evaluator.extra = Some(&repository_rules);
             if let Some(capture) = capture.as_ref() {
                 evaluator.set_print_handler(capture);
+            } else if probe_child {
+                evaluator.set_print_handler(selected_scratch::discard_print());
             }
             let returned = evaluator.eval_function(definition.implementation.to_value(), &[context], &[]);
-            let returned = returned
-                .map_err(|error| CompactString::from(error.to_string()))
-                .and_then(|value| returned_metadata(value).map_err(|error| CompactString::from(error.to_string())));
+            let returned = match returned {
+                Err(error) if probe_child && missing_scratch_child(&error) => None,
+                Err(error) => Some(Err(CompactString::from(error.to_string()))),
+                Ok(value) => Some(returned_metadata(value).map_err(|error| CompactString::from(error.to_string()))),
+            };
             drop(evaluator);
             (returned, repository_rules.records(), capture, selected_download.need(), selected_path.pending(), selected_getenv.pending(), selected_getenv.reads())
         };
         let reads = match reads {
             Ok(reads) => reads,
-            Err(error) => return factor_owner_terminal(&factors, owner_complete(Err(owner_after(&inputs, Arc::from([]), error)), observations)),
+            Err(error) => return Some(factor_owner_terminal(&factors, owner_complete(Err(owner_after(&inputs, Arc::from([]), error)), observations))),
         };
         let invocation_factors = Arc::new(factors.with_dynamic_environment(&reads));
         let pending_getenv = match pending_getenv {
             Ok(pending) => pending,
-            Err(error) => return factor_owner_terminal(&invocation_factors, owner_complete(Err(owner_after(&inputs, Arc::from([]), error)), observations)),
+            Err(error) => return Some(factor_owner_terminal(&invocation_factors, owner_complete(Err(owner_after(&inputs, Arc::from([]), error)), observations))),
         };
         if let Some(name) = pending_getenv {
             let value = match observe_selected_getenv(ctx, &key.workspace, name.clone()).await {
-                SourcePreparationOutcome::Need(need) => return SourcePreparationOutcome::Need(need),
-                SourcePreparationOutcome::Complete(Err(error)) => return factor_owner_terminal(&invocation_factors, owner_complete(Err(owner_after(&inputs, Arc::from([]), error)), observations)),
+                SourcePreparationOutcome::Need(need) => return Some(SourcePreparationOutcome::Need(need)),
+                SourcePreparationOutcome::Complete(Err(error)) => return Some(factor_owner_terminal(&invocation_factors, owner_complete(Err(owner_after(&inputs, Arc::from([]), error)), observations))),
                 SourcePreparationOutcome::Complete(Ok(value)) => value,
             };
             ready_environment.push((name, value));
@@ -1316,54 +1341,56 @@ async fn compute_owner_pure(ctx: &mut DiceComputations<'_>, key: &HostSelectedEx
         }
         let pending_download = match pending_download {
             Ok(pending) => pending,
-            Err(error) => return factor_owner_terminal(&invocation_factors, owner_complete(Err(owner_after(&inputs, Arc::from([]), error)), observations)),
+            Err(error) => return Some(factor_owner_terminal(&invocation_factors, owner_complete(Err(owner_after(&inputs, Arc::from([]), error)), observations))),
         };
         if let Some(need) = pending_download {
-            return SourcePreparationOutcome::Need(SourcePreparationNeeds::selected_extension_download((*need).clone()));
+            return Some(SourcePreparationOutcome::Need(SourcePreparationNeeds::selected_extension_download((*need).clone())));
         }
         let pending_path = match pending_path {
             Ok(pending) => pending,
-            Err(error) => return factor_owner_terminal(&invocation_factors, owner_complete(Err(owner_after(&inputs, Arc::from([]), error)), observations)),
+            Err(error) => return Some(factor_owner_terminal(&invocation_factors, owner_complete(Err(owner_after(&inputs, Arc::from([]), error)), observations))),
         };
         // A successful download is part of the selected closure even when
         // later Starlark evaluation, watch or Label preparation fails.
         let used = match selected_download.used() {
             Ok(used) => used,
-            Err(error) => return factor_owner_terminal(&invocation_factors, owner_complete(Err(owner_after(&inputs, Arc::from([]), error)), observations)),
+            Err(error) => return Some(factor_owner_terminal(&invocation_factors, owner_complete(Err(owner_after(&inputs, Arc::from([]), error)), observations))),
         };
         if let Some(used) = used {
             if let Err(error) = ctx.compute(&UsedDownloadRequestKey::new(used)).await {
-                return factor_owner_terminal(&invocation_factors, owner_complete(Err(owner_after(&inputs, calls, error.to_string())), observations));
+                return Some(factor_owner_terminal(&invocation_factors, owner_complete(Err(owner_after(&inputs, calls, error.to_string())), observations)));
             }
         }
         let watched = match selected_watch.called() {
             Ok(watched) => watched,
-            Err(error) => return factor_owner_terminal(&invocation_factors, owner_complete(Err(owner_after(&inputs, Arc::from([]), error)), observations)),
+            Err(error) => return Some(factor_owner_terminal(&invocation_factors, owner_complete(Err(owner_after(&inputs, Arc::from([]), error)), observations))),
         };
         observations = match observe_selected_watches(ctx, key, &inputs, &first, &calls, &watched, observations).await {
             Ok(observations) => observations,
-            Err(terminal) => return factor_owner_terminal(&invocation_factors, terminal),
+            Err(terminal) => return Some(factor_owner_terminal(&invocation_factors, terminal)),
         };
         if let Some(error) = selected_path.operation_error() {
-            return factor_owner_terminal(&invocation_factors, owner_complete(Err(source_owner_after(&inputs, calls, error)), observations));
+            return Some(factor_owner_terminal(&invocation_factors, owner_complete(Err(source_owner_after(&inputs, calls, error)), observations)));
         }
         if let Some(label) = pending_path {
             let (path, next_observations) = match observe_selected_path_label(ctx, key, &inputs, &first, &calls, &label, observations).await {
                 Ok(value) => value,
-                Err(terminal) => return factor_owner_terminal(&invocation_factors, terminal),
+                Err(terminal) => return Some(factor_owner_terminal(&invocation_factors, terminal)),
             };
             observations = next_observations;
             ready_paths = match ready_paths.append(path) {
                 Ok(value) => value,
-                Err(error) => return factor_owner_terminal(&invocation_factors, owner_complete(Err(source_owner_after(&inputs, calls, error)), observations)),
+                Err(error) => return Some(factor_owner_terminal(&invocation_factors, owner_complete(Err(source_owner_after(&inputs, calls, error)), observations))),
             };
             continue;
         }
+        // Drop speculative calls and prints before retrying this owner.
+        let returned = returned?;
         let result = owner_invocation::finish(inputs, invocation_factors.clone(), calls, returned, root_usage);
         if let Some(capture) = capture {
             ctx.store_evaluation_data(capture.into_batch()).expect("selected owner invocation stores one local Complete event batch");
         }
-        return factor_owner_terminal(&invocation_factors, owner_complete(result, observations));
+        return Some(factor_owner_terminal(&invocation_factors, owner_complete(result, observations)));
     }
 }
 

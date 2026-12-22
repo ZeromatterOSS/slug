@@ -26,7 +26,7 @@ bazel build -c opt --@rules_rust//rust/toolchain/channel=nightly \
 Install `bazel-bin/app/slug_cli_v2/installed_repository_qualification` with
 mode `0555` to run the same qualification. Both builds embed the helper from
 their own Core dependency graph. The runner assembles the offline registry
-and checks one-shot cquery, four retained cqueries, refusal of a foreign
+and checks one-shot and retained Cqueries, refusal of a foreign
 workspace, and two clients contending for a fresh output base. Successful
 queries must publish the confinement witness and the same target. The runner
 checks the socket peer, retained generation and read-only sealed helper
@@ -41,6 +41,14 @@ nonce in each output detects replay even when the bytes recur. The nonce
 is never a command argument or a repository file. This checks the installed
 launcher without bootstrap or Cquery admission. Use the default example
 features shown above.
+
+The runner temporarily replaces the module extension in each disposable
+workspace. It derives a scratch child path, overwrites a file, registers a
+provisional repository and requests Execute. The one-shot request and two
+consecutive retained requests must each refuse execution at ordinal zero
+during admission. No target, print or repository witness may escape.
+After restoring the original extension, the runner requires the same
+target and a fresh A witness on the same daemon and sealed helper.
 
 The first payload checks retired capabilities, no-new-privileges, seccomp,
 and closed setup descriptors. Its Unix socket attempt must return `EPERM`
