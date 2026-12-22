@@ -20,6 +20,8 @@ use crate::runtime::installed_cquery_admission::InstalledCqueryAdmission;
 
 #[path = "locked_query/generate.rs"]
 mod generate;
+#[path = "locked_query/outputs.rs"]
+mod outputs;
 #[path = "locked_query/prepared.rs"]
 mod prepared;
 #[path = "locked_query/qualification.rs"]

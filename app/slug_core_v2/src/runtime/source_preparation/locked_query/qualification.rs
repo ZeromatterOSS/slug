@@ -1,4 +1,4 @@
-//! Only the two-site check can resume after Query. All checks discard the command.
+//! Only two-site checks can resume after Query. All checks discard the command.
 use std::time::Duration;
 use std::time::Instant;
 
@@ -19,6 +19,7 @@ pub(in crate::runtime::dice) enum LockedQueryRequest {
     Prepare(&'static [u8]),
     LaunchOnce(&'static [u8]),
     PrepareGenerate(&'static [u8]),
+    LaunchPair(&'static [u8]),
 }
 
 fn refused(reason: &'static str) -> NativeDemandSessionError {
@@ -35,7 +36,7 @@ impl WorkspaceRuntime {
         mut request: NativeDemandRequestInputBundle,
         root: CqueryCommandRoot,
         authorization: LockedQueryRequest,
-    ) -> Result<Duration, NativeDemandSessionError> {
+    ) -> Result<(Duration, Option<usize>), NativeDemandSessionError> {
         if self.blocked_query_comparison.is_none()
             || self.installed_cquery_admission.is_some()
             || self.installed_bootstrap_build
@@ -51,21 +52,7 @@ impl WorkspaceRuntime {
         }
         // The qualification policy is explicit, command-local and independent
         // of the observed site's comparison data.
-        let (policy, approval) = match authorization {
-            LockedQueryRequest::Prepare(bytes) => (
-                InstalledCqueryAdmission::parse(bytes)
-                    .map_err(NativeDemandSessionError::Computation)?,
-                None,
-            ),
-            LockedQueryRequest::LaunchOnce(bytes) => {
-                let (policy, approval) = launch::Approval::parse(bytes)?;
-                (policy, Some(approval))
-            }
-            LockedQueryRequest::PrepareGenerate(bytes) => {
-                let (policy, approval) = launch::Approval::parse_handoff(bytes)?;
-                (policy, Some(approval))
-            }
-        };
+        let (policy, approval) = launch::Approval::parse(authorization)?;
         let (runtime, guest) = policy
             .policies(&root.workspace, self.image_resources.descriptor_budget())
             .map_err(NativeDemandSessionError::Computation)?;
@@ -107,11 +94,11 @@ impl WorkspaceRuntime {
                 .unwrap_or_else(|| refused("live_session_after_discard")));
         }
         self.check_child_retirement(&prior, &scope)?;
-        result?;
+        let generated = result?;
         if scope.first_error() != Some(source_service::SourceServiceError::Cancelled) {
             return Err(refused("missing_scope_cancellation"));
         }
-        Ok(elapsed)
+        Ok((elapsed, generated))
     }
 
     pub(in crate::runtime::dice) fn start_child_preparation(
@@ -150,7 +137,7 @@ impl WorkspaceRuntime {
         guard: NativeDemandAbortGuard<'a>,
         policy: &InstalledCqueryAdmission,
         permit: Option<LaunchPermit>,
-    ) -> Result<(), NativeDemandSessionError> {
+    ) -> Result<Option<usize>, NativeDemandSessionError> {
         let NativeCommandOutcome::Claimed(mut claim) =
             self.drive_guarded_command_attempts(root.clone(), guard, None, None, None)?
         else {
@@ -185,7 +172,7 @@ impl WorkspaceRuntime {
             return active.execute_locked_query(permit, root, policy, inputs);
         }
         active.discard()?;
-        checked.map(drop).map_err(refused)
+        checked.map(|_| None).map_err(refused)
     }
 
     fn check_child_retirement(

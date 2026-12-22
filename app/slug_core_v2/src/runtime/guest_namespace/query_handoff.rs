@@ -21,26 +21,26 @@ impl ActiveSelectedExtension<'_> {
         root: CqueryCommandRoot,
         policy: &InstalledCqueryAdmission,
         inputs: [slug_workspace_v2::FileContentDigest; 3],
-    ) -> Result<(), NativeDemandSessionError> {
+    ) -> Result<Option<usize>, NativeDemandSessionError> {
         let handoff = permit.is_handoff();
         let result = (|| {
             permit.check(self.guard.command(), &self.view)?;
             // A capture failure can follow execution. Never retry.
             eprintln!("SLUG_LOCKED_QUERY_DISPATCH ordinal=0");
             let mut observation = self.dispatch_selected_view(None, handoff)?;
-            permit.finish(self.guard.command(), &self.view, &observation)?;
+            let generate = permit.finish(self.guard.command(), &self.view, &observation)?;
             if handoff {
                 self.record_selected_process(&mut observation, None)
-                    .map(Some)
+                    .map(|replay| Some((replay, generate)))
             } else {
                 Ok(None)
             }
         })();
-        let replay = match result {
-            Ok(Some(replay)) => replay,
+        let (mut replay, generate) = match result {
+            Ok(Some(pair)) => pair,
             other => {
                 self.discard()?;
-                return other.map(drop);
+                return other.map(|_| None);
             }
         };
 
@@ -84,12 +84,11 @@ impl ActiveSelectedExtension<'_> {
             }
             Ok(expected)
         })();
-        drop(advanced);
         let tools = match check {
             Ok(tools) => tools,
             Err(error) => return claim.guard.abort(error),
         };
-        let active = claim.prepare(tools)?;
+        let mut active = claim.prepare(tools)?;
         let prefix = active
             .view
             .facts()
@@ -100,6 +99,9 @@ impl ActiveSelectedExtension<'_> {
         let checked = if !matches!(
             active.require_process_execution(),
             Err(NativeDemandSessionError::SelectedExtensionProcessRefused)
+        ) || !SelectedExtensionProcessInputKey::equality(
+            &advanced,
+            &active.guard.command().selected_extension_process,
         ) || !prefix.predecessor().is_some_and(|p| p.same_instance(query))
         {
             Err("generate_authority")
@@ -112,9 +114,23 @@ impl ActiveSelectedExtension<'_> {
                     .ok_or("changed_workspace_data")
             })
         };
+        drop(advanced);
+        // Only the one-use successor permit can enter this branch. No
+        // Generate result is authorized for replay or returned to DICE.
+        let result = checked.map_err(refused).and_then(|()| {
+            let Some(permit) = generate else {
+                return Ok(None);
+            };
+            permit.check(active.guard.command(), &active.view, &replay)?;
+            eprintln!("SLUG_LOCKED_GENERATE_DISPATCH ordinal=1");
+            let observation = active.dispatch_selected_view(Some(&mut replay), false)?;
+            permit
+                .finish(active.guard.command(), &active.view, &observation)
+                .map(Some)
+        });
         drop(replay);
         active.discard()?;
-        checked.map_err(refused)
+        result
     }
 
     // Retain only path evidence. Preparation must independently validate

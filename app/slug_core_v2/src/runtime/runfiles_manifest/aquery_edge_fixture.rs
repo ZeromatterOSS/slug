@@ -643,10 +643,44 @@ fn installed_ordinary_prepares_locked_generate_and_discards() {
     );
 }
 
+#[test]
+#[ignore = "requires the offline installed self-workspace and explicit locked pair launch policy"]
+fn installed_ordinary_launches_locked_pair_and_discards() {
+    let fixture = manifest();
+    assert_eq!(
+        fixture["production_edge_profile"],
+        "installed_locked_pair_launch"
+    );
+    let authorization = read_pinned(
+        &fixture,
+        "pair_admission",
+        "pair_admission_sha256",
+        ADMISSION_BYTES,
+    );
+    let (elapsed, entries) = check_ordinary_command(
+        ordinary_query_inputs(&fixture),
+        LockedQueryRequest::LaunchPair(authorization.leak()),
+    );
+    let entries = entries.expect("verified native Generate output");
+    println!(
+        "SLUG_LAUNCHED_PAIR ordinals=0,1 entries={entries} discarded=true elapsed_ms={}",
+        elapsed.as_millis()
+    );
+}
+
 fn check_ordinary_locked_query(
     inputs: FixtureInputs,
     authorization: LockedQueryRequest,
 ) -> std::time::Duration {
+    let (elapsed, entries) = check_ordinary_command(inputs, authorization);
+    assert!(entries.is_none(), "unexpected Generate result");
+    elapsed
+}
+
+fn check_ordinary_command(
+    inputs: FixtureInputs,
+    authorization: LockedQueryRequest,
+) -> (std::time::Duration, Option<usize>) {
     let (request, root) = inputs
         .runtime
         .cquery_command_inputs(
@@ -662,13 +696,13 @@ fn check_ordinary_locked_query(
             inputs.archive_policy.clone(),
         )
         .unwrap();
-    let elapsed = inputs
+    let receipt = inputs
         .runtime
         .qualify_locked_query(request, root, authorization)
         .unwrap_or_else(|error| panic!("locked Query qualification failed: {error}"));
     // A fresh request on this same runtime must still refuse without admission.
     assert_ordinary_query_blocked(inputs);
-    elapsed
+    receipt
 }
 
 fn assert_ordinary_query_blocked(inputs: FixtureInputs) {

@@ -210,6 +210,26 @@ impl InstalledCqueryAdmission {
         let body = bytes
             .strip_prefix(b"slug-locked-query-handoff-v1\n")
             .context("missing locked Query handoff authorization")?;
+        Self::parse_locked_pair(body, expected)
+    }
+
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    pub(super) fn parse_locked_pair_launch(
+        bytes: &'static [u8],
+        expected: SelectedToolSourcesPolicy,
+    ) -> anyhow::Result<Self> {
+        let body = bytes
+            .strip_prefix(b"slug-locked-pair-launch-v1\n")
+            .context("missing locked pair launch authorization")?;
+        Self::parse_locked_pair(body, expected)
+    }
+
+    // Only the reviewed rows are shared. Each caller requires its own authority.
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    fn parse_locked_pair(
+        body: &'static [u8],
+        expected: SelectedToolSourcesPolicy,
+    ) -> anyhow::Result<Self> {
         let policy = Self::parse(body)?;
         let [query, generate] = policy.executions.as_slice() else {
             anyhow::bail!("expected only locked Query then Generate");
@@ -379,10 +399,7 @@ fn single_query_launch_requires_explicit_authority_and_exactly_one_site() {
 }
 
 #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
-#[test]
-fn query_handoff_requires_two_ordered_reviewed_sites_and_separate_authority() {
-    const HEADER: &str = "slug-cquery-admission-v1\nfile\t/etc/ld.so.cache\n";
-    const HANDOFF: &str = "slug-locked-query-handoff-v1\n";
+fn locked_pair_rows() -> (String, String) {
     const SITE: &str = concat!(
         "execute\t@@rules_rust++crate\t@@rules_rust+//crate_universe/private:common_utils.bzl\t",
         "5f1d1693df24dca62b6471927dda84b95dd8e8908d7eea24d6e2402185790eb4\t1875\t1876\t",
@@ -390,6 +407,51 @@ fn query_handoff_requires_two_ordered_reviewed_sites_and_separate_authority() {
     const GENERATOR: &str = "482b82fc521cf3bbc5b4b3946198c0f273608ee63f1691c54c2e7efc3bece656";
     let query = format!("{SITE}0\t{GENERATOR}\tquery\t12\t9\t11\n");
     let generate = format!("{SITE}1\t{GENERATOR}\tgenerate\t24\t21\t23\n");
+    (query, generate)
+}
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+#[test]
+fn locked_pair_launch_requires_its_own_envelope_and_both_pins() {
+    const LAUNCH: &str = "slug-locked-pair-launch-v1\n";
+    let (query, generate) = locked_pair_rows();
+    let bytes = |header: &str, rows: &str| -> &'static [u8] {
+        format!("{header}slug-cquery-admission-v1\n{rows}")
+            .leak()
+            .as_bytes()
+    };
+    let rows = format!("{query}{generate}");
+    let expected = InstalledCqueryAdmission::parse(bytes("", &rows))
+        .unwrap()
+        .executions[0]
+        .tools;
+    let launch = bytes(LAUNCH, &rows);
+    assert!(InstalledCqueryAdmission::parse_locked_pair_launch(launch, expected).is_ok());
+    assert!(InstalledCqueryAdmission::parse(launch).is_err());
+    assert!(InstalledCqueryAdmission::parse_query_handoff(launch, expected).is_err());
+    assert!(
+        InstalledCqueryAdmission::parse_single_query_launch(bytes(LAUNCH, &query), expected)
+            .is_err()
+    );
+    for invalid in [
+        bytes("", &rows),
+        bytes("slug-locked-query-handoff-v1\n", &rows),
+        bytes("slug-locked-query-launch-v1\n", &rows),
+        bytes("slug-locked-pair-launch-v1\r\n", &rows),
+        bytes(LAUNCH, &query),
+        bytes(LAUNCH, &rows.replace("482b82fc", "482b82fd")),
+        bytes(LAUNCH, &rows.replace("\t21\t23", "\t23\t21")),
+    ] {
+        assert!(InstalledCqueryAdmission::parse_locked_pair_launch(invalid, expected).is_err());
+    }
+}
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+#[test]
+fn query_handoff_requires_two_ordered_reviewed_sites_and_separate_authority() {
+    const HEADER: &str = "slug-cquery-admission-v1\nfile\t/etc/ld.so.cache\n";
+    const HANDOFF: &str = "slug-locked-query-handoff-v1\n";
+    let (query, generate) = locked_pair_rows();
     let body = format!("{HEADER}{query}{generate}").leak().as_bytes();
     let comparison = InstalledCqueryAdmission::parse(body).unwrap();
     let expected = comparison.executions[0].tools;

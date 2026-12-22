@@ -1,46 +1,58 @@
-//! One Query per fresh command. Only an explicit pair admission can carry
-//! its result into the same owner's Generate preparation.
+//! Mint the successor permit only for a pre-admitted pair and only after
+//! checking the native Query receipt on the original command.
 use dupe::Dupe;
 use slug_bzlmod_v2::SelectedScratchPrefix;
+use slug_bzlmod_v2::SelectedScratchProcessResult;
 use slug_identity_v2::CanonicalRepoName;
 use slug_loading_v2::SelectedExtensionProcessInput;
 use slug_loading_v2::SelectedExtensionProcessInputKey;
 
+use super::LockedQueryRequest;
 use super::refused;
 use crate::runtime::dice::guest_namespace::PreparedGuestNamespaceViewLease;
 use crate::runtime::dice::*;
 use crate::runtime::installed_cquery_admission::InstalledCqueryAdmission;
 use crate::runtime::repository_io::RepositorySessionToken;
 use crate::runtime::repository_physical_root::SelectedProcessObservation;
+use crate::runtime::repository_physical_root::SelectedProcessReplay;
 
-pub(super) struct Approval(Option<CanonicalRepoName>);
+pub(super) struct Approval(Launch);
+
+enum Launch {
+    Query,
+    PrepareGenerate,
+    Pair,
+}
 
 impl Approval {
     pub(super) fn parse(
-        bytes: &'static [u8],
-    ) -> Result<(InstalledCqueryAdmission, Self), NativeDemandSessionError> {
-        let expected = super::super::genuine_root::inputs_tool_policy().map_err(refused)?;
-        let policy = InstalledCqueryAdmission::parse_single_query_launch(bytes, expected)
-            .map_err(NativeDemandSessionError::Computation)?;
-        Ok((policy, Self(None)))
-    }
-
-    pub(super) fn parse_handoff(
-        bytes: &'static [u8],
-    ) -> Result<(InstalledCqueryAdmission, Self), NativeDemandSessionError> {
-        let expected = super::super::genuine_root::inputs_tool_policy().map_err(refused)?;
-        let policy = InstalledCqueryAdmission::parse_query_handoff(bytes, expected)
-            .map_err(NativeDemandSessionError::Computation)?;
+        request: LockedQueryRequest,
+    ) -> Result<(InstalledCqueryAdmission, Option<Self>), NativeDemandSessionError> {
+        let expected = || super::super::genuine_root::inputs_tool_policy().map_err(refused);
+        let (policy, launch) = match request {
+            LockedQueryRequest::Prepare(bytes) => (InstalledCqueryAdmission::parse(bytes), None),
+            LockedQueryRequest::LaunchOnce(bytes) => (
+                InstalledCqueryAdmission::parse_single_query_launch(bytes, expected()?),
+                Some(Launch::Query),
+            ),
+            LockedQueryRequest::PrepareGenerate(bytes) => (
+                InstalledCqueryAdmission::parse_query_handoff(bytes, expected()?),
+                Some(Launch::PrepareGenerate),
+            ),
+            LockedQueryRequest::LaunchPair(bytes) => (
+                InstalledCqueryAdmission::parse_locked_pair_launch(bytes, expected()?),
+                Some(Launch::Pair),
+            ),
+        };
         Ok((
-            policy,
-            Self(Some(
-                CanonicalRepoName::parse("@@rules_rust++crate").unwrap(),
-            )),
+            policy.map_err(NativeDemandSessionError::Computation)?,
+            launch.map(Self),
         ))
     }
 
     pub(super) fn pair_owner(&self) -> Option<CanonicalRepoName> {
-        self.0.clone()
+        (!matches!(self.0, Launch::Query))
+            .then(|| CanonicalRepoName::parse("@@rules_rust++crate").unwrap())
     }
 
     pub(super) fn bind(
@@ -49,9 +61,11 @@ impl Approval {
         scope: Arc<source_service::SourceServiceScope>,
     ) -> LaunchPermit {
         LaunchPermit {
-            handoff: self.0.is_some(),
-            session: command.repository_session,
-            scope,
+            launch: self.0,
+            binding: CommandBinding {
+                session: command.repository_session,
+                scope,
+            },
             input: command.selected_extension_process.dupe(),
         }
     }
@@ -60,15 +74,19 @@ impl Approval {
 // No Clone. Equality of the DICE input uses the identity of this discovery,
 // not the workspace or the contents of a structurally identical prefix.
 pub(in crate::runtime::dice) struct LaunchPermit {
-    handoff: bool,
+    launch: Launch,
+    binding: CommandBinding,
+    input: Option<SelectedExtensionProcessInput>,
+}
+
+struct CommandBinding {
     session: RepositorySessionToken,
     scope: Arc<source_service::SourceServiceScope>,
-    input: Option<SelectedExtensionProcessInput>,
 }
 
 impl LaunchPermit {
     pub(in crate::runtime::dice) fn is_handoff(&self) -> bool {
-        self.handoff
+        !matches!(self.launch, Launch::Query)
     }
 
     fn live_input(
@@ -78,13 +96,8 @@ impl LaunchPermit {
         let Some(input) = self.input.as_ref() else {
             return Err(refused("missing_discovery"));
         };
-        if command.repository_session != self.session
-            || !command
-                .runtime
-                .repository_materializer
-                .session_is_active(self.session)
-            || !Arc::ptr_eq(&self.scope, command.extension_discovery_scope()?)
-            || !(if self.handoff {
+        if !self.binding.is_live(command)?
+            || !(if self.is_handoff() {
                 input.is_scratch_child_pair() && !input.has_ordinary_replay()
             } else {
                 input.prepares_scratch_child()
@@ -114,7 +127,7 @@ impl LaunchPermit {
             return Err(refused("foreign_query_prefix"));
         }
         check_scratch_files(observed.prefix()).map_err(refused)?;
-        runtime.validate_selected_command_scope(&self.scope)
+        runtime.validate_selected_command_scope(&self.binding.scope)
     }
 
     pub(in crate::runtime::dice) fn finish(
@@ -122,7 +135,39 @@ impl LaunchPermit {
         command: &NativeDemandCommand<'_>,
         view: &PreparedGuestNamespaceViewLease,
         observation: &SelectedProcessObservation,
-    ) -> Result<(), NativeDemandSessionError> {
+    ) -> Result<Option<GeneratePermit>, NativeDemandSessionError> {
+        self.live_input(command)?;
+        let result = self
+            .binding
+            .verify_receipt(command, view, observation, || {
+                refused("foreign_query_result")
+            })?;
+        check_exit(result.return_code(), result.stdout(), result.stderr()).map_err(refused)?;
+        Ok(matches!(self.launch, Launch::Pair).then(|| GeneratePermit {
+            binding: self.binding,
+            query: result.dupe(),
+        }))
+    }
+}
+
+impl CommandBinding {
+    fn is_live(&self, command: &NativeDemandCommand<'_>) -> Result<bool, NativeDemandSessionError> {
+        Ok(command.owns_command_scope
+            && command.repository_session == self.session
+            && command
+                .runtime
+                .repository_materializer
+                .session_is_active(self.session)
+            && Arc::ptr_eq(&self.scope, command.extension_discovery_scope()?))
+    }
+
+    fn verify_receipt<'a>(
+        &self,
+        command: &NativeDemandCommand<'_>,
+        view: &PreparedGuestNamespaceViewLease,
+        observation: &'a SelectedProcessObservation,
+        foreign: impl FnOnce() -> NativeDemandSessionError,
+    ) -> Result<&'a SelectedScratchProcessResult, NativeDemandSessionError> {
         observation
             .check_scope(&self.scope, &|| {
                 command
@@ -140,9 +185,86 @@ impl LaunchPermit {
                 .prefix()
                 .same_instance(profile.tool_sources().prefix().prefix())
         {
-            return Err(refused("foreign_query_result"));
+            return Err(foreign());
         }
-        check_exit(result.return_code(), result.stdout(), result.stderr()).map_err(refused)
+        Ok(result)
+    }
+}
+
+pub(in crate::runtime::dice) struct GeneratePermit {
+    binding: CommandBinding,
+    query: SelectedScratchProcessResult,
+}
+
+fn generate_refused(reason: &'static str) -> NativeDemandSessionError {
+    NativeDemandSessionError::SelectedExtensionCheckpointRefused {
+        ordinal: 1,
+        stage: "locked_generate",
+        reason: reason.into(),
+    }
+}
+
+impl GeneratePermit {
+    pub(in crate::runtime::dice) fn check(
+        &self,
+        command: &NativeDemandCommand<'_>,
+        view: &PreparedGuestNamespaceViewLease,
+        replay: &SelectedProcessReplay,
+    ) -> Result<(), NativeDemandSessionError> {
+        let observed = view.facts().profile().tool_sources().prefix();
+        let prefix = observed.prefix();
+        let previous = command
+            .selected_extension_process
+            .as_ref()
+            .filter(|input| input.is_scratch_child_pair())
+            .and_then(|input| {
+                input
+                    .ordinary_predecessor(observed, &command.runtime.scratch_resources)
+                    .ok()
+                    .flatten()
+            });
+        if !self.binding.is_live(command)?
+            || !view.is_valid()
+            || !Arc::ptr_eq(replay.command_scope(), &self.binding.scope)
+            || prefix.process_index() != 1
+            || prefix.owner() != self.query.prefix().owner()
+            || !prefix
+                .predecessor()
+                .is_some_and(|p| p.same_instance(&self.query))
+            || !previous.is_some_and(|record| record.result().same_instance(&self.query))
+            || !replay
+                .records()
+                .map_err(NativeDemandSessionError::RepositoryWorkspace)?
+                .result()
+                .same_instance(&self.query)
+        {
+            return Err(generate_refused("foreign_generate_command"));
+        }
+        Ok(())
+    }
+
+    pub(in crate::runtime::dice) fn finish(
+        self,
+        command: &NativeDemandCommand<'_>,
+        view: &PreparedGuestNamespaceViewLease,
+        observation: &SelectedProcessObservation,
+    ) -> Result<usize, NativeDemandSessionError> {
+        if !self.binding.is_live(command)? {
+            return Err(generate_refused("retired_generate_command"));
+        }
+        let result = self
+            .binding
+            .verify_receipt(command, view, observation, || {
+                generate_refused("foreign_generate_result")
+            })?;
+        if result.return_code() != 0 || !result.stdout().is_empty() || !result.stderr().is_empty() {
+            return Err(generate_refused("expected_silent_generate_success"));
+        }
+        let entries = super::super::outputs::verify_outputs(result).map_err(generate_refused)?;
+        command
+            .runtime
+            .validate_selected_command_scope(&self.binding.scope)?;
+        Ok(entries)
     }
 }
 
@@ -224,11 +346,8 @@ fn locked_query_permit_rejects_replaced_input_and_fresh_session() {
     let mut first = start();
     let command = first.command();
     let scope = command.extension_discovery_scope().unwrap();
-    let permit = Approval(None).bind(command, scope.dupe());
-    let pair = Approval(Some(
-        CanonicalRepoName::parse("@@rules_rust++crate").unwrap(),
-    ))
-    .bind(command, scope.dupe());
+    let permit = Approval(Launch::Query).bind(command, scope.dupe());
+    let pair = Approval(Launch::Pair).bind(command, scope.dupe());
     assert!(pair.live_input(command).is_err());
     assert!(permit.live_input(command).is_ok());
     let workspace = runtime.repository_materializer.workspace();
