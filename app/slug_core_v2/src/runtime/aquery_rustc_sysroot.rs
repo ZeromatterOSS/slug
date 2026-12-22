@@ -15,6 +15,7 @@ use slug_build_api_v2::RetainedArgCall;
 use slug_build_api_v2::RetainedArgsInputs;
 use slug_build_api_v2::RetainedCommandLineSegment;
 use slug_build_api_v2::RetainedScalarValue;
+use slug_build_api_v2::RetainedSpawnArgsSnapshot;
 use slug_build_api_v2::actions::ObservedSpawnArguments;
 use slug_build_api_v2::RetainedVectorOptions;
 use slug_build_api_v2::RetainedVectorSource;
@@ -25,14 +26,14 @@ use slug_build_api_v2::published_value::PublishedValueRef;
 
 use super::MAX_PATH_BYTES;
 use super::Producers;
-use super::RustcRenderedCalls;
+use super::{BOOTSTRAP_FLAGS, RustcFlags, RustcLogicalCalls, RustcRenderedCalls};
 use super::label_components;
 use super::rust_dirname_owner::selected_rust_toolchain;
 use super::rustc_contributors::output_coordinate;
 use super::rustc_mapper::MAX_MAPPER_SOURCE_ROWS;
 use super::rustc_mapper::PinnedFileMapper;
 use super::rustc_mapper::pinned_file_mapper;
-use super::rustc_parameter_words;
+use super::rustc_wrapper::ArtifactSlot;
 
 const SHAPE: &str = "rustc_sysroot_registration";
 const FIELD: &str = "rustc_sysroot_selected_anchor";
@@ -161,40 +162,40 @@ impl<'a> SysrootDonor<'a> {
     ) -> Result<([u16; 2], u16, &'a ActionOutput), &'static str> {
         let mut work = VISITS;
         self.compiler_word_with_work(action, observed, producers, CompilerLaunch::Wrapped(source_position), &mut work)
+            .map(|(coordinate, position, output, _)| (coordinate, position, output))
     }
 
-    pub(super) fn compiler_word_with_work(
+    pub(super) fn compiler_word_with_work<'p>(
         &self,
         action: &ConfiguredAction,
         observed: &ObservedSpawnArguments<'_>,
-        producers: &Producers<'_>,
+        producers: &Producers<'p>,
         route: CompilerLaunch<'_>,
         work: &mut usize,
-    ) -> Result<([u16; 2], u16, &'a ActionOutput), &'static str> {
+    ) -> Result<([u16; 2], u16, &'a ActionOutput, Option<ArtifactSlot<'p>>), &'static str> {
         let (owner, output) = selected_compiler(self.selected, self.anchor, work)?;
         let spawn = action.spawn_spec().ok_or(SHAPE)?;
         let segments = spawn.command_line().segments();
-        let launch = match route {
+        let (launch, script) = match route {
             CompilerLaunch::Wrapped(_) => {
                 let Some(RetainedCommandLineSegment::ArgsSnapshot(launch)) = segments.get(1) else { return Err(SHAPE) };
-                launch
+                (launch, None)
             }
             CompilerLaunch::Bootstrap(script) => {
                 // rustc.bzl's no-process-wrapper branch supplies only rustc_path
                 // and rustc_flags. The latter has a conditional spill policy.
                 let [RetainedCommandLineSegment::ArgsSnapshot(launch), RetainedCommandLineSegment::ArgsSnapshot(flags)] = segments else { return Err(SHAPE) };
-                let policy = flags.param_file().ok_or(SHAPE)?;
-                if spawn.mnemonic() != "Rustc" || self.call[0] != 1 || policy.use_always()
-                    || policy.flag_format() != "@%s" || flags.recipe().write_format() != slug_build_api_v2::RetainedParamFileFormat::Multiline
-                { return Err(SHAPE); }
-                bootstrap_script(script, observed.argv().first().ok_or(RANGE)?, producers, work)?;
-                launch
+                if spawn.mnemonic() != "Rustc" || self.call[0] != 1 || !bootstrap_flags(flags) {
+                    return Err(SHAPE);
+                }
+                let script = bootstrap_script(script, observed.argv().first().ok_or(RANGE)?, producers, work)?;
+                (launch, Some(script))
             }
         };
         if launch.param_file().is_some() || !observed.execution_directories_for(spawn) { return Err(SHAPE); }
         let position = compiler_launch_word(launch.recipe().calls(), observed.argv(), observed.segment_ends(), route, owner, output)?;
         let coordinate = compiler_coordinate(owner, output, producers, work)?;
-        Ok((coordinate, position, output))
+        Ok((coordinate, position, output, script))
     }
 
     pub(super) fn prove(
@@ -203,7 +204,7 @@ impl<'a> SysrootDonor<'a> {
         range: Option<std::ops::Range<usize>>,
         producers: &Producers<'_>,
     ) -> Result<serde_json::Value, &'static str> {
-        let proof = self.prove_typed(rendered, range, producers)?;
+        let proof = self.prove_typed(&rendered.logical(), range, producers)?;
         Ok(serde_json::json!({
             "status": "proved", "role": "selected_toolchain_path_donor",
             "positions": proof.positions, "producer": proof.producer, "toolchain_row": proof.row,
@@ -213,19 +214,13 @@ impl<'a> SysrootDonor<'a> {
 
     pub(super) fn prove_typed(
         mut self,
-        rendered: &RustcRenderedCalls<'_>,
+        rendered: &RustcLogicalCalls<'_>,
         range: Option<std::ops::Range<usize>>,
         producers: &Producers<'_>,
     ) -> Result<ProvedSysrootDonor<'a>, &'static str> {
         let producer = anchor_coordinate(self.anchor, producers, &mut self.work)?;
         let range = range.ok_or(RANGE)?;
-        let (lines, words) = rustc_parameter_words(
-            rendered.observed.argv(),
-            rendered.observed.segment_ends(),
-            rendered.parameter,
-            self.call[0],
-            range.clone(),
-        )?;
+        let (lines, words) = rendered.words(self.call[0], range.clone())?;
         let word = checked_sysroot_word(self.anchor, words, &mut self.work)?;
         let positions = [
             self.call[0],
@@ -239,7 +234,10 @@ impl<'a> SysrootDonor<'a> {
         let digest = (|| {
             let mut wire = WitnessWriter::new(
                 &mut budget,
-                b"slug-rustc-selected-toolchain-sysroot-donor-v1",
+                match rendered.flags {
+                    RustcFlags::Forced(_) => b"slug-rustc-selected-toolchain-sysroot-donor-v1",
+                    RustcFlags::Bootstrap(_) => b"slug-rustc-bootstrap-sysroot-donor-v1",
+                },
             )?;
             wire.bytes(rendered.declarations)?;
             wire.count(rendered.ordinal as usize)?;
@@ -256,9 +254,17 @@ impl<'a> SysrootDonor<'a> {
             for position in positions {
                 wire.count(position)?;
             }
-            wire.text(&rendered.parameter.path)?;
-            wire.text(&rendered.parameter.digest)?;
-            wire.text(&rendered.parameter.argv_sha256)?;
+            match rendered.flags {
+                RustcFlags::Forced(parameter) => {
+                    wire.text(&parameter.path)?;
+                    wire.text(&parameter.digest)?;
+                    wire.text(&parameter.argv_sha256)?;
+                }
+                RustcFlags::Bootstrap(digest) => {
+                    wire.text(BOOTSTRAP_FLAGS)?;
+                    wire.bytes(&digest)?;
+                }
+            }
             wire.text(word)?;
             Ok::<_, WitnessError>(wire.finish())
         })()
@@ -374,11 +380,16 @@ fn selected_compiler<'a>(
     Ok((owner, output))
 }
 
-// The script authenticates only the two-segment launch shape. It does not
-// supply a process_wrapper File role or an ordered parameter-file witness.
-fn bootstrap_script(
-    script: &AnalysisArtifact, word: &str, producers: &Producers<'_>, work: &mut usize,
-) -> Result<(), &'static str> {
+fn bootstrap_flags(flags: &RetainedSpawnArgsSnapshot) -> bool {
+    flags.recipe().write_format() == slug_build_api_v2::RetainedParamFileFormat::Multiline
+        && flags.param_file().is_some_and(|p| !p.use_always() && p.flag_format() == "@%s")
+}
+
+// The script is the executable of the two-segment launch. Keep its
+// symlink slot separate from the Rustc-produced process_wrapper role.
+fn bootstrap_script<'p>(
+    script: &AnalysisArtifact, word: &str, producers: &Producers<'p>, work: &mut usize,
+) -> Result<ArtifactSlot<'p>, &'static str> {
     use slug_identity_v2::CanonicalLabel;
     let AnalysisArtifact::Derived { owner, output } = script else { return Err(SHAPE) };
     if output.path().len() > MAX_PATH_BYTES { return Err(LIMIT); }
@@ -396,7 +407,10 @@ fn bootstrap_script(
         || !owner_matches(owner, producer.declaration.context().owner(), work)?
         || source != &CanonicalLabel::parse("@@rules_rust+//util/process_wrapper/private:process_wrapper.sh").map_err(|_| FIELD)?
     { return Err(PRODUCER); }
-    Ok(())
+    Ok(ArtifactSlot {
+        producer: usize::from(u16::try_from(producer.ordinal).map_err(|_| LIMIT)?),
+        output: link.output(),
+    })
 }
 
 fn compiler_launch_word(
@@ -484,6 +498,24 @@ fn checked_sysroot_word<'a>(
 }
 
 #[test]
+fn bootstrap_flags_require_the_conditional_multiline_policy() {
+    use slug_build_api_v2::{RetainedArgsRecipe, RetainedParamFileFormat, RetainedSpawnParamFilePolicy};
+    let check = |format, policy| {
+        bootstrap_flags(&RetainedSpawnArgsSnapshot::new(
+            RetainedArgsRecipe::new(Vec::new(), format),
+            policy,
+        ))
+    };
+    let conditional = Some(RetainedSpawnParamFilePolicy::new("@%s", false));
+    let multiline = RetainedParamFileFormat::Multiline;
+    assert!(check(multiline, conditional.clone()));
+    assert!(!check(RetainedParamFileFormat::Shell, conditional));
+    assert!(!check(multiline, None));
+    assert!(!check(multiline, Some(RetainedSpawnParamFilePolicy::new("@%s", true))));
+    assert!(!check(multiline, Some(RetainedSpawnParamFilePolicy::new("--flags=%s", false))));
+}
+
+#[test]
 fn bootstrap_script_requires_the_exact_executable_source_symlink() {
     use std::sync::Arc;
     use slug_analysis_v2::{ConfigurationKey, ConfiguredActionOwnerContext, ConfiguredNodeResult};
@@ -525,9 +557,10 @@ fn bootstrap_script_requires_the_exact_executable_source_symlink() {
             ordinal: 1, slot, declaration: &node.actions()[action],
         });
         bootstrap_script(file, word, &producers, work)
+            .map(|slot| (slot.producer, slot.output.shares_backing_with(&output)))
     };
     let mut work = VISITS;
-    assert_eq!(check(0, 0, &script, output.path(), &mut work), Ok(()));
+    assert_eq!(check(0, 0, &script, output.path(), &mut work), Ok((1, true)));
     let spent = VISITS - work;
     assert_eq!(check(0, 0, &script, output.path(), &mut (spent - 1)), Err(LIMIT));
     assert_eq!(check(0, 0, &script, "bootstrap_process_wrapper.sh", &mut work), Err(FIELD));

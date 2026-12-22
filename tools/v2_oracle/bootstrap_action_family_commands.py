@@ -167,7 +167,9 @@ class FamilyGraphJoin:
                     if rustc:
                         roster_bytes += quote
                     if roster_bytes > remaining or rustc and len(rustc_inputs) == 1 + MAX_RUSTC_SEARCH:
-                        rustc_inputs.clear()
+                        # A bootstrap launch can prove an empty Rustc roster.
+                        # Keep overflow distinct from that successful case.
+                        rustc_inputs[:] = [None]
                         rustc_inputs = None
                     elif rustc:
                         rustc_inputs.append(row)
@@ -578,7 +580,8 @@ def _rustc_compiler(words, delimiter, available, producer, tables):
         return None
 
 
-def rustc_roles(words, primary, primary_path, available, producer, broad_tables, *, observe_ordered=None):
+def rustc_roles(words, primary, primary_path, available, producer, broad_tables, *, observe_ordered=None,
+                bootstrap=False):
     # Pin the existing process-wrapper CLI, exact broad File IDs, and actual
     # producer family. Unknown launch forms still contribute raw/literal evidence.
     import hashlib
@@ -605,7 +608,8 @@ def rustc_roles(words, primary, primary_path, available, producer, broad_tables,
     result.sort()
     if len(result) > 8 or len({row[0] for row in result}) != len(result):
         raise ValueError("Rustc family role roster")
-    if observe_ordered is not None and compiler is not None and result[0][1] == "wrapper":
+    if (observe_ordered is not None and compiler is not None
+            and (result[0][1] == "wrapper" or bootstrap and delimiter == 1 and result[0][1] == "compiler")):
         observe_ordered((delimiter, compiler[1], compiler[2], summary["word_sha256s"]))
     return result
 
@@ -845,6 +849,59 @@ def _ordered_word_row(offer, primary, words, roles, available, producer, tables,
     return [primary, hashes, [sysroot, marker], env]
 
 
+_BOOTSTRAP_OWNER = "@@rules_rust+//util/process_wrapper:bootstrap_process_wrapper"
+_BOOTSTRAP_DIR = "external/rules_rust+/util/process_wrapper/"
+
+
+def _bootstrap_ordered(offer, primary, primary_path, words, roles, available, producer, tables, roster, extern_at):
+    # rustc.bzl:1933–1942 sends only rustc_path and rustc_flags. The
+    # executable is a script symlink, never a Rustc wrapper or dependency.
+    if roster is None or len(roster) != int(extern_at is not None) or None in roster:
+        return None
+    script = available.get((words[0], False))
+    try:
+        link = _sole_file(script, "ExecutableSymlink", producer, tables)
+        target = tables["targets"][graph.graph_id(link["targetId"])]
+        config = graph.graph_id(link["configurationId"])
+        if (target["label"] != _BOOTSTRAP_OWNER or not graph.flag(tables["configuration"][config], "isTool")
+                or graph.graph_id(producer[primary]["configurationId"]) != config
+                or graph.graph_id(producer[roles[0][2]]["configurationId"]) != config):
+            return None
+    except (KeyError, TypeError, ValueError):
+        return None
+    prefix, _, path = words[0].partition("/bin/")
+    if (not prefix.startswith("bazel-out/") or prefix.count("/") != 1
+            or path != _BOOTSTRAP_DIR + "bootstrap_process_wrapper.sh"
+            or not words[2].startswith(prefix + "/bin/") or not primary_path.startswith(prefix + "/bin/")):
+        return None
+    row = _ordered_word_row(offer, primary, words, roles, available, producer, tables, None)
+    if row is None:
+        return None
+    row[3] = {"bootstrap": [0, script]}
+    if extern_at is not None:
+        if extern_at <= 3 or offer[1] in (extern_at, extern_at + 1):
+            return None
+        operand = _extern_operand(words, extern_at, available, producer, primary, roles)
+        if operand is None or available[roster[0]] != operand[1]:
+            return None
+        row[3]["extern"] = operand
+    return row
+
+
+def _bootstrap_source(row, producer, tables, join):
+    # Defer this additional walk until every previous tier has been priced.
+    # A short final quote cannot displace a captured cohort or earlier proof.
+    try:
+        join.debit("bootstrap_source", 4)
+        script = producer[row[3]["bootstrap"][1]]
+        source, = graph.input_artifact_ids(script, tables["depSetOfFiles"], tables["artifacts"],
+                                           join.debit, limit=1)
+        return (source not in producer
+                and join.coordinate(tables, source) == (_BOOTSTRAP_DIR + "private/process_wrapper.sh", False))
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
 _CARGO_WRAPPER_POSITIONS = (2, 4, 6, 8, 10, 18, 20, 22)
 _SCRIPT_ENV_POSITIONS = (2, 4, 6, 8, 16, 18, 20)
 
@@ -898,10 +955,10 @@ class _LinkedRows:
     """Atomic ordered projections in admission order, after the plain and Cargo rows."""
 
     (SINGLE, TREES, MULTI, ARG, TWO_ARGS, MANY_ARGS, CARGO_LINK,
-     PROC_MACRO, CARGO_PROC_MACRO, SCRIPT_ENV, WINDOW_LINKS) = range(11)
+     PROC_MACRO, CARGO_PROC_MACRO, SCRIPT_ENV, WINDOW_LINKS, BOOTSTRAP) = range(12)
 
     def __init__(self, enabled):
-        self.rows = [[] for _ in range(self.WINDOW_LINKS + 1)] if enabled else []
+        self.rows = [[] for _ in range(self.BOOTSTRAP + 1)] if enabled else []
         self.wire = [0] * len(self.rows)
         self.discard()
 
@@ -959,11 +1016,13 @@ class _LinkedRows:
             self.rows[tier].extend(batch)
             self.wire[tier] += self.pending_wire[tier]
 
-    def append_to(self, ordered, room):
+    def append_to(self, ordered, room, bootstrap_source):
         credit = int(not ordered)
         size = 0
         for tier, rows in enumerate(self.rows):
             if size + self.wire[tier] > room + credit:
+                break
+            if tier == self.BOOTSTRAP and not all(bootstrap_source(row) for row in rows):
                 break
             size += self.wire[tier]
             if tier == self.TREES:
@@ -1237,12 +1296,15 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
                 out_dir = False
                 window_links = (cohort_window is not None and prefix_ids is not None
                                 and len(prefix_ids) == prior_prefix_count and linked.accepts(linked.WINDOW_LINKS))
+                bootstrap = window_links and linked.accepts(linked.BOOTSTRAP) and len(words) > 3 and words[1] == "--"
                 for i, word in enumerate(words):
                     if type(word) is not str:
                         raise ValueError("Rustc family word type")
                     join.debit("word", 1 + len(word.encode("utf-8"))//256)
                     if not eligible:
                         continue
+                    if bootstrap and not prefix and word in graph.PREFIX_OPTIONS:
+                        bootstrap = False
                     # Pinned rustc.bzl:1355–1360 appends two literal words
                     # after the mapper batches, which may both be empty.
                     # Neither word is a File role. Keep both hashes exact.
@@ -1344,10 +1406,21 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
                 else:
                     offer = []
                     roles = rustc_roles(words, primary, key[7][0], available, producer, tables,
-                                        observe_ordered=offer.append)
+                                        observe_ordered=offer.append, bootstrap=bootstrap)
                 summary = rustc_word_summary(words, roles)
                 rows.append([primary, key[0], key[2], key[3], key[6], key[9], summary, roles])
                 if offer and summary[4][:2] == [direct_count, search_count]:
+                    if bootstrap and roles[0][1] == "compiler":
+                        if (window_links and allow_extern and allow_standalone and not proc_macro_extern
+                                and direct_count == search_count <= 1):
+                            ordered = _bootstrap_ordered(offer[0], primary, key[7][0], words, roles, available,
+                                                         producer, tables, memo.rustc_inputs, extern_at)
+                            if ordered is not None:
+                                quote = len(ordered[1]) + len(encode([primary, "", ordered[2], ordered[3]]))
+                                linked.stage([(linked.BOOTSTRAP, quote + 1, ordered)], ordered_wire + cohort_wire,
+                                             ordered_room() - cohort_wire, max_wire)
+                        offer = ordered = None
+                        continue
                     # Wrappers with link arguments require a complete dependency
                     # roster even when only one directory is searched.
                     if extern_at is None:
@@ -1514,7 +1587,8 @@ def capture_rustc(root, bazel_base, run_bazel, startup, common, release, release
                 for row, ids in wrapper_offers:
                     row[3] = _cargo_wrapper_pairs(ids)
                 wire += extra
-            wire += linked.append_to(report["ordered"], ordered_room())
+            wire += linked.append_to(report["ordered"], ordered_room(),
+                                     lambda row: _bootstrap_source(row, producer, tables, join))
             report["ordered"].sort(key=lambda row: row[0])
             wire += ordered_wire
         linked = None

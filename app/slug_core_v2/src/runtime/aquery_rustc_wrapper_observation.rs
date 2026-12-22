@@ -20,8 +20,8 @@ use slug_query_v2::receipt::GraphReceiptLimit;
 use super::rustc_extern::matches_direct;
 use super::rustc_sysroot::SysrootDonor;
 use super::{
-    MAX_PATH_BYTES, Producers, RustcObservedCallRanges, RustcObservedCalls, RustcRenderedCalls,
-    RustcSourceCrateRoot, pinned_rustc_source_crate_root, rustc_source_root_word,
+    MAX_PATH_BYTES, Producers, RustcLogicalCalls, RustcObservedCallRanges, RustcObservedCalls,
+    RustcRenderedCalls, RustcSourceCrateRoot, pinned_rustc_source_crate_root, rustc_source_root_word,
 };
 
 pub(in crate::runtime) const MAX_FILES: usize = 32;
@@ -664,7 +664,7 @@ impl<'a> Probe<'a> {
                     })
                 } else { None };
                 let donor_range = self.calls.range(&ranges, donor.call);
-                let donor = donor.prove_typed(&rendered, donor_range, producers)?;
+                let donor = donor.prove_typed(&rendered.logical(), donor_range, producers)?;
                 let AnalysisArtifact::Derived { output, .. } = donor.anchor else { return Err(ROLE) };
                 let donor_position = donor.positions[2];
                 if !(range.end <= source_range.start && source_range.end <= donor_position && donor_position < MAX_WORDS) {
@@ -711,7 +711,8 @@ impl<'a> Probe<'a> {
                 let paths=paths.as_ref().and_then(|entry|entry.as_ref().ok()).ok_or("rustc_stdlib_path_donor")?;
                 let parameter=&paths.parameter_link.as_ref().ok_or("rustc_stdlib_parameter")?.parameter;
                 let rendered=RustcRenderedCalls {observed,parameter,declarations:&self.declarations,ordinal};
-                prove_stdlib_search(prepared,&rendered,self.calls,&ranges,producers,&paths.donor).map(|(proof, _)| proof)
+                prove_stdlib_search(prepared, &rendered.logical(), self.calls, &ranges, producers, &paths.donor)
+                    .map(|(proof, _)| proof)
             });
             Ok(Observation { declarations: self.declarations, primary, wrapper, files, range, paths, logical_words, env_files, tree_roles, stdlib_search })
         })());
@@ -827,7 +828,7 @@ impl<'a> PendingStdlibMembers<'a> {
 
 fn prove_stdlib_search<'a>(
     prepared: super::PreparedRustcFileRoles<'a>,
-    rendered: &RustcRenderedCalls<'_>,
+    rendered: &RustcLogicalCalls<'_>,
     calls: RustcObservedCalls,
     ranges: &RustcObservedCallRanges,
     producers: &Producers<'a>,
@@ -871,11 +872,12 @@ fn prove_stdlib_search<'a>(
     }, unused))
 }
 
-/// Extra evidence for a single wrapped command selected by the paired graph.
+/// Extra evidence for a single Rustc command selected by the paired graph.
 /// No probe, call range or borrowed File survives the per-action callback.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in crate::runtime) enum FamilyRequest {
     Raw,
+    Bootstrap { link: bool },
     Env,
     Cargo { toml: bool },
     SingleExtern,
@@ -931,7 +933,7 @@ impl FamilyRequest {
     fn input_visits(self) -> usize {
         match self {
             Self::Raw => 0,
-            Self::Env | Self::SingleExtern => FAMILY_ENV_VISITS,
+            Self::Env | Self::SingleExtern | Self::Bootstrap { .. } => FAMILY_ENV_VISITS,
             Self::Cargo { .. } | Self::LinkArg { .. } | Self::CargoLinks { .. } => CARGO_INPUT_VISITS,
             Self::ExternTrees { env, count } | Self::MultiExtern { env, count, .. } => {
                 // Even an all-literal prefix must pay its registration scan.
@@ -943,7 +945,7 @@ impl FamilyRequest {
 
     fn link_visits(self) -> usize {
         match self {
-            Self::SingleExtern | Self::ExternTrees { .. } => EXTERN_VISITS,
+            Self::SingleExtern | Self::ExternTrees { .. } | Self::Bootstrap { link: true } => EXTERN_VISITS,
             Self::MultiExtern { .. } | Self::LinkArg { .. } | Self::CargoLinks { .. } => {
                 MULTI_EXTERN_VISITS
             }
@@ -953,7 +955,7 @@ impl FamilyRequest {
 
     fn link_counts(self) -> Result<Option<[usize; 2]>, &'static str> {
         match self {
-            Self::SingleExtern => Ok(Some([1, 1])),
+            Self::SingleExtern | Self::Bootstrap { link: true } => Ok(Some([1, 1])),
             Self::ExternTrees { env, count }
                 if (!env || count != 0) && usize::from(count) <= MAX_TREE_ROLES =>
             {
@@ -1182,7 +1184,7 @@ impl ExternProbe {
     fn finish<'p>(
         mut self,
         spawn: &slug_build_api_v2::SpawnSpec,
-        rendered: &RustcRenderedCalls<'_>,
+        rendered: &RustcLogicalCalls<'_>,
         calls: RustcObservedCalls,
         ranges: &RustcObservedCallRanges,
         producers: &Producers<'p>,
@@ -1195,13 +1197,7 @@ impl ExternProbe {
             return Err("rustc_family_link_batch");
         }
         check_link_ranges(argv, &direct, &search, self.expected)?;
-        super::rustc_parameter_words(
-            argv,
-            rendered.observed.segment_ends(),
-            rendered.parameter,
-            self.direct[0],
-            direct.start..search.end,
-        )?;
+        rendered.words(self.direct[0], direct.start..search.end)?;
         let multi = search.len() > 1;
         let batch_search = arguments.is_none() && search.len() >= MIN_SEARCH_BATCH;
         let mut links = FamilyLinks { direct: Vec::new(), search: Vec::new() };
@@ -1440,6 +1436,7 @@ pub(in crate::runtime) struct FamilyPaths<'a> {
     // Diagnostic only. No File identity is inferred from the spelling.
     pub(in crate::runtime) primary_has_plus: bool,
     pub(in crate::runtime) unused_visits: [usize; 4],
+    pub(in crate::runtime) bootstrap: Option<ArtifactSlot<'a>>,
     pub(in crate::runtime) link: Option<FamilyLinks<'a>>,
     pub(in crate::runtime) donor: ArtifactSlot<'a>,
     pub(in crate::runtime) position: usize,
@@ -1525,7 +1522,127 @@ fn standalone_cargo_settles_only_its_reserved_wrapper_window() {
     assert_eq!(cargo_wrapper_spare(setup, &prefix, &incomplete), 0);
 }
 
+// rustc.bzl:1938 registers the script as the executable, separately
+// from compile_inputs. The compiler proof established the symlink and
+// its Source. Require that exact output again on this render, then pay
+// for the extra framed argv digest before constructing the logical view.
+fn bootstrap_launch(
+    invocation: &RetainedSpawnInvocation,
+    script: &ArtifactSlot<'_>,
+    argv: &[String],
+    primary: &ActionOutput,
+    work: &mut usize,
+) -> Result<bool, &'static str> {
+    use super::rustc_contributors::debit;
+
+    debit(work, 4)?;
+    let executable = match invocation {
+        RetainedSpawnInvocation::Executable(SpawnExecutable::Artifact(file)) => file,
+        RetainedSpawnInvocation::Executable(SpawnExecutable::FilesToRun(run)) => {
+            run.executable().ok_or(ROLE)?
+        }
+        _ => return Err(ROLE),
+    };
+    let AnalysisArtifact::Derived { output, .. } = executable else {
+        return Err(ROLE);
+    };
+    if !output.shares_backing_with(script.output)
+        || output.kind() != ActionOutputKind::File
+        || primary.kind() != ActionOutputKind::File
+        || output.path().len() > MAX_PATH_BYTES
+        || primary.path().len() > MAX_PATH_BYTES
+        || argv.len() > MAX_WORDS
+    {
+        return Err(ROLE);
+    }
+    debit(
+        work,
+        output.path().len().div_ceil(64) + primary.path().len(),
+    )?;
+    if argv.first().map(String::as_str) != Some(output.path()) {
+        return Err(RANGE);
+    }
+    for word in argv {
+        debit(work, 1 + (4 + word.len()).div_ceil(64))?;
+    }
+    Ok(primary.path().contains('+'))
+}
+
+#[test]
+fn bootstrap_launch_charges_the_exact_executable_and_logical_digest() {
+    use slug_build_api_v2::AnalysisConfiguredTargetKey;
+    use slug_build_api_v2::FilesToRunProvider;
+
+    let root = crate::runtime::configured_output::test_root();
+    let output = |name: &str| ActionOutput::new(root.clone(), name, ActionOutputKind::File);
+    let script = output("bootstrap.sh");
+    let primary = output("external/rules_rust+/wrapper");
+    let slot = ArtifactSlot {
+        producer: 7,
+        output: &script,
+    };
+    let file = |output| AnalysisArtifact::Derived {
+        owner: AnalysisConfiguredTargetKey::new(
+            CanonicalLabel::parse("@@//:script").unwrap(),
+            root.configuration().canonical_bytes(),
+        ),
+        output,
+    };
+    let launch =
+        |output| RetainedSpawnInvocation::Executable(SpawnExecutable::Artifact(file(output)));
+    let direct = launch(script.clone());
+    let run = RetainedSpawnInvocation::Executable(SpawnExecutable::FilesToRun(
+        FilesToRunProvider::single_executable_without_support(file(script.clone())),
+    ));
+    let mut argv = vec![
+        script.path().to_owned(),
+        "--".into(),
+        "rustc".into(),
+        "x".repeat(61),
+    ];
+    let cost = 4
+        + script.path().len().div_ceil(64)
+        + primary.path().len()
+        + argv
+            .iter()
+            .map(|word| 1 + (4 + word.len()).div_ceil(64))
+            .sum::<usize>();
+    for invocation in [&direct, &run] {
+        let mut exact = cost;
+        assert_eq!(
+            bootstrap_launch(invocation, &slot, &argv, &primary, &mut exact),
+            Ok(true)
+        );
+        assert_eq!(exact, 0);
+        assert!(bootstrap_launch(invocation, &slot, &argv, &primary, &mut (cost - 1)).is_err());
+    }
+    let wrong = launch(output("bootstrap.sh"));
+    let mut left = FAMILY_ENV_VISITS;
+    assert!(bootstrap_launch(&wrong, &slot, &argv, &primary, &mut left).is_err());
+    argv[0].push_str(".other");
+    assert_eq!(
+        bootstrap_launch(&direct, &slot, &argv, &primary, &mut left),
+        Err(RANGE)
+    );
+    for link in [false, true] {
+        let request = FamilyRequest::Bootstrap { link };
+        let links = if link { EXTERN_VISITS } else { 0 };
+        assert_eq!(request.link_counts(), Ok(link.then_some([1, 1])));
+        assert_eq!(request.quote(), FamilyRequest::Env.quote() + links);
+        assert_eq!(
+            request.unused([0, FAMILY_ENV_VISITS - cost, 0, links]),
+            Some(FAMILY_ENV_VISITS - cost + links)
+        );
+        assert_eq!(request.unused([0, FAMILY_ENV_VISITS + 1, 0, 0]), None);
+        assert_eq!(request.unused([0, 0, 0, links + 1]), None);
+    }
+}
+
 impl<'a> FamilyProbe<'a> {
+    pub(in crate::runtime) fn is_bootstrap(&self) -> bool {
+        matches!(self.request, FamilyRequest::Bootstrap { .. })
+    }
+
     pub(super) fn prepare(
         action: &'a ConfiguredAction,
         providers: &ProviderCollection,
@@ -1643,11 +1760,12 @@ impl<'a> FamilyProbe<'a> {
         ranges: &RustcObservedCallRanges,
         declarations: &[u8; 32],
         producers: &Producers<'p>,
+        bootstrap: Option<ArtifactSlot<'p>>,
     ) -> Result<FamilyPaths<'p>, &'static str>
     where
         'a: 'p,
     {
-        if !std::ptr::eq(action, self.action) {
+        if !std::ptr::eq(action, self.action) || self.is_bootstrap() != bootstrap.is_some() {
             return Err(SCOPE);
         }
         let spawn = action.spawn_spec().ok_or(SCOPE)?;
@@ -1655,14 +1773,31 @@ impl<'a> FamilyProbe<'a> {
         if !observed.execution_directories_for(spawn) {
             return Err("rustc_family_render_context");
         }
-        let parameter = spawn
-            .observe_forced_multiline_param(observed.argv(), observed.segment_ends())
-            .ok_or("rustc_family_forced_multiline")?;
-        let rendered = RustcRenderedCalls {
-            observed,
-            parameter: &parameter,
-            declarations,
-            ordinal,
+        let mut remaining = self.remaining_inputs;
+        let parameter;
+        let (rendered, primary_has_plus) = if let Some(script) = bootstrap.as_ref() {
+            let primary_has_plus = bootstrap_launch(
+                spawn.invocation(),
+                script,
+                observed.argv(),
+                action.outputs().first().ok_or(SCOPE)?,
+                &mut remaining,
+            )?;
+            (
+                RustcLogicalCalls::bootstrap(observed, declarations, ordinal)?,
+                primary_has_plus,
+            )
+        } else {
+            parameter = spawn
+                .observe_forced_multiline_param(observed.argv(), observed.segment_ends())
+                .ok_or("rustc_family_forced_multiline")?;
+            let forced = RustcRenderedCalls {
+                observed,
+                parameter: &parameter,
+                declarations,
+                ordinal,
+            };
+            (forced.logical(), parameter.primary.contains('+'))
         };
         let range = self.calls.range(ranges, self.donor.call);
         let spare_donor = self.donor.ordered_spare_visits();
@@ -1675,7 +1810,6 @@ impl<'a> FamilyProbe<'a> {
         let (stdlib, unused_files) =
             prove_stdlib_search(self.files, &rendered, self.calls, ranges, producers, &donor)?;
         let mut operands = Vec::new();
-        let mut remaining = self.remaining_inputs;
         let mut spare_wrapper = 0;
         let link_args = self.request.link_args();
         let arguments = if link_args != 0 {
@@ -1721,7 +1855,7 @@ impl<'a> FamilyProbe<'a> {
                 &mut prefix_inputs,
                 &mut remaining,
             )?;
-        } else if self.request != FamilyRequest::Raw {
+        } else if !matches!(self.request, FamilyRequest::Raw | FamilyRequest::Bootstrap { .. }) {
             let cargo = matches!(self.request, FamilyRequest::Cargo { .. });
             let toml = matches!(self.request, FamilyRequest::Cargo { toml: true });
             let env_count = 1 + usize::from(toml);
@@ -1802,7 +1936,8 @@ impl<'a> FamilyProbe<'a> {
             None => (None, spare_wrapper),
         };
         Ok(FamilyPaths {
-            primary_has_plus: parameter.primary.contains('+'),
+            primary_has_plus,
+            bootstrap,
             unused_visits: [
                 proof.unused_visits.checked_add(spare_donor).ok_or(ROLE)?,
                 remaining,

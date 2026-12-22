@@ -1,4 +1,4 @@
-//! Ordered argument evidence for wrapped Rustc actions on the paired graph.
+//! Ordered argument evidence for Rustc actions on the paired graph.
 //! Raw words match by position. Only roles authenticated on both sides may
 //! replace a word, and the original literal and role checks remain mandatory.
 
@@ -440,9 +440,10 @@ impl Links<u32> {
 }
 
 pub(in super::super) struct Request {
-    primary: u32,
+    pub(in super::super) primary: u32,
     pub(in super::super) compiler: u32,
     pub(in super::super) marker: u32,
+    pub(in super::super) bootstrap: Option<u32>,
     pub(in super::super) operands: Vec<(usize, WrapperOperand, u32)>,
     pub(in super::super) link: Option<Links<u32>>,
     source: usize,
@@ -455,6 +456,7 @@ pub(in super::super) struct Bound {
     words: LogicalWords,
     position: usize,
     donor: PackedInputRef,
+    bootstrap: Option<PackedInputRef>,
     operands: Vec<(usize, WrapperOperand, PackedInputRef)>,
     link: Option<Links<PackedInputRef>>,
     stdlib: pair::BoundStdlibSearch,
@@ -495,16 +497,55 @@ pub(super) fn read(
         }
         let (launch, _, compiler, _) = row.7.iter().find(|r| r.1 == "compiler").ok_or(INVALID)?;
         let source = launch + 1;
+        let script = wrapper
+            .as_ref()
+            .is_some_and(|v| v.get("bootstrap").is_some());
         if *launch < 2
             || launch % 2 != 0
             || source >= position
             || position >= *count
             || hashes[launch - 1] != hash("--")
-            || row.7.first().is_none_or(|r| r.1 != "wrapper")
+            || row
+                .7
+                .first()
+                .is_none_or(|r| r.1 != if script { "compiler" } else { "wrapper" })
         {
             return Err(INVALID);
         }
+        let mut bootstrap = None;
         let (operands, link) = match wrapper {
+            Some(Value::Object(mut fields)) if script => {
+                let (at, id): (usize, u32) =
+                    serde_json::from_value(fields.remove("bootstrap").ok_or(INVALID)?)
+                        .map_err(|_| INVALID)?;
+                if at != 0
+                    || id == 0
+                    || id == primary
+                    || id == marker
+                    || row.7.iter().any(|r| r.2 == id || r.1 == "wrapper")
+                    || *launch != 2
+                    || hashes[2..].contains(&hash("--"))
+                    || !clean_wrapper_slots(&hashes, *launch, None)
+                {
+                    return Err(INVALID);
+                }
+                let link = match opened[..2] {
+                    [0, 0] => None,
+                    [1, 1] => {
+                        let link = Links::read(&mut fields, row, source, position, &hashes)?;
+                        if link.search[0].1 == id || link.search[0].1 == marker {
+                            return Err(INVALID);
+                        }
+                        Some(link)
+                    }
+                    _ => return Err(INVALID),
+                };
+                if !fields.is_empty() {
+                    return Err(INVALID);
+                }
+                bootstrap = Some(id);
+                (Vec::new(), link)
+            }
             Some(Value::Object(mut fields)) => {
                 let link = Links::read(&mut fields, row, source, position, &hashes)?;
                 let operands = extern_operands(fields, &link, *launch, &hashes)?;
@@ -540,6 +581,7 @@ pub(super) fn read(
                 primary,
                 compiler: *compiler,
                 marker,
+                bootstrap,
                 position,
                 source,
                 words,
@@ -569,6 +611,7 @@ impl Request {
         self,
         donor: PackedInputRef,
         root: &str,
+        bootstrap: Option<(PackedInputRef, Hash)>,
         inputs: Vec<(usize, PackedInputRef, Hash)>,
         extern_files: &[(PackedInputRef, String)],
         work: &mut usize,
@@ -582,6 +625,11 @@ impl Request {
         {
             return Err(INVALID);
         }
+        let bootstrap = match (self.bootstrap, bootstrap) {
+            (Some(_), Some((input, digest))) if self.words.hashes[0] == digest => Some(input),
+            (None, None) => None,
+            _ => return Err(INVALID),
+        };
         let mut operands = Vec::new();
         operands
             .try_reserve_exact(inputs.len())
@@ -636,6 +684,7 @@ impl Request {
             words: self.words,
             position: self.position,
             donor,
+            bootstrap,
             operands,
             link,
             stdlib,
@@ -703,7 +752,11 @@ fn link_args<T>(operands: &[(usize, WrapperOperand, T)]) -> &[(usize, WrapperOpe
 
 impl Bound {
     pub(super) fn reserve(&mut self, work: &mut usize) -> Option<FamilyRequest> {
-        let request = if let Some(link) = &self.link {
+        let request = if self.bootstrap.is_some() {
+            FamilyRequest::Bootstrap {
+                link: self.link.is_some(),
+            }
+        } else if let Some(link) = &self.link {
             let env = self
                 .operands
                 .first()
@@ -788,7 +841,11 @@ impl Bound {
     // one path per graph. Keep two more path passes for producer and word
     // checks, fixed slot lookups and both worst-case input binary searches.
     fn lookup_spare(&self, bazel: &EdgeGraph, slug: &EdgeGraph, paths: &FamilyPaths<'_>) -> usize {
-        if !self.lookups_paid || self.link.is_some() || paths.link.is_some() {
+        if !self.lookups_paid
+            || self.bootstrap.is_some()
+            || self.link.is_some()
+            || paths.link.is_some()
+        {
             return 0;
         }
         let cost = |input: PackedInputRef, file: &ArtifactSlot<'_>| {
@@ -881,9 +938,101 @@ fn pair_wrapper(
     Ok(differences)
 }
 
-// Probe membership independently on the two graphs. The executable is a
-// Rustc primary too, but contributes no dependency directory. Every other
-// Rustc input must be one of the attested search Files.
+const BOOTSTRAP_OWNER: &str = "@@rules_rust+//util/process_wrapper:bootstrap_process_wrapper";
+const BOOTSTRAP_OUTPUT: &str =
+    "external/rules_rust+/util/process_wrapper/bootstrap_process_wrapper.sh";
+const BOOTSTRAP_SOURCE: &str =
+    "external/rules_rust+/util/process_wrapper/private/process_wrapper.sh";
+
+// A Source ID is local to its graph. The broad projection already checked
+// its exact origin, refused path collisions and separated generated inputs.
+fn bootstrap_input(
+    graph: &EdgeGraph,
+    consumer: usize,
+    compiler: usize,
+    input: PackedInputRef,
+) -> Result<(), &'static str> {
+    use super::super::inventory::ConfigurationRole;
+    let InputRef::Produced { action, output: 0 } = input.unpack() else {
+        return Err(ROLE);
+    };
+    let script = graph.actions.get(action).ok_or(ROLE)?;
+    let rustc = graph.actions.get(consumer).ok_or(ROLE)?;
+    let tool = graph.actions.get(compiler).ok_or(ROLE)?;
+    let [source] = &*script.source_inputs else {
+        return Err(ROLE);
+    };
+    if script.owner != BOOTSTRAP_OWNER
+        || script.family != "ExecutableSymlink"
+        || script.outputs.len() != 1
+        || script.repeated != 0
+        || !matches!(script.inputs.as_deref(), Some([]))
+        || graph.source_paths.get(*source as usize).map(String::as_str) != Some(BOOTSTRAP_SOURCE)
+        || rustc.family != "Rustc"
+        || tool.family != "ExecutableSymlink"
+        || action == compiler
+        || script.config_id == 0
+        || [script, rustc, tool]
+            .iter()
+            .any(|row| row.role != ConfigurationRole::Exec || row.config_id != script.config_id)
+        || !pair::has_input(graph, consumer, input)
+    {
+        return Err(ROLE);
+    }
+    Ok(())
+}
+
+fn pair_bootstrap(
+    (bazel, slug, counterparts): (&EdgeGraph, &EdgeGraph, &[usize]),
+    [left, right]: [usize; 2],
+    roles: &[RustcRole],
+    input: PackedInputRef,
+    file: &ArtifactSlot<'_>,
+    argv: &[String],
+    work: &mut usize,
+) -> Result<WordRole<'static>, &'static str> {
+    // In addition to the normal donor and any externs, pay for the two
+    // membership searches, singleton graph reads and path comparisons.
+    if !debit_role_quote(
+        work,
+        2 * (20 + 16) + 4 * file.output.path().len().div_ceil(64),
+    ) {
+        return Err(LIMIT);
+    }
+    let compiler = roles.first().ok_or(ROLE)?;
+    if compiler.role != 1
+        || compiler.position != 2
+        || compiler.slot != 0
+        || file.output.kind() != slug_build_api_v2::ActionOutputKind::File
+        || file.output.root_relative_path() != BOOTSTRAP_OUTPUT
+        || argv.first().map(String::as_str) != Some(file.output.path())
+    {
+        return Err(ROLE);
+    }
+    bootstrap_input(bazel, left, compiler.producer, input)?;
+    let translated = InputRef::Produced {
+        action: file.producer,
+        output: 0,
+    }
+    .pack()?;
+    bootstrap_input(
+        slug,
+        right,
+        *counterparts.get(compiler.producer).ok_or(ROLE)?,
+        translated,
+    )?;
+    if pair::pair_output(bazel, slug, counterparts, input, file)? != translated {
+        return Err(ROLE);
+    }
+    Ok(WordRole {
+        position: 0,
+        identity: pair::logical_artifact(input)?,
+        affix: "bootstrap_executable",
+    })
+}
+
+// Only a compiled wrapper contributes an extra Rustc primary. For the
+// bootstrap script every Rustc input must be an attested search File.
 fn dependency_roster(
     graph: &EdgeGraph,
     action: usize,
@@ -915,7 +1064,7 @@ impl Links<PackedInputRef> {
         &self,
         (bazel, slug, counterparts): (&EdgeGraph, &EdgeGraph, &[usize]),
         [left, right]: [usize; 2],
-        wrapper: &RustcRole,
+        wrapper: Option<&RustcRole>,
         require_roster: bool,
         observed: FamilyLinks<'_>,
         affixes: &'a [String],
@@ -925,12 +1074,11 @@ impl Links<PackedInputRef> {
         if self.direct.len() != observed.direct.len()
             || self.direct.len() != affixes.len()
             || self.search.len() != observed.search.len()
-            || wrapper.role != 0
-            || wrapper.position != 0
+            || wrapper.is_some_and(|role| role.role != 0 || role.position != 0)
         {
             return Err(ROLE);
         }
-        let check_roster = require_roster || self.search.len() > 1;
+        let check_roster = wrapper.is_none() || require_roster || self.search.len() > 1;
         if check_roster && !debit_role_quote(work, 8 * (self.direct.len() + self.search.len())) {
             return Err(LIMIT);
         }
@@ -959,7 +1107,7 @@ impl Links<PackedInputRef> {
                 affix: "-Ldependency=dirname",
             });
         }
-        if check_roster {
+        if check_roster && let Some(wrapper) = wrapper {
             let other = *counterparts.get(wrapper.producer).ok_or(ROLE)?;
             if !expected.insert(
                 InputRef::Produced {
@@ -976,6 +1124,8 @@ impl Links<PackedInputRef> {
             ) {
                 return Err(ROLE);
             }
+        }
+        if check_roster {
             dependency_roster(bazel, left, expected, work)?;
             dependency_roster(slug, right, actual, work)?;
         }
@@ -1140,9 +1290,34 @@ impl Totals {
             let mut paired = Vec::new();
             paired
                 .try_reserve_exact(
-                    roles.len() + 1 + groups + bound.operands.len() + direct + search,
+                    roles.len()
+                        + 1
+                        + groups
+                        + bound.operands.len()
+                        + direct
+                        + search
+                        + usize::from(bound.bootstrap.is_some()),
                 )
                 .map_err(|_| LIMIT)?;
+            match (bound.bootstrap, paths.bootstrap.as_ref()) {
+                (Some(input), Some(file)) => {
+                    paired.push(pair_bootstrap(
+                        graphs,
+                        actions,
+                        roles,
+                        input,
+                        file,
+                        argv,
+                        &mut self.work,
+                    )?);
+                    if bound.link.is_none() {
+                        dependency_roster(bazel, left, BTreeSet::new(), &mut self.work)?;
+                        dependency_roster(slug, right, BTreeSet::new(), &mut self.work)?;
+                    }
+                }
+                (None, None) => {}
+                _ => return Err(ROLE),
+            }
             for role in roles {
                 let output = InputRef::Produced {
                     action: role.producer,
@@ -1188,7 +1363,11 @@ impl Totals {
                     link.pair(
                         graphs,
                         actions,
-                        roles.first().ok_or(ROLE)?,
+                        if bound.bootstrap.is_some() {
+                            None
+                        } else {
+                            Some(roles.first().ok_or(ROLE)?)
+                        },
                         args != 0 || bound.operands.is_empty(),
                         observed,
                         &extern_affixes,
@@ -1281,7 +1460,7 @@ impl Totals {
             self.link_arg_files += args;
             self.direct_files += direct;
             self.search_files += search;
-            if !cargo && search == 0 {
+            if bound.bootstrap.is_none() && !cargo && search == 0 {
                 self.prior_wrapper_complete += 1;
                 commit(&mut self.prior_wrapper_digest);
                 if !paths.primary_has_plus {
@@ -1387,11 +1566,108 @@ mod tests {
         InputRef::Produced { action, output: 0 }.pack().unwrap()
     }
 
+    fn bootstrap_fixture(
+        link: bool,
+        change: impl FnOnce(&mut Value, &mut RustcRawRow),
+    ) -> Result<Bound, &'static str> {
+        let mut words = vec![
+            "script",
+            "--",
+            "tc/bin/rustc",
+            "root.rs",
+            "--sysroot=tc",
+            "-L",
+            "tc/lib",
+        ];
+        let mut bundle = json!({"bootstrap":[0,13]});
+        let mut files = Vec::new();
+        if link {
+            words.extend(["--extern=dep=bin/libdep.rlib", "-Ldependency=bin"]);
+            bundle["extern"] = json!([7, 15, "dep"]);
+            files.push((input(5), "bin/libdep.rlib".to_owned()));
+        }
+        let packed = words
+            .iter()
+            .map(|word| hex::encode(hash(word)))
+            .collect::<String>();
+        let mut wire = json!([[50, packed, [4, 11], bundle]]);
+        let digest = hex::encode(hash("graph"));
+        let n = usize::from(link);
+        let mut row = (
+            50,
+            "Rustc".into(),
+            "rust_library".into(),
+            digest.clone(),
+            digest.clone(),
+            false,
+            (words.len(), digest.clone(), 1, digest, [n, n, 5]),
+            vec![(2, "compiler".into(), 14, hex::encode(hash(words[2])))],
+        );
+        change(&mut wire, &mut row);
+        let raw = BTreeMap::from([(50, row)]);
+        read(wire, &raw)?.remove(&50).ok_or(INVALID)?.bind(
+            input(1),
+            "tc",
+            Some((input(3), hash("script"))),
+            Vec::new(),
+            &files,
+            &mut 20_000,
+            |work, record| record(input(2), hash("tc/lib"), work),
+        )
+    }
+
+    #[test]
+    fn bootstrap_capture_requires_a_distinct_script_and_optional_singleton() {
+        for link in [false, true] {
+            let mut bound = bootstrap_fixture(link, |_, _| {}).unwrap();
+            let request = FamilyRequest::Bootstrap { link };
+            assert_eq!(bound.reserve(&mut (request.quote() - 1)), None);
+            assert_eq!(bound.reserve(&mut request.quote()), Some(request));
+            assert_eq!(bound.bootstrap, Some(input(3)));
+            assert!(bound.operands.is_empty());
+            for bad in [
+                json!(null),
+                json!([1, 13]),
+                json!([0, 0]),
+                json!([0, 11]),
+                json!([0, 14]),
+                json!([0, 50]),
+            ] {
+                assert!(bootstrap_fixture(link, |w, _| w[0][3]["bootstrap"] = bad).is_err());
+            }
+            assert!(bootstrap_fixture(link, |w, _| w[0][3]["env"] = Value::Null).is_err());
+            assert!(bootstrap_fixture(link, |w, _| w[0][3] = Value::Null).is_err());
+            assert!(
+                bootstrap_fixture(link, |w, _| {
+                    let packed = w[0][1].as_str().unwrap();
+                    w[0][1] = json!(format!("{}{}", hex::encode(hash("foreign")), &packed[64..]));
+                })
+                .is_err()
+            );
+            assert!(
+                bootstrap_fixture(link, |_, row| row
+                    .7
+                    .insert(0, (0, "wrapper".into(), 13, hex::encode(hash("script")))))
+                .is_err()
+            );
+        }
+        assert!(
+            bootstrap_fixture(false, |w, _| w[0][3]["extern"] = json!([7, 15, "dep"])).is_err()
+        );
+        assert!(bootstrap_fixture(true, |w, _| w[0][3] = json!({"bootstrap":[0,13]})).is_err());
+        assert!(bootstrap_fixture(true, |w, _| w[0][3]["extern"] = json!([7, 13, "dep"])).is_err());
+        assert!(
+            bootstrap_fixture(true, |w, _| w[0][3]["extern"] = json!([7, 15, "other"])).is_err()
+        );
+        assert!(bootstrap_fixture(true, |_, row| row.6.4 = [2, 2, 3]).is_err());
+    }
+
     fn bind(root: &str, env: &str) -> Result<Bound, &'static str> {
         let mut work = 20_000;
         request(|_| {})?.bind(
             input(1),
             root,
+            None,
             vec![(2, input(3), hash(env))],
             &[],
             &mut work,
@@ -1411,6 +1687,7 @@ mod tests {
             read(opened, json!({"env":[2,12], "extern":[9,15,name]}))?.bind(
                 input(1),
                 "tc",
+                None,
                 vec![(2, input(3), hash("env"))],
                 &[(input(6), path.to_owned())],
                 &mut 20_000,
@@ -1456,6 +1733,7 @@ mod tests {
                 .bind(
                     input(1),
                     "tc",
+                    None,
                     vec![(2, input(3), hash("env"))],
                     &[(input(6), "dir/libother.rlib".into())],
                     &mut 20_000,
@@ -1696,6 +1974,7 @@ mod tests {
         read(wire, &raw)?.remove(&50).ok_or(INVALID)?.bind(
             input(1),
             "tc",
+            None,
             operands,
             &files,
             &mut 20_000,
@@ -2544,6 +2823,159 @@ mod tests {
     }
 
     #[test]
+    fn bootstrap_pair_checks_both_exec_graphs_source_and_rustc_rosters() {
+        let root = crate::runtime::configured_output::test_root();
+        let outputs = [
+            "lib.rlib",
+            "tc/rust.sysroot",
+            "tc/lib/std.rlib",
+            BOOTSTRAP_OUTPUT,
+            "tc/bin/rustc",
+            "bin/libdep.rlib",
+        ]
+        .map(|path| ActionOutput::new(root.clone(), path, ActionOutputKind::File));
+        let names = [
+            "Rustc",
+            "FileWrite",
+            "Symlink",
+            "ExecutableSymlink",
+            "ExecutableSymlink",
+            "Rustc",
+        ];
+        let graph = |link: bool, config_id| {
+            let mut g = EdgeGraph {
+                actions: outputs
+                    .iter()
+                    .enumerate()
+                    .map(|(i, output)| EdgeAction {
+                        owner: if i == 3 {
+                            BOOTSTRAP_OWNER
+                        } else {
+                            "@@//:other"
+                        }
+                        .into(),
+                        owner_id: 1,
+                        config_id,
+                        role: ConfigurationRole::Exec,
+                        family: names[i].into(),
+                        outputs: vec![OutputPath::Bin(output.root_relative_path().into())],
+                        solib_portable_output: None,
+                        inputs: Some(Box::default()),
+                        source_inputs: Box::default(),
+                        source_symlink: None,
+                        repeated: 0,
+                    })
+                    .collect(),
+                source_paths: vec![BOOTSTRAP_SOURCE.into()],
+                source_visits: 1,
+            };
+            g.actions[0].inputs = Some((2..=4 + usize::from(link)).map(input).collect());
+            g.actions[3].source_inputs = Box::new([0]);
+            g
+        };
+        let file = |i| ArtifactSlot {
+            producer: i,
+            output: &outputs[i],
+        };
+        let compare = |left: &EdgeGraph, right: &EdgeGraph, link: bool, script: Option<usize>| {
+            let mut totals = Totals::new(1);
+            totals.work = 100_000;
+            let mut bound = bootstrap_fixture(link, |_, _| {}).unwrap();
+            bound.reserve(&mut totals.work).unwrap();
+            let mut argv = vec![
+                outputs[3].path(),
+                "--",
+                "slug/rustc",
+                "root.rs",
+                "--sysroot=slug",
+                "-L",
+                "slug/lib",
+            ];
+            if link {
+                argv.extend(["--extern=dep=slug/bin/libdep.rlib", "-Ldependency=slug/bin"]);
+            }
+            let argv: Vec<_> = argv.into_iter().map(str::to_owned).collect();
+            assert!(bound.admit(&mut totals.work, 100, 0));
+            let paths = FamilyPaths {
+                bootstrap: script.map(file),
+                primary_has_plus: false,
+                unused_visits: [0; 4],
+                link: link.then(|| FamilyLinks {
+                    direct: vec![(7, "dep".into(), file(5))],
+                    search: vec![(8, file(5))],
+                }),
+                donor: file(1),
+                position: 4,
+                operands: Vec::new(),
+                stdlib: StdlibSearchObservation {
+                    range: [5, 7],
+                    members: vec![StdlibSearchMember {
+                        group: 0,
+                        file: file(2),
+                    }],
+                    digest: [1; 32],
+                },
+            };
+            let result = totals.observe(
+                (left, right, &[0, 1, 2, 3, 4, 5]),
+                [0, 0],
+                Ok(bound),
+                Some(Ok(paths)),
+                LogicalWords::summarize(&argv, true, false, |_, _| {})
+                    .unwrap()
+                    .1
+                    .map(|words| (words, argv.as_slice())),
+                &[RustcRole {
+                    position: 2,
+                    role: 1,
+                    producer: 4,
+                    slot: 0,
+                }],
+                true,
+            );
+            assert_eq!(totals.prior_wrapper_complete, 0);
+            assert_eq!(totals.prior_complete, 0);
+            assert_eq!(totals.complete, usize::from(result));
+            result
+        };
+        for link in [false, true] {
+            let good = graph(link, 1);
+            let mut other = graph(link, 7);
+            other.source_paths.insert(0, "other.sh".into());
+            other.actions[3].source_inputs = Box::new([1]);
+            assert!(compare(&good, &other, link, Some(3)));
+            assert!(!compare(&good, &other, link, None));
+            assert!(!compare(&good, &other, link, Some(4)));
+            let reject = |bad: &EdgeGraph| {
+                assert!(!compare(bad, &good, link, Some(3)));
+                assert!(!compare(&good, bad, link, Some(3)));
+            };
+            reject(&graph(!link, 1));
+            other.actions[3].source_inputs = Box::new([0]);
+            reject(&other);
+            let mut bad = graph(link, 1);
+            bad.actions[3].inputs = Some(Box::new([input(5)]));
+            reject(&bad);
+            for i in [0, 3, 4] {
+                let mut bad = graph(link, 1);
+                bad.actions[i].config_id = 2;
+                reject(&bad);
+                bad.actions[i].config_id = 1;
+                bad.actions[i].role = ConfigurationRole::Target;
+                reject(&bad);
+            }
+            let mut bad = graph(link, 1);
+            bad.actions[0].inputs = Some(
+                (2..=4 + usize::from(link))
+                    .filter(|&i| i != 3)
+                    .map(input)
+                    .collect(),
+            );
+            reject(&bad);
+        }
+    }
+
+    #[test]
     fn ordered_pair_requires_the_exact_donor_members_env_and_all_other_words() {
         let root = crate::runtime::configured_output::test_root();
         let outputs = [
@@ -2627,6 +3059,7 @@ mod tests {
                 output: &outputs[i],
             };
             let paths = FamilyPaths {
+                bootstrap: None,
                 primary_has_plus,
                 unused_visits: [500, 1200, 0, 0],
                 link: link.map(|(_, pos, producer, alias)| FamilyLinks {

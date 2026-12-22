@@ -1805,6 +1805,19 @@ fn cargo_operand_primary(
 }
 
 #[cfg(feature = "installed-cquery-diagnostic")]
+fn bootstrap_bin_root(script: &str, compiler: &str, primary: &str) -> bool {
+    let Some((root, _)) = script.split_once("/bin/") else {
+        return false;
+    };
+    root.strip_prefix("bazel-out/")
+        .is_some_and(|config| !config.is_empty() && !config.contains('/'))
+        && [compiler, primary].iter().all(|path| {
+            path.strip_prefix(root)
+                .is_some_and(|relative| relative.starts_with("/bin/"))
+        })
+}
+
+#[cfg(feature = "installed-cquery-diagnostic")]
 fn bind_ordered_files(
     request: cargo_fields::ordered::Request,
     paths: &mut StdlibPaths<'_>,
@@ -1886,6 +1899,24 @@ fn bind_ordered_files(
     };
     let (_, compiler_path, compiler) =
         file(request.compiler, "ExecutableSymlink", true, None, work)?;
+    // The bootstrap executable is a separate mandatory File at argv[0].
+    // The paired check also authenticates both symlinks' Source inputs
+    // and the common execution configuration in each graph.
+    let bootstrap = if let Some(artifact) = request.bootstrap {
+        let (input, path, script) = file(artifact, "ExecutableSymlink", true, None, work)?;
+        let (_, primary_path, consumer) = file(request.primary, "Rustc", false, None, work)?;
+        debit(work, 6 + 4 * path.len().div_ceil(64), OPEN).map_err(|_| OPEN)?;
+        let config = id(&script["configurationId"]).map_err(|_| OPEN)?;
+        if id(&compiler["configurationId"]).map_err(|_| OPEN)? != config
+            || id(&consumer["configurationId"]).map_err(|_| OPEN)? != config
+            || !bootstrap_bin_root(&path, &compiler_path, &primary_path)
+        {
+            return Err(OPEN);
+        }
+        Some((input, Sha256::digest(path.as_bytes()).into()))
+    } else {
+        None
+    };
     let (anchor, marker_path, marker) = file(request.marker, "FileWrite", false, None, work)?;
     let root = marker_path
         .strip_suffix("/rust.sysroot")
@@ -1962,20 +1993,28 @@ fn bind_ordered_files(
             files.push((input, path));
         }
     }
-    request.bind(anchor, root, operands, &files, work, |remaining, record| {
-        // The graph already projected every produced input of this action
-        // and refused duplicate coordinates. Unproduced Sources cannot
-        // contribute outputs of a Symlink action.
-        visit_stdlib_inputs(
-            marker_id,
-            paths,
-            packed.iter().copied().map(StdlibInput::Packed),
-            originals,
-            producers,
-            remaining,
-            record,
-        )
-    })
+    request.bind(
+        anchor,
+        root,
+        bootstrap,
+        operands,
+        &files,
+        work,
+        |remaining, record| {
+            // The graph already projected every produced input of this action
+            // and refused duplicate coordinates. Unproduced Sources cannot
+            // contribute outputs of a Symlink action.
+            visit_stdlib_inputs(
+                marker_id,
+                paths,
+                packed.iter().copied().map(StdlibInput::Packed),
+                originals,
+                producers,
+                remaining,
+                record,
+            )
+        },
+    )
 }
 
 #[cfg(feature = "installed-cquery-diagnostic")]
@@ -2723,6 +2762,25 @@ fn bazel_linked_cargo_binds_extra_trees_to_their_own_primaries() {
         for (i, id) in [71, 72, 51, 52, 41, 41].into_iter().enumerate() {
             assert_eq!(primary(out + 1 + i, Tree(TreeRole::SubstDir), id), Some(id));
         }
+    }
+}
+
+#[cfg(feature = "installed-cquery-diagnostic")]
+#[test]
+fn bootstrap_bin_root_requires_one_exact_configuration_component() {
+    let script = "bazel-out/exec/bin/script.sh";
+    let compiler = "bazel-out/exec/bin/tc/bin/rustc";
+    let primary = "bazel-out/exec/bin/lib.rlib";
+    assert!(bootstrap_bin_root(script, compiler, primary));
+    for bad in [
+        "bazel-out/exec2/bin/f",
+        "bazel-out/exec/sub/bin/f",
+        "bazel-out//bin/f",
+        "other/exec/bin/f",
+    ] {
+        assert!(!bootstrap_bin_root(bad, compiler, primary));
+        assert!(!bootstrap_bin_root(script, bad, primary));
+        assert!(!bootstrap_bin_root(script, compiler, bad));
     }
 }
 

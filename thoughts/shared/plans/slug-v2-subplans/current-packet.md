@@ -6,22 +6,23 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 
 ## Next check
 
-Check the four bootstrap Rustc commands in the last window (126 words).
-At word zero bind the declared `bootstrap_process_wrapper.sh` executable
-symlink to its exact Source and configuration on both graphs. Its
-producer is separate from the Rustc dependency roster. Expect no Rustc inputs
-for tinyjson and just tinyjson for process_wrapper. Bind the compiler,
-sysroot and optional extern to the same render. The multiline parameter
-file is conditional. Keep the forced-spill proof separate.
+Add a separately pinned fourth render for wide Rustc searches. Query
+the same 127 controls plus `cohort_window=(11,12)` for tonic. Keep all
+190 raw rows. Request only the same 82 ordered controls and the new
+wide rows. Of 46 remaining, 45 are in the shared prefix. Compare prior
+roles and ordered digests before counting new IDs.
 
-Then tackle the 46 commands with 82–284 search directories. A capture
-trial found 30 with ordinary link arguments, nine with local Cargo
-outputs and seven with 37–39 argument Files. Meter exact directory and
-producer membership without quadratic scans. Keep prior controls stable.
-The CLI has two additional Rustc inputs outside its search paths
-(`repository_helper_image` and `native_support_worker`). Prove both.
+A capture trial fit 30 commands with link arguments (8,381 words) and nine
+local Cargo commands (2,415 more) in 1,187,803 Rustc sidecar bytes.
+These use 82–213 search directories. Meter exact parent, producer and
+direct File lookups without quadratic scans. Check the nine local
+prefixes separately for up to 36 transitive trees. Seven later rows
+have 37–39 argument Files and need a separate role comparison beyond
+the cache wrapper limit of 32. The CLI also declares two Rustc outputs
+as `compile_data` outside its 284 search paths (`repository_helper_image`
+and `native_support_worker`). Prove both.
 
-Keep the default capture unchanged. Pass `prior_prefix_count=127` and
+Keep all three current captures unchanged. Pass `prior_prefix_count=127` and
 `ordered_words=True` to `capture_rustc`, then repeat with half-open
 `cohort_window=(7,11)` and `(11,15)`. In the family-only fixture set
 `rustc_family_windows` to the SHA-256 pins of the sibling files
@@ -50,25 +51,26 @@ identity before comparing the old rows. Coverage can vary between runs.
 
 ## Current result and next checks
 
-Clean `ba4cac6e8` plus tree `44f34f0b3` passed
-`installed_production_generated_edges` in 1,412 s (Linux O3 image
-`19b40fe1…`). Bazel 9.2 graph `7a685c9a…` paired 4,027 actions, 80,160
+Clean `e85d1455c` plus tree `727366e5c` passed
+`installed_production_generated_edges` in 1,408 s (Linux O3 image
+`c2954774…`). Bazel 9.2 graph `1e913960…` paired 4,027 actions, 80,160
 generated and 305,850 Source memberships. All 126 Cargo and eight C++
 commands matched. Three renders of the accepted Aquery matched literal
 projections for all 947 Rustc actions and every logical argument in
-order on 897 distinct actions (45,260 words).
+order on 901 distinct actions (45,386 words).
 
 | Capture | Literal rows | Ordered commands | Words | Ordered digest | Visits left |
 |---|---:|---:|---:|---|---:|
 | Default | 445 | 400 | 19,724 | `1d257a0e…` | 110,069 |
 | Cohorts 8–11 plus controls | 382 | 337 | 17,776 | `49d1fa9c…` | 414,105 |
-| Cohorts 12–15 plus controls | 374 | 324 | 16,086 | `428b51e0…` | 414,169 |
+| Cohorts 12–15 plus controls | 374 | 328 | 16,212 | `1a1e2d9c…` | 400,518 |
 
-All 851 prior commands replayed. The 127 shared IDs kept their paired
+All 897 prior commands replayed. The 127 shared IDs kept their paired
 digest `2b659187…` and 82 ordered proofs (`fa152271…`). No requests were
-refused. Added 28 commands without env Files and 18 with local Cargo
-outputs, including extra script trees from proc macros. Execution
-bytes, ActionKeys and ordinary production remain open.
+refused. In both configurations, tinyjson and process_wrapper bound
+the bootstrap script to its executable symlink and source. These four
+launches use conditional parameter files. Execution bytes, ActionKeys
+and ordinary production remain open.
 
 Clean `40373365a` plus tree `d1a440e80` (Linux O3 image `534aa2a6…`,
 2,556 s) passed `installed_production_generated_edges`. Bazel 9.2 graph

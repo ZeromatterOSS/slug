@@ -2159,6 +2159,141 @@ class BootstrapFamilyCommandCaptureTest(unittest.TestCase):
                     self.assertEqual(len(result["actions"]), 12)
                     self.assertNotIn(primary, [row[0] for row in result["ordered"]])
 
+    def _bootstrap_window_fixture(self):
+        broad, multi, peers = self._window_link_fixture()
+        paths = {
+            201: "bazel-out/tool/bin/tiny/libtinyjson.rlib",
+            206: "bazel-out/tool/bin/external/rules_rust+/util/process_wrapper/process_wrapper",
+            301: "bazel-out/tool/bin/external/rules_rust+/util/process_wrapper/bootstrap_process_wrapper.sh",
+            302: "external/rules_rust+/util/process_wrapper/private/process_wrapper.sh",
+        }
+        fragments = broad["pathFragments"]
+        for artifact, path in paths.items():
+            parent = 0
+            for label in path.split("/"):
+                fragments.append({"id": len(fragments) + 1, "label": label, "parentId": parent})
+                parent = len(fragments)
+            if artifact >= 301:
+                broad["artifacts"].append({"id": artifact, "pathFragmentId": parent})
+            else:
+                next(a for a in broad["artifacts"] if a["id"] == artifact)["pathFragmentId"] = parent
+        broad["targets"].append({"id": 6, "label": "@@rules_rust+//util/process_wrapper:bootstrap_process_wrapper",
+                                 "ruleClassId": 1})
+        broad["actions"].append({**broad["actions"][2], "targetId": 6, "primaryOutputId": 301,
+                                 "outputIds": [301], "inputDepSetIds": [6]})
+        broad["depSetOfFiles"].extend([
+            {"id": 4, "directArtifactIds": [301, 3, 5]},
+            {"id": 5, "directArtifactIds": [201], "transitiveDepSetIds": [4]},
+            {"id": 6, "directArtifactIds": [302]},
+        ])
+        launch = [paths[301], "--", "bazel-out/tool/bin/sysroot/bin/rustc", graph.SOURCE_ROOT]
+        for primary, root in ((201, 4), (206, 5)):
+            action = next(a for a in broad["actions"] if a["primaryOutputId"] == primary)
+            action.update(configurationId=1, inputDepSetIds=[root])
+            peers[primary] = launch + ["--out-dir=" + paths[primary].rpartition("/")[0],
+                                       "--sysroot=bazel-out/tool/bin/sysroot"]
+        peers[206] += ["--extern=tinyjson=" + paths[201], "-Ldependency=bazel-out/tool/bin/tiny"]
+        return broad, multi, peers
+
+    def test_family_bootstrap_script_is_separate_and_atomic_after_window_links(self):
+        broad, multi, peers = self._bootstrap_window_fixture()
+        default, previous = self._window_links(broad, multi, peers, window=None)
+        full, stats = self._window_links(broad, multi, peers)
+        self.assertEqual(default["actions"], full["actions"])
+        self.assertFalse({201, 206}.intersection(row[0] for row in default["ordered"]))
+        for action in (row for row in full["actions"] if row[0] in (201, 206)):
+            self.assertEqual([role[1] for role in action[7]], ["compiler", "primary_out_dir"])
+        proof = {"bootstrap": [0, 301]}
+        self.assertEqual([row for row in full["ordered"] if row[0] in (201, 206)], [
+            [201, self._word_hashes(peers[201]), [5, 4], proof],
+            [206, self._word_hashes(peers[206]), [5, 4], {**proof, "extern": [6, 201, "tinyjson"]}],
+        ])
+        old = {**full, "ordered": [r for r in full["ordered"] if r[0] not in (201, 206)]}
+        size = len(_encode(full))
+        self.assertLess(stats["work"][1], previous["work"][1])
+        for cap in (size + 1, size, size - 1, len(_encode(old))):
+            self.assertEqual(self._window_links(broad, multi, peers, max_wire=cap)[0], full if cap >= size else old)
+        work = stats["work"][0] - stats["work"][1]
+        for cap in (work + 1, work, work - 1, work - (previous["work"][1] - stats["work"][1])):
+            with patch.object(graph, "RUST_WORK_LIMIT", cap):
+                self.assertEqual(self._window_links(broad, multi, peers)[0], full if cap >= work else old)
+        peers[207] = [None]
+        refused, _ = self._window_links(broad, multi, peers)
+        self.assertEqual(refused["cohorts"][-1], [2, 0, "cohort_refused"])
+        self.assertEqual(refused["ordered"], full["ordered"][:-2])
+
+    def test_family_bootstrap_requires_the_declared_tool_symlink_and_its_only_source(self):
+        base, multi, peers = self._bootstrap_window_fixture()
+        for change in ("owner", "kind", "script_tree", "source_tree", "script_config", "tool", "aspect",
+                       "symlink", "cooutput", "source_path", "generated", "empty", "extra", "cycle", "missing"):
+            broad = copy.deepcopy(base)
+            script = broad["actions"][-1]
+            source = broad["depSetOfFiles"][-1]
+            if change == "owner":
+                broad["targets"][-1]["label"] = "@@rules_rust+//util:process_wrapper/bootstrap_process_wrapper"
+            elif change == "kind":
+                script["mnemonic"] = "Symlink"
+            elif change in ("script_tree", "source_tree"):
+                broad["artifacts"][-2 if change == "script_tree" else -1]["isTreeArtifact"] = True
+            elif change == "script_config":
+                broad["configuration"].append({"id": 7, "isTool": True, "checksum": "7" * 64})
+                script["configurationId"] = 7
+            elif change == "tool":
+                broad["configuration"][0]["isTool"] = False
+            elif change == "aspect":
+                script["aspectDescriptorIds"] = [1]
+            elif change == "symlink":
+                script["unresolvedSymlinkTarget"] = ""
+            elif change in ("cooutput", "generated"):
+                if change == "cooutput":
+                    script["outputIds"].append(302)
+                else:
+                    broad["actions"].append({**broad["actions"][1], "primaryOutputId": 302, "outputIds": [302]})
+            elif change == "source_path":
+                broad["pathFragments"][-2]["label"] = "foreign"
+            elif change == "empty":
+                source["directArtifactIds"] = []
+            elif change == "extra":
+                source["directArtifactIds"].append(5)
+            elif change == "cycle":
+                source["transitiveDepSetIds"] = [6]
+            else:
+                broad["depSetOfFiles"][3]["directArtifactIds"].remove(301)
+            with self.subTest(change=change):
+                report, _ = self._window_links(broad, multi, peers)
+                self.assertEqual(len(report["actions"]), 12)
+                self.assertFalse({201, 206}.intersection(row[0] for row in report["ordered"]))
+
+    def test_family_bootstrap_requires_empty_or_exact_singleton_rustc_roster(self):
+        from tools.v2_oracle import bootstrap_action_family_commands as family
+
+        broad, multi, peers = self._bootstrap_window_fixture()
+
+        def ordered(candidate, commands=peers):
+            report, _ = self._window_links(candidate, multi, commands)
+            self.assertEqual(len(report["actions"]), 12)
+            return {r[0] for r in report["ordered"]} & {201, 206}
+
+        link = peers[206]
+        for invalid in (link[:-2], link[:-1], link[:-1] + [link[-1] + "/bad"],
+                        link + link[-2:], link[:-1] + ["--cfg=gap", link[-1]],
+                        link[:1] + ["--env-file", "env"] + link[1:],
+                        link + ["--arg-file", link[3]], link + ["--"], link + ["--extern", "proc_macro"]):
+            self.assertEqual(ordered(broad, {**peers, 206: invalid}), {201})
+        for primary in (201, 206):
+            foreign = copy.deepcopy(broad)
+            next(a for a in foreign["actions"] if a["primaryOutputId"] == primary)["configurationId"] = 2
+            self.assertEqual(ordered(foreign), {201, 206} - {primary})
+        changed = copy.deepcopy(broad)
+        changed["depSetOfFiles"][4]["directArtifactIds"] = [7]
+        self.assertEqual(ordered(changed), {201})
+        for extras in ([7], [7, 9, 10]):
+            # A discarded over-limit roster is not proof of zero dependencies.
+            changed = copy.deepcopy(broad)
+            changed["depSetOfFiles"][3]["directArtifactIds"].extend(extras)
+            with patch.object(family, "MAX_RUSTC_SEARCH", 1):
+                self.assertEqual(ordered(changed), set())
+
     def _cargo_wrapper_fixture(self):
         broad, argv = self._compiler_fixture()
         fragments = broad["pathFragments"]

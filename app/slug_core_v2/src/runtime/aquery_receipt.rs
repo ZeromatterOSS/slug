@@ -2270,7 +2270,7 @@ impl<'a> PreparedRustcFileRoles<'a> {
         producers: &Producers<'_>,
     ) -> Result<serde_json::Value, GraphReceiptError> {
         self.prove_with_members(
-            captured,
+            &captured.logical(),
             calls,
             ranges,
             producers,
@@ -2282,7 +2282,7 @@ impl<'a> PreparedRustcFileRoles<'a> {
 
     fn prove_with_members<'p>(
         self,
-        captured: &RustcRenderedCalls<'_>,
+        captured: &RustcLogicalCalls<'_>,
         calls: RustcObservedCalls,
         ranges: &RustcObservedCallRanges,
         producers: &Producers<'p>,
@@ -2299,7 +2299,10 @@ impl<'a> PreparedRustcFileRoles<'a> {
         } = self;
         let mut writer = GraphReceiptWriter::new(
             GraphReceiptVerb::Aquery,
-            "rustc_file_role_ranges_v1",
+            match captured.flags {
+                RustcFlags::Forced(_) => "rustc_file_role_ranges_v1",
+                RustcFlags::Bootstrap(_) => "rustc_bootstrap_file_role_ranges_v1",
+            },
             GraphReceiptLimits::new(1, RUSTC_FILE_ROLE_VISITS, 128 << 10, 16),
         )?;
         let mut summary = None;
@@ -2351,13 +2354,18 @@ impl<'a> PreparedRustcFileRoles<'a> {
             if out_dir_role != RenderedRustcFileRole::PrimaryOutDir {
                 return Err(SHAPE);
             }
-            row.field(10, |value| {
-                value.record(1, |row| {
+            row.field(10, |value| match captured.flags {
+                RustcFlags::Forced(parameter) => value.record(1, |row| {
                     row.field(1, |value| value.bytes(captured.declarations))?;
-                    row.field(2, |value| value.text(&captured.parameter.path))?;
-                    row.field(3, |value| value.text(&captured.parameter.digest))?;
-                    row.field(4, |value| value.text(&captured.parameter.argv_sha256))
-                })
+                    row.field(2, |value| value.text(&parameter.path))?;
+                    row.field(3, |value| value.text(&parameter.digest))?;
+                    row.field(4, |value| value.text(&parameter.argv_sha256))
+                }),
+                RustcFlags::Bootstrap(digest) => value.record(2, |row| {
+                    row.field(1, |value| value.bytes(captured.declarations))?;
+                    row.field(2, |value| value.text(BOOTSTRAP_FLAGS))?;
+                    row.field(3, |value| value.bytes(&digest))
+                }),
             })?;
             row.field(11, |value| stdlib_span.write(value))?;
             row.field(12, |value| out_dir_span.write(value))?;
@@ -2401,7 +2409,7 @@ struct RustcFileRoleRange<'a> {
 #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
 impl<'a> RustcFileRoleRange<'a> {
     fn bind(
-        captured: &'a RustcRenderedCalls<'_>,
+        captured: &'a RustcLogicalCalls<'_>,
         bindings: &rust_dirname_owner::BoundRustcFileRoles<'_>,
         coordinate: [usize; 2],
         range: Option<std::ops::Range<usize>>,
@@ -2411,19 +2419,15 @@ impl<'a> RustcFileRoleRange<'a> {
     }
 
     fn bind_with_members(
-        captured: &'a RustcRenderedCalls<'_>, bindings: &rust_dirname_owner::BoundRustcFileRoles<'_>,
+        captured: &'a RustcLogicalCalls<'_>, bindings: &rust_dirname_owner::BoundRustcFileRoles<'_>,
         coordinate:[usize;2], range:Option<std::ops::Range<usize>>, work:&mut usize,
         visit:impl FnMut(&AnalysisArtifact,u16,&mut usize)->Result<(),GraphReceiptError>,
     ) -> Result<(Self,rust_dirname_owner::RenderedRustcFileRole),GraphReceiptError> {
         const RANGE: GraphReceiptError = GraphReceiptError::Unsupported("rustc_file_role_range");
         let range = range.ok_or(RANGE)?;
-        let (lines, words) = rustc_parameter_words(
-            captured.observed.argv(),
-            captured.observed.segment_ends(),
-            captured.parameter,
-            coordinate[0],
-            range.clone(),
-        ).map_err(GraphReceiptError::Unsupported)?;
+        let (lines, words) = captured
+            .words(coordinate[0], range.clone())
+            .map_err(GraphReceiptError::Unsupported)?;
         let role = bindings.verify_range_with_members(captured.observed, coordinate, range.clone(), work, visit)?;
         let mut positions = [0; 6];
         for (slot, position) in positions.iter_mut()
@@ -2454,6 +2458,104 @@ struct RustcRenderedCalls<'a> {
     parameter: &'a ForcedMultilineParamCommitment,
     declarations: &'a [u8; 32],
     ordinal: u32,
+}
+
+// The bootstrap launcher uses two Args segments. The second can spill, but
+// the logical render alone cannot prove a parameter path or emitted bytes.
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+const BOOTSTRAP_FLAGS: &str = "conditional-multiline:@%s:argv[3..]";
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+#[derive(Clone, Copy)]
+enum RustcFlags<'a> {
+    Forced(&'a ForcedMultilineParamCommitment),
+    Bootstrap([u8; 32]),
+}
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+struct RustcLogicalCalls<'a> {
+    observed: &'a ObservedSpawnArguments<'a>,
+    flags: RustcFlags<'a>,
+    declarations: &'a [u8; 32],
+    ordinal: u32,
+}
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+impl<'a> RustcRenderedCalls<'a> {
+    fn logical(&self) -> RustcLogicalCalls<'a> {
+        RustcLogicalCalls {
+            observed: self.observed,
+            flags: RustcFlags::Forced(self.parameter),
+            declarations: self.declarations,
+            ordinal: self.ordinal,
+        }
+    }
+}
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+impl<'a> RustcLogicalCalls<'a> {
+    // Called only after the typed executable, launch and spill policy
+    // have been verified together by compiler_word_with_work.
+    fn bootstrap(
+        observed: &'a ObservedSpawnArguments<'a>,
+        declarations: &'a [u8; 32],
+        ordinal: u32,
+    ) -> Result<Self, &'static str> {
+        let argv = observed.argv();
+        bootstrap_flag_words(argv, observed.segment_ends(), 1, 3..argv.len())?;
+        let digest = rustc_wrapper::LogicalWords::digest(argv, |_| {})?;
+        Ok(Self { observed, flags: RustcFlags::Bootstrap(digest), declarations, ordinal })
+    }
+
+    fn words(
+        &self,
+        segment: usize,
+        range: std::ops::Range<usize>,
+    ) -> Result<(std::ops::Range<usize>, &[String]), &'static str> {
+        let argv = self.observed.argv();
+        let ends = self.observed.segment_ends();
+        match self.flags {
+            RustcFlags::Forced(parameter) => rustc_parameter_words(argv, ends, parameter, segment, range),
+            RustcFlags::Bootstrap(_) => bootstrap_flag_words(argv, ends, segment, range),
+        }
+    }
+}
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+fn bootstrap_flag_words<'a>(
+    argv: &'a [String],
+    ends: &[usize],
+    segment: usize,
+    range: std::ops::Range<usize>,
+) -> Result<(std::ops::Range<usize>, &'a [String]), &'static str> {
+    if segment != 1
+        || ends != [1, 3, argv.len()]
+        || argv.get(1).map(String::as_str) != Some("--")
+        || range.start < 3
+        || range.is_empty()
+    {
+        return Err("rustc_bootstrap_flag_segment");
+    }
+    let words = argv.get(range.clone()).ok_or("rustc_call_argv_bounds")?;
+    Ok((range.start - 3..range.end - 3, words))
+}
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+#[test]
+fn bootstrap_ranges_bind_only_the_conditional_flags_segment() {
+    let mut argv = ["script", "--", "rustc", "root.rs", "-L", "dir"].map(str::to_owned);
+    let ends = [1, 3, 6];
+    let check = |ends: &[usize], segment, range| bootstrap_flag_words(&argv, ends, segment, range);
+    assert_eq!(check(&ends, 1, 3..4), Ok((0..1, &argv[3..4])));
+    assert_eq!(check(&ends, 1, 4..6), Ok((1..3, &argv[4..])));
+    for (segment, range) in [(0, 1..3), (0, 3..4), (1, 2..4), (1, 3..3), (1, 4..7), (2, 4..6)] {
+        assert!(check(&ends, segment, range).is_err());
+    }
+    for invalid in [&[1, 1, 3, 6][..], &[1, 2, 6], &[1, 3, 5], &[1, 3, 6, 6]] {
+        assert!(check(invalid, 1, 3..4).is_err());
+    }
+    argv[1] = "--subst".into();
+    assert!(bootstrap_flag_words(&argv, &ends, 1, 3..4).is_err());
 }
 
 #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
@@ -3779,10 +3881,13 @@ impl ActionFields<'_> {
             let mut rustc = observer.borrow_mut();
             if rustc.wants_rustc_family(self.ordinal) {
                 let mut plan = rustc.admit_rustc_roles(self.ordinal, action, argv);
-                let roles = if plan.wrapper || plan.primary || plan.compiler.is_some() {
-                    self.family_rustc_roles(action, observed, &mut plan)
+                let wants_script = ordered
+                    .as_ref()
+                    .is_some_and(|probe| probe.as_ref().is_ok_and(|probe| probe.is_bootstrap()));
+                let (roles, script) = if plan.wrapper || plan.primary || plan.compiler.is_some() {
+                    self.family_rustc_roles(action, observed, &mut plan, wants_script)
                 } else {
-                    Vec::new()
+                    (Vec::new(), None)
                 };
                 let paths = ordered.filter(|_| plan.ordered).map(|probe| {
                     probe?.capture(
@@ -3792,6 +3897,7 @@ impl ActionFields<'_> {
                         ranges,
                         &self.family_declarations,
                         &self.producers,
+                        script,
                     )
                 });
                 rustc.rustc_family(self.ordinal, argv, &roles, plan, paths);
@@ -3819,15 +3925,16 @@ impl ActionFields<'_> {
         action: &'a ConfiguredAction,
         observed: Option<&ObservedSpawnArguments<'_>>,
         plan: &mut FamilyRustcRolePlan,
-    ) -> Vec<FamilyRustcRole<'a>> {
+        wants_script: bool,
+    ) -> (Vec<FamilyRustcRole<'a>>, Option<rustc_wrapper::ArtifactSlot<'a>>) {
         use slug_build_api_v2::{RetainedSpawnInvocation, SpawnExecutable};
-        let Some(spawn)=action.spawn_spec() else {return Vec::new()};
-        let Some(observed)=observed.filter(|row|row.execution_directories_for(spawn)) else {return Vec::new()};
-        let Some(primary)=action.outputs().first() else {return Vec::new()};
-        let Some(declaration)=self.producers.get(&(action.context().owner().artifact_owner(),primary)) else {return Vec::new()};
-        if !std::ptr::eq(declaration.declaration,action) || declaration.ordinal!=self.ordinal || declaration.slot!=0 || primary.kind()!=ActionOutputKind::File {return Vec::new();}
+        let Some(spawn)=action.spawn_spec() else {return Default::default()};
+        let Some(observed)=observed.filter(|row|row.execution_directories_for(spawn)) else {return Default::default()};
+        let Some(primary)=action.outputs().first() else {return Default::default()};
+        let Some(declaration)=self.producers.get(&(action.context().owner().artifact_owner(),primary)) else {return Default::default()};
+        if !std::ptr::eq(declaration.declaration,action) || declaration.ordinal!=self.ordinal || declaration.slot!=0 || primary.kind()!=ActionOutputKind::File {return Default::default();}
         let mut rows=Vec::new();
-        if rows.try_reserve_exact(8).is_err() || rows.capacity()!=8 {return rows;}
+        if rows.try_reserve_exact(8).is_err() || rows.capacity()!=8 {return (rows, None);}
         let executable=match spawn.invocation() {
             RetainedSpawnInvocation::Executable(SpawnExecutable::Artifact(file))=>Some(file),
             RetainedSpawnInvocation::Executable(SpawnExecutable::FilesToRun(run))=>run.executable(),
@@ -3842,24 +3949,28 @@ impl ActionFields<'_> {
             rows.push(FamilyRustcRole{position:0,role:"wrapper",producer:slot.producer as u32,output:slot.output});
         }
         let route = if bootstrap {
-            executable.filter(|_| plan.wrapper && !plan.ordered).map(rustc_sysroot::CompilerLaunch::Bootstrap)
+            executable.filter(|_| plan.wrapper && (!plan.ordered || wants_script))
+                .map(rustc_sysroot::CompilerLaunch::Bootstrap)
         } else {
             observed.segment_ends().get(2).copied().map(rustc_sysroot::CompilerLaunch::Wrapped)
         };
-        if let Some([admit, launch]) = &mut plan.compiler
+        let script = if let Some([admit, launch]) = &mut plan.compiler
             && let Some(route) = route
             && let Ok(donor) = rustc_sysroot::SysrootDonor::admit_with_work(action, admit)
-            && let Ok((coordinate, position, output)) =
+            && let Ok((coordinate, position, output, script)) =
                 donor.compiler_word_with_work(action, observed, &self.producers, route, launch)
         {
             rows.push(FamilyRustcRole{position,role:"compiler",producer:u32::from(coordinate[0]),output});
+            script
         } else if bootstrap {
-            return rows;
-        }
+            return (rows, None);
+        } else {
+            None
+        };
         if plan.primary && let Ok(primary_roles)=rustc_wrapper::family_primary_output_words(action,observed,primary,bootstrap) {
             for (position,role) in primary_roles { rows.push(FamilyRustcRole{position,role,producer:self.ordinal,output:primary}); }
         }
-        rows
+        (rows, script)
     }
 
     pub(super) fn spawn(
