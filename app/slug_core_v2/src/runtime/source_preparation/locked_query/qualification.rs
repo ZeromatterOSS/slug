@@ -1,5 +1,4 @@
-//! The only successful exit is an inspected, discarded view. The input pins
-//! used for comparison never supply the runtime, guest or tool policy.
+//! Both checks discard the view. Neither can authorize replay or publication.
 use std::time::Duration;
 use std::time::Instant;
 
@@ -12,20 +11,29 @@ use super::prepared;
 use crate::runtime::dice::*;
 use crate::runtime::input_image;
 
+#[path = "launch.rs"]
+mod launch;
+pub(in crate::runtime::dice) use launch::LaunchPermit;
+
+pub(in crate::runtime::dice) enum LockedQueryRequest {
+    Prepare(&'static [u8]),
+    LaunchOnce(&'static [u8]),
+}
+
 fn refused(reason: &'static str) -> NativeDemandSessionError {
     NativeDemandSessionError::SelectedExtensionCheckpointRefused {
         ordinal: 0,
-        stage: "prepare_only",
+        stage: "locked_query",
         reason: reason.into(),
     }
 }
 
 impl WorkspaceRuntime {
-    pub(in crate::runtime::dice) fn qualify_locked_query_preparation(
+    pub(in crate::runtime::dice) fn qualify_locked_query(
         &self,
         mut request: NativeDemandRequestInputBundle,
         root: CqueryCommandRoot,
-        authorization: &'static [u8],
+        authorization: LockedQueryRequest,
     ) -> Result<Duration, NativeDemandSessionError> {
         if self.blocked_query_comparison.is_none()
             || self.installed_cquery_admission.is_some()
@@ -42,8 +50,17 @@ impl WorkspaceRuntime {
         }
         // The qualification policy is explicit, command-local and independent
         // of the observed site's comparison data.
-        let policy = InstalledCqueryAdmission::parse(authorization)
-            .map_err(NativeDemandSessionError::Computation)?;
+        let (policy, approval) = match authorization {
+            LockedQueryRequest::Prepare(bytes) => (
+                InstalledCqueryAdmission::parse(bytes)
+                    .map_err(NativeDemandSessionError::Computation)?,
+                None,
+            ),
+            LockedQueryRequest::LaunchOnce(bytes) => {
+                let (policy, approval) = launch::Approval::parse(bytes)?;
+                (policy, Some(approval))
+            }
+        };
         let (runtime, guest) = policy
             .policies(&root.workspace, self.image_resources.descriptor_budget())
             .map_err(NativeDemandSessionError::Computation)?;
@@ -62,15 +79,21 @@ impl WorkspaceRuntime {
         if !command.owns_command_scope
             || scope.work_deadline() > Instant::now() + Duration::from_secs(27)
             || scope.cleanup_deadline() != scope.work_deadline() + Duration::from_secs(3)
+            || scope.limits().allow_network
         {
-            return guard.abort(refused("wrong_clock"));
+            return guard.abort(refused("wrong_command_scope"));
         }
-        let result = self.prepare_and_discard_query(root, guard, &policy);
+        // Bind before the first attempt. An existing claim or view cannot
+        // be upgraded by supplying an admission after discovery.
+        let permit = approval.map(|approval| approval.bind(command, scope.dupe()));
+        let result = self.check_and_discard_query(root, guard, &policy, permit);
         let elapsed = started.elapsed();
         // The attempt must be gone before reading DICE again. Discard or
         // abort owns restoration, including when comparison or capture fails.
         if self.repository_materializer.session_is_active(session) {
-            return Err(refused("live_session_after_discard"));
+            return Err(result
+                .err()
+                .unwrap_or_else(|| refused("live_session_after_discard")));
         }
         self.check_child_retirement(&prior, &scope)?;
         result?;
@@ -100,11 +123,12 @@ impl WorkspaceRuntime {
         Ok(guard)
     }
 
-    fn prepare_and_discard_query<'a>(
+    fn check_and_discard_query<'a>(
         &'a self,
         root: CqueryCommandRoot,
         guard: NativeDemandAbortGuard<'a>,
         policy: &InstalledCqueryAdmission,
+        permit: Option<LaunchPermit>,
     ) -> Result<(), NativeDemandSessionError> {
         let NativeCommandOutcome::Claimed(mut claim) =
             self.drive_guarded_command_attempts(root, guard, None, None, None)?
@@ -133,6 +157,11 @@ impl WorkspaceRuntime {
             }
             _ => Err("unexpected_launch_authority"),
         };
+        if checked.is_ok()
+            && let Some(permit) = permit
+        {
+            return active.execute_locked_query_once(permit);
+        }
         active.discard()?;
         checked.map_err(refused)
     }

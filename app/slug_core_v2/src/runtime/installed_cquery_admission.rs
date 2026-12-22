@@ -182,6 +182,26 @@ impl InstalledCqueryAdmission {
         ))
     }
 
+    // A pinned preparation policy is deliberately insufficient for a launch.
+    // Reject even non-adjacent or unrelated extra Execute rows here.
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    pub(super) fn parse_single_query_launch(
+        bytes: &'static [u8],
+        expected: SelectedToolSourcesPolicy,
+    ) -> anyhow::Result<Self> {
+        let body = bytes
+            .strip_prefix(b"slug-locked-query-launch-v1\n")
+            .context("missing locked Query launch authorization")?;
+        let policy = Self::parse(body)?;
+        let [query] = policy.executions.as_slice() else {
+            anyhow::bail!("expected exactly one locked Query Execute");
+        };
+        query
+            .require_first_query(expected)
+            .map_err(anyhow::Error::msg)?;
+        Ok(policy)
+    }
+
     // Compare the observed checkpoint without returning launch or image-reuse policy.
     #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
     pub(super) fn compare_first_query(
@@ -269,6 +289,43 @@ impl InstalledCqueryAdmission {
                 .any(|record| &record.site.owner == owner && record.site.ordinal == next)
         })
     }
+}
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+#[test]
+fn single_query_launch_requires_explicit_authority_and_exactly_one_site() {
+    const POLICY: &str = concat!(
+        "slug-cquery-admission-v1\n",
+        "execute\t@@rules_rust++crate\t@@rules_rust+//:ext.bzl\t",
+        "0000000000000000000000000000000000000000000000000000000000000000\t0\t1\t0\t",
+        "0000000000000000000000000000000000000000000000000000000000000000\tquery\t12\t9\t11\n",
+    );
+    let expected = InstalledCqueryAdmission::parse(POLICY.as_bytes())
+        .unwrap()
+        .executions[0]
+        .tools;
+    let authorize = |body: &str| {
+        let bytes = format!("slug-locked-query-launch-v1\n{body}")
+            .leak()
+            .as_bytes();
+        InstalledCqueryAdmission::parse_single_query_launch(bytes, expected)
+    };
+    assert!(
+        InstalledCqueryAdmission::parse_single_query_launch(POLICY.as_bytes(), expected).is_err()
+    );
+    assert!(authorize(POLICY).is_ok());
+    let (header, row) = POLICY.split_once('\n').unwrap();
+    assert!(authorize(header).is_err());
+    for changed in [
+        row.replace("\t9\t11", "\t11\t9"),
+        row.replace("\tquery\t", "\tgenerate\t"),
+        row.replace("\t1\t0\t", "\t1\t2\t"),
+        row.replace("@@rules_rust++crate", "@@other+ext"),
+    ] {
+        assert!(authorize(&format!("{POLICY}{changed}")).is_err());
+    }
+    assert!(authorize(&POLICY.replace("\t9\t11", "\t11\t9")).is_err());
+    assert!(authorize(&POLICY.replace("\tquery\t", "\tgenerate\t")).is_err());
 }
 
 #[cfg(all(test, feature = "installed-cquery-diagnostic"))]

@@ -294,6 +294,47 @@ impl<'a> ActiveSelectedExtension<'a> {
         NativeDemandSessionError,
     > {
         self.require_process_execution()?;
+        self.dispatch_selected_view(replay, keep_base)
+    }
+
+    #[cfg(all(
+        test,
+        feature = "installed-cquery-diagnostic",
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    pub(super) fn execute_locked_query_once(
+        mut self,
+        permit: source_preparation::locked_query::LaunchPermit,
+    ) -> Result<(), NativeDemandSessionError> {
+        // Neither the active command nor its observation escapes this call.
+        // A dispatch error can follow execution. Never retry or issue replay.
+        let result = (|| {
+            permit.check(self.guard.command(), &self.view)?;
+            // Report the boundary even if capture and retirement both fail.
+            // Only the native receipt below attests that the payload ran.
+            eprintln!("SLUG_LOCKED_QUERY_DISPATCH ordinal=0");
+            let observation = self.dispatch_selected_view(None, false)?;
+            permit.finish(self.guard.command(), &self.view, observation)
+        })();
+        self.discard()?;
+        result
+    }
+
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    fn dispatch_selected_view(
+        &mut self,
+        replay: Option<&mut SelectedProcessReplay>,
+        keep_base: bool,
+    ) -> Result<
+        crate::runtime::repository_physical_root::SelectedProcessObservation,
+        NativeDemandSessionError,
+    > {
         let command = self
             .guard
             .command

@@ -1,4 +1,4 @@
-//! Compare a live claim. Preparation requires separate authority in a fresh command.
+//! Compare a live claim. Only an independently admitted fresh command can launch.
 use std::path::Path;
 use std::sync::OnceLock;
 
@@ -18,10 +18,13 @@ use super::WorkspaceRuntime;
 use super::genuine_root;
 use crate::runtime::installed_cquery_admission::InstalledCqueryAdmission;
 
-#[path = "locked_query/prepare_only.rs"]
-mod prepare_only;
 #[path = "locked_query/prepared.rs"]
 mod prepared;
+#[path = "locked_query/qualification.rs"]
+mod qualification;
+
+pub(in crate::runtime::dice) use qualification::LaunchPermit;
+pub(in crate::runtime::dice) use qualification::LockedQueryRequest;
 
 type Verdict = Result<(), &'static str>;
 

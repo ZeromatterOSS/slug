@@ -26,9 +26,10 @@ use crate::runtime::CqueryCommandEvaluation;
 use crate::runtime::PreparedAqueryText;
 use crate::runtime::WorkspaceRuntime;
 use crate::runtime::dice::NativeDemandSessionError;
+use crate::runtime::dice::source_preparation::locked_query::LockedQueryRequest;
+use crate::runtime::dice::source_service::SourceServiceError;
 use crate::runtime::path_observation::PathObservationKernelError;
 use crate::runtime::repository_io::RepositorySessionError;
-use crate::runtime::dice::source_service::SourceServiceError;
 
 const MANIFEST_BYTES: u64 = 16 * 1024;
 const HELPER_BYTES: u64 = 1024 * 1024;
@@ -584,7 +585,44 @@ fn installed_ordinary_prepares_locked_query_and_discards() {
         "prepare_admission_sha256",
         ADMISSION_BYTES,
     );
-    let inputs = ordinary_query_inputs(&fixture);
+    let elapsed = check_ordinary_locked_query(
+        ordinary_query_inputs(&fixture),
+        LockedQueryRequest::Prepare(authorization.leak()),
+    );
+    println!(
+        "SLUG_PREPARED_QUERY ordinal=0 discarded=true elapsed_ms={}",
+        elapsed.as_millis()
+    );
+}
+
+#[test]
+#[ignore = "requires the offline installed self-workspace and explicit single Query launch policy"]
+fn installed_ordinary_launches_locked_query_once_and_discards() {
+    let fixture = manifest();
+    assert_eq!(
+        fixture["production_edge_profile"],
+        "installed_locked_query_once"
+    );
+    let authorization = read_pinned(
+        &fixture,
+        "launch_admission",
+        "launch_admission_sha256",
+        ADMISSION_BYTES,
+    );
+    let elapsed = check_ordinary_locked_query(
+        ordinary_query_inputs(&fixture),
+        LockedQueryRequest::LaunchOnce(authorization.leak()),
+    );
+    println!(
+        "SLUG_LAUNCHED_QUERY ordinal=0 code=0 stdout=0 stderr=0 discarded=true elapsed_ms={}",
+        elapsed.as_millis()
+    );
+}
+
+fn check_ordinary_locked_query(
+    inputs: FixtureInputs,
+    authorization: LockedQueryRequest,
+) -> std::time::Duration {
     let (request, root) = inputs
         .runtime
         .cquery_command_inputs(
@@ -602,18 +640,11 @@ fn installed_ordinary_prepares_locked_query_and_discards() {
         .unwrap();
     let elapsed = inputs
         .runtime
-        .qualify_locked_query_preparation(
-            request,
-            root,
-            Box::leak(authorization.into_boxed_slice()),
-        )
-        .unwrap_or_else(|error| panic!("locked Query preparation failed: {error}"));
+        .qualify_locked_query(request, root, authorization)
+        .unwrap_or_else(|error| panic!("locked Query qualification failed: {error}"));
     // A fresh request on this same runtime must still refuse without admission.
     assert_ordinary_query_blocked(inputs);
-    println!(
-        "SLUG_PREPARED_QUERY ordinal=0 discarded=true elapsed_ms={}",
-        elapsed.as_millis()
-    );
+    elapsed
 }
 
 fn assert_ordinary_query_blocked(inputs: FixtureInputs) {
