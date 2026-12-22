@@ -33,7 +33,8 @@ else:
     raise AssertionError('payload created a Unix socket')
 
 Path('out').write_text('written')
-print('confinement-ok')
+# Only the child knows this nonce. Replaying an earlier A must be detectable.
+print('confinement-ok', Path('host-copy').read_text(encoding='ascii'), os.urandom(16).hex())
 raise SystemExit(7)
 """
 
@@ -53,8 +54,10 @@ def _repository(ctx):
     if not root.startswith("/__slug_repositories__/v1/"):
         fail("unreserved repository path")
     ctx.file("root.txt", root, executable = False)
+    host = ctx.read("__HOST_INPUT__")
+    ctx.file("host-copy", host, executable = False)
     first = ctx.execute(["/usr/bin/python3", "-I", "-c", _FIRST], quiet = False)
-    if type(first) != "exec_result" or first.return_code != 7 or first.stdout != "confinement-ok\n":
+    if type(first) != "exec_result" or first.return_code != 7 or not first.stdout.startswith("confinement-ok " + host + " "):
         fail("first Execute failed qualification: %s" % first.stderr)
     if not ctx.path("out").exists or ctx.read(ctx.path("out")) != "written":
         fail("first Execute did not publish its actual output")

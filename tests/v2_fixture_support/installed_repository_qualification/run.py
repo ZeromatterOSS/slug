@@ -15,13 +15,15 @@ import sys
 
 FIXTURE = Path(__file__).resolve().parent
 ROOT = FIXTURE.parents[2]
-sys.path.insert(0, str(ROOT))
+if __package__ in (None, ""):
+    sys.path.insert(0, str(ROOT))
 
 from tools.v2_oracle.installed_daemon_witness import InstalledDaemon
 from tools.v2_oracle.scoped_run import scratch_env, supervised_scratch_directory
 from tools.v2_oracle_lib.bounded_process import capture
 
 LABEL = re.compile(rb"//:installed_qualification \(slugcfg-v2:[0-9a-f]{64}\)\n")
+WITNESS = re.compile(rb"confinement-ok ([AB]) ([0-9a-f]{32})\n")
 HELPER_LIMIT = 1024 * 1024
 HELPER_SEALS = fcntl.F_SEAL_SEAL | fcntl.F_SEAL_WRITE | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_GROW
 
@@ -76,7 +78,27 @@ def qualify(binary, parent):
     check_host()
     with supervised_scratch_directory(parent) as evidence:
         pid, contender_pid = _run_checks(binary, evidence)
-    print(f"Passed one-shot, retained daemon {pid}, and contended daemon {contender_pid}")
+    print(f"Passed one-shot, retained A/A/B/A on daemon {pid}, and contended daemon {contender_pid}")
+
+
+def prepare_workspace(destination, host_input):
+    workspace = shutil.copytree(FIXTURE / "workspace", destination)
+    extension = workspace / "ext.bzl"
+    source = extension.read_text()
+    marker = '"__HOST_INPUT__"'
+    if source.count(marker) != 1:
+        raise ValueError("expected one Host input in the qualification rule")
+    extension.write_text(source.replace(marker, json.dumps(str(host_input))))
+    return workspace
+
+
+def check_witness(name, stderr, expected, seen):
+    match = WITNESS.fullmatch(stderr)
+    if match is None or match[1] != expected:
+        raise RuntimeError(f"{name} did not report the expected confinement and Host witness")
+    if match[2] in seen:
+        raise RuntimeError(f"{name} repeated an earlier Execute witness")
+    seen.add(match[2])
 
 
 def _run_checks(binary: Path, evidence: Path) -> tuple[int, int]:
@@ -102,24 +124,30 @@ def _run_checks(binary: Path, evidence: Path) -> tuple[int, int]:
             env=env,
         )
 
+    host_input = evidence / "host-input"
+    host_input.write_bytes(b"A")
+    seen = set()
+
     def cquery(name, workspace, *, base=None):
         result = invoke(workspace, base=base)
         if result.returncode:
             raise RuntimeError(f"{name} failed ({result.returncode}): {result.stderr[-1024:]!r}")
         if not LABEL.fullmatch(result.stdout):
             raise RuntimeError(f"{name} did not report the qualification target")
-        if result.stderr != b"confinement-ok\n":
-            raise RuntimeError(f"{name} did not report the expected confinement witness")
-        return result.stdout
+        return result.stdout, result.stderr
 
-    one_shot = shutil.copytree(FIXTURE / "workspace", evidence / "one-shot")
-    cquery("one-shot", one_shot)
+    one_shot = prepare_workspace(evidence / "one-shot", host_input)
+    target, witness = cquery("one-shot", one_shot)
+    check_witness("one-shot", witness, b"A", seen)
 
-    workspace = shutil.copytree(FIXTURE / "workspace", evidence / "daemon-workspace")
-    foreign = shutil.copytree(FIXTURE / "workspace", evidence / "other-workspace")
+    workspace = prepare_workspace(evidence / "daemon-workspace", host_input)
+    foreign = prepare_workspace(evidence / "other-workspace", host_input)
     base = evidence / "daemon"
     with InstalledDaemon(base, binary) as daemon:
-        first = cquery("daemon-first", workspace, base=base)
+        first, witness = cquery("daemon-first", workspace, base=base)
+        check_witness("daemon-first", witness, b"A", seen)
+        if first != target:
+            raise RuntimeError("retained Cquery changed the one-shot target projection")
         pid = daemon.sample()
         helper = bundled_helper(pid, binary)
         refused = invoke(foreign, base=base)
@@ -128,12 +156,18 @@ def _run_checks(binary: Path, evidence: Path) -> tuple[int, int]:
                 or error.get("runtime_mode") != "daemon"
                 or error.get("message") != "managed daemon workspace mismatch"):
             raise RuntimeError("installed daemon accepted a foreign workspace")
-        second = cquery("daemon-second", workspace, base=base)
-        daemon.sample()
-        if bundled_helper(pid, binary) != helper:
-            raise RuntimeError("installed daemon replaced its bundled helper after startup")
-        if second != first:
-            raise RuntimeError("retained Cquery changed the qualification target projection")
+        # Keep the first retry byte-for-byte unchanged, then edit only the
+        # sibling Host file. Its absolute path in the rule stays constant.
+        for name, expected in (("unchanged", b"A"), ("edited", b"B"), ("restored", b"A")):
+            if name != "unchanged":
+                host_input.write_bytes(expected)
+            current, witness = cquery(name, workspace, base=base)
+            check_witness(name, witness, expected, seen)
+            daemon.sample()
+            if bundled_helper(pid, binary) != helper:
+                raise RuntimeError("installed daemon replaced its bundled helper after startup")
+            if current != first:
+                raise RuntimeError("retained Cquery changed the qualification target projection")
 
     base = evidence / "contended"
     with InstalledDaemon(base, binary) as daemon:
@@ -142,8 +176,11 @@ def _run_checks(binary: Path, evidence: Path) -> tuple[int, int]:
                 clients.submit(cquery, f"contender-{index}", workspace, base=base)
                 for index in range(2)
             ]
-            if [request.result() for request in pending] != [first, first]:
-                raise RuntimeError("contended startup changed the qualification target projection")
+            for index, request in enumerate(pending):
+                current, witness = request.result()
+                check_witness(f"contender-{index}", witness, b"A", seen)
+                if current != first:
+                    raise RuntimeError("contended startup changed the qualification target projection")
         contender_pid = daemon.sample()
     return pid, contender_pid
 

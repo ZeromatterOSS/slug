@@ -26,12 +26,21 @@ bazel build -c opt --@rules_rust//rust/toolchain/channel=nightly \
 Install `bazel-bin/app/slug_cli_v2/installed_repository_qualification` with
 mode `0555` to run the same qualification. Both builds embed the helper from
 their own Core dependency graph. The runner assembles the offline registry
-and checks one-shot cquery, two retained cqueries, refusal of a foreign
+and checks one-shot cquery, four retained cqueries, refusal of a foreign
 workspace, and two clients contending for a fresh output base. Successful
 queries must publish the confinement witness and the same target. The runner
 checks the socket peer, retained generation and read-only sealed helper
 against the installed image. Shutdown waits for that generation to retire.
 The runner discards the workspace and output bases on exit.
+
+The retained requests use the same command and workspace. The runner
+leaves a one-byte Host file unchanged, edits it, then restores it. The
+repository rule reads that file and copies it into its own root. The
+first Execute must report the sequence `A, A, B, A`. A fresh child-generated
+nonce in each output detects replay even when the bytes recur. The nonce
+is never a command argument or a repository file. This checks the installed
+launcher without bootstrap or Cquery admission. Use the default example
+features shown above.
 
 The first payload checks retired capabilities, no-new-privileges, seccomp,
 and closed setup descriptors. Its Unix socket attempt must return `EPERM`

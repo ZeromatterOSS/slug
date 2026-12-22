@@ -6,20 +6,19 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 
 ## Next check
 
-Extend the [installed launcher qualification](../../../../tests/v2_fixture_support/installed_repository_qualification/README.md)
-to edit one external Host input between retained Cqueries. Reuse the
-Host read in `repository_workspace_driver/source_snapshot_tests.rs`.
-Keep the invocation, workspace, target, daemon and sealed helper fixed.
-Require the actual Execute output to follow the edit and restore it on
-reversion. Preserve the one-shot, foreign workspace, confinement,
-contention and cleanup checks. Use the bundled helper without bootstrap
-or Cquery admission. Generic startup stays Disabled pending final review.
+Check the eight C++ declaration orders in the installed environment
+comparison below. Reuse the single effective expansion. Require the
+sole retained `PATH` declaration, Linux `PWD` insertion, empty client
+and exactly those two final keys. Read the final values after feature
+overrides. Keep order unavailable on other shapes. A sorted effective
+map alone cannot establish order.
 
-For the next action comparison, the eight C++ commands selected
-`/usr/bin/gcc`. Check the configured absolute word separately from
-declared File and worker identity. Prove `PATH` then `PWD` from the
-original declaration and Linux insertion order before feature overrides.
-The sorted effective map alone cannot establish order.
+For the same eight matched commands, distinguish the configured absolute
+word `/usr/bin/gcc` from a declared compiler File. Check that neither
+input set contains an artifact at the word before recording a path-only
+match. Keep worker availability and contents separate. Then reconcile
+the [production gates](#decision-and-acceptance-gates) against existing
+launcher evidence before running further protected comparisons.
 
 ## Protected replay
 
@@ -58,6 +57,15 @@ account for every changed omission and resolve shifted references by exact
 identity before comparing the old rows. Coverage can vary between runs.
 
 ## Current result and next checks
+
+Clean `bf9904d6e` plus fixture tree `7d8151ee7` passed the
+[installed launcher qualification](../../../../tests/v2_fixture_support/installed_repository_qualification/README.md)
+in 0.68 s (Linux O3 image `9aa5dd8c…`, bundled helper, no bootstrap or
+Cquery admission). The same daemon, helper, workspace, command and target
+observed the Host file as A, A, B, A. All seven successful requests,
+including one-shot and two contending clients, forwarded distinct child
+nonces. Foreign workspace refusal, confinement and retirement passed.
+Generic startup still uses Disabled Execute.
 
 Clean `3973b5398` plus tree `5f0377da6` passed the installed comparison
 in 1,407 s (Linux O3 image `6fbc6104…`). Bazel 9.2 graph `765b52d0…`
