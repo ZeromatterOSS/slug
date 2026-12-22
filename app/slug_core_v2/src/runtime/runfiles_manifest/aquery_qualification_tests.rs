@@ -757,8 +757,10 @@ fn compare_installed_edges(
             Err("complete_edge_pairing_unavailable")
         };
         match result {
-            Ok((fixed, native, census, roster, native_fields)) => {
+            Ok((fixed, native, census, roster, native_fields, release_fixed, tree_constructor)) => {
+                report["canonical_release_rustc_fixed_environment_roles"] = release_fixed;
                 report["canonical_native_environment_field_roles"] = native_fields;
+                report["canonical_native_symlink_tree_constructor_class"] = tree_constructor;
                 fixed_role_roster = Some(roster);
                 report["canonical_native_environment_census"] = census;
                 report["canonical_fixed_environment"] = fixed;
@@ -997,7 +999,11 @@ fn compare_installed_edges(
             }
         }
     }
-    if root_requested || dep_info.is_some() || crate_info.is_some() || cc_info.is_some() {
+    if inspect_fixed_environment && native_text_bytes.as_ref().is_some_and(Result::is_ok) {
+        report["bazel_native_environment_text_sha256"] =
+            fixture["bazel_native_environment_text"]["sha256"].clone();
+    }
+    if root_requested || inspect_fixed_environment || dep_info.is_some() || crate_info.is_some() || cc_info.is_some() {
         report["bazel_graph_sha256"] = fixture["bazel_graph_sha256"].clone();
     }
     if let Some(index) = window {
@@ -2180,7 +2186,181 @@ mod fixed_environment {
         }
     }
 
-    pub(super) struct BazelCapture(Vec<Result<FixedMap, Reason>>, Value);
+    pub(super) const RELEASE_RUSTC_OWNER: &str = "@@//app/slug_cli_v2:slug";
+    const RELEASE_RUSTC_KEYS: [&str; 4] = [
+        "SLUG_BOOTSTRAP_ADMISSION",
+        "SLUG_BOOTSTRAP_WORKER_PIN",
+        "SLUG_BOOTSTRAP_HELPER",
+        "SLUG_BOOTSTRAP_WORKER",
+    ];
+    const RELEASE_PRODUCERS: [&str; 2] = [
+        "@@//app/slug_repository_helper_v2:repository_helper_image",
+        "@@//app/slug_reapi_v2/worker:native_support_worker",
+    ];
+
+    pub(super) fn release_producer_role(owner: &str) -> Option<usize> {
+        RELEASE_PRODUCERS
+            .iter()
+            .position(|label| *label == owner || label.strip_prefix("@@") == Some(owner))
+    }
+
+    // The pinned rules_rust utils.bzl turns $(execpath ...) into
+    // $${pwd}/$(execpath ...) before the final make expansion. Require the
+    // literal ${pwd}/ affix, and bind its remainder to the declared File.
+    const RELEASE_AFFIX: &str = "${pwd}/";
+    pub(super) fn release_fixed_path(value: &str) -> Option<&str> {
+        let path = value.strip_prefix(RELEASE_AFFIX)?;
+        (path.len() <= inventory::MAX_PATH_BYTES
+            && path.split('/').all(|part| {
+                !matches!(part, "" | "." | "..")
+                    && part.bytes().all(|byte| {
+                        byte.is_ascii_graphic() && !matches!(byte, b'\\' | b'$' | b'{' | b'}')
+                    })
+            }))
+        .then_some(path)
+    }
+
+    pub(super) const RELEASE_OUTPUTS: [&str; 2] = [
+        "app/slug_repository_helper_v2/repository_helper_image",
+        "app/slug_reapi_v2/worker/native_support_worker",
+    ];
+
+    pub(super) fn release_source_role(role: usize, path: &str) -> bool {
+        let expected = match role {
+            0 => "admission.tsv",
+            1 => "worker.digest",
+            _ => return false,
+        };
+        [
+            "external/platforms/slug_bootstrap_profile/",
+            "external/platforms+/slug_bootstrap_profile/",
+        ]
+        .iter()
+        .any(|prefix| path.strip_prefix(*prefix) == Some(expected))
+    }
+
+    fn release_values<'a>(
+        rows: impl Iterator<Item = Option<(&'a str, &'a str)>>,
+    ) -> Option<[&'a str; 4]> {
+        let mut values = [None; 4];
+        for row in rows {
+            let (key, value) = row?;
+            if let Some(role) = RELEASE_RUSTC_KEYS.iter().position(|name| *name == key) {
+                if values[role].replace(value).is_some() {
+                    return None;
+                }
+            }
+        }
+        Some([values[0]?, values[1]?, values[2]?, values[3]?])
+    }
+
+    pub(super) fn release_rustc_values(raw: &Value) -> Option<[&str; 4]> {
+        let rows = bazel::rows(raw, "environmentVariables").ok()?;
+        if rows.len() > 256 {
+            return None;
+        }
+        release_values(rows.iter().map(|row| bazel::environment_pair(row).ok()))
+    }
+
+    // Source roles retain literal exact values. Only the two authored
+    // generated execpaths use independently proved paired producer slots.
+    fn release_fixed_projection<'a>(
+        rows: impl ExactSizeIterator<Item = Option<(&'a str, &'a str)>>,
+        producers: [(usize, usize); 2],
+    ) -> Option<ReleaseFixedProjection> {
+        let count = rows.len();
+        if count > 256 {
+            return None;
+        }
+        let mut ordered = Vec::new();
+        ordered.try_reserve_exact(count).ok()?;
+        let mut bytes = 128usize << 10;
+        for row in rows {
+            let (key, value) = row?;
+            bytes = bytes.checked_sub(key.len().checked_add(value.len())?.checked_mul(2)?)?;
+            ordered.push((key, value));
+        }
+        let values = release_values(ordered.iter().copied().map(Some))?;
+        let [Some(admission), Some(pin), Some(_), Some(_)] = values.map(release_fixed_path) else {
+            return None;
+        };
+        if !release_source_role(0, admission) || !release_source_role(1, pin) {
+            return None;
+        }
+        let generated = [values[2], values[3]].map(|value| Sha256::digest(value.as_bytes()).into());
+        let hash = |rows: &[(&str, &str)]| {
+            let mut hash = Sha256::new();
+            hash.update(b"slug.stage103.release-rustc-fixed-roles\0v2");
+            hash.update((rows.len() as u32).to_be_bytes());
+            for (key, value) in rows {
+                framed(&mut hash, key);
+                if let Some(role) = RELEASE_RUSTC_KEYS[2..].iter().position(|name| name == key) {
+                    let (action, output) = producers[role];
+                    hash.update([1]);
+                    framed(&mut hash, RELEASE_AFFIX);
+                    hash.update((action as u32).to_be_bytes());
+                    hash.update((output as u32).to_be_bytes());
+                } else {
+                    hash.update([0]);
+                    framed(&mut hash, value);
+                }
+            }
+            <[u8; 32]>::from(hash.finalize())
+        };
+        let in_order = hash(&ordered);
+        ordered.sort_unstable_by_key(|row| row.0);
+        if ordered.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+            return None;
+        }
+        Some(ReleaseFixedProjection {
+            map: hash(&ordered),
+            ordered: in_order,
+            generated,
+        })
+    }
+
+    struct ReleaseFixedProjection {
+        map: [u8; 32],
+        ordered: [u8; 32],
+        generated: [[u8; 32]; 2],
+    }
+
+    #[derive(Default)]
+    struct ReleaseFixedVerdict {
+        normalized: bool,
+        ordered: bool,
+        changed: usize,
+    }
+
+    impl ReleaseFixedVerdict {
+        fn compare(expected: &ReleaseFixedProjection, actual: &ReleaseFixedProjection) -> Self {
+            let normalized = expected.map == actual.map;
+            Self {
+                normalized,
+                ordered: normalized && expected.ordered == actual.ordered,
+                changed: (0..2)
+                    .filter(|&role| expected.generated[role] != actual.generated[role])
+                    .count(),
+            }
+        }
+
+        fn matched(&self, raw_unresolved: usize) -> bool {
+            // Both generated execpaths differ on the protected release profile.
+            raw_unresolved == 1 && self.normalized && self.ordered && self.changed == 2
+        }
+    }
+
+    struct ReleaseFixed {
+        ordinal: usize,
+        producers: [(usize, usize); 2],
+        projection: ReleaseFixedProjection,
+    }
+
+    pub(super) struct BazelCapture(
+        Vec<Result<FixedMap, Reason>>,
+        Value,
+        Option<Result<ReleaseFixed, Reason>>,
+    );
 
     // The original raw comparison and family observer borrow the identical
     // paired graph and accepted action roster. Carry only exact unresolved
@@ -2218,8 +2398,154 @@ mod fixed_environment {
         }
     }
 
+    fn exact_release_output<'a>(
+        outputs: &'a [ActionOutput],
+        row: &edges::EdgeAction,
+        consumer_config: usize,
+        slot: usize,
+        role: usize,
+    ) -> Option<&'a ActionOutput> {
+        let ([output], [inventory::OutputPath::Bin(path)]) = (outputs, row.outputs.as_slice())
+        else {
+            return None;
+        };
+        // The graph assigns IDs by exact Slug configuration equality.
+        // Only the helper crosses the release transition.
+        if slot != 0
+            || row.repeated != 0
+            || path.as_str() != *RELEASE_OUTPUTS.get(role)?
+            || row.owner != *RELEASE_PRODUCERS.get(role)?
+            || row.family != "Rustc"
+            || row.role != inventory::ConfigurationRole::Target
+            || consumer_config == 0
+            || row.config_id == 0
+            || (row.config_id == consumer_config) != (role == 1)
+            || output.root_relative_path() != path.as_str()
+            || output.kind() != ActionOutputKind::File
+            || output.metadata() != ActionOutputMetadata::Ordinary
+        {
+            return None;
+        }
+        Some(output)
+    }
+
+    fn prove_release_fixed(
+        proof: &ReleaseFixed,
+        ordinal: usize,
+        action: &ConfiguredAction,
+        producers: [Option<&ConfiguredAction>; 2],
+        slug: &edges::EdgeGraph,
+        counterparts: &[usize],
+    ) -> Result<ReleaseFixedVerdict, Reason> {
+        let row = slug.actions.get(ordinal).ok_or("release_slug_consumer")?;
+        if row.owner != RELEASE_RUSTC_OWNER
+            || row.family != "Rustc"
+            || row.role != inventory::ConfigurationRole::Target
+            || action.outputs().first().is_none_or(|output| {
+                output.root_relative_path() != "app/slug_cli_v2/slug"
+                    || output.kind() != ActionOutputKind::File
+                    || output.metadata() != ActionOutputMetadata::Ordinary
+            })
+        {
+            return Err("release_slug_consumer");
+        }
+        let view = ConfiguredSpawnActionView::from_configured_action(action)
+            .map_err(|_| "release_slug_consumer")?;
+        let fixed = view.spec().environment();
+        if fixed.declared_fixed().len() > 256 || row.source_inputs.len() > 8_192 {
+            return Err("release_fixed_bound");
+        }
+        let values =
+            release_values(fixed.declared_fixed().map(Some)).ok_or("release_fixed_keys")?;
+        let [Some(admission), Some(pin), Some(helper), Some(worker)] =
+            values.map(release_fixed_path)
+        else {
+            return Err("release_fixed_affix");
+        };
+        let paths = [admission, pin, helper, worker];
+        if ![0, 1].into_iter().all(|role| {
+            release_source_role(role, paths[role])
+                && row
+                    .source_inputs
+                    .iter()
+                    .filter(|&&slot| {
+                        slug.source_paths
+                            .get(slot as usize)
+                            .is_some_and(|path| path == paths[role])
+                    })
+                    .count()
+                    == 1
+        }) {
+            return Err("release_slug_source");
+        }
+        for (role, (producer, slot)) in proof.producers.iter().copied().enumerate() {
+            let producer = *counterparts.get(producer).ok_or("release_slug_producer")?;
+            let view = ConfiguredSpawnActionView::from_configured_action(
+                producers[role].ok_or("release_slug_producer")?,
+            )
+            .map_err(|_| "release_slug_producer")?;
+            let output = exact_release_output(
+                view.spec().outputs(),
+                slug.actions.get(producer).ok_or("release_slug_producer")?,
+                row.config_id,
+                slot,
+                role,
+            )
+            .ok_or("release_slug_producer")?;
+            if output.path() != paths[role + 2] {
+                return Err("release_slug_input");
+            }
+            let packed = edges::InputRef::Produced {
+                action: producer,
+                output: slot,
+            }
+            .pack()
+            .map_err(|_| "release_slug_producer")?;
+            if !row
+                .inputs
+                .as_ref()
+                .is_some_and(|inputs| inputs.binary_search(&packed).is_ok())
+            {
+                return Err("release_slug_input");
+            }
+        }
+        let actual = release_fixed_projection(fixed.declared_fixed().map(Some), proof.producers)
+            .ok_or("release_rustc_fixed_projection")?;
+        Ok(ReleaseFixedVerdict::compare(&proof.projection, &actual))
+    }
 
     impl BazelCapture {
+        pub(super) fn record_release_fixed(
+            &mut self,
+            ordinal: usize,
+            raw: &Value,
+            producers: Result<[(usize, usize); 2], Reason>,
+        ) {
+            if self.2.is_some() {
+                self.2 = Some(Err("release_rustc_fixed_ambiguous"));
+                return;
+            }
+            self.2 = Some((|| {
+                self.0
+                    .get(ordinal)
+                    .and_then(|row| row.as_ref().ok())
+                    .ok_or("release_rustc_fixed_map")?;
+                let producers = producers?;
+                let rows = bazel::rows(raw, "environmentVariables")
+                    .map_err(|_| "release_rustc_fixed_map")?;
+                let projection = release_fixed_projection(
+                    rows.iter().map(|row| bazel::environment_pair(row).ok()),
+                    producers,
+                )
+                .ok_or("release_rustc_fixed_projection")?;
+                Ok(ReleaseFixed {
+                    ordinal,
+                    producers,
+                    projection,
+                })
+            })());
+        }
+
         pub(super) fn record_solib_path_key(&mut self, ordinal: usize) {
             self.record_native_key(ordinal,NativeClass::SolibPathKey);
         }
@@ -2314,7 +2640,7 @@ mod fixed_environment {
                 })();
                 output.push(captured);
             }
-            Ok(Self(output, text_report))
+            Ok(Self(output, text_report, None))
         }
 
         pub(super) fn compare(
@@ -2323,7 +2649,7 @@ mod fixed_environment {
             slug: &edges::EdgeGraph,
             counterparts: &[usize],
             report: &Value,
-        ) -> Result<(Value, [usize; 3], Value, FixedRoleRoster, Value), Reason> {
+        ) -> Result<(Value, [usize; 3], Value, FixedRoleRoster, Value, Value, Value), Reason> {
             let count = self.0.len();
             let inverse = invert(counterparts, count, slug.actions.len())?;
             let mut allowance = Allowance::default();
@@ -2331,16 +2657,31 @@ mod fixed_environment {
             let mut roster = FixedRoleRoster::new();
             // The graph collector borrowed this very evaluation, in this
             // same flattened declaration order. No callback/argv replay.
-            let mut actions = evaluation.analyses().flat_map(|owner| owner.actions());
+            let mut actions = evaluation.analyses().flat_map(|owner| {
+                let siblings = owner.actions();
+                siblings.iter().enumerate().map(move |(local, action)| (siblings, local, action))
+            });
+            let mut tree_constructor_work = edges::MAX_ACTION_INPUT_MEMBERSHIPS;
+            let release = self.2.as_ref().and_then(|row| row.as_ref().ok());
+            let mut release_producers = [None; 2];
+            let mut release_consumer = None;
             for (slug_action, row) in slug.actions.iter().enumerate() {
-                let action = actions.next().ok_or("fixed_environment_action_count")?;
+                let (siblings, local, action) = actions.next().ok_or("fixed_environment_action_count")?;
                 if crate::runtime::aquery_text::text_mnemonic(action) != row.family.as_str()
                     || action.outputs().len() != row.outputs.len()
                 {
                     return Err("fixed_environment_action_identity");
                 }
                 let bazel_action = inverse[slug_action];
+                if let Some(proof) = release {
+                    for (role, (producer, _)) in proof.producers.iter().copied().enumerate() {
+                        if producer == bazel_action {
+                            release_producers[role] = Some(action);
+                        }
+                    }
+                }
                 let coordinate = [bazel_action, slug_action];
+                totals.observe_paired_family(&row.family);
                 if let Err(reason) = allowance.take(0, 0) {
                     totals.refuse(coordinate, reason);
                     continue;
@@ -2420,6 +2761,15 @@ mod fixed_environment {
                             totals.tree_fixed_observed[usize::from(result.is_err())] += 1;
                             if result.is_ok() && exact_tree_field_role(action,row) {
                                 totals.tree_fixed_proved+=1;
+                                match self.prove_tree_constructor(
+                                    slug, &inverse, siblings, local, slug_action,
+                                    &mut tree_constructor_work,
+                                ) {
+                                    Ok(()) => totals.tree_constructor_proved += 1,
+                                    Err(reason) => {
+                                        totals.tree_constructor_first_open.get_or_insert((coordinate, reason));
+                                    }
+                                }
                             }
                         }
                         if left.native==NativeClass::SolibPathKey {
@@ -2464,6 +2814,11 @@ mod fixed_environment {
                         {
                             roster.mark_unresolved(slug_action);
                         }
+                        if release.is_some_and(|proof| proof.ordinal == bazel_action)
+                            && left.compare(right) == Err("fixed_environment_value_unresolved")
+                        {
+                            release_consumer = Some((coordinate, action));
+                        }
                         totals.command(coordinate, &row.family, left, right);
                     }
                     Err(reason) => totals.refuse(coordinate, reason),
@@ -2485,7 +2840,7 @@ mod fixed_environment {
                 "paired_actions":count,
                 "baseline_native_inapplicable":totals.native_inapplicable,
                 "baseline_native_unproved":totals.native_unproved,
-                "symlink_tree_fixed_map":[totals.native_unproved_mnemonics.rows.get("SymlinkTree").copied().unwrap_or(0),
+                "symlink_tree_fixed_map":[totals.tree_raw,
                     totals.tree_fixed_observed[0],totals.tree_fixed_proved],
                 "solib_empty_map":[totals.native_unproved_mnemonics.rows.get("SolibSymlink").copied().unwrap_or(0),
                     totals.solib_path_keys,totals.solib_empty_proved],
@@ -2493,7 +2848,118 @@ mod fixed_environment {
                 "translate_build_info_empty_map":[totals.native_unproved_mnemonics.rows.get("TranslateBuildInfo").copied().unwrap_or(0),
                     totals.build_info_keys,totals.build_info_empty_proved],
             });
-            Ok((totals.report(count),totals.native_key_classes,census,roster,native_fields))
+            let raw_unresolved = totals.rustc_value_unresolved;
+            let capture = self.2.as_ref().map(|row| row.is_ok());
+            let mut refusal = self.2.as_ref().and_then(|row| row.as_ref().err().copied());
+            let mut coordinate = None;
+            let mut roles = 0;
+            let mut verdict = ReleaseFixedVerdict::default();
+            if let Some(proof) = release {
+                if let Some((paired, action)) = release_consumer {
+                    coordinate = Some(paired);
+                    match prove_release_fixed(
+                        proof,
+                        paired[1],
+                        action,
+                        release_producers,
+                        slug,
+                        counterparts,
+                    ) {
+                        Ok(comparison) => {
+                            roles = 4;
+                            verdict = comparison;
+                        }
+                        Err(reason) => refusal = Some(reason),
+                    }
+                } else {
+                    refusal = Some("release_not_unresolved");
+                }
+            }
+            let producer_slots = if roles == 4 {
+                release.map(|proof| {
+                    proof
+                        .producers
+                        .map(|(producer, slot)| [producer, slot, counterparts[producer], slot])
+                })
+            } else {
+                None
+            };
+            let release_report = json!({"scope":"paired_release_rustc_fixed_environment_v2", "paired_actions":count,
+                "raw_unresolved":raw_unresolved,"release_capture":capture,"release_refusal":refusal,
+                "release_coordinate":coordinate,"release_roles":roles,"producer_slots":producer_slots,
+                "changed_generated":verdict.changed,"normalized":verdict.normalized,"ordered":verdict.ordered,
+                "matched":verdict.matched(raw_unresolved)});
+            let tree_constructor = totals.tree_constructor_report(count, tree_constructor_work);
+            Ok((
+                totals.report(count),
+                totals.native_key_classes,
+                census,
+                roster,
+                native_fields,
+                release_report,
+                tree_constructor,
+            ))
+        }
+
+        // The four default support actions are registered as one ordered batch
+        // (complete_runfiles_support -> default_actions -> register_batch).
+        // Borrow those exact sibling rows from the accepted owner, rather than
+        // replaying Runfiles or searching another action inventory.
+        fn prove_tree_constructor(
+            &self,
+            graph: &edges::EdgeGraph,
+            inverse: &[usize],
+            siblings: &[ConfiguredAction],
+            local: usize,
+            ordinal: usize,
+            work: &mut usize,
+        ) -> Result<(), Reason> {
+            let first = ordinal.checked_sub(2).ok_or("tree_constructor_batch")?;
+            let start = local.checked_sub(2).ok_or("tree_constructor_batch")?;
+            let actions = siblings
+                .get(start..start + 4)
+                .ok_or("tree_constructor_batch")?;
+            let rows = graph
+                .actions
+                .get(first..first + 4)
+                .ok_or("tree_constructor_batch")?;
+            let mut classes = [NativeClass::Unproved; 4];
+            for (offset, class) in classes.iter_mut().enumerate() {
+                // The entire paired graph and owner/configuration bijection
+                // were validated before entering the fixed-environment lane.
+                let raw = self.0[inverse[first + offset]]
+                    .map_err(|_| "tree_constructor_native_class")?;
+                if offset != 2 && raw.count != 0 {
+                    return Err("tree_constructor_native_class");
+                }
+                *class = raw.native;
+            }
+            tree_constructor_membership(rows, first, classes, work)?;
+            let public = &actions[2];
+            let support = public
+                .runfiles_support_spec()
+                .ok_or("tree_constructor_support")?
+                .support();
+            for action in actions {
+                let spec = action
+                    .runfiles_support_spec()
+                    .ok_or("tree_constructor_support")?;
+                if action.context().owner() != public.context().owner()
+                    || !std::sync::Arc::ptr_eq(spec.support(), support)
+                {
+                    return Err("tree_constructor_support");
+                }
+            }
+            if proved_manifest_text(&actions[0], &rows[0], classes[0]) != Some(1)
+                || proved_manifest_text(&actions[1], &rows[1], classes[1]) != Some(0)
+                || proved_native_action_key(&actions[3], &rows[3], classes[3]) != Some(2)
+            {
+                return Err("tree_constructor_native_class");
+            }
+            // The public role is already checked for this exact action by
+            // exact_tree_field_role at the caller. The other certificates
+            // bind the same retained support to all three sibling outputs.
+            Ok(())
         }
     }
 
@@ -2549,6 +3015,123 @@ mod fixed_environment {
             && sole_produced_input(row) && action.context().execution_platform().is_some()
             && exact_tree_manifest_roles(&action.context().owner().artifact_owner(),action.outputs(),
                 output,manifest,&support.input_manifest)
+    }
+
+    // Bazel 9.2 RunfilesSupport.create and createRunfilesAction register
+    // SOURCE_SYMLINKS SourceManifestAction at <exe>.runfiles_manifest. The
+    // explicit createSymlinkTree caller uses .symlink_tree_manifest instead.
+    // PyBuiltins registers SOURCES_ONLY with a different mnemonic. The normal
+    // constructor always gives its returned manifest to the native RunfilesTree
+    // action; when links are disabled this is the input manifest. Require the
+    // paired tree to consume the public manifest and not the input manifest.
+    // This disambiguates the registered SymlinkTree class by constructor and
+    // exact producer coordinates. Its computeKey additionally fingerprints the
+    // hidden Runfiles nested sets and absolute Bazel artifact paths. That
+    // fingerprint remains unproved by this constructor certificate.
+    fn tree_constructor_membership(
+        rows: &[edges::EdgeAction],
+        first: usize,
+        classes: [NativeClass; 4],
+        work: &mut usize,
+    ) -> Result<(), Reason> {
+        let [repo, source, public, tree] = rows else {
+            return Err("tree_constructor_batch");
+        };
+        let inputs = tree
+            .inputs
+            .as_deref()
+            .filter(|rows| rows.len() <= edges::MAX_ACTION_INPUT_MEMBERSHIPS)
+            .ok_or("tree_constructor_membership")?;
+        // EdgeGraph::validate already established strictly ordered, exact
+        // member coordinates. Charge three bounded searches in that slice,
+        // the fixed roster/class/owner/typed support checks, and the four
+        // borrowed output names. No new backing.
+        let path_work = rows
+            .iter()
+            .try_fold(0usize, |total, row| {
+                let [inventory::OutputPath::Bin(path)] = row.outputs.as_slice() else {
+                    return None;
+                };
+                (path.len() <= inventory::MAX_PATH_BYTES)
+                    .then(|| total + 1 + path.len().div_ceil(64))
+            })
+            .ok_or("tree_constructor_output")?;
+        let search = (usize::BITS - inputs.len().leading_zeros()) as usize + 1;
+        let quote = 32 + path_work + 3 * search;
+        *work = work.checked_sub(quote).ok_or("tree_constructor_work")?;
+        if classes
+            != [
+                NativeClass::RepoManifest,
+                NativeClass::SourceManifest,
+                NativeClass::TreeFixedMap,
+                NativeClass::RunfilesTree,
+            ]
+            || rows.iter().map(|row| row.family.as_str()).ne([
+                "RepoMappingManifest",
+                "SourceSymlinkManifest",
+                "SymlinkTree",
+                "RunfilesTree",
+            ])
+        {
+            return Err("tree_constructor_native_class");
+        }
+        if public.owner_id == 0
+            || public.config_id == 0
+            || rows.iter().any(|row| {
+                row.owner_id != public.owner_id
+                    || row.config_id != public.config_id
+                    || row.role != public.role
+                    || row.repeated != 0
+            })
+        {
+            return Err("tree_constructor_owner");
+        }
+        let [inventory::OutputPath::Bin(tree_path)] = tree.outputs.as_slice() else {
+            return Err("tree_constructor_output");
+        };
+        let executable = tree_path
+            .strip_suffix(".runfiles")
+            .filter(|path| !path.is_empty())
+            .ok_or("tree_constructor_output")?;
+        for (row, suffix) in [
+            (repo, ".repo_mapping"),
+            (source, ".runfiles_manifest"),
+            (public, ".runfiles/MANIFEST"),
+        ] {
+            let [inventory::OutputPath::Bin(path)] = row.outputs.as_slice() else {
+                return Err("tree_constructor_output");
+            };
+            if path.strip_prefix(executable) != Some(suffix) {
+                return Err("tree_constructor_output");
+            }
+        }
+        let repo_ref = edges::InputRef::Produced {
+            action: first,
+            output: 0,
+        }
+        .pack()
+        .map_err(|_| "tree_constructor_batch")?;
+        let source_ref = edges::InputRef::Produced {
+            action: first + 1,
+            output: 0,
+        }
+        .pack()
+        .map_err(|_| "tree_constructor_batch")?;
+        let public_ref = edges::InputRef::Produced {
+            action: first + 2,
+            output: 0,
+        }
+        .pack()
+        .map_err(|_| "tree_constructor_batch")?;
+        if !public.source_inputs.is_empty()
+            || public.inputs.as_deref() != Some(&[source_ref])
+            || inputs.binary_search(&source_ref).is_ok()
+            || inputs.binary_search(&public_ref).is_err()
+            || inputs.binary_search(&repo_ref).is_err()
+        {
+            return Err("tree_constructor_membership");
+        }
+        Ok(())
     }
 
     fn proved_native_action_key(
@@ -2689,14 +3272,18 @@ mod fixed_environment {
         command_empty: usize,
         key_differences: usize,
         value_unresolved: usize,
+        rustc_value_unresolved: usize,
         native_inapplicable: usize,
         native_key_classes: [usize; 3],
         native_unproved: usize,
         native_unproved_mnemonics: Mnemonics,
         value_unresolved_mnemonics: Mnemonics,
         manifest_text_classes: [usize; 2],
+        tree_raw: usize,
         tree_fixed_observed: [usize; 2],
         tree_fixed_proved: usize,
+        tree_constructor_proved: usize,
+        tree_constructor_first_open: Option<([usize; 2], Reason)>,
         solib_path_keys: usize,
         solib_empty_proved: usize,
         build_info_keys: usize,
@@ -2711,6 +3298,33 @@ mod fixed_environment {
     }
 
     impl Totals {
+        // Count every paired declaration before a refused or absent fixed map
+        // can skip it. The bounded mnemonic census can fold this family into "other".
+        fn observe_paired_family(&mut self, family: &str) {
+            self.tree_raw += usize::from(family == "SymlinkTree");
+        }
+
+        fn tree_constructor_report(&self, count: usize, remaining: usize) -> Value {
+            let matched = self.tree_raw != 0
+                && self.tree_raw <= count
+                && self.tree_fixed_observed == [self.tree_raw, 0]
+                && self.tree_fixed_proved == self.tree_raw
+                && self.tree_constructor_proved == self.tree_raw
+                && self.tree_constructor_first_open.is_none()
+                && self.refused == 0;
+            json!({
+                "scope": "pinned_bazel_9_2_runfiles_support_constructor_v1",
+                "matched": matched,
+                "paired_actions": count,
+                "raw_unproved": self.tree_raw,
+                "candidates": self.tree_fixed_proved,
+                "proved": self.tree_constructor_proved,
+                "action_key_fingerprint_open": self.tree_raw,
+                "first_open": self.tree_constructor_first_open,
+                "work": [edges::MAX_ACTION_INPUT_MEMBERSHIPS - remaining, edges::MAX_ACTION_INPUT_MEMBERSHIPS],
+            })
+        }
+
         fn covered(&self) -> usize {
             self.command_exact
                 + self.key_differences
@@ -2755,6 +3369,8 @@ mod fixed_environment {
                 }
                 Err(reason @ "fixed_environment_value_unresolved") => {
                     self.value_unresolved += 1;
+                    // The bounded mnemonic census can fold Rustc into "other".
+                    self.rustc_value_unresolved += usize::from(mnemonic == "Rustc");
                     self.value_unresolved_mnemonics.add(mnemonic);
                     self.first_value_unresolved.get_or_insert(coordinate);
                     self.note(coordinate, reason);
@@ -2935,6 +3551,318 @@ mod fixed_environment {
         assert!(text_pair("  Environment: [A=x, B=y]").is_none());
         assert!(text_pair("  Environment: [A=one\\u1234]").is_none());
         assert!(text_pair("  Environment: [A=one]two]").is_none());
+    }
+
+    #[test]
+    fn tree_constructor_verdict_requires_complete_uncapped_coverage() {
+        let mut totals = Totals::default();
+        let report = |totals: &Totals| {
+            totals.tree_constructor_report(34, edges::MAX_ACTION_INPUT_MEMBERSHIPS - 100)
+        };
+        for i in 0..32 {
+            let family = format!("Native{i}");
+            totals.observe_paired_family(&family);
+            totals.native_unproved_mnemonics.add(&family);
+        }
+        assert_eq!(report(&totals)["matched"], false);
+        for _ in 0..2 {
+            totals.observe_paired_family("SymlinkTree");
+            totals.native_unproved_mnemonics.add("SymlinkTree");
+        }
+        assert_eq!(totals.native_unproved_mnemonics.rows["other"], 2);
+        totals.tree_fixed_observed = [1, 0];
+        totals.tree_fixed_proved = 1;
+        totals.tree_constructor_proved = 1;
+        assert_eq!(report(&totals)["matched"], false);
+        totals.tree_fixed_observed = [2, 0];
+        totals.tree_fixed_proved = 2;
+        assert_eq!(report(&totals)["matched"], false);
+        totals.tree_constructor_proved = 2;
+        let complete = report(&totals);
+        assert_eq!(complete["matched"], true);
+        for field in ["raw_unproved", "candidates", "proved", "action_key_fingerprint_open"] {
+            assert_eq!(complete[field], 2);
+        }
+        totals.tree_fixed_observed = [1, 1];
+        assert_eq!(report(&totals)["matched"], false);
+        totals.tree_fixed_observed = [2, 0];
+        totals.tree_fixed_proved = 1;
+        assert_eq!(report(&totals)["matched"], false);
+        totals.tree_fixed_proved = 2;
+        totals.tree_constructor_first_open = Some(([3, 7], "tree_constructor_membership"));
+        assert_eq!(report(&totals)["matched"], false);
+        totals.tree_constructor_first_open = None;
+        totals.refuse([9, 10], "fixed_environment_limit");
+        assert_eq!(report(&totals)["matched"], false);
+    }
+
+    #[test]
+    fn tree_constructor_requires_exact_manifest_chain() {
+        let classes = [
+            NativeClass::RepoManifest,
+            NativeClass::SourceManifest,
+            NativeClass::TreeFixedMap,
+            NativeClass::RunfilesTree,
+        ];
+        let input = |action| {
+            edges::InputRef::Produced { action, output: 0 }
+                .pack()
+                .unwrap()
+        };
+        let first = 5;
+        let row =
+            |family: &str, output: &str, inputs: Vec<edges::PackedInputRef>| edges::EdgeAction {
+                owner: "@@//:bin".to_owned(),
+                owner_id: 1,
+                config_id: 1,
+                role: inventory::ConfigurationRole::Target,
+                family: family.to_owned(),
+                outputs: vec![inventory::OutputPath::Bin(output.to_owned())],
+                solib_portable_output: None,
+                inputs: Some(inputs.into_boxed_slice()),
+                source_inputs: Box::default(),
+                source_symlink: None,
+                repeated: 0,
+            };
+        let rows = || {
+            [
+                row("RepoMappingManifest", "pkg/bin.repo_mapping", vec![]),
+                row("SourceSymlinkManifest", "pkg/bin.runfiles_manifest", vec![]),
+                row(
+                    "SymlinkTree",
+                    "pkg/bin.runfiles/MANIFEST",
+                    vec![input(first + 1)],
+                ),
+                row(
+                    "RunfilesTree",
+                    "pkg/bin.runfiles",
+                    vec![input(0), input(first), input(first + 2)],
+                ),
+            ]
+        };
+        let mut remaining = edges::MAX_ACTION_INPUT_MEMBERSHIPS;
+        assert_eq!(
+            tree_constructor_membership(&rows(), first, classes, &mut remaining),
+            Ok(())
+        );
+        let spent = edges::MAX_ACTION_INPUT_MEMBERSHIPS - remaining;
+        assert!(spent > 0);
+        let mut short = spent - 1;
+        assert_eq!(
+            tree_constructor_membership(&rows(), first, classes, &mut short),
+            Err("tree_constructor_work")
+        );
+        assert_eq!(short, spent - 1);
+        let mut exact = spent;
+        assert_eq!(
+            tree_constructor_membership(&rows(), first, classes, &mut exact),
+            Ok(())
+        );
+        assert_eq!(exact, 0);
+        let check = |rows: &[edges::EdgeAction], classes| {
+            let mut work = edges::MAX_ACTION_INPUT_MEMBERSHIPS;
+            tree_constructor_membership(rows, first, classes, &mut work)
+        };
+        let mut foreign = rows();
+        foreign[1].owner_id = 2;
+        assert_eq!(check(&foreign, classes), Err("tree_constructor_owner"));
+        let mut foreign = rows();
+        foreign[3].config_id = 2;
+        assert_eq!(check(&foreign, classes), Err("tree_constructor_owner"));
+        let mut explicit = rows();
+        explicit[1].outputs = vec![inventory::OutputPath::Bin(
+            "pkg/bin.runfiles.symlink_tree_manifest".to_owned(),
+        )];
+        assert_eq!(check(&explicit, classes), Err("tree_constructor_output"));
+        let mut public = rows();
+        public[2].outputs = vec![inventory::OutputPath::Bin(
+            "pkg/other.runfiles/MANIFEST".to_owned(),
+        )];
+        assert_eq!(check(&public, classes), Err("tree_constructor_output"));
+        let mut disabled = rows();
+        disabled[3].inputs =
+            Some(vec![input(0), input(first), input(first + 1)].into_boxed_slice());
+        assert_eq!(
+            check(&disabled, classes),
+            Err("tree_constructor_membership")
+        );
+        let mut missing_repo = rows();
+        missing_repo[3].inputs = Some(vec![input(0), input(first + 2)].into_boxed_slice());
+        assert_eq!(
+            check(&missing_repo, classes),
+            Err("tree_constructor_membership")
+        );
+        let mut both = rows();
+        both[3].inputs =
+            Some(vec![input(first), input(first + 1), input(first + 2)].into_boxed_slice());
+        assert_eq!(check(&both, classes), Err("tree_constructor_membership"));
+        let mut mistaken = rows();
+        mistaken[2].inputs = Some(vec![input(first)].into_boxed_slice());
+        assert_eq!(
+            check(&mistaken, classes),
+            Err("tree_constructor_membership")
+        );
+        let mut foreign_class = classes;
+        foreign_class[3] = NativeClass::Unproved;
+        assert_eq!(
+            check(&rows(), foreign_class),
+            Err("tree_constructor_native_class")
+        );
+    }
+
+    #[test]
+    fn release_fixed_requires_singleton_outputs_in_the_two_configurations() {
+        let root = crate::runtime::configured_output::test_root();
+        for role in 0..2 {
+            let path = RELEASE_OUTPUTS[role];
+            let file = ActionOutput::new(root.clone(), path, ActionOutputKind::File);
+            let mut row = edges::EdgeAction {
+                owner: RELEASE_PRODUCERS[role].to_owned(),
+                owner_id: role + 1,
+                config_id: if role == 0 { 9 } else { 3 },
+                role: inventory::ConfigurationRole::Target,
+                family: "Rustc".to_owned(),
+                outputs: vec![inventory::OutputPath::Bin(path.to_owned())],
+                solib_portable_output: None,
+                inputs: Some(Box::default()),
+                source_inputs: Box::default(),
+                source_symlink: None,
+                repeated: 0,
+            };
+            let check = |outputs: &[ActionOutput], row: &edges::EdgeAction, slot| {
+                exact_release_output(outputs, row, 3, slot, role).is_some()
+            };
+            let sole = std::slice::from_ref(&file);
+            assert!(check(sole, &row, 0));
+            assert!(!check(sole, &row, 1));
+            assert!(!check(&[file.clone(), file.clone()], &row, 0));
+            for wrong in [
+                ActionOutput::new(root.clone(), "other", ActionOutputKind::File),
+                ActionOutput::new(root.clone(), path, ActionOutputKind::Directory),
+                ActionOutput::new_constant(root.clone(), path),
+            ] {
+                assert!(!check(&[wrong], &row, 0));
+            }
+            row.outputs
+                .push(inventory::OutputPath::Bin("other".to_owned()));
+            assert!(!check(sole, &row, 0));
+            row.outputs.truncate(1);
+            row.owner = RELEASE_PRODUCERS[1 - role].to_owned();
+            assert!(!check(sole, &row, 0));
+            row.owner = RELEASE_PRODUCERS[role].to_owned();
+            row.role = inventory::ConfigurationRole::Exec;
+            assert!(!check(sole, &row, 0));
+            row.role = inventory::ConfigurationRole::Target;
+            row.config_id = if role == 0 { 3 } else { 9 };
+            assert!(!check(sole, &row, 0));
+            row.config_id = 0;
+            assert!(!check(sole, &row, 0));
+        }
+    }
+
+    #[test]
+    fn release_fixed_counts_unresolved_rustc_after_mnemonic_overflow() {
+        let read = |value| {
+            FixedMap::capture(
+                [Ok(("KEY", value))].into_iter(),
+                &mut Allowance::default(),
+                true,
+            )
+            .unwrap()
+        };
+        let left = read("left");
+        let right = read("right");
+        let mut totals = Totals::default();
+        for i in 0..32 {
+            totals.command([i, i], &format!("Other{i}"), left, right);
+        }
+        totals.command([32, 32], "Rustc", left, left);
+        totals.command([33, 33], "Rustc", left, right);
+        assert_eq!(totals.rustc_value_unresolved, 1);
+        totals.command([34, 34], "Rustc", left, right);
+        assert_eq!(totals.rustc_value_unresolved, 2);
+        assert_eq!(totals.value_unresolved_mnemonics.rows.get("Rustc"), None);
+        assert_eq!(
+            totals.value_unresolved_mnemonics.rows.get("other"),
+            Some(&2)
+        );
+    }
+
+    #[test]
+    fn release_fixed_requires_both_changed_generated_paths_and_declaration_order() {
+        let exact = [
+            (
+                RELEASE_RUSTC_KEYS[0],
+                "${pwd}/external/platforms+/slug_bootstrap_profile/admission.tsv",
+            ),
+            (
+                RELEASE_RUSTC_KEYS[1],
+                "${pwd}/external/platforms+/slug_bootstrap_profile/worker.digest",
+            ),
+            (
+                RELEASE_RUSTC_KEYS[2],
+                "${pwd}/bazel-out/release/bin/app/slug_repository_helper_v2/repository_helper_image",
+            ),
+            (
+                RELEASE_RUSTC_KEYS[3],
+                "${pwd}/bazel-out/config/bin/app/slug_reapi_v2/worker/native_support_worker",
+            ),
+            ("A", "literal"),
+        ];
+        let project = |rows: &[(&str, &str)]| {
+            release_fixed_projection(rows.iter().copied().map(Some), [(7, 0), (11, 0)])
+        };
+        let expected = project(&exact).unwrap();
+        let mut other = exact;
+        other[2].1 =
+            "${pwd}/bazel-out/other/bin/app/slug_repository_helper_v2/repository_helper_image";
+        let partial = ReleaseFixedVerdict::compare(&expected, &project(&other).unwrap());
+        assert!(partial.normalized && partial.ordered);
+        assert_eq!(partial.changed, 1);
+        assert!(!partial.matched(1));
+        other[3].1 = "${pwd}/bazel-out/slug/bin/app/slug_reapi_v2/worker/native_support_worker";
+        let equivalent = project(&other).unwrap();
+        let verdict = ReleaseFixedVerdict::compare(&expected, &equivalent);
+        assert!(verdict.matched(1));
+        assert!(!verdict.matched(0));
+        assert!(!verdict.matched(2));
+        assert_eq!(expected.map, equivalent.map);
+        assert_eq!(expected.ordered, equivalent.ordered);
+        assert_ne!(expected.generated, equivalent.generated);
+        other.swap(1, 2);
+        let reordered = project(&other).unwrap();
+        assert_eq!(expected.map, reordered.map);
+        assert_ne!(expected.ordered, reordered.ordered);
+        let verdict = ReleaseFixedVerdict::compare(&expected, &reordered);
+        assert_eq!(verdict.changed, 2);
+        assert!(verdict.normalized && !verdict.ordered);
+        assert!(!verdict.matched(1));
+        other.swap(1, 2);
+        other[4].1 = "different";
+        assert!(!ReleaseFixedVerdict::compare(&expected, &project(&other).unwrap()).matched(1));
+        assert_ne!(
+            expected.map,
+            release_fixed_projection(exact.iter().copied().map(Some), [(7, 1), (11, 0)])
+                .unwrap()
+                .map
+        );
+        for invalid in [
+            "bazel-out/config/bin/file",
+            "$${pwd}/bazel-out/config/bin/file",
+            "${pwd}/${pwd}/file",
+            "${pwd}/../file",
+            "${pwd}/file/",
+        ] {
+            assert!(release_fixed_path(invalid).is_none());
+        }
+        other = exact;
+        other[0].1 = "${pwd}/external/foreign/slug_bootstrap_profile/admission.tsv";
+        assert!(project(&other).is_none());
+        other = exact;
+        other[4].1 = "different";
+        assert_ne!(expected.map, project(&other).unwrap().map);
+        other[4] = exact[3];
+        assert!(project(&other).is_none());
     }
 
     #[test]

@@ -6,14 +6,29 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 
 ## Next check
 
-Check the release Rustc fixed environment and SymlinkTree constructors
-in a separate installed comparison. Use `compare_fixed_environment_map`
-with the pinned native text witness and omit `rustc_family_windows`.
-For the CLI require map and declaration order equality, both source
-pins and both generated Files. Within each graph the worker shares the
-CLI configuration and the helper uses the release transition. Check the
-reported verdicts for the CLI and all 255 constructors even when the
-test exits successfully. ActionKey fingerprints remain open.
+Extend the [installed launcher qualification](../../../../tests/v2_fixture_support/installed_repository_qualification/README.md)
+to edit one external Host input between retained Cqueries. Reuse the
+Host read in `repository_workspace_driver/source_snapshot_tests.rs`.
+Keep the invocation, workspace, target, daemon and sealed helper fixed.
+Require the actual Execute output to follow the edit and restore it on
+reversion. Preserve the one-shot, foreign workspace, confinement,
+contention and cleanup checks. Use the bundled helper without bootstrap
+or Cquery admission. Generic startup stays Disabled pending final review.
+
+For the next action comparison, the eight C++ commands selected
+`/usr/bin/gcc`. Check the configured absolute word separately from
+declared File and worker identity. Prove `PATH` then `PWD` from the
+original declaration and Linux insertion order before feature overrides.
+The sorted effective map alone cannot establish order.
+
+## Protected replay
+
+For environment checks enable `compare_fixed_environment_map` and the
+file checks below. Capture `bootstrap_action_environment.QUERY` with
+consistent labels, text output and no artifacts, command lines, param
+files or file contents. Bind `bazel_native_environment_text` with
+`fixture_sidecar`, omit `rustc_family_windows` and require `verify_report`
+to return 255. Exit status alone cannot certify the optional comparisons.
 
 Replay ordered arguments separately. For `capture_rustc` set
 `prior_prefix_count=127` and `ordered_words=True`.
@@ -43,6 +58,20 @@ account for every changed omission and resolve shifted references by exact
 identity before comparing the old rows. Coverage can vary between runs.
 
 ## Current result and next checks
+
+Clean `3973b5398` plus tree `5f0377da6` passed the installed comparison
+in 1,407 s (Linux O3 image `6fbc6104…`). Bazel 9.2 graph `765b52d0…`
+paired 4,027 actions in four configurations, 80,160 generated and 305,850
+Source memberships. The CLI's 20 fixed entries matched in order. Both
+source paths were exact. The paired helper (87 ↔ 71) transitioned and
+the worker (64 ↔ 6) shared the CLI configuration. All 126 Cargo maps and
+orders, eight C++ commands, 130 FileWrites and the root mapping matched.
+
+All 765 native text rows (`52238ac8…`) joined uniquely. All 255
+SymlinkTrees matched the four-action RunfilesSupport constructor in
+13,338 of 262,144 visits. Their ActionKey fingerprints remain open.
+These separate proofs preserve the raw comparison's 127 differing
+command maps, eight unavailable orders and 267 unclassified native rows.
 
 Clean `7e177e8d7` plus tree `4f75079e2` passed
 `installed_production_generated_edges` in 1,410 s (Linux O3 image
@@ -170,8 +199,8 @@ ordinary work allowance. The receipt writer still had room.
 | Retained Cquery, `2b307907…` | 165 SourceTargets, 11 tag 26 pairs, exact prefix `cd342531…` and 2,692 provider omissions | Preserve retained coverage separately |
 | Clean comparison, `58540faa…` | Cache target matched 46/48 CcInfo, 24/25 CrateInfo and 7/10 DepInfo fields. Only 1/16 nested BuildInfo identities was observed on Bazel | Superseded for DepInfo by v5 above |
 | Clean Cquery, `afd6a75c6` | 186 SourceTargets, 13 committed pairs, both ordered prefixes and seven sections preserved. The earlier `2c1d069a…` recorded 2,695 provider omissions on a different candidate | Keep separate from the traced evaluation above |
-| Aquery, `eb3923f79` | All 126 Cargo commands, fixed maps and orders and eight C++ commands matched. The ordered comparison above preserves the original Rustc roles | Track 1,073 recipe omissions and eight other fields separately. C++ executable File identity and a Rustc fixed map remain open |
-| Clean Aquery, `e10a8285a` + four-file tree `3fc2c57f7`, O3 image `97a95fad…` | Pinned Bazel 9.2 graph `085f9080…` paired 4,027 actions, 80,160 generated and 305,846 Source memberships. Cache Rustc 254 ↔ 274 matched 209/209 logical words (57 raw, 152 typed, `5bcd94cb…`). Word 92 used all 36 standard-library Files in one directory within 8,192 visits | Selected diagnostic only. The provider body, executed cache-target parameter bytes and whole Rustc family remain open |
+| Protected Aquery | The installed checks above cover the release Rustc fixed map and all 947 ordered commands | Track 1,073 ordinary recipe omissions and eight other fields separately. C++ tool identity and eight declaration orders remain open |
+| Clean Aquery, `e10a8285a` + tree `3fc2c57f7` | Cache Rustc 254 ↔ 274 matched 209/209 logical words (57 raw, 152 typed, `5bcd94cb…`). Word 92 used all 36 standard-library Files in one directory within 8,192 visits | The provider body and executed cache-target parameter bytes remain open |
 | Installed O3, `7e4edac6e`, 39-file overlay `b4226769…` | NativeLink cold build 2,571 misses in 3,864.70 s, cleared-output replay 2,571 hits in 1,988.25 s, zero direct-local actions. Both produced `18d64474…/98650808`. The witness verified all Action blobs and the selected 46,015-byte parameter file | This single-stage result cannot qualify another revision, the separate 19,302-byte parameter projection, ordinary production execution or the stage1/stage2 fixed point |
 
 [Full receipts, profile distinctions and rejected trials](https://github.com/ZeromatterOSS/slug/blob/eb3923f79385bd684ac8436e1e48449eec9395a8/thoughts/shared/plans/slug-v2-subplans/current-packet.md#L7-L121)

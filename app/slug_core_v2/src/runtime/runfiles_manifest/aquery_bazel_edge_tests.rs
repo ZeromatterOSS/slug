@@ -938,7 +938,9 @@ fn collect_bazel_projection(
 
     let raw_graph = read_graph(bytes)?;
     let mut rustc_family_work = MAX_INPUT_WORK;
-    let rule_classes = family_commands.as_ref().and_then(|_| index(&raw_graph, "ruleClasses").ok());
+    let rule_classes = (family_commands.is_some() || fixed.is_some())
+        .then(|| index(&raw_graph, "ruleClasses").ok())
+        .flatten();
     let index = BazelGraph::new(&raw_graph)?;
     let raw_actions = rows(&raw_graph, "actions")?;
     if raw_actions.len() > inventory::MAX_ACTIONS {
@@ -1164,7 +1166,8 @@ fn collect_bazel_projection(
     let mut file_write_work_left = 65_536;
     let native_environment_keys = super::fixed_environment::NativeKeys::new();
     // Optional key hashing has its own bounded work, never debit edge pairing.
-    let mut native_key_work=if fixed.is_some(){65_536usize}else{0};
+    let mut native_key_work = if fixed.is_some() { 65_536usize } else { 0 };
+    let mut release_fixed_work = if fixed.is_some() { MAX_INPUT_WORK } else { 0 };
     for (ordinal, (raw, action)) in originals.iter().copied().zip(&mut actions).enumerate() {
         let raw_inputs = bounded_input_artifacts(
             raw,
@@ -1317,6 +1320,50 @@ fn collect_bazel_projection(
             && super::fixed_environment::proved_build_info_host_key(raw,volatile,&mut native_key_work)
         {
             capture.record_build_info_key(ordinal,volatile);
+        }
+        if action.owner == super::fixed_environment::RELEASE_RUSTC_OWNER
+            && action.family == "Rustc"
+            && let Some(Some(Ok(capture))) = fixed.as_deref_mut()
+        {
+            let roles = (|| {
+                if action.role != inventory::ConfigurationRole::Target
+                    || id(&raw["targetId"])
+                        .ok()
+                        .and_then(|id| index.targets.get(&id))
+                        .and_then(|target| id(&target["ruleClassId"]).ok())
+                        .and_then(|id| rule_classes.as_ref()?.get(&id))
+                        .and_then(|class| class["name"].as_str())
+                        != Some("rust_binary")
+                {
+                    return Err("release_bazel_consumer_class");
+                }
+                let primary = optional_id(raw, "primaryOutputId")
+                    .ok()
+                    .flatten()
+                    .ok_or("release_bazel_consumer_primary")?;
+                let &(producer, slot) = producers
+                    .get(&primary)
+                    .ok_or("release_bazel_consumer_primary")?;
+                if producer != ordinal
+                    || !matches!(action.outputs.get(slot),Some(OutputPath::Bin(path)) if path=="app/slug_cli_v2/slug")
+                    || !index
+                        .artifacts
+                        .get(&primary)
+                        .is_some_and(|artifact| flag(artifact, "isTreeArtifact") == Ok(false))
+                {
+                    return Err("release_bazel_consumer_primary");
+                }
+                capture_release_fixed_inputs(
+                    raw,
+                    &index,
+                    &raw_inputs,
+                    &producers,
+                    &unproduced,
+                    &originals,
+                    &mut release_fixed_work,
+                )
+            })();
+            capture.record_release_fixed(ordinal, raw, roles);
         }
         if let Some(wrapper) = wrapper.as_deref_mut()
             && let Ok(Some(primary)) = optional_id(raw, "primaryOutputId")
@@ -2223,6 +2270,159 @@ fn bazel_portable_solib_output(
     Ok((portable,proved))
 }
 
+// Keep ID, full checksum and actual output-root spelling independent.
+// Both binaries are target-configured, but only the helper transitions.
+#[cfg(feature = "installed-cquery-diagnostic")]
+fn release_binary_config<'a>(
+    action: &Value,
+    index: &BazelGraph<'a>,
+    output: u32,
+    parts: &[&'a str],
+    expected: &str,
+) -> Option<(u32, [u8; 32], &'a str)> {
+    let [sole] = rows(action, "outputIds").ok()? else {
+        return None;
+    };
+    let ["bazel-out", root, "bin", relative @ ..] = parts else {
+        return None;
+    };
+    let config = id(&action["configurationId"]).ok()?;
+    let row = *index.configs.get(&config)?;
+    let checksum = text(row, "checksum").ok()?;
+    let mut digest = [0; 32];
+    if id(sole).ok()? != output
+        || id(&action["primaryOutputId"]).ok()? != output
+        || text(action, "mnemonic").ok()? != "Rustc"
+        || !rows(action, "aspectDescriptorIds").ok()?.is_empty()
+        || action.get("unresolvedSymlinkTarget").is_some()
+        || flag(index.artifacts.get(&output)?, "isTreeArtifact").ok()?
+        || configuration_role(index, Some(config)).ok()? != inventory::ConfigurationRole::Target
+        || checksum.len() != 64
+        || checksum.bytes().any(|byte| byte.is_ascii_uppercase())
+        || hex::decode_to_slice(checksum, &mut digest).is_err()
+        || *root != text(row, "mnemonic").ok()?
+        || !expected.split('/').eq(relative.iter().copied())
+    {
+        return None;
+    }
+    Some((config, digest, *root))
+}
+
+// Inspect the primary and already-expanded Rustc input IDs. Compare the
+// authenticated execpath remainder to actual File components, then retain
+// the exact configured producer/output slot. No new graph/depset walk.
+#[cfg(feature = "installed-cquery-diagnostic")]
+fn capture_release_fixed_inputs(
+    raw: &Value,
+    index: &BazelGraph<'_>,
+    raw_inputs: &HashSet<u32>,
+    producers: &HashMap<u32, (usize, usize)>,
+    unproduced: &HashMap<u32, UnproducedInput>,
+    originals: &[&Value],
+    work: &mut usize,
+) -> Result<[(usize, usize); 2], &'static str> {
+    use super::fixed_environment::RELEASE_OUTPUTS;
+    use super::fixed_environment::release_fixed_path;
+    use super::fixed_environment::release_producer_role;
+    use super::fixed_environment::release_rustc_values;
+    use super::fixed_environment::release_source_role;
+    let values = release_rustc_values(raw).ok_or("release_fixed_keys")?;
+    let [Some(admission), Some(pin), Some(helper), Some(worker)] = values.map(release_fixed_path)
+    else {
+        return Err("release_fixed_affix");
+    };
+    if !release_source_role(0, admission) || !release_source_role(1, pin) {
+        return Err("release_bazel_source_shape");
+    }
+    let primary = id(&raw["primaryOutputId"]).map_err(|_| "release_bazel_consumer_primary")?;
+    let output = index
+        .artifacts
+        .get(&primary)
+        .ok_or("release_bazel_consumer_primary")?;
+    let parts = metered_artifact_components(
+        &index.fragments,
+        id(&output["pathFragmentId"]).map_err(|_| "release_bazel_consumer_primary")?,
+        inventory::MAX_PATH_BYTES,
+        || debit(work, 1, "release fixed primary path work"),
+    )
+    .map_err(|_| "release_fixed_bound")?;
+    debit(
+        work,
+        8 + component_bytes(&parts).div_ceil(64),
+        "release fixed primary",
+    )
+    .map_err(|_| "release_fixed_bound")?;
+    let cli = release_binary_config(raw, index, primary, &parts, "app/slug_cli_v2/slug")
+        .ok_or("release_bazel_consumer_primary")?;
+    let paths = [admission, pin, helper, worker];
+    let mut seen = [false; 4];
+    let mut generated = [None; 2];
+    for input in raw_inputs {
+        debit(work, 1, "release fixed input work").map_err(|_| "release_fixed_bound")?;
+        let artifact = index.artifacts.get(input).ok_or("release_bazel_artifact")?;
+        let parts = metered_artifact_components(
+            &index.fragments,
+            id(&artifact["pathFragmentId"]).map_err(|_| "release_bazel_artifact")?,
+            inventory::MAX_PATH_BYTES,
+            || debit(work, 1, "release fixed path work"),
+        )
+        .map_err(|_| "release_fixed_bound")?;
+        debit(
+            work,
+            4 * (1 + component_bytes(&parts).div_ceil(64)),
+            "release fixed path bytes",
+        )
+        .map_err(|_| "release_fixed_bound")?;
+        for (role, path) in paths.iter().enumerate() {
+            if !path.split('/').eq(parts.iter().copied()) {
+                continue;
+            }
+            if seen[role]
+                || flag(artifact, "isTreeArtifact").map_err(|_| "release_bazel_artifact")?
+            {
+                return Err("release_bazel_artifact");
+            }
+            seen[role] = true;
+            if role < 2 {
+                if !matches!(unproduced.get(input), Some(UnproducedInput::Source(_)))
+                    || producers.contains_key(input)
+                {
+                    return Err("release_bazel_source");
+                }
+                continue;
+            }
+            let &(producer, slot) = producers.get(input).ok_or("release_bazel_producer")?;
+            let action = originals.get(producer).ok_or("release_bazel_producer")?;
+            debit(work, 8, "release fixed producer").map_err(|_| "release_fixed_bound")?;
+            let target = index
+                .targets
+                .get(&id(&action["targetId"]).map_err(|_| "release_bazel_producer")?)
+                .ok_or("release_bazel_producer")?;
+            let config =
+                release_binary_config(action, index, *input, &parts, RELEASE_OUTPUTS[role - 2])
+                    .ok_or("release_bazel_producer")?;
+            let worker = role == 3;
+            if release_producer_role(text(target, "label").map_err(|_| "release_bazel_producer")?)
+                != Some(role - 2)
+                || slot != 0
+                || (config.0 == cli.0) != worker
+                || (config.1 == cli.1) != worker
+                || (config.2 == cli.2) != worker
+            {
+                return Err("release_bazel_producer");
+            }
+            generated[role - 2] = Some((producer, slot));
+        }
+    }
+    if !seen[0] || !seen[1] {
+        return Err("release_bazel_source");
+    }
+    Ok([
+        generated[0].ok_or("release_bazel_generated_input")?,
+        generated[1].ok_or("release_bazel_generated_input")?,
+    ])
+}
+
 #[cfg(feature = "installed-cquery-diagnostic")]
 fn capture_cargo_fields(
     raw: &Value,
@@ -2323,6 +2523,160 @@ fn capture_cargo_fields(
         inputs,
         outputs,
     })
+}
+
+#[cfg(feature = "installed-cquery-diagnostic")]
+#[test]
+fn release_fixed_inputs_require_exact_target_configurations_and_primaries() {
+    let paths = [
+        "external/platforms+/slug_bootstrap_profile/admission.tsv",
+        "external/platforms+/slug_bootstrap_profile/worker.digest",
+        "bazel-out/release/bin/app/slug_repository_helper_v2/repository_helper_image",
+        "bazel-out/config/bin/app/slug_reapi_v2/worker/native_support_worker",
+        "bazel-out/config/bin/app/slug_cli_v2/slug",
+    ];
+    let mut fragments = Vec::new();
+    let mut artifacts = Vec::new();
+    for (i, path) in paths.iter().enumerate() {
+        let mut parent = 0;
+        for component in path.split('/') {
+            let id = fragments.len() + 1;
+            fragments.push(serde_json::json!({"id":id,"label":component,"parentId":parent}));
+            parent = id;
+        }
+        artifacts.push(serde_json::json!({"id":i+1,"pathFragmentId":parent}));
+    }
+    let graph = serde_json::json!({"targets":[{"id":1,"label":"//app/slug_repository_helper_v2:repository_helper_image"},
+        {"id":2,"label":"//app/slug_reapi_v2/worker:native_support_worker"},
+        {"id":3,"label":"//app/slug_cli_v2:slug"}],"configuration":[
+        {"id":1,"checksum":"a".repeat(64),"mnemonic":"config"},
+        {"id":2,"checksum":"b".repeat(64),"mnemonic":"release"}],
+        "artifacts":artifacts,"pathFragments":fragments,"depSetOfFiles":[],"actions":[
+        {"targetId":1,"configurationId":2,"mnemonic":"Rustc","primaryOutputId":3,"outputIds":[3]},
+        {"targetId":2,"configurationId":1,"mnemonic":"Rustc","primaryOutputId":4,"outputIds":[4]}]});
+    let env = serde_json::json!({"targetId":3,"configurationId":1,"mnemonic":"Rustc",
+        "primaryOutputId":5,"outputIds":[5],"environmentVariables":[
+        {"key":"SLUG_BOOTSTRAP_ADMISSION","value":format!("${{pwd}}/{}",paths[0])},
+        {"key":"SLUG_BOOTSTRAP_WORKER_PIN","value":format!("${{pwd}}/{}",paths[1])},
+        {"key":"SLUG_BOOTSTRAP_HELPER","value":format!("${{pwd}}/{}",paths[2])},
+        {"key":"SLUG_BOOTSTRAP_WORKER","value":format!("${{pwd}}/{}",paths[3])}]});
+    let run = |graph: &Value, env: &Value, inputs: HashSet<u32>, work: usize| {
+        let index = BazelGraph::new(graph).unwrap();
+        let originals = rows(graph, "actions").unwrap().iter().collect::<Vec<_>>();
+        let mut left = work;
+        let result = capture_release_fixed_inputs(
+            env,
+            &index,
+            &inputs,
+            &HashMap::from([(3, (0, 0)), (4, (1, 0))]),
+            &HashMap::from([
+                (1, UnproducedInput::Source(0)),
+                (2, UnproducedInput::Source(1)),
+            ]),
+            &originals,
+            &mut left,
+        );
+        (result, work - left)
+    };
+    let all = HashSet::from([1, 2, 3, 4]);
+    let (positive, spent) = run(&graph, &env, all.clone(), 65536);
+    assert_eq!(positive, Ok([(0, 0), (1, 0)]));
+    assert_eq!(run(&graph, &env, all.clone(), spent), (positive, spent));
+    assert_eq!(
+        run(&graph, &env, all.clone(), spent - 1).0,
+        Err("release_fixed_bound")
+    );
+    assert_eq!(
+        run(&graph, &env, HashSet::from([1, 2, 3]), 65536).0,
+        Err("release_bazel_generated_input")
+    );
+    let mut wrong = env.clone();
+    wrong["environmentVariables"][2]["value"] = serde_json::json!(paths[2]);
+    assert_eq!(
+        run(&graph, &wrong, all.clone(), 65536).0,
+        Err("release_fixed_affix")
+    );
+    let mut foreign = graph.clone();
+    foreign["actions"][0]["targetId"] = serde_json::json!(2);
+    assert_eq!(
+        run(&foreign, &env, all.clone(), 65536).0,
+        Err("release_bazel_producer")
+    );
+    let mut secondary = graph.clone();
+    secondary["actions"][0]["primaryOutputId"] = serde_json::json!(4);
+    assert_eq!(
+        run(&secondary, &env, all.clone(), 65536).0,
+        Err("release_bazel_producer")
+    );
+    let refused = |graph: &Value| {
+        assert_eq!(
+            run(graph, &env, all.clone(), 65536).0,
+            Err("release_bazel_producer")
+        );
+    };
+    for producer in 0usize..2 {
+        for (key, value) in [
+            ("configurationId", serde_json::json!(0)),
+            ("configurationId", serde_json::json!(producer + 1)),
+            ("outputIds", serde_json::json!([producer + 3, 6])),
+            ("aspectDescriptorIds", serde_json::json!([1])),
+            ("unresolvedSymlinkTarget", serde_json::json!("other")),
+        ] {
+            let mut invalid = graph.clone();
+            invalid["actions"][producer][key] = value;
+            refused(&invalid);
+        }
+        let mut tree = graph.clone();
+        tree["artifacts"][producer + 2]["isTreeArtifact"] = true.into();
+        assert_eq!(
+            run(&tree, &env, all.clone(), 65536).0,
+            Err("release_bazel_artifact")
+        );
+    }
+    // An equal display name or checksum is not proof of a shared ID.
+    let mut alias = graph.clone();
+    alias["configuration"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({"id":3,"checksum":"a".repeat(64),"mnemonic":"config"}));
+    alias["actions"][1]["configurationId"] = 3.into();
+    refused(&alias);
+    let mut wrong_cli = env.clone();
+    wrong_cli["configurationId"] = 2.into();
+    assert_eq!(
+        run(&graph, &wrong_cli, all.clone(), 65536).0,
+        Err("release_bazel_consumer_primary")
+    );
+    for (field, value) in [
+        ("isTool", serde_json::json!(true)),
+        ("mnemonic", serde_json::json!("foreign")),
+        ("checksum", serde_json::json!("a".repeat(64))),
+        ("checksum", serde_json::json!("B".repeat(64))),
+        ("checksum", serde_json::json!("b".repeat(63))),
+    ] {
+        let mut invalid = graph.clone();
+        invalid["configuration"][1][field] = value;
+        refused(&invalid);
+    }
+    // Force a collision with the CLI's output root while the transitioned
+    // helper still has a different ID and checksum and matches its own path.
+    let mut collision = graph.clone();
+    collision["configuration"][1]["mnemonic"] = "config".into();
+    let root = collision["pathFragments"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|row| row["label"] == "release")
+        .unwrap();
+    root["label"] = "config".into();
+    let mut same_path = env.clone();
+    same_path["environmentVariables"][2]["value"] =
+        format!("${{pwd}}/{}", paths[2].replace("/release/", "/config/")).into();
+    assert_eq!(
+        run(&collision, &same_path, all.clone(), 65536).0,
+        Err("release_bazel_producer")
+    );
+    assert_eq!(run(&graph, &env, all, 0).0, Err("release_fixed_bound"));
 }
 
 #[cfg(feature = "installed-cquery-diagnostic")]

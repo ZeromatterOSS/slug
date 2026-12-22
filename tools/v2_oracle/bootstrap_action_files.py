@@ -12,6 +12,10 @@ MAX_TEXT = 2 << 20
 
 def fixture_sidecar(graph_raw, text_raw, fixture):
     """Return the fixture entry. The caller retains both captures under private custody."""
+    return text_sidecar(graph_raw, text_raw, fixture, SIDECAR, "installed_bootstrap_file_write_v1")
+
+
+def text_sidecar(graph_raw, text_raw, fixture, name, scope):
     if not isinstance(fixture, dict):
         raise ValueError("missing action file fixture")
     path = fixture.get("bazel_graph")
@@ -20,7 +24,7 @@ def fixture_sidecar(graph_raw, text_raw, fixture):
     path = Path(path)
     flags = fixture.get("configuration_flags")
     if (fixture.get("production_edge_profile") != "installed_bootstrap"
-            or not path.is_absolute() or not path.name or path.name == SIDECAR or ".." in path.parts
+            or not path.is_absolute() or not path.name or path.name == name or ".." in path.parts
             or type(flags) is not list or not 1 <= len(flags) <= 32
             or any(type(flag) is not str or not 0 < len(flag) <= 4096 for flag in flags)
             or type(graph_raw) is not bytes or not 0 < len(graph_raw) <= graph.CAPTURE_BYTES
@@ -28,23 +32,20 @@ def fixture_sidecar(graph_raw, text_raw, fixture):
             or type(text_raw) is not bytes or not 0 < len(text_raw) <= MAX_TEXT):
         raise ValueError("action file capture differs from the protected graph scope")
     return {
-        "scope": "installed_bootstrap_file_write_v1",
-        "path": str(path.with_name(SIDECAR)),
+        "scope": scope,
+        "path": str(path.with_name(name)),
         "sha256": graph._sha256(text_raw),
         "bazel_graph_sha256": fixture["bazel_graph_sha256"],
         "configuration_flags": flags.copy(),
     }
 
 
-def _inventory(raw):
-    targets = graph.index(raw, "targets")
-    configs = graph.index(raw, "configuration")
+def distinct_actions(raw):
+    """Yield actions in edge-graph ordinal order, folding shared source symlinks."""
     actions = graph.rows(raw, "actions")
     if not 0 < len(actions) <= graph.ACTION_LIMIT:
         raise ValueError("Bazel action count limit")
     distinct = {}
-    manifest = None
-    writes = 0
     for action in actions:
         primary = graph.graph_id(action["primaryOutputId"])
         family = action["mnemonic"]
@@ -54,6 +55,17 @@ def _inventory(raw):
                 raise ValueError("ambiguous Bazel action primary output")
             continue
         distinct[primary] = action
+        yield action
+
+
+def _inventory(raw):
+    targets = graph.index(raw, "targets")
+    configs = graph.index(raw, "configuration")
+    manifest = None
+    writes = 0
+    for count, action in enumerate(distinct_actions(raw), 1):
+        family = action["mnemonic"]
+        primary = action["primaryOutputId"]
         if family == "FileWrite":
             writes += 1
         if family != "RepoMappingManifest":
@@ -74,7 +86,7 @@ def _inventory(raw):
         manifest = contents.encode("latin-1")
     if manifest is None:
         raise ValueError("missing target root repository mapping")
-    return len(distinct), writes, manifest
+    return count, writes, manifest
 
 
 def _literal_count(text, writes):
