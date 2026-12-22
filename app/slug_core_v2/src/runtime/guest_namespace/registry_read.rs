@@ -87,6 +87,8 @@ impl Issued {
                     "platforms" => &[],
                     "rules_shell+" => SHELL_FILES,
                     "apple_support+" => APPLE_FILES,
+                    "protobuf+" => PROTOBUF_FILES,
+                    "rules_java+" => JAVA_FILES,
                     _ => return Err(refused("unexpected_archive")),
                 },
                 candidates: Vec::new(),
@@ -129,6 +131,24 @@ pub(super) struct BaseFile {
     pub(super) sha256: &'static str,
 }
 
+impl BaseFile {
+    pub(super) fn verify(
+        &self,
+        epoch: &PathObservationEpoch,
+        demand: &PathObservationDemand,
+    ) -> Result<(), NativeDemandSessionError> {
+        let Some(PathObservationResult::FileBytes(PathOperationResult::Present(bytes))) =
+            epoch.get(demand).map(Arc::as_ref)
+        else {
+            return Err(refused("missing_base_archive_bytes"));
+        };
+        if bytes.len() != self.len || hex::encode(Sha256::digest(bytes)) != self.sha256 {
+            return Err(refused("changed_base_archive_bytes"));
+        }
+        Ok(())
+    }
+}
+
 // rules_shell 0.6.1 re-exports the private rule, which loads the
 // executable implementation. The shell configuration extension is separate.
 const SHELL_FILES: &[BaseFile] = &[
@@ -168,6 +188,28 @@ pub(super) const APPLE_FILES: &[BaseFile] = &[
         sha256: "a4edeff5366e471c2d50bdf087331e84b0e3febf785b3bd0310591533fd3a9c2",
     },
 ];
+
+// configured-cli-authentic mirror archives, after stripping protobuf-33.4/
+// and the Java tar's ./ spelling. Both protobuf wildcards are registered
+// even when prefer_prebuilt_protoc is false.
+const PROTOBUF_FILES: &[BaseFile] = &[
+    BaseFile {
+        path: "bazel/private/toolchains/prebuilt/BUILD.bazel",
+        len: 1409,
+        sha256: "c221fadf2be3cfe23f2290c025a463ff68ba2add2a80f20bffd64e13bb8234b6",
+    },
+    BaseFile {
+        path: "bazel/private/toolchains/BUILD.bazel",
+        len: 2361,
+        sha256: "44e078910e86310c2d814268e1f034f0e059fca3d9fb48da22fa25d47a23ee41",
+    },
+];
+const JAVA_FILES: &[BaseFile] = &[JAVA_BUILD];
+pub(super) const JAVA_BUILD: BaseFile = BaseFile {
+    path: "toolchains/BUILD",
+    len: 15_306,
+    sha256: "b23a9b08e5928120d2d3f3a559b9c54f8472cabf1a4b99baf7cc6f29886a9b73",
+};
 
 struct Reads {
     root: NormalizedAbsolutePath,
@@ -256,14 +298,7 @@ impl Reads {
                         == Some(std::path::Path::new(file.path))
                 })
                 .ok_or_else(|| refused("missing_base_archive_read"))?;
-            let Some(PathObservationResult::FileBytes(PathOperationResult::Present(bytes))) =
-                epoch.get(demand).map(Arc::as_ref)
-            else {
-                return Err(refused("missing_base_archive_bytes"));
-            };
-            if bytes.len() != file.len || hex::encode(Sha256::digest(bytes)) != file.sha256 {
-                return Err(refused("changed_base_archive_bytes"));
-            }
+            file.verify(epoch, demand)?;
         }
         Ok(())
     }
@@ -366,6 +401,32 @@ fn locked_apple_read_requires_the_extension_load_chain_before_the_label_read() {
     );
 }
 
+#[test]
+fn locked_protobuf_read_requires_both_distinct_toolchain_builds() {
+    check_load_chain(
+        PROTOBUF_FILES,
+        &[
+            ("/repo/toolchains/BUILD", 0),
+            ("/repo/bazel/private/toolchains/prebuilt/BUILD", 0),
+            ("/repo/bazel/private/toolchains/prebuilt/BUILD.bazel", 1),
+            ("/repo/bazel/private/toolchains/prebuilt/BUILD.bazel", 1),
+            ("/repo/bazel/private/toolchains/BUILD.bazel", 2),
+        ],
+    );
+}
+
+#[test]
+fn locked_java_read_requires_its_own_toolchains_build() {
+    check_load_chain(
+        JAVA_FILES,
+        &[
+            ("/repo/bazel/private/toolchains/BUILD.bazel", 0),
+            ("/repo/toolchains/BUILD.bazel", 0),
+            ("/repo/toolchains/BUILD", 1),
+        ],
+    );
+}
+
 fn check_load_chain(required: &'static [BaseFile], expected: &[(&str, usize)]) {
     use slug_workspace_v2::PathObservationInstanceId;
     let namespace = PathObservationNamespace::Materialization(PathObservationInstanceId::new(7));
@@ -376,17 +437,28 @@ fn check_load_chain(required: &'static [BaseFile], expected: &[(&str, usize)]) {
         candidates: Vec::new(),
     };
     for &(path, count) in expected {
-        let demand = PathObservationDemand::new(
-            namespace,
-            NormalizedAbsolutePath::new(path).unwrap(),
-            FileBytes,
-        );
+        let demand = |ns| {
+            PathObservationDemand::new(ns, NormalizedAbsolutePath::new(path).unwrap(), FileBytes)
+        };
+        let prior = reads.candidates.len();
+        let foreign = PathObservationNamespace::Materialization(PathObservationInstanceId::new(8));
         reads
             .record(
-                &NeedPathObservations::singleton(demand),
+                &NeedPathObservations::singleton(demand(foreign)),
                 &PathObservationEpoch::empty(),
             )
             .unwrap();
+        assert_eq!(reads.candidates.len(), prior);
+        let demand = demand(namespace);
+        let existing = PathObservationEpoch::new([(
+            demand.clone(),
+            PathObservationResult::FileBytes(PathOperationResult::Present(Arc::from(&b"old"[..]))),
+        )])
+        .unwrap();
+        let need = NeedPathObservations::singleton(demand);
+        reads.record(&need, &existing).unwrap();
+        assert_eq!(reads.candidates.len(), prior);
+        reads.record(&need, &PathObservationEpoch::empty()).unwrap();
         assert_eq!(reads.candidates.len(), count);
     }
     assert_eq!(reads.candidates.len(), required.len());

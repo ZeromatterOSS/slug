@@ -69,8 +69,13 @@ both registered targets. The shell permit checks the command's first
 executable lookup before the BUILD write. Bind the fresh module load
 and all five registration pairs to the issued files. The Apple permit
 adds `apple_support` and its first extension repository. Verify the
-source-bound BUILD copy and 36 macOS execution registrations. Compiler
-discovery and toolchain selection remain open.
+source-bound BUILD copy and 36 macOS execution registrations. The
+Protobuf and Java permit checks each archive separately. Verify both
+Protobuf BUILD reads before admitting Java, then require Java's
+toolchain BUILD in its own generation. The proxy permit continues through
+the Java compatibility repository. Check both executable writes and
+trace the generated module back to the original toolchain package.
+Compiler discovery and toolchain selection remain open.
 Locked archive acquisition checks the live offline command scope before
 and after I/O. The daemon retains its separate lifetime checks.
 

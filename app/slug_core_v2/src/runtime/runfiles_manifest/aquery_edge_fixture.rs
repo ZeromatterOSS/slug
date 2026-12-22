@@ -851,6 +851,18 @@ fn installed_ordinary_consumes_locked_apple_and_discards() {
     check_ordinary_platform(ConfiguredGoal::ConsumeApple);
 }
 
+#[test]
+#[ignore = "requires the offline self-workspace and reviewed Protobuf and Java policy"]
+fn installed_ordinary_consumes_locked_proto_java_and_discards() {
+    check_ordinary_platform(ConfiguredGoal::ConsumeProtoJava);
+}
+
+#[test]
+#[ignore = "requires the offline self-workspace and reviewed Java compatibility proxy policy"]
+fn installed_ordinary_consumes_locked_java_proxy_and_discards() {
+    check_ordinary_platform(ConfiguredGoal::ConsumeJavaProxy);
+}
+
 fn check_ordinary_platform(goal: ConfiguredGoal) {
     let fixture = manifest();
     let (profile, field, sha, name) = match goal {
@@ -896,6 +908,18 @@ fn check_ordinary_platform(goal: ConfiguredGoal) {
             "apple_admission_sha256",
             "APPLE",
         ),
+        ConfiguredGoal::ConsumeProtoJava => (
+            "installed_locked_proto_java",
+            "proto_java_admission",
+            "proto_java_admission_sha256",
+            "PROTO_JAVA",
+        ),
+        ConfiguredGoal::ConsumeJavaProxy => (
+            "installed_locked_java_proxy",
+            "java_proxy_admission",
+            "java_proxy_admission_sha256",
+            "JAVA_PROXY",
+        ),
         _ => unreachable!(),
     };
     assert_eq!(fixture["production_edge_profile"], profile);
@@ -909,7 +933,9 @@ fn check_ordinary_platform(goal: ConfiguredGoal) {
     let graph = owner.configured.expect("verified configured request");
     let hub = graph.hub.expect("verified CLI direct load");
     let host = graph.host.expect("verified host constraints");
-    if goal >= ConfiguredGoal::ConsumeApple {
+    if goal >= ConfiguredGoal::ConsumeProtoJava {
+        assert_eq!(graph.registry_reads, 5);
+    } else if goal >= ConfiguredGoal::ConsumeApple {
         assert_eq!(graph.registry_reads, 3);
     } else if goal >= ConfiguredGoal::ConsumeBaseRegistry {
         assert_eq!(graph.registry_reads, 2);
@@ -980,6 +1006,18 @@ fn check_ordinary_platform(goal: ConfiguredGoal) {
         ));
     } else {
         assert_eq!(graph.apple_env_names, 0);
+    }
+    assert_eq!(
+        graph.java_proxy.is_some(),
+        goal >= ConfiguredGoal::ConsumeJavaProxy
+    );
+    if let Some(proxy) = graph.java_proxy {
+        assert_eq!(proxy.files, 2);
+        assert!((1..=2).contains(&proxy.batches));
+        detail.push_str(&format!(
+            " java_proxy_files=2 java_proxy_batches={} java_load=proxy.bzl",
+            proxy.batches
+        ));
     }
     println!(
         "SLUG_CONSUMED_{name} ordinals=0,1 entries={} repositories=455 watches={} events={} path_retries={} hub_ordinal={} files={} batches={} load=defs.bzl registry_reads={} host_files={} host_batches={} constraints=x86_64,linux{detail} discarded=true elapsed_ms={}",

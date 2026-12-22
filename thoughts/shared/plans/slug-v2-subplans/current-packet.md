@@ -6,16 +6,17 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 
 ## Next check
 
-Continue at the sole `@@protobuf+` 33.4 archive. Use the [fixture](../../../../tests/v2_oracle/fixtures/configured-cli-authentic/fixture.toml)
-to authenticate the second registry, ordered mirror and raw
-`protobuf-33.4` prefix. Verify fresh reads of both
-`bazel/private/toolchains/{prebuilt/,}BUILD.bazel` files in that generation.
+Continue at `@@rules_java++toolchains+local_jdk`. Check the 9.1.0
+extension's 81 ordered calls, preserving repeated imports across modules.
+Grant only ordinal six. Verify absent `JAVA_HOME` and the command's
+missing `javac` observations on both entries of `PATH=/usr/bin:/bin`.
 
-Only if the next request is exactly `@@rules_java+` 9.1.0, apply the same
-checks with its own pins and empty prefix. Require a fresh read of
-`toolchains/BUILD`. Neither archive takes patches or overlays. Confirm
-the [historical order](wp1084-original-offline-archive-cohort-2026-10-10.json)
-on the current root before issuing the second request.
+On the [no-JDK path](wp1095-local-jdk-file-effects-2026-10-10.json),
+require 0755 `WORKSPACE`, `Exists("nosystemjdk/bin/java")` returning
+false without mutation, then 0644 `BUILD.bazel` with the live path
+in the diagnostic. Count two files and three records. Check the
+`fail_rule.bzl` load and both runtime registrations. Stop on a different
+host branch, before any Java process or remote JDK download.
 
 Keep the reviewed scope fixed before discovery and check each complete
 request before I/O. Use the original offline writer, 27 s work plus 3 s
@@ -62,8 +63,8 @@ identity before comparing the old rows. Coverage can vary between runs.
 
 ## Current result and next checks
 
-Clean `32a9836d9` plus tree `d94c4bb1e` resumed `cquery //app/slug_cli_v2:slug`
-in 15.17 s (Linux O3, 565 local objects). The [original root](../../../../app/slug_core_v2/src/runtime/guest_namespace/configured.rs)
+Clean `b601e8e76` plus tree `dfb6da970` resumed `cquery //app/slug_cli_v2:slug`
+in 16.04 s (Linux O3, 565 local objects). The [original root](../../../../app/slug_core_v2/src/runtime/guest_namespace/configured.rs)
 requested `@@rules_rust++crate+slug_crates` at ordinal zero.
 The [writer](../../../../app/slug_core_v2/src/runtime/guest_namespace/file_writer.rs)
 completed 223 files in 30 batches. Each [batch](../../../../app/slug_core_v2/src/runtime/source_preparation/locked_query/hub_files.rs)
@@ -140,8 +141,21 @@ the [Label read](../../../../app/slug_core_v2/src/runtime/guest_namespace/rule_s
 and executable `BUILD` matched the same 734 bytes (`d634b84b…`). Sealing
 added an empty 0644 `REPO.bazel`. The [package check](../../../../app/slug_core_v2/src/runtime/guest_namespace/apple_load.rs)
 verified the fresh `configs/platforms.bzl` load and all 36 registrations
-in order without configuring Xcode. After 89 path retries Cquery
-stopped at the sole `@@protobuf+` archive request.
+in order without configuring Xcode.
+
+The [archive checks](../../../../app/slug_core_v2/src/runtime/guest_namespace/registry_profile.rs)
+verified Protobuf 33.4 with prefix `protobuf-33.4` and no patches.
+The root read both `bazel/private/toolchains/{prebuilt/,}BUILD.bazel`
+files before requesting `rules_java` 9.1.0. Its archive had an empty
+prefix and no patches. The fresh `toolchains/BUILD` read preceded
+the sole `compatibility_proxy` reservation.
+
+The proxy permit verified the extension's single call and one batch of
+two executable files, `BUILD.bazel` and `proxy.bzl`, then the empty 0644
+`REPO.bazel`. The [package check](../../../../app/slug_core_v2/src/runtime/guest_namespace/java_proxy_load.rs)
+matched the archive's `java_toolchain_alias.bzl` and `java_common.bzl`
+to the generated module and the root's original reads. After 125 path
+retries Cquery stopped at the sole `local_jdk` reservation.
 
 The same offline writer ran Query and Generate once each. The 903
 captured entries and `Cargo.Bazel.lock` (`b5283ccd…`) matched the hub,
@@ -149,7 +163,7 @@ captured entries and `Cargo.Bazel.lock` (`b5283ccd…`) matched the hub,
 verified nine root imports and the hub, Linux x86-64 protoc and Git
 routes. Selection covered their observations, four watched inputs and
 two ordered warnings. Discard restored DICE and accepted state. A fresh
-request refused, as did the ordinary launcher (`b1e385a3…`, 8.00 s).
+request refused, as did the ordinary launcher (`1839db94…`, 8.01 s).
 
 Use the fixture above with the ordinary daemon constructor. These tests
 use `admission` (`1c2c7961…`) only for comparison. For each separate
@@ -173,18 +187,19 @@ policy file also pin its `<field>_sha256` in the manifest.
 | `installed_ordinary_consumes_locked_cc_toolchains_and_discards` | `installed_locked_cc_toolchains` | `cc_toolchains_admission` `7f216bef…` | Through both C++ toolchain declarations |
 | `installed_ordinary_consumes_locked_shell_and_discards` | `installed_locked_shell` | `shell_admission` `e1efd7e2…` | Through shell discovery and five registrations |
 | `installed_ordinary_consumes_locked_apple_and_discards` | `installed_locked_apple` | `apple_admission` `df68cbbc…` | Through the Apple archive and 36 registrations |
+| `installed_ordinary_consumes_locked_proto_java_and_discards` | `installed_locked_proto_java` | `proto_java_admission` `ecbd15d3…` | Through both Protobuf packages and Java toolchains |
+| `installed_ordinary_consumes_locked_java_proxy_and_discards` | `installed_locked_java_proxy` | `java_proxy_admission` `809527c6…` | Through the Java package’s generated proxy load |
 
 Use the [reviewed policy](../../../../app/slug_core_v2/src/runtime/installed_cquery_admission.rs)
 with runtime rows and just the Query row for preparation. Prefix those
-bytes with `slug-locked-query-launch-v1` and LF for Query alone. For
-the two-site modes prefix the full reviewed body with
-`slug-locked-query-handoff-v1`, `slug-locked-pair-launch-v1`,
-`slug-locked-owner-v1`, `slug-locked-configured-v1`, `slug-locked-hub-v1`,
-`slug-locked-registry-v1`, `slug-locked-host-v1`, `slug-locked-toolchains-v1`,
-`slug-locked-base-registry-v1`, `slug-locked-winsdk-v1`,
-`slug-locked-cc-toolchains-v1`, `slug-locked-shell-v1` or `slug-locked-apple-v1`
-and LF. Check dispatch order and the receipt after discard and fresh
-refusal. All 202 altered policies stopped before dispatch.
+bytes with `slug-locked-query-launch-v1` and LF for Query alone.
+
+From handoff onward, prefix the full reviewed body with the exact
+header and LF. For these `installed_locked_<suffix>` modes, replace
+underscores in the suffix with hyphens and use `slug-locked-<suffix>-v1`
+(e.g. `slug-locked-proto-java-v1`). Check dispatch order and the receipt
+after discard and fresh refusal. All 247 altered policies stopped before
+dispatch.
 
 Both calls from `@@rules_rust++crate` reached
 `@@rules_rust+//crate_universe/private:common_utils.bzl` (0.73.0, SHA-256
@@ -194,11 +209,11 @@ matched 24 words with the workspace root from `MODULE.bazel` at 11 and
 Cargo and Rustc at 21 and 23. Both used the same config and splicing
 manifest at 5 and 7.
 
-Protected Cquery passed in 980 s (`2f63311c…`). Both lanes covered 182
+Protected Cquery passed in 982 s (`8297d9ef…`). Both lanes covered 182
 SourceTargets. The 13 committed tag 26 pairs preserved the baseline's
-first 11 pairs (`ebf9e524…`) and the unbatched run's first 11 (`ebf9e524…`).
+first 11 pairs (`d05d4dee…`) and the unbatched run's first 11 (`d05d4dee…`).
 Tag 24 and all seven sections agreed. Through pair 11, visits fell from
-37,316 to 31,683.
+37,474 to 31,841.
 
 Clean `359edc589` plus tree `a04da2b2c` passed the
 [installed launcher qualification](../../../../tests/v2_fixture_support/installed_repository_qualification/README.md)
@@ -455,7 +470,8 @@ These cover repository-rule Execute. Pinned extension Execute (`74b6100c1`)
 requires admission. The installed diagnostic proves ordinary command
 custody through owner replay, the hub and registry loads, host constraints,
 the Rust toolchain inventory, shell rule imports, Linux WinSDK package,
-C++ declarations and the shell and Apple toolchain registrations.
+C++ declarations, shell and Apple registrations, the Protobuf and Java
+toolchain BUILD files and Java’s compatibility proxy.
 Full graph completion and publication remain open.
 
 The Stage 10 action graph comparison and isolated REAPI fixed point follow

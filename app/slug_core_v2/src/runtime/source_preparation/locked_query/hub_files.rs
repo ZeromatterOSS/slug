@@ -118,6 +118,51 @@ pub(in crate::runtime::dice) fn verify_shell_build(bytes: &[u8]) -> Check<()> {
     verify_shell_file(0, "BUILD", bytes.len(), || Sha256::digest(bytes).into())
 }
 
+// rules_java 9.1.0 java/rules_java_deps.bzl, Bazel >= 8 branch.
+// Signatures from platforms_module_preparation_tests::GENERATED_JAVA_PROXY_FILES.
+pub(in crate::runtime::dice) const JAVA_PROXY_REPO: &str =
+    "rules_java++compatibility_proxy+compatibility_proxy";
+
+pub(in crate::runtime::dice) fn verify_java_proxy_spec(spec: &RepoSpec) -> Check<()> {
+    if spec.rule_id.bzl_file
+        != CanonicalLabel::parse("@@rules_java+//java:rules_java_deps.bzl").unwrap()
+        || spec.rule_id.rule_name != "_compatibility_proxy_repo_rule"
+        || !spec.attributes.is_empty()
+    {
+        return Err("invalid_java_proxy_spec");
+    }
+    Ok(())
+}
+
+fn verify_java_file(
+    index: usize,
+    path: &str,
+    len: usize,
+    digest: impl FnOnce() -> [u8; 32],
+) -> Check<()> {
+    let expected: [u8; 32] = match (index, path, len) {
+        (0, "BUILD.bazel", 461) => [
+            0x5c, 0x7d, 0xf4, 0x20, 0x2f, 0x4f, 0x77, 0x62, 0x9a, 0xf3, 0x24, 0x74, 0x92, 0x1a,
+            0xc5, 0x64, 0x8e, 0x23, 0xb9, 0x8b, 0xd0, 0x8a, 0x83, 0xdd, 0xd3, 0x78, 0x35, 0x8e,
+            0xbb, 0x6e, 0x55, 0xa6,
+        ],
+        (1, "proxy.bzl", 1_778) => [
+            0x5c, 0xf2, 0xdb, 0x41, 0xa6, 0xd4, 0x54, 0xa9, 0xfb, 0x45, 0x25, 0xf2, 0x89, 0x91,
+            0xa1, 0xbb, 0x42, 0xb8, 0xea, 0x44, 0x83, 0x29, 0x7c, 0x7b, 0xe3, 0xcf, 0x42, 0x63,
+            0x02, 0x21, 0xa7, 0x8d,
+        ],
+        _ => return Err("unexpected_java_proxy_file"),
+    };
+    if digest() != expected {
+        return Err("changed_java_proxy_file");
+    }
+    Ok(())
+}
+
+pub(in crate::runtime::dice) fn verify_java_proxy(bytes: &[u8]) -> Check<()> {
+    verify_java_file(1, "proxy.bzl", bytes.len(), || Sha256::digest(bytes).into())
+}
+
 // platforms 1.1.0 host/extension.bzl, Linux x86_64. Both leading and
 // trailing newlines belong to the authored triple-quoted strings.
 pub(in crate::runtime::dice) const HOST_REPO: &str = "platforms+host_platform+host_platform";
@@ -180,13 +225,19 @@ enum Files<'a> {
     Cc,
     Shell,
     Apple,
+    JavaProxy,
 }
 
 impl Files<'_> {
     fn mode(self) -> u16 {
         match self {
             Self::AutomaticBoundary { mode, .. } => mode,
-            Self::Hub(_) | Self::Toolchains | Self::Cc | Self::Shell | Self::Apple => 0o755,
+            Self::Hub(_)
+            | Self::Toolchains
+            | Self::Cc
+            | Self::Shell
+            | Self::Apple
+            | Self::JavaProxy => 0o755,
         }
     }
 }
@@ -229,6 +280,10 @@ fn files(transcript: &RepositoryWorkspaceTranscript) -> Check<Files<'_>> {
             verify_apple_spec(spec)?;
             Ok(Files::Apple)
         }
+        JAVA_PROXY_REPO if reservation.ordinal() == 0 => {
+            verify_java_proxy_spec(spec)?;
+            Ok(Files::JavaProxy)
+        }
         super::TOOLCHAINS_REPO if reservation.ordinal() == super::TOOLCHAINS_ORDINAL => {
             super::verify_toolchains_spec(spec)?;
             Ok(Files::Toolchains)
@@ -258,7 +313,7 @@ fn verify_file<'a>(
         Files::AutomaticBoundary { writes, .. } => {
             *writes.get(index).ok_or("unexpected_generated_file_index")?
         }
-        Files::Toolchains | Files::Shell | Files::Apple => {
+        Files::Toolchains | Files::Shell | Files::Apple | Files::JavaProxy => {
             let (path, body) = file()?;
             let digest = || {
                 let mut hash = Sha256::new();
@@ -269,6 +324,8 @@ fn verify_file<'a>(
                 verify_shell_file(index, path, body.len(), digest)?;
             } else if matches!(files, Files::Apple) {
                 apple_files::verify_file(index, path, body.len(), digest)?;
+            } else if matches!(files, Files::JavaProxy) {
+                verify_java_file(index, path, body.len(), digest)?;
             } else {
                 verify_toolchains_file(index, path, body.len(), digest)?;
             }
@@ -353,6 +410,7 @@ pub(in crate::runtime::dice) fn verify_realization(
         Files::Toolchains => (TOOLCHAIN_FILES.len(), false),
         Files::AutomaticBoundary { writes, .. } => (writes.len(), true),
         Files::Cc | Files::Shell | Files::Apple => (1, true),
+        Files::JavaProxy => (2, true),
     };
     let mut entries = match (automatic, realization.created_repo_boundary()) {
         (false, None) => 1,
@@ -848,6 +906,93 @@ toolchain(
         assert_eq!(
             verify_batch(&batch(&tx, build, vec![]), &tx),
             Err("unexpected_generated_write")
+        );
+    }
+
+    fn java_proxy_spec() -> RepoSpec {
+        RepoSpec {
+            rule_id: RepoRuleId {
+                bzl_file: CanonicalLabel::parse("@@rules_java+//java:rules_java_deps.bzl").unwrap(),
+                rule_name: "_compatibility_proxy_repo_rule".into(),
+            },
+            attributes: Arc::default(),
+        }
+    }
+
+    #[test]
+    fn locked_java_proxy_requires_the_empty_rules_java_call() {
+        let mut spec = java_proxy_spec();
+        assert!(matches!(
+            files(&transcript(JAVA_PROXY_REPO, spec.clone())),
+            Ok(Files::JavaProxy)
+        ));
+        spec.rule_id.bzl_file = CanonicalLabel::parse("@@rules_cc+//cc:extensions.bzl").unwrap();
+        assert!(verify_java_proxy_spec(&spec).is_err());
+        spec = java_proxy_spec();
+        spec.rule_id.rule_name = "compatibility_proxy".into();
+        assert!(verify_java_proxy_spec(&spec).is_err());
+        spec = java_proxy_spec();
+        Arc::make_mut(&mut spec.attributes)
+            .insert("name".into(), Value::String("compatibility_proxy".into()));
+        assert!(files(&transcript(JAVA_PROXY_REPO, spec)).is_err());
+        assert!(files(&transcript("other", java_proxy_spec())).is_err());
+    }
+
+    #[test]
+    fn locked_java_proxy_requires_ordered_executable_files_and_automatic_boundary() {
+        for (index, name, len, pin) in [
+            (
+                0,
+                "BUILD.bazel",
+                461,
+                "5c7df4202f4f77629af32474921ac5648e23b98bd08a83ddd378358ebb6e55a6",
+            ),
+            (
+                1,
+                "proxy.bzl",
+                1_778,
+                "5cf2db41a6d454a9fb4525f28991a1bb42b8ea4483297c7be3cf42630221a78d",
+            ),
+        ] {
+            let mut sha = [0; 32];
+            hex::decode_to_slice(pin, &mut sha).unwrap();
+            assert_eq!(verify_java_file(index, name, len, || sha), Ok(()));
+            assert!(verify_java_file(1 - index, name, len, || sha).is_err());
+            assert!(verify_java_file(index, "other", len, || sha).is_err());
+            assert!(verify_java_file(index, name, len - 1, || sha).is_err());
+            assert!(verify_java_file(index, name, len, || [0; 32]).is_err());
+            let mut wrong_mode = file(name, b"");
+            if let RepositoryWorkspaceOperation::File { mode, .. } = &mut wrong_mode {
+                *mode = 0o644;
+            }
+            assert!(matches!(
+                verify_file(Files::JavaProxy, index, &wrong_mode),
+                Err("unexpected_generated_write")
+            ));
+        }
+        let tx = transcript(JAVA_PROXY_REPO, java_proxy_spec());
+        let build = file("BUILD.bazel", &[b'x'; 461]);
+        let proxy = file("proxy.bzl", &[b'x'; 1_778]);
+        assert!(verify_java_proxy(&[b'x'; 1_778]).is_err());
+        assert_eq!(
+            verify_batch(&batch(&tx, build.clone(), vec![proxy.clone()]), &tx),
+            Err("changed_java_proxy_file")
+        );
+        let one = append(&tx, build);
+        assert_eq!(
+            verify_realization(&realize(&one), &one),
+            Err("incomplete_generated_realization")
+        );
+        let done = append(&one, proxy);
+        assert!(verify_batch(&batch(&done, file("REPO.bazel", b""), vec![]), &done).is_err());
+        let missing = materialization(done.realize_for_seal(2).unwrap());
+        assert_eq!(
+            verify_realization(&missing, &done),
+            Err("unexpected_generated_boundary")
+        );
+        assert_eq!(
+            verify_realization(&realize(&done), &done),
+            Err("changed_java_proxy_file")
         );
     }
 

@@ -23,6 +23,8 @@ mod host_load;
 mod host_reservation;
 #[path = "hub_load.rs"]
 mod hub_load;
+#[path = "java_proxy_load.rs"]
+mod java_proxy_load;
 #[path = "next_repository.rs"]
 mod next_repository;
 #[path = "registry_profile.rs"]
@@ -47,14 +49,13 @@ mod winsdk_load;
 enum Stage {
     AwaitHub,
     Hub(Writer),
-    Platforms(registry_read::Issued),
-    RulesShell(registry_read::Issued),
+    Registry(Profile, registry_read::Issued),
     Host(Writer),
     Toolchains(Writer),
     WinSdk(Writer),
     FromArchive(Writer, Rule, Option<rule_source::Issued>),
     Shell(Writer, PathObservationDemand),
-    AppleRegistry(registry_read::Issued),
+    JavaProxy(Writer, PathObservationDemand),
 }
 
 // The transaction authenticates exactly the next step. Only the drained
@@ -70,6 +71,7 @@ enum Grant {
     Shell,
     ShellWrite,
     Apple,
+    JavaProxy,
 }
 
 impl Grant {
@@ -89,7 +91,7 @@ impl Grant {
         command: &mut NativeDemandCommand<'_>,
         need: &SourcePreparationNeeds,
         check: &impl Fn(&NativeDemandCommand<'_>) -> Result<(), NativeDemandSessionError>,
-    ) -> Result<registry_read::Issued, NativeDemandSessionError> {
+    ) -> Result<Stage, NativeDemandSessionError> {
         let Self::Registry(profile, request) = self else {
             return Err(refused("missing_registry_grant"));
         };
@@ -102,7 +104,10 @@ impl Grant {
             return Err(refused("unexpected_registry_progress"));
         }
         check(command)?;
-        registry_read::Issued::new(command, &request)
+        Ok(Stage::Registry(
+            profile,
+            registry_read::Issued::new(command, &request)?,
+        ))
     }
 }
 
@@ -116,6 +121,11 @@ impl Stage {
         goal: ConfiguredGoal,
         need: &SourcePreparationNeeds,
     ) -> Result<Grant, NativeDemandSessionError> {
+        // Check the original root's reads before any successor observation
+        // can contribute evidence, including a second archive's route.
+        if let Self::Registry(_, issued) = self {
+            issued.verify(command)?;
+        }
         match self {
             Self::Hub(hub) if hub.materialized => {
                 hub.check_stop(need)?;
@@ -131,10 +141,7 @@ impl Stage {
                     return Grant::archive(tx, command, need, Profile::Platforms).await;
                 }
             }
-            Self::Platforms(issued) => {
-                // Freeze the original root's read evidence before checking
-                // the pending reservation with any auxiliary observation.
-                issued.verify(command)?;
+            Self::Registry(Profile::Platforms, _) => {
                 next_repository::report_frontier(need, "REGISTRY")?;
                 if goal >= ConfiguredGoal::ConsumeHost {
                     host_reservation::verify(tx, command, need).await?;
@@ -158,8 +165,7 @@ impl Stage {
                     return Grant::archive(tx, command, need, Profile::RulesShell).await;
                 }
             }
-            Self::RulesShell(issued) => {
-                issued.verify(command)?;
+            Self::Registry(Profile::RulesShell, _) => {
                 // Both scopes must reach precisely the same reservation.
                 let demand = need
                     .workspace_reservations()
@@ -220,8 +226,7 @@ impl Stage {
                 shell_lookup::verify(tx, command).await?;
                 return Ok(Grant::ShellWrite);
             }
-            Self::AppleRegistry(issued) => {
-                issued.verify(command)?;
+            Self::Registry(Profile::Apple, _) => {
                 rule_environment::require_apple_defaults(
                     &command.inputs.request.repository_environment,
                 )?;
@@ -232,6 +237,25 @@ impl Stage {
                 writer.check_stop(need)?;
                 apple_load::verify(tx, command, &writer.reservation, module).await?;
                 next_repository::report_frontier(need, "APPLE")?;
+                if goal >= ConfiguredGoal::ConsumeProtoJava {
+                    return Grant::archive(tx, command, need, Profile::Protobuf).await;
+                }
+            }
+            Self::Registry(Profile::Protobuf, _) => {
+                next_repository::report_frontier(need, "PROTOBUF")?;
+                return Grant::archive(tx, command, need, Profile::RulesJava).await;
+            }
+            Self::Registry(Profile::RulesJava, _) => {
+                next_repository::report_frontier(need, "PROTO_JAVA")?;
+                if goal >= ConfiguredGoal::ConsumeJavaProxy {
+                    host_reservation::verify_java_proxy(tx, command, need).await?;
+                    return Ok(Grant::JavaProxy);
+                }
+            }
+            Self::JavaProxy(writer, proxy) if writer.materialized => {
+                writer.check_stop(need)?;
+                java_proxy_load::verify(tx, command, &writer.reservation, proxy).await?;
+                next_repository::report_frontier(need, "JAVA_PROXY")?;
             }
             _ => {}
         }
@@ -265,6 +289,7 @@ pub(super) fn resume(
         shell_env_names: 0,
         apple: None,
         apple_env_names: 0,
+        java_proxy: None,
     };
     loop {
         check(guard.command())?;
@@ -306,10 +331,7 @@ pub(super) fn resume(
             }
         };
         if need.only_path_observations().is_some() {
-            if let Stage::Platforms(issued)
-            | Stage::RulesShell(issued)
-            | Stage::AppleRegistry(issued) = &mut stage
-            {
+            if let Stage::Registry(_, issued) = &mut stage {
                 issued.observe(guard.command(), &need)?;
             }
             if guard.progress(&need)? != NativeDemandProgress::Paths {
@@ -373,7 +395,8 @@ pub(super) fn resume(
         | Stage::Toolchains(writer)
         | Stage::WinSdk(writer)
         | Stage::FromArchive(writer, _, _)
-        | Stage::Shell(writer, _) = &mut stage
+        | Stage::Shell(writer, _)
+        | Stage::JavaProxy(writer, _) = &mut stage
             && !writer.materialized
         {
             if !need.repository_materializations().is_empty() {
@@ -385,6 +408,9 @@ pub(super) fn resume(
         }
         refresh(command, scope)?;
         check(command)?;
+        if matches!(stage, Stage::Registry(..)) {
+            receipt.registry_reads += 1;
+        }
         stage = match stage {
             Stage::AwaitHub => {
                 receipt.ordinal = locked_query::verify_frontier(&need, generate, certificate)
@@ -405,10 +431,9 @@ pub(super) fn resume(
                 if matches!(goal, ConfiguredGoal::ConsumeHub) {
                     return Ok(receipt);
                 }
-                Stage::Platforms(grant.issue(Profile::Platforms, command, &need, &check)?)
+                grant.issue(Profile::Platforms, command, &need, &check)?
             }
-            Stage::Platforms(_) => {
-                receipt.registry_reads = 1;
+            Stage::Registry(Profile::Platforms, _) => {
                 if goal == ConfiguredGoal::ConsumeRegistry {
                     return Ok(receipt);
                 }
@@ -432,10 +457,9 @@ pub(super) fn resume(
                 if goal == ConfiguredGoal::ConsumeToolchains {
                     return Ok(receipt);
                 }
-                Stage::RulesShell(grant.issue(Profile::RulesShell, command, &need, &check)?)
+                grant.issue(Profile::RulesShell, command, &need, &check)?
             }
-            Stage::RulesShell(_) => {
-                receipt.registry_reads += 1;
+            Stage::Registry(Profile::RulesShell, _) => {
                 if goal == ConfiguredGoal::ConsumeBaseRegistry {
                     return Ok(receipt);
                 }
@@ -470,10 +494,9 @@ pub(super) fn resume(
                 if goal == ConfiguredGoal::ConsumeShell {
                     return Ok(receipt);
                 }
-                Stage::AppleRegistry(grant.issue(Profile::Apple, command, &need, &check)?)
+                grant.issue(Profile::Apple, command, &need, &check)?
             }
-            Stage::AppleRegistry(_) => {
-                receipt.registry_reads += 1;
+            Stage::Registry(Profile::Apple, _) => {
                 if !matches!(grant, Grant::Apple) {
                     return Err(refused("missing_apple_grant"));
                 }
@@ -482,8 +505,32 @@ pub(super) fn resume(
             }
             Stage::FromArchive(writer, Rule::Apple(_), _) => {
                 receipt.apple = Some(writer.receipt());
+                if goal == ConfiguredGoal::ConsumeApple {
+                    return Ok(receipt);
+                }
+                grant.issue(Profile::Protobuf, command, &need, &check)?
+            }
+            Stage::Registry(Profile::Protobuf, _) => {
+                grant.issue(Profile::RulesJava, command, &need, &check)?
+            }
+            Stage::Registry(Profile::RulesJava, _) => {
+                if goal == ConfiguredGoal::ConsumeProtoJava {
+                    return Ok(receipt);
+                }
+                if !matches!(grant, Grant::JavaProxy) {
+                    return Err(refused("missing_java_proxy_grant"));
+                }
+                let writer = Writer::reserve(command, &need)?;
+                let file = java_proxy_load::pending(command, &writer.reservation)?;
+                Stage::JavaProxy(writer, file)
+            }
+            Stage::JavaProxy(writer, _) => {
+                receipt.java_proxy = Some(writer.receipt());
                 return Ok(receipt);
             }
+            // rules_cc is already present when its toolchain rule asks
+            // for a snapshot. This sequence never issues that archive.
+            Stage::Registry(Profile::RulesCc, _) => return Err(refused("unexpected_cc_archive")),
         };
     }
 }

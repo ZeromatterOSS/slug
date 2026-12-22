@@ -50,6 +50,8 @@ pub(super) enum ConfiguredGoal {
     ConsumeCcToolchains,
     ConsumeShell,
     ConsumeApple,
+    ConsumeProtoJava,
+    ConsumeJavaProxy,
 }
 
 pub(super) struct InstalledCqueryAdmission {
@@ -296,6 +298,14 @@ impl InstalledCqueryAdmission {
                 "slug-locked-apple-v1\n",
                 "missing locked apple authorization",
             ),
+            ConsumeProtoJava => (
+                "slug-locked-proto-java-v1\n",
+                "missing locked proto java authorization",
+            ),
+            ConsumeJavaProxy => (
+                "slug-locked-java-proxy-v1\n",
+                "missing locked java proxy authorization",
+            ),
         };
         let body = bytes.strip_prefix(prefix.as_bytes()).context(reason)?;
         Self::parse_locked_pair(body, expected)
@@ -516,6 +526,8 @@ fn locked_pair_launch_requires_its_own_envelope_and_both_pins() {
         (ConsumeCcToolchains, "slug-locked-cc-toolchains-v1\n"),
         (ConsumeShell, "slug-locked-shell-v1\n"),
         (ConsumeApple, "slug-locked-apple-v1\n"),
+        (ConsumeProtoJava, "slug-locked-proto-java-v1\n"),
+        (ConsumeJavaProxy, "slug-locked-java-proxy-v1\n"),
     ];
     for (goal, header) in goals {
         let parse =

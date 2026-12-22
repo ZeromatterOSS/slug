@@ -32,6 +32,8 @@ pub(super) enum Profile {
     RulesShell,
     RulesCc,
     Apple,
+    Protobuf,
+    RulesJava,
 }
 
 struct Pins {
@@ -101,6 +103,28 @@ impl Profile {
                 version_patch_sha: Some(
                     "037651b4a7e9463942177b2691e26b362294612e4c2c7abf7bde3133eae85a2e",
                 ),
+            },
+            Self::Protobuf => Pins {
+                repo: "protobuf+",
+                module: ("protobuf", "33.4"),
+                strip_prefix: "protobuf-33.4",
+                mirrored: true,
+                overlays: &[],
+                archive: "https://github.com/protocolbuffers/protobuf/releases/download/v33.4/protobuf-33.4.bazel.tar.gz",
+                archive_sha: "687e98a471973b5c5fd711750c40b8b82c0ade33f649db65e00b290f29345a2b",
+                module_sha: "114775b816b38b6d0ca620450d6b02550c60ceedfdc8d9a229833b34a223dc42",
+                version_patch_sha: None,
+            },
+            Self::RulesJava => Pins {
+                repo: "rules_java+",
+                module: ("rules_java", "9.1.0"),
+                strip_prefix: "",
+                mirrored: true,
+                overlays: &[],
+                archive: "https://github.com/bazelbuild/rules_java/releases/download/9.1.0/rules_java-9.1.0.tar.gz",
+                archive_sha: "4e1a28a25c2efa53500c928d22ceffbc505dd95b335a2d025836a293b592212f",
+                module_sha: "ee63f27e36a3fada80342869361182f120a9819c74320e8e65b1e04ba0cd7a9d",
+                version_patch_sha: None,
             },
         }
     }
@@ -311,7 +335,13 @@ mod tests {
 
     #[test]
     fn base_profiles_require_the_second_registry_and_ordered_sibling_mirror() {
-        for row in [Profile::RulesShell, Profile::RulesCc, Profile::Apple] {
+        for row in [
+            Profile::RulesShell,
+            Profile::RulesCc,
+            Profile::Apple,
+            Profile::Protobuf,
+            Profile::RulesJava,
+        ] {
             check_mirror(row);
         }
     }
@@ -344,6 +374,69 @@ mod tests {
         Arc::make_mut(urls).swap(0, 1);
         assert!(parse_archive_plan(&req.repo_spec).is_ok());
         assert!(row.check(&pair, &req).is_err());
+    }
+
+    #[test]
+    fn locked_protobuf_and_rules_java_require_distinct_unpatched_archives() {
+        let pair = RegistryUrls::new([BASE, REGISTRY]);
+        for (row, prefix, integrity) in [
+            (
+                Profile::Protobuf,
+                "protobuf-33.4",
+                "sha256-aH6YpHGXO1xf1xF1DEC4uCwK3jP2Sdtl4AspDyk0Wis=",
+            ),
+            (
+                Profile::RulesJava,
+                "",
+                "sha256-Thooolwu+lNQDJKNIs7/vFBd2VszWi0CWDaik7WSIS8=",
+            ),
+        ] {
+            let req = expected(row, REGISTRY);
+            row.check(&pair, &req).unwrap();
+            let attrs = &req.repo_spec.attributes;
+            assert_eq!(
+                attrs.get("integrity"),
+                Some(&Value::String(integrity.into()))
+            );
+            assert_eq!(
+                attrs.get("strip_prefix"),
+                Some(&Value::String(prefix.into()))
+            );
+            assert_eq!(attrs.get("remote_patch_strip"), Some(&Value::Int(0)));
+            for key in [
+                "remote_patches",
+                "remote_file_urls",
+                "remote_file_integrity",
+            ] {
+                assert_eq!(attrs.get(key), Some(&Value::Map(Arc::default())));
+            }
+            let patched = Pins {
+                version_patch_sha: Profile::Apple.pins().version_patch_sha,
+                ..row.pins()
+            };
+            let overlaid = Pins {
+                overlays: &OVERLAYS,
+                ..row.pins()
+            };
+            let other = if row == Profile::Protobuf {
+                Profile::RulesJava
+            } else {
+                Profile::Protobuf
+            };
+            for pins in [patched, overlaid, other.pins()] {
+                let mut changed = req.clone();
+                changed.repo_spec = profile(pins, REGISTRY).unwrap();
+                assert!(parse_archive_plan(&changed.repo_spec).is_ok());
+                assert!(row.check(&pair, &changed).is_err());
+            }
+            let mut changed = req;
+            Arc::make_mut(&mut changed.repo_spec.attributes).insert(
+                "strip_prefix".into(),
+                Value::String(format!("{prefix}/").into()),
+            );
+            assert!(parse_archive_plan(&changed.repo_spec).is_ok());
+            assert!(row.check(&pair, &changed).is_err());
+        }
     }
 
     #[test]

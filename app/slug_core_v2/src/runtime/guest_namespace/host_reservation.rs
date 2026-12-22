@@ -39,6 +39,7 @@ use super::registry_profile::Profile;
 use crate::runtime::dice::source_preparation::locked_query::APPLE_REPO;
 use crate::runtime::dice::source_preparation::locked_query::CC_REPO;
 use crate::runtime::dice::source_preparation::locked_query::HOST_REPO;
+use crate::runtime::dice::source_preparation::locked_query::JAVA_PROXY_REPO;
 use crate::runtime::dice::source_preparation::locked_query::SHELL_REPO;
 use crate::runtime::dice::source_preparation::locked_query::TOOLCHAINS_ORDINAL;
 use crate::runtime::dice::source_preparation::locked_query::TOOLCHAINS_REPO;
@@ -46,6 +47,7 @@ use crate::runtime::dice::source_preparation::locked_query::WINSDK_REPO;
 use crate::runtime::dice::source_preparation::locked_query::verify_apple_spec;
 use crate::runtime::dice::source_preparation::locked_query::verify_cc_spec;
 use crate::runtime::dice::source_preparation::locked_query::verify_host_spec;
+use crate::runtime::dice::source_preparation::locked_query::verify_java_proxy_spec;
 use crate::runtime::dice::source_preparation::locked_query::verify_shell_spec;
 use crate::runtime::dice::source_preparation::locked_query::verify_toolchains_spec;
 use crate::runtime::dice::source_preparation::locked_query::verify_winsdk_spec;
@@ -61,6 +63,7 @@ const APPLE: &str = "local_config_apple_cc_toolchains";
 const APPLE_COMPILER: &str = "local_config_apple_cc";
 const APPLE_COMPILER_REPO: &str =
     "apple_support++apple_cc_configure_extension+local_config_apple_cc";
+const JAVA_PROXY: &str = "compatibility_proxy";
 
 #[derive(Clone, Copy)]
 enum Selection {
@@ -70,6 +73,7 @@ enum Selection {
     Cc,
     Shell,
     Apple,
+    JavaProxy,
 }
 
 fn reservation(need: &SourcePreparationNeeds) -> Option<&RepositoryWorkspaceReservationDemand> {
@@ -146,6 +150,14 @@ pub(super) async fn verify_apple(
     verify_selected(tx, command, need, Selection::Apple).await
 }
 
+pub(super) async fn verify_java_proxy(
+    tx: &mut dice::DiceTransaction,
+    command: &NativeDemandCommand<'_>,
+    need: &SourcePreparationNeeds,
+) -> Result<(), NativeDemandSessionError> {
+    verify_selected(tx, command, need, Selection::JavaProxy).await
+}
+
 async fn verify_selected(
     tx: &mut dice::DiceTransaction,
     command: &NativeDemandCommand<'_>,
@@ -162,6 +174,7 @@ async fn verify_selected(
                 Selection::Cc => "locked_cc_reservation",
                 Selection::Shell => "locked_shell_reservation",
                 Selection::Apple => "locked_apple_reservation",
+                Selection::JavaProxy => "locked_java_proxy_reservation",
             },
             reason: reason.into(),
         };
@@ -182,13 +195,20 @@ async fn verify_selected(
             "apple_support++apple_cc_configure_extension",
             0,
         ),
+        Selection::JavaProxy => (
+            JAVA_PROXY_REPO,
+            JAVA_PROXY,
+            "rules_java++compatibility_proxy",
+            0,
+        ),
     };
     let kind = match selection {
         Selection::Host
         | Selection::Toolchains
         | Selection::Cc
         | Selection::Shell
-        | Selection::Apple => HostSelectedExtensionOwnerKind::ModuleExtension,
+        | Selection::Apple
+        | Selection::JavaProxy => HostSelectedExtensionOwnerKind::ModuleExtension,
         Selection::Winsdk => HostSelectedExtensionOwnerKind::InnateRepositoryRule,
     };
     let demand = reservation(need).ok_or_else(|| refused("expected_single_reservation"))?;
@@ -209,6 +229,7 @@ async fn verify_selected(
         Selection::Cc => verify_cc_spec(demand.repo_spec()),
         Selection::Shell => verify_shell_spec(demand.repo_spec()),
         Selection::Apple => verify_apple_spec(demand.repo_spec()),
+        Selection::JavaProxy => verify_java_proxy_spec(demand.repo_spec()),
     }
     .map_err(refused)?;
     if !matches!(demand.find_in(epoch), Ok(None))
@@ -240,7 +261,11 @@ async fn verify_selected(
     }
     if matches!(
         selection,
-        Selection::Winsdk | Selection::Cc | Selection::Shell | Selection::Apple
+        Selection::Winsdk
+            | Selection::Cc
+            | Selection::Shell
+            | Selection::Apple
+            | Selection::JavaProxy
     ) {
         let platform = tx
             .compute(&RepositoryPlatformKey::new(key.workspace().clone()))
@@ -330,6 +355,26 @@ async fn verify_selected(
                 && label
                     == &CanonicalLabel::parse("@@apple_support+//crosstool:setup.bzl").unwrap(),
         )
+    } else if matches!(selection, Selection::JavaProxy) {
+        let profile = Profile::RulesJava;
+        let metadata = profile.module();
+        if !matches!(module.identity(), HostCanonicalSelectedModuleIdentity::Module {
+            name, normalized_version
+        } if (name, normalized_version) == metadata)
+            || owner.modules().len() != 1
+            || !selected_namespace(
+                owner,
+                route,
+                &[(metadata.0, profile.repo()), (JAVA_PROXY, JAVA_PROXY_REPO)],
+            )
+        {
+            return Err(refused("java_proxy_owner_mapping"));
+        }
+        let imports = owner.request().validation_parts().0.iter().map(|import| {
+            let (local, generated, _) = import.parts();
+            (local, generated)
+        });
+        (metadata, java_proxy_extension(label, symbol, imports))
     } else if matches!(selection, Selection::Shell) {
         let profile = Profile::RulesShell;
         let metadata = profile.module();
@@ -412,6 +457,19 @@ async fn verify_selected(
         for file in super::registry_read::APPLE_FILES {
             check_file(file.path, file.len, file.sha256)?;
         }
+        return verify_certificate(tx, route, demand, name)
+            .await
+            .map_err(refused);
+    }
+    if matches!(selection, Selection::JavaProxy) {
+        Profile::RulesJava
+            .verify(command, &entry.request)
+            .map_err(refused)?;
+        check_file(
+            "java/rules_java_deps.bzl",
+            8257,
+            "40ce0f5b44b124f9fdc3986d542caa6b3a3213c2abbd4927cdea65ad42f31a23",
+        )?;
         return verify_certificate(tx, route, demand, name)
             .await
             .map_err(refused);
@@ -572,6 +630,18 @@ fn shell_extension<'a>(
             == &CanonicalLabel::parse("@@rules_shell+//shell/private/extensions:sh_configure.bzl")
                 .unwrap()
         && imports.eq([(SHELL, SHELL)])
+}
+
+// rules_java 9.1.0 MODULE.bazel:120-121 imports the extension's sole
+// repository. The extension and its private rule share a defining file.
+fn java_proxy_extension<'a>(
+    label: &CanonicalLabel,
+    symbol: &str,
+    imports: impl Iterator<Item = (&'a str, &'a str)>,
+) -> bool {
+    symbol == JAVA_PROXY
+        && label == &CanonicalLabel::parse("@@rules_java+//java:rules_java_deps.bzl").unwrap()
+        && imports.eq([(JAVA_PROXY, JAVA_PROXY)])
 }
 
 fn cc_sibling(
@@ -812,6 +882,39 @@ fn locked_shell_reservation_requires_one_unrenamed_import_and_the_extension_expo
         ));
     }
     check_reservation_route(SHELL_REPO, SHELL, 0, bzl, "sh_config");
+}
+
+#[test]
+fn locked_java_proxy_reservation_requires_the_self_import_and_its_private_rule() {
+    let bzl = "@@rules_java+//java:rules_java_deps.bzl";
+    let extension = CanonicalLabel::parse(bzl).unwrap();
+    let rule = "_compatibility_proxy_repo_rule";
+    let import = (JAVA_PROXY, JAVA_PROXY);
+    assert!(java_proxy_extension(
+        &extension,
+        JAVA_PROXY,
+        [import].into_iter()
+    ));
+    assert!(!java_proxy_extension(
+        &extension,
+        rule,
+        [import].into_iter()
+    ));
+    let cc = CanonicalLabel::parse("@@rules_cc+//cc:extensions.bzl").unwrap();
+    assert!(!java_proxy_extension(&cc, JAVA_PROXY, [import].into_iter()));
+    for imports in [
+        &[][..],
+        &[(JAVA_PROXY, "other")],
+        &[("other", JAVA_PROXY)],
+        &[import, import],
+    ] {
+        assert!(!java_proxy_extension(
+            &extension,
+            JAVA_PROXY,
+            imports.iter().copied()
+        ));
+    }
+    check_reservation_route(JAVA_PROXY_REPO, JAVA_PROXY, 0, bzl, rule);
 }
 
 #[test]

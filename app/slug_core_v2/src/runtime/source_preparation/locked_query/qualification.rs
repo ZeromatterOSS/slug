@@ -57,6 +57,7 @@ pub(in crate::runtime::dice) struct ConfiguredReceipt {
     pub(in crate::runtime::dice) shell_env_names: usize,
     pub(in crate::runtime::dice) apple: Option<FileReceipt>,
     pub(in crate::runtime::dice) apple_env_names: usize,
+    pub(in crate::runtime::dice) java_proxy: Option<FileReceipt>,
 }
 
 pub(in crate::runtime::dice) struct FileReceipt {
