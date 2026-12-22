@@ -14,6 +14,9 @@ use super::*;
 use crate::runtime::dice::source_preparation::locked_query;
 use crate::runtime::dice::source_preparation::locked_query::OwnerReceipt;
 
+#[path = "configured.rs"]
+mod configured;
+
 fn refused(reason: &'static str) -> NativeDemandSessionError {
     NativeDemandSessionError::SelectedExtensionCheckpointRefused {
         ordinal: 2,
@@ -27,6 +30,7 @@ impl ActiveSelectedExtension<'_> {
         &mut self,
         replay: &SelectedProcessReplay,
         inputs: [FileContentDigest; 3],
+        root: Option<&CqueryCommandRoot>,
     ) -> Result<OwnerReceipt, NativeDemandSessionError> {
         let records = self.advance_for_replay(replay)?;
         let result = records.result();
@@ -61,14 +65,14 @@ impl ActiveSelectedExtension<'_> {
             }
             Ok(())
         };
-        let (observed, selected) = loop {
+        let ((observed, routes), selected) = loop {
             check(guard.command())?;
             guard.begin_attempt()?;
             let step = runtime
                 .runtime
                 .block_on(repository_workspace_driver::command_source_work(
                     Some(scope),
-                    owner_attempt(runtime, guard, &key),
+                    owner_attempt(runtime, guard, &key, root.map(|_| result)),
                 ));
             // The transaction must be gone and its tasks drained before progress.
             guard.command().wait_command_idle()?;
@@ -105,11 +109,13 @@ impl ActiveSelectedExtension<'_> {
                 scope.work_deadline(),
             )?;
             let (snapshot, _validation) = command.selected_snapshot(demands)?;
-            validate_observed_terminal_with_association(
-                observed.observations(),
-                &snapshot,
-                ObservedSelectionAssociation::SelectedDependencySuperset,
-            )?;
+            for epoch in std::iter::once(observed.observations()).chain(&routes) {
+                validate_observed_terminal_with_association(
+                    epoch,
+                    &snapshot,
+                    ObservedSelectionAssociation::SelectedDependencySuperset,
+                )?;
+            }
             let paths = snapshot.path_observations.observations();
             let _credit = selected_scratch_source::reserve_raw_refresh(
                 command,
@@ -132,30 +138,62 @@ impl ActiveSelectedExtension<'_> {
             )
             .map_err(refused)?;
             check(command)?;
-            Ok(OwnerReceipt { watches, events })
+            Ok((certificate, watches, events))
         })();
         terminal
             .reset_to_idle()
             .map_err(NativeDemandSessionError::Effect)?;
-        checked
+        let (certificate, watches, events) = checked?;
+        // Generate has already been appended. Only the configured admission
+        // can keep the command live after the owner's terminal has retired.
+        let configured = match root {
+            None => None,
+            Some(root) => Some(configured::resume(
+                guard,
+                root,
+                result,
+                certificate,
+                scope,
+                check,
+            )?),
+        };
+        Ok(OwnerReceipt {
+            watches,
+            events,
+            configured,
+        })
     }
 }
 
-async fn owner_attempt(
+async fn start_attempt(
     runtime: &WorkspaceRuntime,
     guard: &mut NativeDemandAbortGuard<'_>,
-    key: &HostSelectedExtensionOwnerCertificateObservationKey,
-) -> Result<Attempt<ObservedHostSelectedExtensionOwnerCertificate>, NativeDemandSessionError> {
+) -> Result<dice::DiceTransaction, NativeDemandSessionError> {
     let mut updater = runtime
         .dice
         .updater_with_data(guard.attempt_user_computation_data()?);
     guard.inject_attempt(&mut updater)?;
-    let mut tx = runtime.request_revision.commit(updater).await;
+    let tx = runtime.request_revision.commit(updater).await;
     guard
         .command
         .as_mut()
         .expect("live owner command")
         .confirm_attempt_inputs();
+    Ok(tx)
+}
+
+type OwnerEvidence = (
+    ObservedHostSelectedExtensionOwnerCertificate,
+    Vec<PathObservationEpoch>,
+);
+
+async fn owner_attempt(
+    runtime: &WorkspaceRuntime,
+    guard: &mut NativeDemandAbortGuard<'_>,
+    key: &HostSelectedExtensionOwnerCertificateObservationKey,
+    route_source: Option<&SelectedScratchProcessResult>,
+) -> Result<Attempt<OwnerEvidence>, NativeDemandSessionError> {
+    let mut tx = start_attempt(runtime, guard).await?;
     let outcome = tx
         .compute(key)
         .await
@@ -167,8 +205,32 @@ async fn owner_attempt(
         }
         SourcePreparationOutcome::Complete(value) => {
             let observed = value.map_err(|_| refused("owner_observation"))?;
+            let routes = if let Some(result) = route_source {
+                let certificate = observed
+                    .result()
+                    .as_ref()
+                    .as_ref()
+                    .map_err(|_| refused("owner_evaluation"))?;
+                match locked_query::verify_routes(
+                    &mut tx,
+                    runtime.repository_materializer.workspace(),
+                    certificate,
+                    result.prefix().owner(),
+                )
+                .await
+                .map_err(refused)?
+                {
+                    SourcePreparationOutcome::Need(need) => {
+                        guard.seal_retry()?;
+                        return Ok(Attempt::Need(need));
+                    }
+                    SourcePreparationOutcome::Complete(epochs) => epochs,
+                }
+            } else {
+                Vec::new()
+            };
             let selected = guard.select_prepared_inputs(&tx).await?;
-            Ok(Attempt::Complete(observed, selected))
+            Ok(Attempt::Complete((observed, routes), selected))
         }
     }
 }

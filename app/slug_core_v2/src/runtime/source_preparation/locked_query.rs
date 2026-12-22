@@ -18,6 +18,8 @@ use super::WorkspaceRuntime;
 use super::genuine_root;
 use crate::runtime::installed_cquery_admission::InstalledCqueryAdmission;
 
+#[path = "locked_query/frontier.rs"]
+mod frontier;
 #[path = "locked_query/generate.rs"]
 mod generate;
 #[path = "locked_query/outputs.rs"]
@@ -28,14 +30,20 @@ mod prepared;
 mod qualification;
 #[path = "locked_query/repositories.rs"]
 mod repositories;
+#[path = "locked_query/routes.rs"]
+mod routes;
 
+pub(in crate::runtime::dice) use frontier::verify_frontier;
 pub(in crate::runtime::dice) use outputs::string_array;
 pub(in crate::runtime::dice) use prepared::verify as verify_prepared;
+pub(in crate::runtime::dice) use qualification::ConfiguredReceipt;
 pub(in crate::runtime::dice) use qualification::GeneratedReceipt;
 pub(in crate::runtime::dice) use qualification::LaunchPermit;
 pub(in crate::runtime::dice) use qualification::LockedQueryRequest;
+pub(in crate::runtime::dice) use qualification::OwnerContinuation;
 pub(in crate::runtime::dice) use qualification::OwnerReceipt;
 pub(in crate::runtime::dice) use repositories::verify_repositories;
+pub(in crate::runtime::dice) use routes::verify_routes;
 
 type Verdict = Result<(), &'static str>;
 

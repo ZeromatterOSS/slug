@@ -8,6 +8,7 @@ use slug_loading_v2::SelectedExtensionProcessInput;
 use slug_loading_v2::SelectedExtensionProcessInputKey;
 
 use super::LockedQueryRequest;
+use super::OwnerContinuation;
 use super::refused;
 use crate::runtime::dice::guest_namespace::PreparedGuestNamespaceViewLease;
 use crate::runtime::dice::*;
@@ -22,7 +23,7 @@ enum Launch {
     Query,
     PrepareGenerate,
     Pair,
-    Owner,
+    Owner(OwnerContinuation),
 }
 
 impl Approval {
@@ -46,7 +47,11 @@ impl Approval {
             ),
             LockedQueryRequest::ValidateOwner(bytes) => (
                 InstalledCqueryAdmission::parse_locked_owner(bytes, expected()?),
-                Some(Launch::Owner),
+                Some(Launch::Owner(OwnerContinuation::Discard)),
+            ),
+            LockedQueryRequest::ResumeConfigured(bytes) => (
+                InstalledCqueryAdmission::parse_locked_configured(bytes, expected()?),
+                Some(Launch::Owner(OwnerContinuation::Configured)),
             ),
         };
         Ok((
@@ -65,7 +70,7 @@ impl Approval {
             Launch::PrepareGenerate | Launch::Pair => Some(
                 SelectedExtensionProcessInput::scratch_child_pair(root.workspace.dupe(), owner),
             ),
-            Launch::Owner => Some(SelectedExtensionProcessInput::scratch_child_owner(
+            Launch::Owner(_) => Some(SelectedExtensionProcessInput::scratch_child_owner(
                 root.workspace.dupe(),
                 owner,
             )),
@@ -114,7 +119,7 @@ impl LaunchPermit {
             return Err(refused("missing_discovery"));
         };
         if !self.binding.is_live(command)?
-            || input.is_scratch_child_owner() != matches!(self.launch, Launch::Owner)
+            || input.is_scratch_child_owner() != matches!(self.launch, Launch::Owner(_))
             || !(if self.is_handoff() {
                 input.is_scratch_child_pair() && !input.has_ordinary_replay()
             } else {
@@ -161,13 +166,16 @@ impl LaunchPermit {
                 refused("foreign_query_result")
             })?;
         check_exit(result.return_code(), result.stdout(), result.stderr()).map_err(refused)?;
-        Ok(
-            matches!(self.launch, Launch::Pair | Launch::Owner).then(|| GeneratePermit {
-                binding: self.binding,
-                query: result.dupe(),
-                validate_owner: matches!(self.launch, Launch::Owner),
-            }),
-        )
+        let owner = match self.launch {
+            Launch::Query | Launch::PrepareGenerate => return Ok(None),
+            Launch::Pair => None,
+            Launch::Owner(continuation) => Some(continuation),
+        };
+        Ok(Some(GeneratePermit {
+            binding: self.binding,
+            query: result.dupe(),
+            owner,
+        }))
     }
 }
 
@@ -215,7 +223,7 @@ impl CommandBinding {
 pub(in crate::runtime::dice) struct GeneratePermit {
     binding: CommandBinding,
     query: SelectedScratchProcessResult,
-    validate_owner: bool,
+    owner: Option<OwnerContinuation>,
 }
 
 fn generate_refused(reason: &'static str) -> NativeDemandSessionError {
@@ -240,7 +248,7 @@ impl GeneratePermit {
             .as_ref()
             .filter(|input| {
                 input.is_scratch_child_pair()
-                    && input.is_scratch_child_owner() == self.validate_owner
+                    && input.is_scratch_child_owner() == self.owner.is_some()
             })
             .and_then(|input| {
                 input
@@ -273,7 +281,7 @@ impl GeneratePermit {
         command: &NativeDemandCommand<'_>,
         view: &PreparedGuestNamespaceViewLease,
         observation: &SelectedProcessObservation,
-    ) -> Result<(usize, bool), NativeDemandSessionError> {
+    ) -> Result<(usize, Option<OwnerContinuation>), NativeDemandSessionError> {
         if !self.binding.is_live(command)? {
             return Err(generate_refused("retired_generate_command"));
         }
@@ -289,7 +297,7 @@ impl GeneratePermit {
         command
             .runtime
             .validate_selected_command_scope(&self.binding.scope)?;
-        Ok((entries, self.validate_owner))
+        Ok((entries, self.owner))
     }
 }
 

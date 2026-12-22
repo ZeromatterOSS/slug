@@ -21,6 +21,12 @@ pub(in crate::runtime::dice) enum LockedQueryRequest {
     PrepareGenerate(&'static [u8]),
     LaunchPair(&'static [u8]),
     ValidateOwner(&'static [u8]),
+    ResumeConfigured(&'static [u8]),
+}
+
+pub(in crate::runtime::dice) enum OwnerContinuation {
+    Discard,
+    Configured,
 }
 
 // Only counts can leave the discarded command.
@@ -32,6 +38,12 @@ pub(in crate::runtime::dice) struct GeneratedReceipt {
 pub(in crate::runtime::dice) struct OwnerReceipt {
     pub(in crate::runtime::dice) watches: usize,
     pub(in crate::runtime::dice) events: usize,
+    pub(in crate::runtime::dice) configured: Option<ConfiguredReceipt>,
+}
+
+pub(in crate::runtime::dice) struct ConfiguredReceipt {
+    pub(in crate::runtime::dice) path_retries: usize,
+    pub(in crate::runtime::dice) ordinal: usize,
 }
 
 fn refused(reason: &'static str) -> NativeDemandSessionError {

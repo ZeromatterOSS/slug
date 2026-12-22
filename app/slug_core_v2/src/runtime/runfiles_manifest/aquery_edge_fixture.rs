@@ -688,11 +688,44 @@ fn installed_ordinary_revalidates_locked_owner_and_discards() {
     );
     let generated = generated.expect("verified native Generate output");
     let owner = generated.owner.expect("verified terminal owner");
+    assert!(owner.configured.is_none());
     println!(
         "SLUG_REVALIDATED_OWNER ordinals=0,1 entries={} repositories=455 watches={} events={} discarded=true elapsed_ms={}",
         generated.entries,
         owner.watches,
         owner.events,
+        elapsed.as_millis()
+    );
+}
+
+#[test]
+#[ignore = "requires the offline self-workspace and explicit configured continuation policy"]
+fn installed_ordinary_resumes_locked_configured_graph_and_discards() {
+    let fixture = manifest();
+    assert_eq!(
+        fixture["production_edge_profile"],
+        "installed_locked_configured"
+    );
+    let authorization = read_pinned(
+        &fixture,
+        "configured_admission",
+        "configured_admission_sha256",
+        ADMISSION_BYTES,
+    );
+    let (elapsed, generated) = check_ordinary_command(
+        ordinary_query_inputs(&fixture),
+        LockedQueryRequest::ResumeConfigured(authorization.leak()),
+    );
+    let generated = generated.expect("verified native Generate output");
+    let owner = generated.owner.expect("verified terminal owner");
+    let graph = owner.configured.expect("verified configured graph request");
+    println!(
+        "SLUG_RESUMED_CONFIGURED ordinals=0,1 entries={} repositories=455 watches={} events={} path_retries={} hub_ordinal={} discarded=true elapsed_ms={}",
+        generated.entries,
+        owner.watches,
+        owner.events,
+        graph.path_retries,
+        graph.ordinal,
         elapsed.as_millis()
     );
 }

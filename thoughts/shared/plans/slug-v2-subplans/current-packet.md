@@ -6,18 +6,19 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 
 ## Next check
 
-Resume the original `CqueryCommandRoot` after verifying the locked owner.
-Authorize the continuation before discovery. Keep the other modes closed
-to it. Reuse the same advanced input, offline writer and 27 s work plus
-3 s cleanup. Never append Generate twice or rerun either process.
+Let the original Cquery consume the generated `@slug_crates` hub. Admit
+only that workspace before discovery. Keep the same offline writer,
+27 s work plus 3 s cleanup and single Query and Generate launches.
 
-Check how the configured graph reaches `@slug_crates`. Compare the root
-mapping and generated route with the verified owner, repository name,
-ordinal and RepoSpec. Drain attempts before path-only retries. Identify
-the first non-path Need before extending writer authority. Reject mixed
-or foreign work, new downloads and further Executes. Discard without
-publication and verify fresh refusal. The [Stage 5][stage5] gate still
-requires the full configured closure and once-only events.
+After draining each attempt, validate the complete request before
+progress. Match the exact reservation, predecessor and every File in
+the proposed batch against the ordered `contents` of the verified spec,
+then the `WORKSPACE.bazel` trailer from `crates_vendor.bzl`. Advance by
+completed transcript records, since Core can consume a partial batch.
+Reuse ordinary realization and issuance. Check the CLI package's direct
+load of `@slug_crates//:defs.bzl` against the provisional generation and
+bytes. Stop before unrelated work, discard and prove fresh refusal.
+Preserve the [Stage 5][stage5] activation gates.
 
 ## Protected replay
 
@@ -59,15 +60,19 @@ identity before comparing the old rows. Coverage can vary between runs.
 
 ## Current result and next checks
 
-Clean `537064d4e` plus tree `c4c0bf834` revalidated the owner in 11.76 s
-on `cquery //app/slug_cli_v2:slug` (Linux O3, 565 local objects). Query
-and Generate each ran once and returned zero with empty streams. Loading
-replayed both results on the same offline writer. The [certificate check](../../../../app/slug_core_v2/src/runtime/source_preparation/locked_query/repositories.rs)
-matched the hub, 453 HTTP spokes and one Git spoke to the 903-entry
-capture and `Cargo.Bazel.lock` (`b5283ccd…`). The [owner check](../../../../app/slug_core_v2/src/runtime/guest_namespace/owner.rs)
-verified selected inputs, four watched file digests and two buffered
-warnings in order. Discard restored DICE and accepted state. A fresh
-request refused, as did the ordinary launcher (`806f01ce…`, 8.00 s).
+Clean `1fae29cb3` plus tree `e304a7a17` resumed `cquery //app/slug_cli_v2:slug`
+in 11.96 s (Linux O3, 565 local objects). The [original root](../../../../app/slug_core_v2/src/runtime/guest_namespace/configured.rs)
+immediately requested one workspace reservation for
+`@@rules_rust++crate+slug_crates`, ordinal zero. The [request](../../../../app/slug_core_v2/src/runtime/source_preparation/locked_query/frontier.rs)
+matched the verified owner and RepoSpec. No workspace was reserved.
+
+The same offline writer ran Query and Generate once each. The 903
+captured entries and `Cargo.Bazel.lock` (`b5283ccd…`) matched the hub,
+453 HTTP spokes and one Git spoke. The [route checks](../../../../app/slug_core_v2/src/runtime/source_preparation/locked_query/routes.rs)
+verified nine root imports and the hub, Linux x86-64 protoc and Git
+routes. Selection covered their observations, four watched inputs and
+two ordered warnings. Discard restored DICE and accepted state. A fresh
+request refused, as did the ordinary launcher (`83d94807…`, 8.00 s).
 
 Use the fixture above with the ordinary daemon constructor. These tests
 use `admission` (`1c2c7961…`) only for comparison. For each separate
@@ -81,14 +86,16 @@ policy file also pin its `<field>_sha256` in the manifest.
 | `installed_ordinary_prepares_locked_generate_and_discards` | `installed_locked_query_handoff` | `handoff_admission` `56641d3a…` | Query |
 | `installed_ordinary_launches_locked_pair_and_discards` | `installed_locked_pair_launch` | `pair_admission` `118de078…` | Query, Generate |
 | `installed_ordinary_revalidates_locked_owner_and_discards` | `installed_locked_owner` | `owner_admission` `068aa9f7…` | Query, Generate, then owner replay |
+| `installed_ordinary_resumes_locked_configured_graph_and_discards` | `installed_locked_configured` | `configured_admission` `54eb5d55…` | Both launches, owner replay and configured request |
 
 Use the [reviewed policy](../../../../app/slug_core_v2/src/runtime/installed_cquery_admission.rs)
 with runtime rows and just the Query row for preparation. Prefix those
 bytes with `slug-locked-query-launch-v1` and LF for Query alone. For
 the two-site modes prefix the full reviewed body with
-`slug-locked-query-handoff-v1`, `slug-locked-pair-launch-v1` or
-`slug-locked-owner-v1` and LF. Check dispatch order and the receipt after
-discard and fresh refusal. All 37 altered policies stopped before dispatch.
+`slug-locked-query-handoff-v1`, `slug-locked-pair-launch-v1`,
+`slug-locked-owner-v1` or `slug-locked-configured-v1` and LF.
+Check dispatch order and the receipt after discard and fresh refusal.
+All 49 altered policies stopped before dispatch.
 
 Both calls from `@@rules_rust++crate` reached
 `@@rules_rust+//crate_universe/private:common_utils.bzl` (0.73.0, SHA-256
@@ -98,11 +105,11 @@ matched 24 words with the workspace root from `MODULE.bazel` at 11 and
 Cargo and Rustc at 21 and 23. Both used the same config and splicing
 manifest at 5 and 7.
 
-Protected Cquery passed in 984 s (`ab44ed41…`). Both lanes covered 184
-SourceTargets. The 13 committed tag 26 pairs preserved the six-pair
-baseline (`d0dc2157…`), the eight-pair unbatched prefix (`090cd371…`),
-tag 24 and all seven sections. Through pair eight, visits fell from
-37,584 to 23,245.
+Protected Cquery passed in 982 s (`7efc526e…`). Both lanes covered 184
+SourceTargets. The 13 committed tag 26 pairs preserved the same first
+11 pairs (`f6d49a89…`) as both the baseline and the unbatched run.
+Tag 24 and all seven sections agreed. Through pair 11, visits fell from
+37,310 to 31,674.
 
 Clean `359edc589` plus tree `a04da2b2c` passed the
 [installed launcher qualification](../../../../tests/v2_fixture_support/installed_repository_qualification/README.md)
@@ -357,8 +364,8 @@ Reuse the [installed lease and quota sweep](wp1225-installed-lease-quota-sweep-2
 daemon admission and generation checks (`81e444ef8`), and Host edits above.
 These cover repository-rule Execute. Pinned extension Execute (`74b6100c1`)
 requires admission. The installed diagnostic proves ordinary command
-custody through both launches and terminal owner revalidation. It stops
-before configured graph completion or publication.
+custody through owner revalidation and the configured hub request.
+Full graph completion and publication remain open.
 
 The Stage 10 action graph comparison and isolated REAPI fixed point follow
 the configured correctness gate. See [bootstrap readiness][readiness].

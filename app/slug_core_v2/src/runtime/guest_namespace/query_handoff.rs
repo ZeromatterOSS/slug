@@ -52,7 +52,7 @@ impl ActiveSelectedExtension<'_> {
         };
         let advanced = self.guard.command().selected_extension_process.dupe();
         let NativeCommandOutcome::Claimed(mut claim) =
-            self.drive_after_replay(root, &replay, records, true)?
+            self.drive_after_replay(root.clone(), &replay, records, true)?
         else {
             return Err(refused("missing_generate"));
         };
@@ -123,12 +123,16 @@ impl ActiveSelectedExtension<'_> {
             permit.check(active.guard.command(), &active.view, &replay)?;
             eprintln!("SLUG_LOCKED_GENERATE_DISPATCH ordinal=1");
             let mut observation = active.dispatch_selected_view(Some(&mut replay), false)?;
-            let (entries, validate_owner) =
+            let (entries, continuation) =
                 permit.finish(active.guard.command(), &active.view, &observation)?;
-            let owner = if validate_owner {
+            let owner = if let Some(continuation) = continuation {
                 let completed = active.record_selected_process(&mut observation, Some(&replay))?;
                 drop(observation);
-                Some(active.verify_owner(&completed, inputs)?)
+                let configured = match continuation {
+                    locked_query::OwnerContinuation::Discard => None,
+                    locked_query::OwnerContinuation::Configured => Some(&root),
+                };
+                Some(active.verify_owner(&completed, inputs, configured)?)
             } else {
                 None
             };
