@@ -46,6 +46,8 @@ pub(in crate::runtime::dice) use hub_files::HOST_CONSTRAINTS;
 pub(in crate::runtime::dice) use hub_files::HOST_REPO;
 pub(in crate::runtime::dice) use hub_files::JAVA_PROXY_REPO;
 pub(in crate::runtime::dice) use hub_files::JDK_REPO;
+pub(in crate::runtime::dice) use hub_files::REMOTE_JDKS;
+pub(in crate::runtime::dice) use hub_files::RemoteJdk;
 pub(in crate::runtime::dice) use hub_files::SHELL_REPO;
 pub(in crate::runtime::dice) use hub_files::WINSDK_REPO;
 pub(in crate::runtime::dice) use hub_files::jdk_message;

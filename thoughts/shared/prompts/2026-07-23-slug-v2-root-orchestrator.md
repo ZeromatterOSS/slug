@@ -15,10 +15,11 @@ smallest check that distinguishes a wrong value, missing observation or
 resource refusal. Correct the owning producer and verify the affected
 family before a full build. Keep protected and ordinary results separate.
 
-Use pinned Bazel 9.2 for compatibility and the existing NativeLink lane
-for local bootstrap. Use actiond for explicit VM checks. Consult the
-adoption roadmap only for a relevant gap and check license and provenance
-before reusing Zabel or Blaze code.
+Keep Slug Rust-native. Read Java toolchain declarations as build metadata.
+Never embed or launch a JVM for Slug semantics. Use pinned Bazel 9.2 as
+an external test oracle. Use NativeLink for local bootstrap and actiond
+for explicit VM checks. Consult the adoption roadmap only for a relevant
+gap and check license and provenance before reusing Zabel or Blaze code.
 
 Follow the skill through validation, review and scoped commits. Update
 the active check with revision, profile, command, measured delta and

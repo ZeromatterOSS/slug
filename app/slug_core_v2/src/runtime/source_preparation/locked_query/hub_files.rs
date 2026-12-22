@@ -40,6 +40,11 @@ pub(in crate::runtime::dice) use jdk_files::verify_jdk_build;
 pub(in crate::runtime::dice) use jdk_files::verify_jdk_prefix;
 pub(in crate::runtime::dice) use jdk_files::verify_jdk_spec;
 
+#[path = "remote_jdk.rs"]
+mod remote_jdk;
+pub(in crate::runtime::dice) use remote_jdk::REMOTE_JDKS;
+pub(in crate::runtime::dice) use remote_jdk::RemoteJdk;
+
 type Contents = SmallMap<Key, Value>;
 type Check<T> = Result<T, &'static str>;
 const HUB: &str = "rules_rust++crate+slug_crates";
@@ -234,6 +239,10 @@ enum Files<'a> {
     Shell,
     Apple,
     JavaProxy,
+    RemoteJdk {
+        repo: &'static str,
+        build: &'a str,
+    },
 }
 
 impl Files<'_> {
@@ -245,7 +254,8 @@ impl Files<'_> {
             | Self::Cc
             | Self::Shell
             | Self::Apple
-            | Self::JavaProxy => 0o755,
+            | Self::JavaProxy
+            | Self::RemoteJdk { .. } => 0o755,
         }
     }
 }
@@ -296,7 +306,16 @@ fn files(transcript: &RepositoryWorkspaceTranscript) -> Check<Files<'_>> {
             super::verify_toolchains_spec(spec)?;
             Ok(Files::Toolchains)
         }
-        _ => Err("unknown_generated_sequence"),
+        repo => {
+            let &row = REMOTE_JDKS
+                .iter()
+                .find(|row| row.repo == repo && row.ordinal == reservation.ordinal())
+                .ok_or("unknown_generated_sequence")?;
+            Ok(Files::RemoteJdk {
+                repo: row.repo,
+                build: row.checked_build(spec)?,
+            })
+        }
     }
 }
 
@@ -311,8 +330,17 @@ fn verify_file<'a>(
         }
         _ => Err("unexpected_generated_write"),
     };
+    let workspace;
     let (name, bytes) = match files {
         Files::Cc => return cc_template::verify(index, operation),
+        Files::RemoteJdk { repo, build } => match index {
+            0 => {
+                workspace = format!("workspace(name = \"{repo}\")\n");
+                ("WORKSPACE", workspace.as_bytes())
+            }
+            1 => ("BUILD.bazel", build.as_bytes()),
+            _ => return Err("unexpected_remote_jdk_index"),
+        },
         Files::Hub(contents) => match contents.get_index(index) {
             Some((Key::String(path), Value::String(text))) => (path.as_str(), text.as_bytes()),
             None if index == contents.len() => ("WORKSPACE.bazel", TRAILER),
@@ -429,6 +457,7 @@ pub(in crate::runtime::dice) fn verify_realization(
     let (writes, automatic) = match files {
         Files::Hub(contents) => (contents.len() + 1, false),
         Files::Toolchains => (TOOLCHAIN_FILES.len(), false),
+        Files::RemoteJdk { .. } => (2, false),
         Files::AutomaticBoundary { writes, .. } => (writes.len(), true),
         Files::Cc | Files::Shell | Files::Apple => (1, true),
         Files::JavaProxy => (2, true),
@@ -585,7 +614,7 @@ mod tests {
         }
     }
 
-    fn batch(
+    pub(super) fn batch(
         tx: &RepositoryWorkspaceTranscript,
         first: RepositoryWorkspaceOperation,
         tail: Vec<RepositoryWorkspaceOperation>,
@@ -638,7 +667,7 @@ mod tests {
         .unwrap()
     }
 
-    fn realize(tx: &RepositoryWorkspaceTranscript) -> SourcePreparationNeeds {
+    pub(super) fn realize(tx: &RepositoryWorkspaceTranscript) -> SourcePreparationNeeds {
         materialization(
             tx.realize_successful_repository_for_seal(tx.records().len())
                 .unwrap(),

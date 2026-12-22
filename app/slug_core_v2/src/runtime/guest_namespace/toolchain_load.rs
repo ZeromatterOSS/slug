@@ -35,6 +35,25 @@ pub(super) async fn registered_package(
     verify_build: impl FnOnce(&[u8]) -> Result<(), &'static str>,
     verify_registration: fn(&HostSelectedRegistrationPatterns) -> Result<(), &'static str>,
 ) -> Result<ObservedHostPackageInventory, NativeDemandSessionError> {
+    registered_package_with_read(
+        tx,
+        command,
+        reservation,
+        file,
+        |_, bytes| verify_build(bytes),
+        verify_registration,
+    )
+    .await
+}
+
+pub(super) async fn registered_package_with_read(
+    tx: &mut dice::DiceTransaction,
+    command: &NativeDemandCommand<'_>,
+    reservation: &RepositoryWorkspaceReservationDemand,
+    file: &'static str,
+    verify_build: impl FnOnce(&PathObservationDemand, &[u8]) -> Result<(), &'static str>,
+    verify_registration: fn(&HostSelectedRegistrationPatterns) -> Result<(), &'static str>,
+) -> Result<ObservedHostPackageInventory, NativeDemandSessionError> {
     let key = reservation.key();
     let build = file_writer::issued_file(command, reservation, file)?;
     // Capture the configured root's existing input before either witness runs.
@@ -43,7 +62,7 @@ pub(super) async fn registered_package(
     else {
         return Err(invalid("missing_configured_toolchain_build"));
     };
-    verify_build(bytes).map_err(invalid)?;
+    verify_build(&build, bytes).map_err(invalid)?;
 
     let patterns = HostSelectedRegistrationPatternsObservationKey::new(key.workspace().clone());
     let SourcePreparationOutcome::Complete(Ok(patterns)) = tx

@@ -79,6 +79,11 @@ The local JDK permit checks the 81 ordered calls and grants only ordinal
 six. Require absent `JAVA_HOME`, both missing `javac` leaves and a nonmutating
 negative `Exists` between the two writes. Bind the diagnostic to the
 reserved root and check both registrations without analyzing `:jdk`.
+The next test-only permit checks the 37 configuration packages in MODULE
+order. Match each original BUILD read to the issued repository and check
+the target and execution platforms separately. No permit covers a JDK
+archive. Slug reads these declarations in Rust and must never embed or
+launch a JVM to implement Bazel semantics.
 Compiler discovery and toolchain selection remain open.
 Locked archive acquisition checks the live offline command scope before
 and after I/O. The daemon retains its separate lifetime checks.

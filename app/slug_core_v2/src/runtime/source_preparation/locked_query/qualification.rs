@@ -60,6 +60,8 @@ pub(in crate::runtime::dice) struct ConfiguredReceipt {
     pub(in crate::runtime::dice) java_proxy: Option<FileReceipt>,
     pub(in crate::runtime::dice) local_jdk: Option<FileReceipt>,
     pub(in crate::runtime::dice) jdk_env_names: usize,
+    pub(in crate::runtime::dice) jdk_configs: usize,
+    pub(in crate::runtime::dice) jdk_config_batches: usize,
 }
 
 pub(in crate::runtime::dice) struct FileReceipt {

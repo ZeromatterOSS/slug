@@ -3,6 +3,7 @@ use slug_bzlmod_v2::RepoRuleId;
 use slug_loading_v2::HostSelectedExtensionOwnerCertificate;
 
 use super::*;
+use crate::runtime::dice::source_preparation::locked_query::REMOTE_JDKS;
 
 pub(super) const NAME: &str = "local_jdk";
 pub(super) const ORDINAL: usize = 6;
@@ -108,8 +109,19 @@ fn same_imports<'a>(
         .eq(expected.into_iter().map(|name| (name, name)))
 }
 
+// MODULE order differs from extension call order. The admitted slot belongs
+// to the config, never its immediately preceding http_archive.
+pub(super) fn registered_config(config: RemoteJdk) -> bool {
+    REMOTE_JDKS.contains(&config)
+        && config.ordinal > ORDINAL
+        && config.ordinal % 2 == 0
+        && config.name.strip_suffix("_toolchain_config_repo") == Some(config.archive)
+        && config.repo.strip_prefix(PREFIX) == Some(config.name)
+}
+
 pub(super) fn verify_calls(
     certificate: &HostSelectedExtensionOwnerCertificate,
+    selected: usize,
 ) -> Result<(), &'static str> {
     check_calls(
         certificate
@@ -124,6 +136,22 @@ pub(super) fn verify_calls(
             && mapping.entries().get(name) == Some(repo)
     }) {
         return Err("jdk_sibling_mapping");
+    }
+    if selected != ORDINAL {
+        let mut rows = certificate.iter();
+        let Some((archive, _, sibling, _)) =
+            rows.nth(selected.checked_sub(1).ok_or("missing_jdk_archive")?)
+        else {
+            return Err("missing_jdk_archive");
+        };
+        let Some((_, _, config, mapping)) = rows.next() else {
+            return Err("missing_jdk_config");
+        };
+        if config.strip_suffix("_toolchain_config_repo") != Some(sibling)
+            || mapping.entries().get(sibling) != Some(archive)
+        {
+            return Err("changed_jdk_archive_mapping");
+        }
     }
     Ok(())
 }
@@ -194,6 +222,54 @@ fn locked_local_jdk_reservation_requires_both_imports_and_the_exact_slot() {
 }
 
 #[test]
+fn locked_remote_jdk_reservation_rejects_archives_and_foreign_config_slots() {
+    let first = REMOTE_JDKS[0];
+    let second = REMOTE_JDKS[1];
+    assert_eq!((first.archive, first.ordinal), ("remote_jdk8_linux", 10));
+    assert_eq!(
+        (second.archive, second.ordinal),
+        ("remote_jdk8_linux_aarch64", 8)
+    );
+    assert!(registered_config(first));
+    for wrong in [
+        RemoteJdk {
+            ordinal: 9,
+            ..first
+        },
+        RemoteJdk {
+            ordinal: second.ordinal,
+            ..first
+        },
+        RemoteJdk {
+            name: first.archive,
+            repo: "rules_java++toolchains+remote_jdk8_linux",
+            ..first
+        },
+        RemoteJdk {
+            archive: second.archive,
+            ..first
+        },
+        RemoteJdk {
+            repo: JDK_REPO,
+            ..first
+        },
+        RemoteJdk {
+            cpu: second.cpu,
+            ..first
+        },
+    ] {
+        assert!(!registered_config(wrong));
+    }
+    check_reservation_route(
+        first.repo,
+        first.name,
+        first.ordinal,
+        REMOTE,
+        "_toolchain_config",
+    );
+}
+
+#[test]
 fn locked_local_jdk_reservation_checks_siblings_before_and_after_the_local_call() {
     let rule = |label: &str, name: &str| RepoRuleId {
         bzl_file: CanonicalLabel::parse(label).unwrap(),
@@ -235,6 +311,15 @@ fn locked_local_jdk_reservation_checks_siblings_before_and_after_the_local_call(
         check_calls(rows.iter().map(|(name, rule)| (name.as_str(), *rule)))
     };
     assert_eq!(check(&rows), Ok(()));
+    // Independent extension order above. Each MODULE row must select one
+    // distinct pair, even for names that differ only in architecture.
+    let mut seen = [false; 81];
+    for config in REMOTE_JDKS {
+        assert!(registered_config(config));
+        assert!(!std::mem::replace(&mut seen[config.ordinal], true));
+        assert_eq!(rows[config.ordinal - 1].0, config.archive);
+        assert_eq!(rows[config.ordinal].0, config.name);
+    }
     assert_eq!(check(&rows[..80]), Err("jdk_call_count"));
     for (a, b) in [(0, 5), (78, 80)] {
         rows.swap(a, b);

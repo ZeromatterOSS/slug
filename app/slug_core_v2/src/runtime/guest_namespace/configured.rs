@@ -10,6 +10,7 @@ use self::rule_source::Rule;
 use super::*;
 use crate::runtime::dice::source_preparation::locked_query::ConfiguredGoal;
 use crate::runtime::dice::source_preparation::locked_query::ConfiguredReceipt;
+use crate::runtime::dice::source_preparation::locked_query::REMOTE_JDKS;
 
 #[path = "apple_load.rs"]
 mod apple_load;
@@ -35,6 +36,8 @@ mod next_repository;
 mod registry_profile;
 #[path = "registry_read.rs"]
 mod registry_read;
+#[path = "remote_jdk_load.rs"]
+mod remote_jdk_load;
 #[path = "rule_environment.rs"]
 mod rule_environment;
 #[path = "rule_source.rs"]
@@ -61,6 +64,7 @@ enum Stage {
     Shell(Writer, PathObservationDemand),
     JavaProxy(Writer, PathObservationDemand),
     LocalJdk(Writer, PathObservationDemand),
+    RemoteJdk(Writer, PathObservationDemand, usize),
 }
 
 // The transaction authenticates exactly the next step. Only the drained
@@ -79,9 +83,36 @@ enum Grant {
     JavaProxy,
     LocalJdk,
     JdkWrite,
+    RemoteJdk(usize),
 }
 
 impl Grant {
+    // Registration order differs from the extension's call order. Admit
+    // only the next configuration, never its paired JDK archive.
+    async fn jdk_config(
+        tx: &mut dice::DiceTransaction,
+        command: &NativeDemandCommand<'_>,
+        need: &SourcePreparationNeeds,
+        index: usize,
+    ) -> Result<Self, NativeDemandSessionError> {
+        host_reservation::verify_remote_jdk(tx, command, need, REMOTE_JDKS[index]).await?;
+        Ok(Self::RemoteJdk(index))
+    }
+
+    fn reserve_jdk_config(
+        self,
+        command: &mut NativeDemandCommand<'_>,
+        need: &SourcePreparationNeeds,
+        expected: usize,
+    ) -> Result<Stage, NativeDemandSessionError> {
+        if !matches!(self, Self::RemoteJdk(index) if index == expected) {
+            return Err(refused("missing_remote_jdk_grant"));
+        }
+        let writer = Writer::reserve(command, need)?;
+        let build = remote_jdk_load::pending(command, &writer.reservation, REMOTE_JDKS[expected])?;
+        Ok(Stage::RemoteJdk(writer, build, expected))
+    }
+
     async fn archive(
         tx: &mut dice::DiceTransaction,
         command: &NativeDemandCommand<'_>,
@@ -275,10 +306,27 @@ impl Stage {
                 writer.check_stop(need)?;
                 jdk_load::verify(tx, command, &writer.reservation, module).await?;
                 next_repository::report_frontier(need, "LOCAL_JDK")?;
+                if goal >= ConfiguredGoal::ConsumeRemoteJdks {
+                    return Grant::jdk_config(tx, command, need, 0).await;
+                }
             }
             Self::LocalJdk(_, _) if !need.workspace_operations().is_empty() => {
                 jdk_lookup::verify(tx, command).await?;
                 return Ok(Grant::JdkWrite);
+            }
+            Self::RemoteJdk(writer, build, index) if writer.materialized => {
+                writer.check_stop(need)?;
+                let config = REMOTE_JDKS[*index];
+                remote_jdk_load::verify(tx, command, &writer.reservation, build, config).await?;
+                let next = *index + 1;
+                eprintln!(
+                    "SLUG_LOCKED_JDK_CONFIG count={next} ordinal={} repo={}",
+                    config.ordinal, config.repo
+                );
+                if next < REMOTE_JDKS.len() {
+                    return Grant::jdk_config(tx, command, need, next).await;
+                }
+                next_repository::report_frontier(need, "REMOTE_JDKS")?;
             }
             _ => {}
         }
@@ -315,6 +363,8 @@ pub(super) fn resume(
         java_proxy: None,
         local_jdk: None,
         jdk_env_names: 0,
+        jdk_configs: 0,
+        jdk_config_batches: 0,
     };
     loop {
         check(guard.command())?;
@@ -436,17 +486,18 @@ pub(super) fn resume(
         | Stage::FromArchive(writer, _, _)
         | Stage::Shell(writer, _)
         | Stage::JavaProxy(writer, _)
-        | Stage::LocalJdk(writer, _) = &mut stage
+        | Stage::LocalJdk(writer, _)
+        | Stage::RemoteJdk(writer, _, _) = &mut stage
             && !writer.materialized
         {
             if !need.repository_materializations().is_empty() {
-                refresh(command, scope)?;
+                refresh(command, scope.work_deadline())?;
                 check(command)?;
             }
             writer.advance(command, &need)?;
             continue;
         }
-        refresh(command, scope)?;
+        refresh(command, scope.work_deadline())?;
         check(command)?;
         if matches!(stage, Stage::Registry(..)) {
             receipt.registry_reads += 1;
@@ -578,7 +629,22 @@ pub(super) fn resume(
             }
             Stage::LocalJdk(writer, _) => {
                 receipt.local_jdk = Some(writer.receipt());
-                return Ok(receipt);
+                if goal == ConfiguredGoal::ConsumeLocalJdk {
+                    return Ok(receipt);
+                }
+                grant.reserve_jdk_config(command, &need, 0)?
+            }
+            Stage::RemoteJdk(writer, _, index) => {
+                let files = writer.receipt();
+                if index != receipt.jdk_configs || (files.files, files.records) != (2, 2) {
+                    return Err(refused("unexpected_jdk_config_progress"));
+                }
+                receipt.jdk_configs += 1;
+                receipt.jdk_config_batches += files.batches;
+                if receipt.jdk_configs == REMOTE_JDKS.len() {
+                    return Ok(receipt);
+                }
+                grant.reserve_jdk_config(command, &need, receipt.jdk_configs)?
             }
             // rules_cc is already present when its toolchain rule asks
             // for a snapshot. This sequence never issues that archive.
@@ -588,13 +654,80 @@ pub(super) fn resume(
 }
 
 fn refresh(
-    command: &mut NativeDemandCommand<'_>,
-    scope: &source_service::SourceServiceScope,
+    command: &NativeDemandCommand<'_>,
+    deadline: Instant,
 ) -> Result<(), NativeDemandSessionError> {
-    let prior = command.path_observations.dupe();
-    selected_scratch_source::refresh_after_progress(command, scope.work_deadline(), None)?;
-    if !prior.shares_observations(&command.path_observations) {
+    // This continuation can only accept the original observations. Compare
+    // the entire epoch so sealed source frames can be verified in place
+    // instead of acquiring their contents again at every repository boundary.
+    selected_scratch_source::active(command, deadline)?;
+    let prior = &command.path_observations;
+    let _credit = selected_scratch_source::reserve_raw_refresh(
+        command,
+        "observe_raw",
+        prior.observations().keys(),
+    )?;
+    let materializer = &command.runtime.repository_materializer;
+    let context = crate::runtime::source_attempt_context::SourceAttemptContext::need_paths(
+        materializer.workspace(),
+        Some(&command.repository_results),
+    );
+    selected_scratch_source::active(command, deadline)?;
+    let equal = materializer
+        .compare_native_certificate(
+            command.repository_session,
+            prior,
+            &mut |demand| context.report(demand),
+            &mut |scope, demand, record| context.report_charge(scope, demand, record),
+        )
+        .map_err(NativeDemandSessionError::Repository)?;
+    selected_scratch_source::active(command, deadline)?;
+    if equal != Some(true) {
         return Err(refused("changed_configured_paths"));
     }
     Ok(())
+}
+
+#[test]
+fn configured_refresh_rechecks_live_bytes_without_replacing_the_epoch() {
+    use selected_tool_source::tests::Fixture;
+    use selected_tool_source::tests::scratch_program;
+
+    let fixture = Fixture::new(&scratch_program(1));
+    let runtime = &fixture.runtime;
+    let mut guard = NativeDemandAbortGuard::new(
+        runtime
+            .begin_native_demand_command()
+            .unwrap()
+            .into_command(),
+    );
+    let command = guard.command.as_mut().unwrap();
+    let path = fixture.workspace.path().join("marker");
+    let demand = PathObservationDemand::new(
+        PathObservationNamespace::Host,
+        NormalizedAbsolutePath::new(path.clone()).unwrap(),
+        PathObservationOperation::FileBytes,
+    );
+    command.path_observations =
+        input_image_bridge::observe_command_paths(command, vec![demand]).unwrap();
+    let prior = command.path_observations.dupe();
+    let deadline = Instant::now() + std::time::Duration::from_secs(10);
+    let budget = runtime.image_resources.descriptor_budget();
+    let held = budget
+        .try_reserve(budget.limit_bytes() - budget.used_bytes())
+        .unwrap();
+    assert!(refresh(command, deadline).is_err());
+    drop(held);
+    assert!(refresh(command, Instant::now()).is_err());
+    refresh(command, deadline).unwrap();
+    std::fs::write(&path, b"edited").unwrap();
+    assert!(matches!(
+        refresh(command, deadline),
+        Err(NativeDemandSessionError::SelectedExtensionCheckpointRefused { reason, .. })
+            if reason == "changed_configured_paths"
+    ));
+    assert!(command.path_observations.shares_observations(&prior));
+    std::fs::write(&path, b"marker").unwrap();
+    refresh(command, deadline).unwrap();
+    guard.discard().unwrap();
 }

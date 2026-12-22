@@ -869,6 +869,12 @@ fn installed_ordinary_consumes_locked_local_jdk_and_discards() {
     check_ordinary_platform(ConfiguredGoal::ConsumeLocalJdk);
 }
 
+#[test]
+#[ignore = "requires the offline self-workspace and reviewed remote JDK configuration policy"]
+fn installed_ordinary_consumes_locked_remote_jdks_and_discards() {
+    check_ordinary_platform(ConfiguredGoal::ConsumeRemoteJdks);
+}
+
 fn check_ordinary_platform(goal: ConfiguredGoal) {
     let fixture = manifest();
     let (profile, field, sha, name) = match goal {
@@ -931,6 +937,12 @@ fn check_ordinary_platform(goal: ConfiguredGoal) {
             "local_jdk_admission",
             "local_jdk_admission_sha256",
             "LOCAL_JDK",
+        ),
+        ConfiguredGoal::ConsumeRemoteJdks => (
+            "installed_locked_remote_jdks",
+            "remote_jdks_admission",
+            "remote_jdks_admission_sha256",
+            "REMOTE_JDKS",
         ),
         _ => unreachable!(),
     };
@@ -1043,6 +1055,16 @@ fn check_ordinary_platform(goal: ConfiguredGoal) {
         );
     } else {
         assert_eq!(graph.jdk_env_names, 0);
+    }
+    if goal >= ConfiguredGoal::ConsumeRemoteJdks {
+        assert_eq!(graph.jdk_configs, 37);
+        assert!((37..=74).contains(&graph.jdk_config_batches));
+        detail.push_str(&format!(
+            " jdk_configs=37 jdk_config_files=74 jdk_config_batches={} jdk_config_toolchains=74",
+            graph.jdk_config_batches
+        ));
+    } else {
+        assert_eq!((graph.jdk_configs, graph.jdk_config_batches), (0, 0));
     }
     println!(
         "SLUG_CONSUMED_{name} ordinals=0,1 entries={} repositories=455 watches={} events={} path_retries={} hub_ordinal={} files={} batches={} load=defs.bzl registry_reads={} host_files={} host_batches={} constraints=x86_64,linux{detail} discarded=true elapsed_ms={}",
