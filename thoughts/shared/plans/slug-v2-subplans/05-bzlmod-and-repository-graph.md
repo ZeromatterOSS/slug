@@ -49,9 +49,12 @@ authorizes locked Query and Generate and captures 903 entries. Separate
 owner admission permits replay through the terminal certificate on the
 same offline writer. Check the hub and 454 locked spokes, selected inputs,
 watch digests and ordered warning batch before discard. The configured
-check stops at the certified hub reservation. Only the separate hub
-permit allows ordered File progress and provisional issuance. Verify
-the CLI's direct `defs.bzl` load against that generation before discard.
+check stops at the certified hub reservation. The hub permit allows
+ordered File progress, provisional issuance and the CLI's direct
+`defs.bzl` load. The registry permit also allows the pinned `platforms`
+archive. Verify the root's fresh read in that generation before discard.
+Locked archive acquisition checks the live offline command scope before
+and after I/O. The daemon retains its separate lifetime checks.
 
 The protected 54 s run reaches `WorkDeadline` after two writer handoffs and
 24 source attempts. The graph starts 784 computations with 399 singleton path

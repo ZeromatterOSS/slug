@@ -10539,6 +10539,24 @@ impl NativeDemandCommand<'_> {
         allow_workspace_stage_handoff: bool,
     ) -> Result<NativeDemandProgress, NativeDemandSessionError> {
         self.validate_source_progress(needs)?;
+        // Bind every archive in the locked command, including those reached
+        // while discovering the first process. Other installed commands can
+        // own an offline scope too, with different repository policies.
+        let locked = self
+            .selected_extension_process
+            .as_ref()
+            .is_some_and(|input| input.prepares_scratch_child() || input.is_scratch_child_pair());
+        if locked
+            && (!needs.repository_filesystem_operations().is_empty()
+                || needs.repository_materializations().values().any(|request| {
+                    matches!(
+                        request.kind,
+                        RepositoryMaterializationKind::GeneratedFilesystemEffects(_)
+                    )
+                }))
+        {
+            return Err(NativeDemandSessionError::SelectedExtensionProcessRefused);
+        }
         if allow_workspace_stage_handoff {
             #[cfg(all(
                 target_os = "linux",
@@ -10634,6 +10652,23 @@ impl NativeDemandCommand<'_> {
                                 self.inputs.generations.repository,
                                 self.runtime.source_scope(),
                                 materialized,
+                            )
+                            .map_err(NativeDemandSessionError::Repository)?
+                    } else if locked
+                        && matches!(request.kind, RepositoryMaterializationKind::Immutable)
+                    {
+                        if !self.owns_command_scope {
+                            return Err(NativeDemandSessionError::SelectedExtensionProcessRefused);
+                        }
+                        self.runtime
+                            .repository_materializer
+                            .materialize_native_offline_with_distdirs(
+                                self.repository_session,
+                                request.clone(),
+                                self.inputs.generations.repository,
+                                &self.runtime.runtime,
+                                self.extension_discovery_scope()?,
+                                &self.inputs.request.archive_distdirs,
                             )
                             .map_err(NativeDemandSessionError::Repository)?
                     } else {

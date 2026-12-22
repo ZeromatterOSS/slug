@@ -56,6 +56,14 @@ use slug_workspace_v2::PathObservationOperation;
 use slug_workspace_v2::PathObservationResult;
 use slug_workspace_v2::PathOperationResult;
 
+#[cfg(all(
+    test,
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+#[path = "repository_io/command_archive_tests.rs"]
+mod command_archive_tests;
 mod command_scope;
 mod local_request;
 pub(in crate::runtime) mod physical_roots;
@@ -1044,7 +1052,35 @@ impl RepositoryMaterializer {
         scope: Option<&Arc<SourceServiceScope>>,
         materialize: impl FnOnce() -> RepositoryMaterializationAttempt,
     ) -> Result<RepositoryMaterializationResultEpoch, RepositorySessionError> {
+        self.materialize_with_acquisition(token, request, generation, scope, None, materialize)
+    }
+
+    fn materialize_with_acquisition(
+        &self,
+        token: RepositorySessionToken,
+        request: Arc<RepositoryMaterializationRequest>,
+        generation: RepositoryMaterializationGeneration,
+        scope: Option<&Arc<SourceServiceScope>>,
+        acquisition: Option<&Arc<SourceServiceScope>>,
+        materialize: impl FnOnce() -> RepositoryMaterializationAttempt,
+    ) -> Result<RepositoryMaterializationResultEpoch, RepositorySessionError> {
         self.check_source_scope(scope)?;
+        // Keep the daemon's fixed identity separate from the one-command
+        // acquisition lease. Recheck the latter under the session lock both
+        // before reuse and before adopting a new generation.
+        let check_acquisition = |active: &ActiveRepositorySession| {
+            if let Some(owner) = acquisition {
+                if !command_scope::scope_is_current(active, Some(owner)) {
+                    return Err(RepositorySessionError::SourceService(
+                        SourceServiceError::ForeignScope,
+                    ));
+                }
+                owner
+                    .check_acquisition()
+                    .map_err(RepositorySessionError::SourceService)?;
+            }
+            Ok(())
+        };
         // General physical success is accepted only through the closed native
         // seal receipt. This guard also precedes replay and arbitrary closures.
         if matches!(
@@ -1064,6 +1100,7 @@ impl RepositoryMaterializer {
                 .expect("repository materializer mutex poisoned");
             self.check_source_scope(scope)?;
             let active = matching_validated_active_mut(&mut state, token)?;
+            check_acquisition(active)?;
             if let Some(existing) = active
                 .entries
                 .iter()
@@ -1091,7 +1128,13 @@ impl RepositoryMaterializer {
         // Pin typed legacy symlink sources before effects run. An actor
         // discard during IO cannot retire their transitive data dependencies.
         let dependencies = self.legacy_dependencies(token, &request)?;
+        if let Some(owner) = acquisition {
+            self.check_command_acquisition(token, owner)?;
+        }
         let attempt = materialize();
+        if let Some(owner) = acquisition {
+            self.check_command_acquisition(token, owner)?;
+        }
         let prepared = match attempt {
             RepositoryMaterializationAttempt::Immutable { bytes, root } => {
                 let identity = source_identity(&bytes);
@@ -1163,6 +1206,7 @@ impl RepositoryMaterializer {
         matching_validated_active(&state, token)?;
         self.check_source_scope(scope)?;
         let active = matching_validated_active(&state, token)?;
+        check_acquisition(active)?;
         let mut inherited = None;
         if let Some(existing) = active
             .entries
@@ -1386,6 +1430,47 @@ impl RepositoryMaterializer {
                 archive_distdirs,
             )
         })
+    }
+
+    /// A locked child runs on a normal daemon with no permanent acquisition
+    /// scope. Never fall through to the unscoped native transport on a miss.
+    pub(super) fn materialize_native_offline_with_distdirs(
+        &self,
+        token: RepositorySessionToken,
+        request: Arc<RepositoryMaterializationRequest>,
+        generation: RepositoryMaterializationGeneration,
+        runtime: &tokio::runtime::Runtime,
+        owner: &Arc<SourceServiceScope>,
+        archive_distdirs: &super::ArchiveDistdirPolicy,
+    ) -> Result<RepositoryMaterializationResultEpoch, RepositorySessionError> {
+        self.check_source_scope(None)?;
+        self.check_command_acquisition(token, owner)?;
+        if owner.limits().allow_network {
+            return Err(RepositorySessionError::SourceService(
+                SourceServiceError::ForeignScope,
+            ));
+        }
+        validate_native_request(&self.workspace, &request)?;
+        if !matches!(request.kind, RepositoryMaterializationKind::Immutable) {
+            return Err(RepositorySessionError::KindMismatch);
+        }
+        self.materialize_with_acquisition(
+            token,
+            request.clone(),
+            generation,
+            None,
+            Some(owner),
+            || {
+                materialize_native_attempt_with_runtime(
+                    self.workspace.as_path(),
+                    &request,
+                    runtime,
+                    &|| self.session_is_active(token) && owner.check_acquisition().is_ok(),
+                    Some(owner),
+                    archive_distdirs,
+                )
+            },
+        )
     }
 
     pub(super) fn materialize_completed_archive(

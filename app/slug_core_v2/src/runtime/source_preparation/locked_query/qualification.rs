@@ -23,6 +23,7 @@ pub(in crate::runtime::dice) enum LockedQueryRequest {
     ValidateOwner(&'static [u8]),
     ResumeConfigured(&'static [u8]),
     ConsumeHub(&'static [u8]),
+    ConsumeRegistry(&'static [u8]),
 }
 
 pub(in crate::runtime::dice) enum OwnerContinuation {
@@ -33,6 +34,7 @@ pub(in crate::runtime::dice) enum OwnerContinuation {
 pub(in crate::runtime::dice) enum ConfiguredGoal {
     ObserveReservation,
     ConsumeHub,
+    ConsumeRegistry,
 }
 
 // Only counts can leave the discarded command.
@@ -51,6 +53,7 @@ pub(in crate::runtime::dice) struct ConfiguredReceipt {
     pub(in crate::runtime::dice) path_retries: usize,
     pub(in crate::runtime::dice) ordinal: usize,
     pub(in crate::runtime::dice) hub: Option<HubReceipt>,
+    pub(in crate::runtime::dice) registry_reads: usize,
 }
 
 pub(in crate::runtime::dice) struct HubReceipt {

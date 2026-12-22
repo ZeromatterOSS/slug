@@ -62,6 +62,12 @@ impl Approval {
                     ConfiguredGoal::ConsumeHub,
                 ))),
             ),
+            LockedQueryRequest::ConsumeRegistry(bytes) => (
+                InstalledCqueryAdmission::parse_locked_registry(bytes, expected()?),
+                Some(Launch::Owner(OwnerContinuation::Configured(
+                    ConfiguredGoal::ConsumeRegistry,
+                ))),
+            ),
         };
         Ok((
             policy.map_err(NativeDemandSessionError::Computation)?,

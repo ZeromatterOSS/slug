@@ -118,9 +118,10 @@ impl Hub {
         Ok(())
     }
 
-    pub(super) fn receipt(&self, path_retries: usize) -> ConfiguredReceipt {
+    pub(super) fn receipt(&self, path_retries: usize, registry_reads: usize) -> ConfiguredReceipt {
         ConfiguredReceipt {
             path_retries,
+            registry_reads,
             ordinal: self.reservation.key().ordinal(),
             hub: Some(locked_query::HubReceipt {
                 files: self.files,
