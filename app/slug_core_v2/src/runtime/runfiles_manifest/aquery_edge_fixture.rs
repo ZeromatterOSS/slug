@@ -875,6 +875,12 @@ fn installed_ordinary_consumes_locked_remote_jdks_and_discards() {
     check_ordinary_platform(ConfiguredGoal::ConsumeRemoteJdks);
 }
 
+#[test]
+#[ignore = "requires the offline self-workspace and reviewed Python extension policy"]
+fn installed_ordinary_consumes_locked_python_and_discards() {
+    check_ordinary_platform(ConfiguredGoal::ConsumePython);
+}
+
 fn check_ordinary_platform(goal: ConfiguredGoal) {
     let fixture = manifest();
     let (profile, field, sha, name) = match goal {
@@ -944,6 +950,12 @@ fn check_ordinary_platform(goal: ConfiguredGoal) {
             "remote_jdks_admission_sha256",
             "REMOTE_JDKS",
         ),
+        ConfiguredGoal::ConsumePython => (
+            "installed_locked_python",
+            "python_admission",
+            "python_admission_sha256",
+            "PYTHON",
+        ),
         _ => unreachable!(),
     };
     assert_eq!(fixture["production_edge_profile"], profile);
@@ -957,7 +969,9 @@ fn check_ordinary_platform(goal: ConfiguredGoal) {
     let graph = owner.configured.expect("verified configured request");
     let hub = graph.hub.expect("verified CLI direct load");
     let host = graph.host.expect("verified host constraints");
-    if goal >= ConfiguredGoal::ConsumeProtoJava {
+    if goal >= ConfiguredGoal::ConsumePython {
+        assert_eq!(graph.registry_reads, 6);
+    } else if goal >= ConfiguredGoal::ConsumeProtoJava {
         assert_eq!(graph.registry_reads, 5);
     } else if goal >= ConfiguredGoal::ConsumeApple {
         assert_eq!(graph.registry_reads, 3);
@@ -1065,6 +1079,12 @@ fn check_ordinary_platform(goal: ConfiguredGoal) {
         ));
     } else {
         assert_eq!((graph.jdk_configs, graph.jdk_config_batches), (0, 0));
+    }
+    if goal >= ConfiguredGoal::ConsumePython {
+        assert_eq!(graph.python_env_names, 3);
+        detail.push_str(" python_env_names=3");
+    } else {
+        assert_eq!(graph.python_env_names, 0);
     }
     println!(
         "SLUG_CONSUMED_{name} ordinals=0,1 entries={} repositories=455 watches={} events={} path_retries={} hub_ordinal={} files={} batches={} load=defs.bzl registry_reads={} host_files={} host_batches={} constraints=x86_64,linux{detail} discarded=true elapsed_ms={}",

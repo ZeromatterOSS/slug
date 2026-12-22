@@ -57,6 +57,8 @@ use crate::runtime::dice::source_preparation::locked_query::verify_winsdk_spec;
 
 #[path = "jdk_reservation.rs"]
 mod jdk;
+#[path = "python_registration.rs"]
+mod python;
 
 const NAME: &str = "host_platform";
 const TOOLCHAINS: &str = "rust_toolchains";
@@ -116,6 +118,15 @@ pub(super) async fn verify(
     need: &SourcePreparationNeeds,
 ) -> Result<(), NativeDemandSessionError> {
     verify_selected(tx, command, need, Selection::Host).await
+}
+
+// This check stops at the reservation. It grants no hub operations.
+pub(super) async fn verify_python(
+    tx: &mut dice::DiceTransaction,
+    command: &NativeDemandCommand<'_>,
+    need: &SourcePreparationNeeds,
+) -> Result<(), NativeDemandSessionError> {
+    python::verify(tx, command, need).await
 }
 
 pub(super) async fn verify_toolchains(

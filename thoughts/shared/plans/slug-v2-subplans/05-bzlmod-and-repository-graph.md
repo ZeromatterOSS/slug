@@ -85,6 +85,12 @@ the target and execution platforms separately. No permit covers a JDK
 archive. Slug reads these declarations in Rust and must never embed or
 launch a JVM to implement Bazel semantics.
 Compiler discovery and toolchain selection remain open.
+
+For `rules_python` 1.7.0, verify the [patched archive](../../../../tests/v2_oracle/fixtures/configured-cli-authentic/fixture.toml#L279-L307)
+and both extension reads before advancing the declared environment name
+and each dynamic name separately. Match the mapped wildcard, rule source
+and complete owner request to the sole fresh Python hub reservation.
+This permit ends before creating the workspace.
 Locked archive acquisition checks the live offline command scope before
 and after I/O. The daemon retains its separate lifetime checks.
 

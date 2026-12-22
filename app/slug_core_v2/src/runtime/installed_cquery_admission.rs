@@ -54,6 +54,7 @@ pub(super) enum ConfiguredGoal {
     ConsumeJavaProxy,
     ConsumeLocalJdk,
     ConsumeRemoteJdks,
+    ConsumePython,
 }
 
 pub(super) struct InstalledCqueryAdmission {
@@ -316,6 +317,10 @@ impl InstalledCqueryAdmission {
                 "slug-locked-remote-jdks-v1\n",
                 "missing locked remote jdks authorization",
             ),
+            ConsumePython => (
+                "slug-locked-python-v1\n",
+                "missing locked python authorization",
+            ),
         };
         let body = bytes.strip_prefix(prefix.as_bytes()).context(reason)?;
         Self::parse_locked_pair(body, expected)
@@ -540,6 +545,7 @@ fn locked_pair_launch_requires_its_own_envelope_and_both_pins() {
         (ConsumeJavaProxy, "slug-locked-java-proxy-v1\n"),
         (ConsumeLocalJdk, "slug-locked-local-jdk-v1\n"),
         (ConsumeRemoteJdks, "slug-locked-remote-jdks-v1\n"),
+        (ConsumePython, "slug-locked-python-v1\n"),
     ];
     for (goal, header) in goals {
         let parse =

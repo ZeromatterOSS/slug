@@ -140,6 +140,147 @@ pub(super) fn retry(
     Ok(true)
 }
 
+// rules_python 1.7.0 declares the first name in python/private/python.bzl:1385.
+// Its logger then calls getenv twice in repo_utils.bzl:32,57. Loading requests
+// one missing name per replay, before the extension publishes any repository.
+const PYTHON: [&str; 3] = [
+    "RULES_PYTHON_BZLMOD_DEBUG",
+    "RULES_PYTHON_REPO_DEBUG",
+    "RULES_PYTHON_REPO_DEBUG_VERBOSITY",
+];
+
+fn python_prefix(
+    env: &RepositoryEnvironmentSnapshot,
+    known: &RepositoryEnvironmentNameFrontier,
+    observed: usize,
+) -> bool {
+    observed <= PYTHON.len()
+        && PYTHON.iter().enumerate().all(|(index, name)| {
+            env.get(name).is_none() && known.contains(name) == (index < observed)
+        })
+}
+
+pub(super) fn retry_python(
+    command: &mut NativeDemandCommand<'_>,
+    need: &SourcePreparationNeeds,
+    observed: &mut usize,
+) -> Result<bool, NativeDemandSessionError> {
+    let matches = |command: &NativeDemandCommand<'_>, count| {
+        python_prefix(
+            &command.inputs.request.repository_environment,
+            &command.repository_environment_frontier,
+            count,
+        )
+    };
+    if !matches(command, *observed) {
+        return Err(refused("unexpected_python_environment"));
+    }
+    let Some(&name) = PYTHON.get(*observed) else {
+        return if need.repository_environment().is_none() {
+            Ok(false)
+        } else {
+            Err(refused("late_python_environment"))
+        };
+    };
+    let mut added = 0;
+    if !retry(command, need, &[name], false, &mut added)?
+        || added != 1
+        || !matches(command, *observed + 1)
+    {
+        return Err(refused("incomplete_python_retry"));
+    }
+    *observed += 1;
+    Ok(true)
+}
+
+#[test]
+fn locked_python_environment_requires_successive_singletons_before_handoff() {
+    use slug_bzlmod_v2::NeedRepositoryEnvironmentNames;
+    use slug_workspace_v2::NeedPathObservations;
+    use slug_workspace_v2::PathObservationDemand;
+    use slug_workspace_v2::PathObservationNamespace;
+    use slug_workspace_v2::PathObservationOperation;
+
+    use super::NativeDemandAbortGuard;
+    use super::selected_tool_source::tests::Fixture;
+    use super::selected_tool_source::tests::scratch_program;
+
+    let fixture = Fixture::new(&scratch_program(1));
+    let runtime = &fixture.runtime;
+    let workspace = runtime.repository_materializer.workspace();
+    let mut guard = NativeDemandAbortGuard::new(
+        runtime
+            .begin_native_demand_command()
+            .unwrap()
+            .into_command(),
+    );
+    let command = guard.command.as_mut().unwrap();
+    let need = |root: &NormalizedAbsolutePath, names: &[&str]| {
+        let names = RepositoryEnvironmentNameFrontier::from_unsorted(
+            names.iter().map(|name| (*name).into()),
+        );
+        SourcePreparationNeeds::environment(
+            NeedRepositoryEnvironmentNames::new(root.clone(), names).unwrap(),
+        )
+    };
+    let other =
+        SourcePreparationNeeds::path(NeedPathObservations::singleton(PathObservationDemand::new(
+            PathObservationNamespace::Host,
+            workspace.clone(),
+            PathObservationOperation::Lstat,
+        )));
+    let mut observed = 0;
+    for (index, name) in PYTHON.iter().enumerate() {
+        let exact = need(workspace, &[*name]);
+        let before = command.repository_environment_frontier.clone();
+        for wrong in [
+            other.clone(),
+            need(workspace, &PYTHON),
+            need(workspace, &["NETRC"]),
+            need(workspace, &[PYTHON[(index + 1) % PYTHON.len()]]),
+            need(&NormalizedAbsolutePath::new("/other").unwrap(), &[*name]),
+            exact.try_union(&other).unwrap(),
+        ] {
+            assert!(retry_python(command, &wrong, &mut observed).is_err());
+            assert_eq!(observed, index);
+            assert_eq!(command.repository_environment_frontier, before);
+        }
+        assert!(retry_python(command, &exact, &mut observed).unwrap());
+        assert!(retry_python(command, &exact, &mut observed).is_err());
+        assert_eq!(observed, index + 1);
+    }
+    assert!(!retry_python(command, &other, &mut observed).unwrap());
+    assert_eq!(observed, 3);
+    guard.discard().unwrap();
+}
+
+#[test]
+fn locked_python_environment_rejects_present_values_and_incomplete_prefixes() {
+    use slug_bzlmod_v2::RepositoryEnvironmentEntry as Entry;
+
+    let empty = RepositoryEnvironmentSnapshot::empty();
+    let known = |names: &[&str]| {
+        RepositoryEnvironmentNameFrontier::from_unsorted(names.iter().map(|key| (*key).into()))
+    };
+    for count in 0..=PYTHON.len() {
+        let prefix = known(&PYTHON[..count]);
+        assert!(python_prefix(&empty, &prefix, count));
+        assert!(!python_prefix(&empty, &prefix, count + 1));
+        if count > 0 {
+            assert!(!python_prefix(&empty, &prefix, count - 1));
+        }
+        for name in PYTHON {
+            for value in ["", "0", "1"] {
+                let env =
+                    RepositoryEnvironmentSnapshot::from_canonical(vec![Entry::new(name, value)])
+                        .unwrap();
+                assert!(!python_prefix(&env, &prefix, count));
+            }
+        }
+    }
+    assert!(!python_prefix(&empty, &known(&[PYTHON[1]]), 1));
+}
+
 #[test]
 fn locked_jdk_environment_requires_absent_home_and_the_reviewed_path() {
     use slug_bzlmod_v2::NeedRepositoryEnvironmentNames;

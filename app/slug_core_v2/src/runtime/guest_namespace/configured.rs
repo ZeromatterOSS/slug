@@ -327,6 +327,13 @@ impl Stage {
                     return Grant::jdk_config(tx, command, need, next).await;
                 }
                 next_repository::report_frontier(need, "REMOTE_JDKS")?;
+                if goal >= ConfiguredGoal::ConsumePython {
+                    return Grant::archive(tx, command, need, Profile::RulesPython).await;
+                }
+            }
+            Self::Registry(Profile::RulesPython, _) if need.repository_environment().is_none() => {
+                next_repository::report_frontier(need, "PYTHON")?;
+                host_reservation::verify_python(tx, command, need).await?;
             }
             _ => {}
         }
@@ -365,6 +372,7 @@ pub(super) fn resume(
         jdk_env_names: 0,
         jdk_configs: 0,
         jdk_config_batches: 0,
+        python_env_names: 0,
     };
     loop {
         check(guard.command())?;
@@ -417,6 +425,13 @@ pub(super) fn resume(
         }
         let command = guard.command.as_mut().expect("live configured command");
         match &mut stage {
+            Stage::Registry(Profile::RulesPython, _) => {
+                // The extension requests its declared and dynamic names
+                // separately. Drain each transaction before supplying one.
+                if rule_environment::retry_python(command, &need, &mut receipt.python_env_names)? {
+                    continue;
+                }
+            }
             Stage::WinSdk(writer) if !writer.materialized => {
                 if rule_environment::retry(
                     command,
@@ -642,10 +657,15 @@ pub(super) fn resume(
                 receipt.jdk_configs += 1;
                 receipt.jdk_config_batches += files.batches;
                 if receipt.jdk_configs == REMOTE_JDKS.len() {
-                    return Ok(receipt);
+                    if goal == ConfiguredGoal::ConsumeRemoteJdks {
+                        return Ok(receipt);
+                    }
+                    grant.issue(Profile::RulesPython, command, &need, &check)?
+                } else {
+                    grant.reserve_jdk_config(command, &need, receipt.jdk_configs)?
                 }
-                grant.reserve_jdk_config(command, &need, receipt.jdk_configs)?
             }
+            Stage::Registry(Profile::RulesPython, _) => return Ok(receipt),
             // rules_cc is already present when its toolchain rule asks
             // for a snapshot. This sequence never issues that archive.
             Stage::Registry(Profile::RulesCc, _) => return Err(refused("unexpected_cc_archive")),

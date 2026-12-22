@@ -89,6 +89,7 @@ impl Issued {
                     "apple_support+" => APPLE_FILES,
                     "protobuf+" => PROTOBUF_FILES,
                     "rules_java+" => JAVA_FILES,
+                    "rules_python+" => PYTHON_FILES,
                     _ => return Err(refused("unexpected_archive")),
                 },
                 candidates: Vec::new(),
@@ -210,6 +211,20 @@ pub(super) const JAVA_BUILD: BaseFile = BaseFile {
     len: 15_306,
     sha256: "b23a9b08e5928120d2d3f3a559b9c54f8472cabf1a4b99baf7cc6f29886a9b73",
 };
+
+// The public extension re-exports the private implementation in rules_python 1.7.0.
+pub(super) const PYTHON_FILES: &[BaseFile] = &[
+    BaseFile {
+        path: "python/extensions/python.bzl",
+        len: 1_634,
+        sha256: "44b745f68257e826680dd370ec71de653c4c9d1a6c9050262a569e3e5c32b568",
+    },
+    BaseFile {
+        path: "python/private/python.bzl",
+        len: 54_960,
+        sha256: "d9ade73ad9107f5ee9f8021382cd85791e85c903acac152a84b9245e5bd738fd",
+    },
+];
 
 struct Reads {
     root: NormalizedAbsolutePath,
@@ -423,6 +438,20 @@ fn locked_java_read_requires_its_own_toolchains_build() {
             ("/repo/bazel/private/toolchains/BUILD.bazel", 0),
             ("/repo/toolchains/BUILD.bazel", 0),
             ("/repo/toolchains/BUILD", 1),
+        ],
+    );
+}
+
+#[test]
+fn locked_python_read_requires_both_extension_sources() {
+    check_load_chain(
+        PYTHON_FILES,
+        &[
+            ("/repo/python/extensions/config.bzl", 0),
+            ("/repo/python/extensions/python.bzl", 1),
+            ("/repo/python/extensions/python.bzl", 1),
+            ("/repo/python/private/pythons_hub.bzl", 1),
+            ("/repo/python/private/python.bzl", 2),
         ],
     );
 }

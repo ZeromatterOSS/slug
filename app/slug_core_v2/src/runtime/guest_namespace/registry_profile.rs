@@ -34,6 +34,7 @@ pub(super) enum Profile {
     Apple,
     Protobuf,
     RulesJava,
+    RulesPython,
 }
 
 struct Pins {
@@ -125,6 +126,19 @@ impl Profile {
                 archive_sha: "4e1a28a25c2efa53500c928d22ceffbc505dd95b335a2d025836a293b592212f",
                 module_sha: "ee63f27e36a3fada80342869361182f120a9819c74320e8e65b1e04ba0cd7a9d",
                 version_patch_sha: None,
+            },
+            Self::RulesPython => Pins {
+                repo: "rules_python+",
+                module: ("rules_python", "1.7.0"),
+                strip_prefix: "rules_python-1.7.0",
+                mirrored: true,
+                overlays: &[],
+                archive: "https://github.com/bazel-contrib/rules_python/releases/download/1.7.0/rules_python-1.7.0.tar.gz",
+                archive_sha: "f609f341d6e9090b981b3f45324d05a819fd7a5a56434f849c761971ce2c47da",
+                module_sha: "d01f995ecd137abf30238ad9ce97f8fc3ac57289c8b24bd0bf53324d937a14f8",
+                version_patch_sha: Some(
+                    "a9ffb62ba1d8e9ebad5225bd2cde6e8ff20688060fff8d14133ca9bb237fb48b",
+                ),
             },
         }
     }
@@ -341,6 +355,7 @@ mod tests {
             Profile::Apple,
             Profile::Protobuf,
             Profile::RulesJava,
+            Profile::RulesPython,
         ] {
             check_mirror(row);
         }
@@ -451,6 +466,39 @@ mod tests {
             "rules_cc-0.2.17",
             "sha256-qJhFrVLLA4ReXFfrdKUNH7S8NON3VVrW3AjQC0YL95k=",
         );
+    }
+
+    #[test]
+    fn locked_python_profile_requires_the_patched_registry_module() {
+        let row = Profile::RulesPython;
+        check_patch(
+            row,
+            "rules_python-1.7.0",
+            "sha256-qf+2K6HY6eutUiW9LN5uj/IGiAYP/40UEzypuyN/tIs=",
+        );
+        let pair = RegistryUrls::new([BASE, REGISTRY]);
+        let mut req = expected(row, REGISTRY);
+        assert_eq!(
+            req.repo_spec.attributes.get("integrity"),
+            Some(&Value::String(
+                "sha256-9gnzQdbpCQuYGz9FMk0FqBn9elpWQ0+EnHYZcc4sR9o=".into()
+            ))
+        );
+        for pins in [
+            Pins {
+                // The archive's MODULE declares 0.0.0 before the version patch.
+                module_sha: "66055eda07edd4446faaa3fa7868810cafc0c9224c929be04dfc433194c007de",
+                ..row.pins()
+            },
+            Pins {
+                overlays: &OVERLAYS,
+                ..row.pins()
+            },
+        ] {
+            req.repo_spec = profile(pins, REGISTRY).unwrap();
+            assert!(parse_archive_plan(&req.repo_spec).is_ok());
+            assert!(row.check(&pair, &req).is_err());
+        }
     }
 
     #[test]

@@ -6,13 +6,13 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 
 ## Next check
 
-Continue at the single `@@rules_python+` request. Match the 1.7.0 archive,
-mirror order and version patch to the [offline profile](../../../../tests/v2_oracle/fixtures/configured-cli-authentic/fixture.toml#L279-L307)
-and lockfile. Verify the original root reads `python/extensions/python.bzl`
-and `python/private/python.bzl` from the issued generation. Check any
-declared and dynamic environment requests separately. Trace the module's
-`@pythons_hub//:all` registration only if reached. Stop at the first
-unapproved request.
+Continue at `@@rules_python++python+pythons_hub`. Check the issued
+`hub_repo` arguments before reserving its workspace. Verify the three
+0644 writes in order (`BUILD.bazel`, `interpreters.bzl`, `versions.bzl`)
+and the separate empty `REPO.bazel`. Require the root's fresh BUILD
+read. If the package loads, compare the ten platform suites and their
+runtime, C++ and execution toolchains. Stop before the next unapproved
+request. Do not acquire interpreters or grant the UV repository.
 
 Keep the diagnostic test-only. Slug reads Java toolchain declarations
 in Rust. Never fetch a JDK or run Java to implement Slug.
@@ -62,8 +62,8 @@ identity before comparing the old rows. Coverage can vary between runs.
 
 ## Current result and next checks
 
-Clean `3b3bbc522` plus tree `ba3fd02e8` resumed `cquery //app/slug_cli_v2:slug`
-in 19.80 s (Linux O3, 565 local objects). The [original root](../../../../app/slug_core_v2/src/runtime/guest_namespace/configured.rs)
+Clean `4aca17943` plus tree `3296d91b2` resumed `cquery //app/slug_cli_v2:slug`
+in 20.01 s (Linux O3, 565 local objects). The [original root](../../../../app/slug_core_v2/src/runtime/guest_namespace/configured.rs)
 requested `@@rules_rust++crate+slug_crates` at ordinal zero.
 The [writer](../../../../app/slug_core_v2/src/runtime/guest_namespace/file_writer.rs)
 completed 223 files in 30 batches. Each [batch](../../../../app/slug_core_v2/src/runtime/source_preparation/locked_query/hub_files.rs)
@@ -173,12 +173,19 @@ matched. Each package declared two settings, a select alias and two
 toolchains with distinct target and execution constraints. No paired
 archive was fetched and no Java process ran.
 
-The first run exhausted 64 source acquisitions after one configuration.
-Each refresh reacquired sealed inputs including the C++ and Apple files.
-[Comparing the full set](../../../../app/slug_core_v2/src/runtime/guest_namespace/configured.rs)
-now verifies those inputs in place and still detects live file edits.
-At the same limit, Cquery completed 243 path retries and stopped at
-the sole `rules_python+` archive request.
+[Full comparison](../../../../app/slug_core_v2/src/runtime/guest_namespace/configured.rs)
+verifies sealed inputs in place and still detects live edits. Reacquiring
+the C++ and Apple inputs at each refresh had exhausted 64 acquisitions
+after one configuration.
+
+The [Python archive](../../../../app/slug_core_v2/src/runtime/guest_namespace/registry_profile.rs)
+matched the 1.7.0 mirror order, strip prefix, version patch and patched
+MODULE. The root read both extension files from the issued generation.
+[Three retries](../../../../app/slug_core_v2/src/runtime/guest_namespace/rule_environment.rs)
+confirmed `RULES_PYTHON_BZLMOD_DEBUG`, `RULES_PYTHON_REPO_DEBUG` and
+`RULES_PYTHON_REPO_DEBUG_VERBOSITY` were absent, in that order.
+After 249 path retries, the [mapped wildcard](../../../../app/slug_core_v2/src/runtime/guest_namespace/python_registration.rs)
+matched the sole `pythons_hub` reservation, with no hub writes.
 
 The same offline writer ran Query and Generate once each. The 903
 captured entries and `Cargo.Bazel.lock` (`b5283ccd…`) matched the hub,
@@ -186,7 +193,7 @@ captured entries and `Cargo.Bazel.lock` (`b5283ccd…`) matched the hub,
 verified nine root imports and the hub, Linux x86-64 protoc and Git
 routes. Selection covered their observations, four watched inputs and
 two ordered warnings. Discard restored DICE and accepted state. A fresh
-request refused, as did the ordinary launcher (`2e25ceeb…`, 8.00 s).
+request refused, as did the ordinary launcher (`8d495198…`, 8.07 s).
 
 Use the fixture above with the ordinary daemon constructor. These tests
 use `admission` (`1c2c7961…`) only for comparison. For each separate
@@ -214,6 +221,7 @@ policy file also pin its `<field>_sha256` in the manifest.
 | `installed_ordinary_consumes_locked_java_proxy_and_discards` | `installed_locked_java_proxy` | `java_proxy_admission` `809527c6…` | Through the Java package’s generated proxy load |
 | `installed_ordinary_consumes_locked_local_jdk_and_discards` | `installed_locked_local_jdk` | `local_jdk_admission` `f7494347…` | Through both missing-JDK runtime declarations |
 | `installed_ordinary_consumes_locked_remote_jdks_and_discards` | `installed_locked_remote_jdks` | `remote_jdks_admission` `9c8ac054…` | Through all 37 registration packages, no JDK archives |
+| `installed_ordinary_consumes_locked_python_and_discards` | `installed_locked_python` | `python_admission` `bbc2edfe…` | Through the Python extension and pending hub reservation |
 
 Use the [reviewed policy](../../../../app/slug_core_v2/src/runtime/installed_cquery_admission.rs)
 with runtime rows and just the Query row for preparation. Prefix those
@@ -223,7 +231,7 @@ From handoff onward, prefix the full reviewed body with the exact
 header and LF. For these `installed_locked_<suffix>` modes, replace
 underscores in the suffix with hyphens and use `slug-locked-<suffix>-v1`
 (e.g. `slug-locked-proto-java-v1`). Check dispatch order and the receipt
-after discard and fresh refusal. All 296 altered policies stopped before
+after discard and fresh refusal. All 322 altered policies stopped before
 dispatch.
 
 Both calls from `@@rules_rust++crate` reached
@@ -234,11 +242,11 @@ matched 24 words with the workspace root from `MODULE.bazel` at 11 and
 Cargo and Rustc at 21 and 23. Both used the same config and splicing
 manifest at 5 and 7.
 
-Protected Cquery passed in 982 s (`95545366…`). Both lanes covered 182
+Protected Cquery passed in 984 s (`88be1272…`). Both lanes covered 182
 SourceTargets. The 13 committed tag 26 pairs preserved the baseline's
-first 6 pairs (`b83704db…`) and the unbatched run's first 8 (`6d21121c…`).
+first 6 pairs (`88e45cee…`) and the unbatched run's first 8 (`2272e933…`).
 Tag 24 and all seven sections agreed. Through pair 8, visits fell from
-37,429 to 23,103.
+37,293 to 22,964.
 
 Clean `359edc589` plus tree `a04da2b2c` passed the
 [installed launcher qualification](../../../../tests/v2_fixture_support/installed_repository_qualification/README.md)
@@ -497,8 +505,8 @@ custody through owner replay, the hub and registry loads, host constraints,
 the Rust toolchain inventory, shell rule imports, Linux WinSDK package,
 C++ declarations, shell and Apple registrations, the Protobuf and Java
 toolchain BUILD files, Java’s compatibility proxy, the missing-JDK fallback
-and all 37 generated registration packages.
-Full graph completion and publication remain open.
+and all 37 generated registration packages. The Python extension reaches
+the verified hub reservation. Full graph completion and publication remain open.
 
 The Stage 10 action graph comparison and isolated REAPI fixed point follow
 the configured correctness gate. See [bootstrap readiness][readiness].
