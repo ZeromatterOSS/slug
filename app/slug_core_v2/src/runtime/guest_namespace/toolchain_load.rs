@@ -1,5 +1,6 @@
-//! Witness the root MODULE's wildcard and the hub inventory it reads.
+//! Witness a selected MODULE wildcard and the generated package it reads.
 //! Other registration rows can still need unrelated repositories.
+use slug_bzlmod_v2::HostSelectedRegistrationPatterns;
 use slug_bzlmod_v2::HostSelectedRegistrationPatternsObservationKey;
 use slug_bzlmod_v2::RepositoryWorkspaceReservationDemand;
 use slug_identity_v2::ApparentRepoName;
@@ -7,6 +8,7 @@ use slug_identity_v2::CanonicalRepoName;
 use slug_identity_v2::PackageIdentifier;
 use slug_loading_v2::AttributeProvenance;
 use slug_loading_v2::CoercedAttributeValue;
+use slug_loading_v2::HostPackageInventory;
 use slug_loading_v2::HostPackageInventoryObservationKey;
 use slug_loading_v2::PackageTargetKind;
 use slug_loading_v2::package::NativeToolchainTarget;
@@ -25,23 +27,23 @@ fn invalid(reason: &'static str) -> NativeDemandSessionError {
     }
 }
 
-pub(super) async fn verify(
+pub(super) async fn registered_package(
     tx: &mut dice::DiceTransaction,
     command: &NativeDemandCommand<'_>,
     reservation: &RepositoryWorkspaceReservationDemand,
-) -> Result<(), NativeDemandSessionError> {
+    file: &'static str,
+    verify_build: fn(&[u8]) -> Result<(), &'static str>,
+    verify_registration: fn(&HostSelectedRegistrationPatterns) -> Result<(), &'static str>,
+) -> Result<Arc<HostPackageInventory>, NativeDemandSessionError> {
     let key = reservation.key();
-    if key.repository().as_str() != TOOLCHAINS_REPO {
-        return Err(invalid("foreign_toolchain_repository"));
-    }
-    let build = file_writer::issued_file(command, reservation, "BUILD.bazel")?;
+    let build = file_writer::issued_file(command, reservation, file)?;
     // Capture the configured root's existing input before either witness runs.
     let Some(PathObservationResult::FileBytes(PathOperationResult::Present(bytes))) =
         command.path_observations.get(&build).map(Arc::as_ref)
     else {
         return Err(invalid("missing_configured_toolchain_build"));
     };
-    locked_query::verify_toolchains_build(bytes).map_err(invalid)?;
+    verify_build(bytes).map_err(invalid)?;
 
     let patterns = HostSelectedRegistrationPatternsObservationKey::new(key.workspace().clone());
     let SourcePreparationOutcome::Complete(Ok(patterns)) = tx
@@ -56,16 +58,7 @@ pub(super) async fn verify(
         .as_ref()
         .as_ref()
         .map_err(|_| invalid("registration_error"))?;
-    let alias = ApparentRepoName::new("rust_toolchains").unwrap();
-    if !root_registration(selected.toolchains().map(|row| {
-        (
-            row.mapping_context(),
-            row.raw_pattern(),
-            row.mapping_target(&alias),
-        )
-    })) {
-        return Err(invalid("wrong_root_registration"));
-    }
+    verify_registration(selected).map_err(invalid)?;
 
     let package = HostPackageInventoryObservationKey::new(
         key.workspace().clone(),
@@ -81,8 +74,38 @@ pub(super) async fn verify(
     if observed.observations().get(&build) != command.path_observations.get(&build) {
         return Err(invalid("foreign_toolchain_build"));
     }
-    let loaded = observed
-        .result()
+    Ok(observed.result().clone())
+}
+
+pub(super) async fn verify(
+    tx: &mut dice::DiceTransaction,
+    command: &NativeDemandCommand<'_>,
+    reservation: &RepositoryWorkspaceReservationDemand,
+) -> Result<(), NativeDemandSessionError> {
+    if reservation.key().repository().as_str() != TOOLCHAINS_REPO {
+        return Err(invalid("foreign_toolchain_repository"));
+    }
+    let inventory = registered_package(
+        tx,
+        command,
+        reservation,
+        "BUILD.bazel",
+        locked_query::verify_toolchains_build,
+        |selected| {
+            let alias = ApparentRepoName::new("rust_toolchains").unwrap();
+            root_registration(selected.toolchains().map(|row| {
+                (
+                    row.mapping_context(),
+                    row.raw_pattern(),
+                    row.mapping_target(&alias),
+                )
+            }))
+            .then_some(())
+            .ok_or("wrong_root_registration")
+        },
+    )
+    .await?;
+    let loaded = inventory
         .loaded()
         .map_err(|_| invalid("toolchain_package_load"))?;
     if loaded.targets.len() != 78 || !loaded.direct_load_roots.is_empty() {

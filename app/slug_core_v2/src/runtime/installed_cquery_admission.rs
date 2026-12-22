@@ -44,6 +44,7 @@ pub(super) enum ConfiguredGoal {
     ConsumeHost,
     ConsumeToolchains,
     ConsumeBaseRegistry,
+    ConsumeWinSdk,
 }
 
 pub(super) struct InstalledCqueryAdmission {
@@ -274,6 +275,10 @@ impl InstalledCqueryAdmission {
                 "slug-locked-base-registry-v1\n",
                 "missing locked base registry authorization",
             ),
+            ConsumeWinSdk => (
+                "slug-locked-winsdk-v1\n",
+                "missing locked winsdk authorization",
+            ),
         };
         let body = bytes.strip_prefix(prefix.as_bytes()).context(reason)?;
         Self::parse_locked_pair(body, expected)
@@ -490,6 +495,7 @@ fn locked_pair_launch_requires_its_own_envelope_and_both_pins() {
         (ConsumeHost, "slug-locked-host-v1\n"),
         (ConsumeToolchains, "slug-locked-toolchains-v1\n"),
         (ConsumeBaseRegistry, "slug-locked-base-registry-v1\n"),
+        (ConsumeWinSdk, "slug-locked-winsdk-v1\n"),
     ];
     for (goal, header) in goals {
         let parse =

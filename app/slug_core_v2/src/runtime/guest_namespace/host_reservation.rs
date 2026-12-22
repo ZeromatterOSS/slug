@@ -2,14 +2,19 @@
 //! All observations must already be complete in the configured attempt.
 use sha2::Digest;
 use sha2::Sha256;
+use slug_bzlmod_v2::BuiltinBazelToolsSnapshot;
 use slug_bzlmod_v2::HostCanonicalRepositoryRoute;
 use slug_bzlmod_v2::HostCanonicalSelectedModuleKind;
 use slug_bzlmod_v2::HostSelectedExtensionDefinitionSource;
 use slug_bzlmod_v2::HostSelectedExtensionOwnerInputsObservationKey;
 use slug_bzlmod_v2::HostSelectedExtensionOwnerKind;
+use slug_bzlmod_v2::HostSelectedInnateRepositoryOwnerInputsObservationKey;
+use slug_bzlmod_v2::NonrootAttributeValue;
+use slug_bzlmod_v2::NonrootExtensionTag;
 use slug_bzlmod_v2::RepositoryMaterializationPathPolicy::VerifiedSelectedRegistryArchive;
 use slug_bzlmod_v2::RepositoryMaterializationResult;
 use slug_bzlmod_v2::RepositoryMaterializationSuccess;
+use slug_bzlmod_v2::RepositoryPlatformKey;
 use slug_bzlmod_v2::RepositoryWorkspaceReservationDemand;
 use slug_bzlmod_v2::SourcePreparationNeeds;
 use slug_bzlmod_v2::SourcePreparationOutcome;
@@ -30,16 +35,20 @@ use super::NativeDemandSessionError;
 use crate::runtime::dice::source_preparation::locked_query::HOST_REPO;
 use crate::runtime::dice::source_preparation::locked_query::TOOLCHAINS_ORDINAL;
 use crate::runtime::dice::source_preparation::locked_query::TOOLCHAINS_REPO;
+use crate::runtime::dice::source_preparation::locked_query::WINSDK_REPO;
 use crate::runtime::dice::source_preparation::locked_query::verify_host_spec;
 use crate::runtime::dice::source_preparation::locked_query::verify_toolchains_spec;
+use crate::runtime::dice::source_preparation::locked_query::verify_winsdk_spec;
 
 const NAME: &str = "host_platform";
 const TOOLCHAINS: &str = "rust_toolchains";
+const WINSDK: &str = "local_config_winsdk";
 
 #[derive(Clone, Copy)]
 enum Selection {
     Host,
     Toolchains,
+    Winsdk,
 }
 
 fn reservation(need: &SourcePreparationNeeds) -> Option<&RepositoryWorkspaceReservationDemand> {
@@ -84,6 +93,14 @@ pub(super) async fn verify_toolchains(
     verify_selected(tx, command, need, Selection::Toolchains).await
 }
 
+pub(super) async fn verify_winsdk(
+    tx: &mut dice::DiceTransaction,
+    command: &NativeDemandCommand<'_>,
+    need: &SourcePreparationNeeds,
+) -> Result<(), NativeDemandSessionError> {
+    verify_selected(tx, command, need, Selection::Winsdk).await
+}
+
 async fn verify_selected(
     tx: &mut dice::DiceTransaction,
     command: &NativeDemandCommand<'_>,
@@ -96,6 +113,7 @@ async fn verify_selected(
             stage: match selection {
                 Selection::Host => "locked_host_reservation",
                 Selection::Toolchains => "locked_toolchains_reservation",
+                Selection::Winsdk => "locked_winsdk_reservation",
             },
             reason: reason.into(),
         };
@@ -107,13 +125,18 @@ async fn verify_selected(
             "rules_rust++rust",
             TOOLCHAINS_ORDINAL,
         ),
+        Selection::Winsdk => (WINSDK_REPO, WINSDK, "bazel_tools+winsdk_configure", 0),
+    };
+    let kind = match selection {
+        Selection::Host | Selection::Toolchains => HostSelectedExtensionOwnerKind::ModuleExtension,
+        Selection::Winsdk => HostSelectedExtensionOwnerKind::InnateRepositoryRule,
     };
     let demand = reservation(need).ok_or_else(|| refused("expected_single_reservation"))?;
     let key = demand.key();
     let epoch = command.current_workspace_epoch();
     if key.workspace() != command.runtime.repository_materializer.workspace()
         || key.repository().as_str() != repo
-        || key.owner().kind() != HostSelectedExtensionOwnerKind::ModuleExtension
+        || key.owner().kind() != kind
         || key.owner().unique_name().as_str() != unique
         || key.ordinal() != ordinal
     {
@@ -122,6 +145,7 @@ async fn verify_selected(
     match selection {
         Selection::Host => verify_host_spec(demand.repo_spec()),
         Selection::Toolchains => verify_toolchains_spec(demand.repo_spec()),
+        Selection::Winsdk => verify_winsdk_spec(demand.repo_spec()),
     }
     .map_err(refused)?;
     if !matches!(demand.find_in(epoch), Ok(None))
@@ -151,6 +175,12 @@ async fn verify_selected(
     if !matches_route(route, demand, name) {
         return Err(refused("changed_route"));
     }
+    if matches!(selection, Selection::Winsdk) {
+        verify_innate(tx, demand).await.map_err(refused)?;
+        return verify_final_row(tx, route, demand, name)
+            .await
+            .map_err(refused);
+    }
 
     // The rule ID pins the defining file. Check the extension export and
     // selected module from the actual owner, independently of its unique name.
@@ -173,12 +203,13 @@ async fn verify_selected(
         return Err(refused("unexpected_owner_source"));
     };
     let module = definition.view();
-    let (metadata, extension) = match selection {
-        Selection::Host => (
+    let (metadata, extension) = if matches!(selection, Selection::Host) {
+        (
             ("platforms", "1.1.0"),
             label == &demand.repo_spec().rule_id.bzl_file && symbol == NAME,
-        ),
-        Selection::Toolchains => (("rules_rust", "0.73.0"), rust_extension(label, symbol)),
+        )
+    } else {
+        (("rules_rust", "0.73.0"), rust_extension(label, symbol))
     };
     if owner.owner() != key.owner()
         || !extension
@@ -253,18 +284,19 @@ async fn verify_selected(
         41175,
         "1fead25a1ef03f25802d0277addd6857b0abf4115c339b87ee4c5e5c7f476b23",
     )?;
-    verify_toolchains_row(tx, route, demand)
+    // rust/private/repositories.bzl declares a tools/proxy pair per
+    // registration, then the hub.
+    verify_final_row(tx, route, demand, name)
         .await
         .map_err(refused)
 }
 
-async fn verify_toolchains_row(
+async fn verify_final_row(
     tx: &mut dice::DiceTransaction,
     route: &HostCanonicalRepositoryRoute,
     demand: &RepositoryWorkspaceReservationDemand,
+    name: &str,
 ) -> Result<(), &'static str> {
-    // rust/private/repositories.bzl declares a tools/proxy pair per
-    // registration, then the hub. Compare the final row in declaration order.
     let key = demand.key();
     let certificate = HostSelectedExtensionOwnerCertificateObservationKey::new(
         key.workspace().clone(),
@@ -272,21 +304,21 @@ async fn verify_toolchains_row(
     );
     let Ok(SourcePreparationOutcome::Complete(Ok(certified))) = tx.compute(&certificate).await
     else {
-        return Err("toolchains_certificate_observation");
+        return Err("owner_certificate_observation");
     };
     let certificate = certified
         .result()
         .as_ref()
         .as_ref()
-        .map_err(|_| "toolchains_certificate")?;
+        .map_err(|_| "owner_certificate")?;
     let mut rows = certificate.iter();
-    let Some((repo, spec, internal, mapping)) = rows.nth(TOOLCHAINS_ORDINAL) else {
-        return Err("missing_toolchains_row");
+    let Some((repo, spec, internal, mapping)) = rows.nth(key.ordinal()) else {
+        return Err("missing_owner_row");
     };
     if rows.len() != 0
         || repo != key.repository()
         || spec != demand.repo_spec().as_ref()
-        || internal != TOOLCHAINS
+        || internal != name
         || mapping.context_repo() != repo
         || !route
             .bzl_repository_mapping()
@@ -294,7 +326,85 @@ async fn verify_toolchains_row(
             .map(|(a, c)| (a, c))
             .eq(mapping.entries().iter())
     {
-        return Err("changed_toolchains_certificate");
+        return Err("changed_owner_certificate");
+    }
+    Ok(())
+}
+
+// Bazel 9.2 bazel_tools/MODULE.bazel:46-48 invokes use_repo_rule once.
+// The call retains name, which is removed from the resulting RepoSpec.
+fn winsdk_call(tag: &NonrootExtensionTag) -> bool {
+    tag.tag_class == "repo"
+        && !tag.dev_dependency
+        && tag.attributes.len() == 1
+        && matches!(tag.attributes.get("name"), Some(NonrootAttributeValue::String(name)) if name.as_str() == WINSDK)
+}
+
+async fn verify_innate(
+    tx: &mut dice::DiceTransaction,
+    demand: &RepositoryWorkspaceReservationDemand,
+) -> Result<(), &'static str> {
+    let key = demand.key();
+    let platform = tx
+        .compute(&RepositoryPlatformKey::new(key.workspace().clone()))
+        .await
+        .map_err(|_| "repository_platform")?;
+    if (platform.os_name(), platform.arch()) != ("linux", "x86_64") {
+        return Err("unexpected_repository_platform");
+    }
+    let owner_key = HostSelectedInnateRepositoryOwnerInputsObservationKey::new(
+        key.workspace().clone(),
+        key.owner().clone(),
+    );
+    let Ok(SourcePreparationOutcome::Complete(Ok(inputs))) = tx.compute(&owner_key).await else {
+        return Err("innate_owner_observation");
+    };
+    let owner = inputs
+        .result()
+        .as_ref()
+        .as_ref()
+        .map_err(|_| "innate_owner")?;
+    let (label, symbol, module, mapping) = owner.definition_parts();
+    let (unique, context, base, overrides) = owner.namespace_parts();
+    let rule = &demand.repo_spec().rule_id;
+    let local = ApparentRepoName::new(WINSDK).unwrap();
+    if owner.owner() != key.owner()
+        || unique != key.owner().unique_name()
+        || label != &rule.bzl_file
+        || symbol != rule.rule_name.as_str()
+        || module != &CanonicalLabel::parse("@@bazel_tools//:MODULE.bazel").unwrap()
+        || context != module.package().repo()
+        || base.get(&local) != Some(key.repository())
+        || mapping.get(&local) != Some(key.repository())
+        || !overrides.is_empty()
+    {
+        return Err("innate_definition");
+    }
+    let ([tag], [import]) = (owner.tags(), owner.validation_parts().0) else {
+        return Err("innate_declaration_count");
+    };
+    if !winsdk_call(tag) || import.parts() != (WINSDK, WINSDK, &tag.location) {
+        return Err("innate_declaration");
+    }
+    let builtin =
+        HostCanonicalRepositoryRouteObservationKey::new(key.workspace().clone(), context.clone());
+    let Ok(SourcePreparationOutcome::Complete(Ok(observed))) = tx.compute(&builtin).await else {
+        return Err("builtin_observation");
+    };
+    let route = observed
+        .result()
+        .as_ref()
+        .as_ref()
+        .map_err(|_| "builtin_route")?;
+    let view = route.view();
+    if view.workspace() != key.workspace()
+        || view.canonical_repo() != context
+        || view.builtin_identity() != Some(BuiltinBazelToolsSnapshot::Bazel9_2.route_identity())
+        || !route
+            .builtin_repository_mapping()
+            .is_some_and(|m| m.iter().eq(mapping.iter()))
+    {
+        return Err("changed_builtin_route");
     }
     Ok(())
 }
@@ -411,6 +521,51 @@ fn locked_toolchains_reservation_distinguishes_extension_rule_and_export() {
         TOOLCHAINS_ORDINAL,
         bzl,
         "toolchain_repository_hub",
+    );
+}
+
+#[test]
+fn locked_winsdk_reservation_requires_the_single_name_only_innate_call() {
+    use std::sync::Arc;
+
+    use slug_bzlmod_v2::LogicalModuleFileId;
+    use slug_bzlmod_v2::LogicalSpan;
+    use starlark_map::small_map::SmallMap;
+
+    let mut tag = NonrootExtensionTag {
+        tag_class: "repo".into(),
+        dev_dependency: false,
+        attributes: Arc::new(SmallMap::from_iter([(
+            compact_str::CompactString::new("name"),
+            NonrootAttributeValue::String(WINSDK.into()),
+        )])),
+        location: LogicalSpan {
+            file: LogicalModuleFileId("MODULE.bazel".into()),
+            start_line: 48,
+            start_column: 1,
+            end_line: 48,
+            end_column: 47,
+        },
+    };
+    assert!(winsdk_call(&tag));
+    tag.dev_dependency = true;
+    assert!(!winsdk_call(&tag));
+    tag.dev_dependency = false;
+    tag.tag_class = "winsdk_configure".into();
+    assert!(!winsdk_call(&tag));
+    tag.tag_class = "repo".into();
+    let mut changed = tag.clone();
+    Arc::make_mut(&mut changed.attributes)
+        .insert("name".into(), NonrootAttributeValue::String("other".into()));
+    assert!(!winsdk_call(&changed));
+    Arc::make_mut(&mut tag.attributes).insert("extra".into(), NonrootAttributeValue::None);
+    assert!(!winsdk_call(&tag));
+    check_reservation_route(
+        WINSDK_REPO,
+        WINSDK,
+        0,
+        "@@bazel_tools//tools/res:winsdk_configure.bzl",
+        "winsdk_configure",
     );
 }
 

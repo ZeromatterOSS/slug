@@ -26,6 +26,10 @@ mod registry_profile;
 mod registry_read;
 #[path = "toolchain_load.rs"]
 mod toolchain_load;
+#[path = "winsdk_environment.rs"]
+mod winsdk_environment;
+#[path = "winsdk_load.rs"]
+mod winsdk_load;
 
 // Exactly one repository can own progress. Drop its writer or read witness
 // when moving to the next stage. The command retains the issued generations.
@@ -35,6 +39,7 @@ enum Stage {
     Registry(Profile, registry_read::Issued),
     Host(Writer),
     Toolchains(Writer),
+    WinSdk(Writer),
 }
 
 // The transaction authenticates exactly the next step. Only the drained
@@ -44,6 +49,7 @@ enum Grant {
     Registry(Profile, Arc<RepositoryMaterializationRequest>),
     Host,
     Toolchains,
+    WinSdk,
 }
 
 impl Grant {
@@ -110,6 +116,7 @@ impl Stage {
                         | ConfiguredGoal::ConsumeHost
                         | ConfiguredGoal::ConsumeToolchains
                         | ConfiguredGoal::ConsumeBaseRegistry
+                        | ConfiguredGoal::ConsumeWinSdk
                 ) {
                     return Grant::archive(tx, command, need, Profile::Platforms).await;
                 }
@@ -124,6 +131,7 @@ impl Stage {
                     ConfiguredGoal::ConsumeHost
                         | ConfiguredGoal::ConsumeToolchains
                         | ConfiguredGoal::ConsumeBaseRegistry
+                        | ConfiguredGoal::ConsumeWinSdk
                 ) {
                     host_reservation::verify(tx, command, need).await?;
                     return Ok(Grant::Host);
@@ -135,7 +143,9 @@ impl Stage {
                 next_repository::report_frontier(need, "HOST")?;
                 if matches!(
                     goal,
-                    ConfiguredGoal::ConsumeToolchains | ConfiguredGoal::ConsumeBaseRegistry
+                    ConfiguredGoal::ConsumeToolchains
+                        | ConfiguredGoal::ConsumeBaseRegistry
+                        | ConfiguredGoal::ConsumeWinSdk
                 ) {
                     host_reservation::verify_toolchains(tx, command, need).await?;
                     return Ok(Grant::Toolchains);
@@ -145,13 +155,16 @@ impl Stage {
                 hub.check_stop(need)?;
                 toolchain_load::verify(tx, command, &hub.reservation).await?;
                 next_repository::report_frontier(need, "TOOLCHAINS")?;
-                if goal == ConfiguredGoal::ConsumeBaseRegistry {
+                if matches!(
+                    goal,
+                    ConfiguredGoal::ConsumeBaseRegistry | ConfiguredGoal::ConsumeWinSdk
+                ) {
                     return Grant::archive(tx, command, need, Profile::RulesShell).await;
                 }
             }
             Self::Registry(Profile::RulesShell, issued) => {
                 issued.verify(command)?;
-                // Stop at the next reservation. Observing it grants no writer.
+                // Both scopes must reach precisely the same reservation.
                 let demand = need
                     .workspace_reservations()
                     .values()
@@ -160,12 +173,20 @@ impl Stage {
                 if *need != SourcePreparationNeeds::repository_workspace_reservation(demand.clone())
                     || demand.key().workspace()
                         != command.runtime.repository_materializer.workspace()
-                    || demand.key().repository().as_str()
-                        != "bazel_tools+winsdk_configure+local_config_winsdk"
+                    || demand.key().repository().as_str() != locked_query::WINSDK_REPO
                 {
                     return Err(refused("unexpected_base_registry_successor"));
                 }
                 next_repository::report_frontier(need, "BASE_REGISTRY")?;
+                if goal == ConfiguredGoal::ConsumeWinSdk {
+                    host_reservation::verify_winsdk(tx, command, need).await?;
+                    return Ok(Grant::WinSdk);
+                }
+            }
+            Self::WinSdk(writer) if writer.materialized => {
+                writer.check_stop(need)?;
+                winsdk_load::verify(tx, command, &writer.reservation).await?;
+                next_repository::report_frontier(need, "WINSDK")?;
             }
             _ => {}
         }
@@ -191,6 +212,8 @@ pub(super) fn resume(
         registry_reads: 0,
         host: None,
         toolchains: None,
+        winsdk: None,
+        winsdk_env_names: 0,
     };
     loop {
         check(guard.command())?;
@@ -242,7 +265,26 @@ pub(super) fn resume(
             continue;
         }
         let command = guard.command.as_mut().expect("live configured command");
-        if let Stage::Hub(writer) | Stage::Host(writer) | Stage::Toolchains(writer) = &mut stage
+        if let Stage::WinSdk(writer) = &stage
+            && !writer.materialized
+        {
+            if need.repository_environment().is_some() {
+                if writer.receipt().files != 0 || receipt.winsdk_env_names != 0 {
+                    return Err(refused("late_winsdk_environment"));
+                }
+                receipt.winsdk_env_names = winsdk_environment::advance(command, &need)?;
+                continue;
+            }
+            // The declared inputs are observed even when the Linux rule
+            // returns before looking for a compiler.
+            if !winsdk_environment::complete(&command.repository_environment_frontier) {
+                return Err(refused("incomplete_winsdk_environment"));
+            }
+        }
+        if let Stage::Hub(writer)
+        | Stage::Host(writer)
+        | Stage::Toolchains(writer)
+        | Stage::WinSdk(writer) = &mut stage
             && !writer.materialized
         {
             if !need.repository_materializations().is_empty() {
@@ -305,6 +347,16 @@ pub(super) fn resume(
             }
             Stage::Registry(Profile::RulesShell, _) => {
                 receipt.registry_reads += 1;
+                if goal == ConfiguredGoal::ConsumeBaseRegistry {
+                    return Ok(receipt);
+                }
+                if !matches!(grant, Grant::WinSdk) {
+                    return Err(refused("missing_winsdk_grant"));
+                }
+                Stage::WinSdk(Writer::reserve(command, &need)?)
+            }
+            Stage::WinSdk(writer) => {
+                receipt.winsdk = Some(writer.receipt());
                 return Ok(receipt);
             }
         };

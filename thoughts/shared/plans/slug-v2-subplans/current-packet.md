@@ -6,14 +6,19 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 
 ## Next check
 
-On Linux, authenticate the [built-in WinSDK rule](../../../../app/slug_bzlmod_v2/builtin/bazel_tools/tools/res/winsdk_configure.bzl)
-for `@@bazel_tools+winsdk_configure+local_config_winsdk`. Verify its
-innate owner, ordinal zero, empty attributes and sole reservation.
-Use the [existing retry](../../../../app/slug_loading_v2/src/module_extension_repository_file_effect.rs)
-for any missing names among its 13 declared environment inputs.
-Check the empty `BUILD`, 91-byte `toolchains.bzl` and automatic empty
-`REPO.bazel` at 0644. Preserve earlier executable modes. Require a fresh
-BUILD read and empty wildcard expansion. Keep Windows probes out of scope.
+Resume through `@@rules_cc++cc_configure_extension+local_config_cc_toolchains`.
+Verify the selected `rules_cc` 0.2.17 sources and both certificate rows.
+Grant only ordinal zero. Keep compiler discovery in the sibling repository
+outside this check. Reuse the environment retry for
+`BAZEL_DO_NOT_DETECT_CPP_TOOLCHAIN` and verify the enabled Linux branch.
+
+Bind any [source snapshot](../../../../app/slug_loading_v2/src/module_extension_repository_file_effect/source_snapshot/request.rs)
+to the issued archive and current lease. Require one Template operation,
+the 651-byte `BUILD.toolchains.tpl` (`81826434…`) and only `%{name}` → `k8`.
+Check the executable [641-byte BUILD](wp1040-cc-toolchains-original-plan-readiness-2026-10-09.json)
+(`d5758b82…`) and automatic empty `REPO.bazel` at 0644. Verify the
+`rules_cc+` wildcard, host constraints load and both toolchain declarations
+from the issued generation.
 
 Keep the reviewed scope fixed before discovery and check each complete
 request before I/O. Use the original offline writer, 27 s work plus 3 s
@@ -60,8 +65,8 @@ identity before comparing the old rows. Coverage can vary between runs.
 
 ## Current result and next checks
 
-Clean `1ec79ea80` plus tree `a53a3acb0` resumed `cquery //app/slug_cli_v2:slug`
-in 14.24 s (Linux O3, 565 local objects). The [original root](../../../../app/slug_core_v2/src/runtime/guest_namespace/configured.rs)
+Clean `8ca8466b6` plus tree `aeaac9749` resumed `cquery //app/slug_cli_v2:slug`
+in 14.43 s (Linux O3, 565 local objects). The [original root](../../../../app/slug_core_v2/src/runtime/guest_namespace/configured.rs)
 requested `@@rules_rust++crate+slug_crates` at ordinal zero.
 The [writer](../../../../app/slug_core_v2/src/runtime/guest_namespace/file_writer.rs)
 completed 223 files in 30 batches. Each [batch](../../../../app/slug_core_v2/src/runtime/source_preparation/locked_query/hub_files.rs)
@@ -99,8 +104,17 @@ A [separate payload edit](../../../../app/slug_core_v2/src/runtime/repository_io
 proved patching independently of MODULE replacement.
 `@@bazel_tools//tools/test:all` required three [pinned files](../../../../app/slug_core_v2/src/runtime/tests/rust_toolchain_callback_sources.json).
 Cquery read the public and private `sh_binary.bzl` and private `sh_executable.bzl`
-from the issued generation. After 41 path retries it stopped before the
-WinSDK reservation. Shell discovery and toolchain selection remain open.
+from the issued generation.
+
+The [WinSDK reservation](../../../../app/slug_core_v2/src/runtime/guest_namespace/host_reservation.rs)
+matched Bazel 9.2's built-in rule at ordinal zero. The command supplied
+the [13 missing names](../../../../app/slug_core_v2/src/runtime/guest_namespace/winsdk_environment.rs)
+from its environment snapshot. One batch wrote empty `BUILD` then
+91-byte `toolchains.bzl`. Both files and the automatic empty `REPO.bazel`
+were 0644. The [built-in wildcard](../../../../app/slug_core_v2/src/runtime/guest_namespace/winsdk_load.rs)
+matched the same generation's empty package. After 49 path retries
+Cquery stopped at the C++ toolchain reservation. Shell discovery and
+toolchain selection remain open.
 
 The same offline writer ran Query and Generate once each. The 903
 captured entries and `Cargo.Bazel.lock` (`b5283ccd…`) matched the hub,
@@ -108,7 +122,7 @@ captured entries and `Cargo.Bazel.lock` (`b5283ccd…`) matched the hub,
 verified nine root imports and the hub, Linux x86-64 protoc and Git
 routes. Selection covered their observations, four watched inputs and
 two ordered warnings. Discard restored DICE and accepted state. A fresh
-request refused, as did the ordinary launcher (`fe900056…`, 8.01 s).
+request refused, as did the ordinary launcher (`be4ffc89…`, 8.03 s).
 
 Use the fixture above with the ordinary daemon constructor. These tests
 use `admission` (`1c2c7961…`) only for comparison. For each separate
@@ -128,6 +142,7 @@ policy file also pin its `<field>_sha256` in the manifest.
 | `installed_ordinary_consumes_locked_host_and_discards` | `installed_locked_host` | `host_admission` `896a2e63…` | Through the configured host platform load |
 | `installed_ordinary_consumes_locked_toolchains_and_discards` | `installed_locked_toolchains` | `toolchains_admission` `4c12d239…` | Through the Rust toolchain inventory |
 | `installed_ordinary_consumes_locked_base_registry_and_discards` | `installed_locked_base_registry` | `base_registry_admission` `6cafa47a…` | Through the three shell rule files |
+| `installed_ordinary_consumes_locked_winsdk_and_discards` | `installed_locked_winsdk` | `winsdk_admission` `226354d4…` | Through the empty Linux WinSDK package |
 
 Use the [reviewed policy](../../../../app/slug_core_v2/src/runtime/installed_cquery_admission.rs)
 with runtime rows and just the Query row for preparation. Prefix those
@@ -135,10 +150,10 @@ bytes with `slug-locked-query-launch-v1` and LF for Query alone. For
 the two-site modes prefix the full reviewed body with
 `slug-locked-query-handoff-v1`, `slug-locked-pair-launch-v1`,
 `slug-locked-owner-v1`, `slug-locked-configured-v1`, `slug-locked-hub-v1`,
-`slug-locked-registry-v1`, `slug-locked-host-v1`, `slug-locked-toolchains-v1` or
-`slug-locked-base-registry-v1` and LF.
+`slug-locked-registry-v1`, `slug-locked-host-v1`, `slug-locked-toolchains-v1`,
+`slug-locked-base-registry-v1` or `slug-locked-winsdk-v1` and LF.
 Check dispatch order and the receipt after discard and fresh refusal.
-All 124 altered policies stopped before dispatch.
+All 142 altered policies stopped before dispatch.
 
 Both calls from `@@rules_rust++crate` reached
 `@@rules_rust+//crate_universe/private:common_utils.bzl` (0.73.0, SHA-256
@@ -148,11 +163,11 @@ matched 24 words with the workspace root from `MODULE.bazel` at 11 and
 Cargo and Rustc at 21 and 23. Both used the same config and splicing
 manifest at 5 and 7.
 
-Protected Cquery passed in 980 s (`4b817d3c…`). Both lanes covered 182
+Protected Cquery passed in 984 s (`233f6805…`). Both lanes covered 182
 SourceTargets. The 13 committed tag 26 pairs preserved the baseline's
-first 6 pairs (`772fde84…`) and the unbatched run's first 8 (`9bd3563d…`).
+first 6 pairs (`254ff022…`) and the unbatched run's first 8 (`bfc81721…`).
 Tag 24 and all seven sections agreed. Through pair 8, visits fell from
-37,389 to 23,053.
+37,311 to 22,970.
 
 Clean `359edc589` plus tree `a04da2b2c` passed the
 [installed launcher qualification](../../../../tests/v2_fixture_support/installed_repository_qualification/README.md)
@@ -408,7 +423,7 @@ daemon admission and generation checks (`81e444ef8`), and Host edits above.
 These cover repository-rule Execute. Pinned extension Execute (`74b6100c1`)
 requires admission. The installed diagnostic proves ordinary command
 custody through owner replay, the hub and registry loads, host constraints,
-the Rust toolchain inventory and shell rule imports.
+the Rust toolchain inventory, shell rule imports and Linux WinSDK package.
 Full graph completion and publication remain open.
 
 The Stage 10 action graph comparison and isolated REAPI fixed point follow

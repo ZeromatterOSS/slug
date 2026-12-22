@@ -827,23 +827,38 @@ fn installed_ordinary_consumes_locked_base_registry_and_discards() {
     check_ordinary_platform(ConfiguredGoal::ConsumeBaseRegistry);
 }
 
+#[test]
+#[ignore = "requires the offline self-workspace and reviewed Linux WinSDK policy"]
+fn installed_ordinary_consumes_locked_winsdk_and_discards() {
+    check_ordinary_platform(ConfiguredGoal::ConsumeWinSdk);
+}
+
 fn check_ordinary_platform(goal: ConfiguredGoal) {
     let fixture = manifest();
-    let (profile, field, sha) = match goal {
+    let (profile, field, sha, name) = match goal {
         ConfiguredGoal::ConsumeHost => (
             "installed_locked_host",
             "host_admission",
             "host_admission_sha256",
+            "HOST",
         ),
         ConfiguredGoal::ConsumeToolchains => (
             "installed_locked_toolchains",
             "toolchains_admission",
             "toolchains_admission_sha256",
+            "TOOLCHAINS",
         ),
         ConfiguredGoal::ConsumeBaseRegistry => (
             "installed_locked_base_registry",
             "base_registry_admission",
             "base_registry_admission_sha256",
+            "BASE_REGISTRY",
+        ),
+        ConfiguredGoal::ConsumeWinSdk => (
+            "installed_locked_winsdk",
+            "winsdk_admission",
+            "winsdk_admission_sha256",
+            "WINSDK",
         ),
         _ => unreachable!(),
     };
@@ -858,31 +873,43 @@ fn check_ordinary_platform(goal: ConfiguredGoal) {
     let graph = owner.configured.expect("verified configured request");
     let hub = graph.hub.expect("verified CLI direct load");
     let host = graph.host.expect("verified host constraints");
-    if goal == ConfiguredGoal::ConsumeBaseRegistry {
+    if matches!(
+        goal,
+        ConfiguredGoal::ConsumeBaseRegistry | ConfiguredGoal::ConsumeWinSdk
+    ) {
         assert_eq!(graph.registry_reads, 2);
     } else {
         assert_eq!(graph.registry_reads, 1);
     }
     assert_eq!(host.files, 2);
-    let (name, detail) = match (goal, graph.toolchains) {
-        (ConfiguredGoal::ConsumeHost, None) => ("HOST", String::new()),
-        (ConfiguredGoal::ConsumeToolchains | ConfiguredGoal::ConsumeBaseRegistry, Some(hub)) => {
-            assert_eq!(hub.files, 2);
-            assert!((1..=2).contains(&hub.batches));
-            (
-                if goal == ConfiguredGoal::ConsumeBaseRegistry {
-                    "BASE_REGISTRY"
-                } else {
-                    "TOOLCHAINS"
-                },
-                format!(
-                    " toolchain_files=2 toolchain_batches={} toolchains=78",
-                    hub.batches
-                ),
-            )
-        }
-        _ => panic!("wrong configured stopping point"),
-    };
+    let mut detail = String::new();
+    assert_eq!(
+        graph.toolchains.is_some(),
+        goal != ConfiguredGoal::ConsumeHost
+    );
+    if let Some(tools) = graph.toolchains {
+        assert_eq!(tools.files, 2);
+        assert!((1..=2).contains(&tools.batches));
+        detail = format!(
+            " toolchain_files=2 toolchain_batches={} toolchains=78",
+            tools.batches
+        );
+    }
+    assert_eq!(
+        graph.winsdk.is_some(),
+        goal == ConfiguredGoal::ConsumeWinSdk
+    );
+    if let Some(sdk) = graph.winsdk {
+        assert_eq!(sdk.files, 2);
+        assert!((1..=2).contains(&sdk.batches));
+        assert!(graph.winsdk_env_names <= 13);
+        detail.push_str(&format!(
+            " winsdk_files=2 winsdk_batches={} winsdk_env_names={} winsdk_toolchains=0",
+            sdk.batches, graph.winsdk_env_names
+        ));
+    } else {
+        assert_eq!(graph.winsdk_env_names, 0);
+    }
     println!(
         "SLUG_CONSUMED_{name} ordinals=0,1 entries={} repositories=455 watches={} events={} path_retries={} hub_ordinal={} files={} batches={} load=defs.bzl registry_reads={} host_files={} host_batches={} constraints=x86_64,linux{detail} discarded=true elapsed_ms={}",
         generated.entries,

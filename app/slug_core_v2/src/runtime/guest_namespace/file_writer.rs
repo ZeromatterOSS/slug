@@ -185,8 +185,13 @@ pub(super) fn issued_file(
     else {
         return Err(refused("missing_configured_generated_file"));
     };
+    let mode = if key.repository().as_str() == locked_query::WINSDK_REPO {
+        0o644
+    } else {
+        0o755
+    };
     if !realization.final_state().entry(path).is_some_and(|entry| {
-        entry.mode() == 0o755
+        entry.mode() == mode
             && matches!(entry.node(), RepositoryWorkspaceNode::File(body) if body.equals_slice(bytes))
     }) {
         return Err(refused("changed_generated_file"));
