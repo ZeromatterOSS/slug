@@ -130,7 +130,7 @@ impl ActiveSelectedExtension<'_> {
                 drop(observation);
                 let configured = match continuation {
                     locked_query::OwnerContinuation::Discard => None,
-                    locked_query::OwnerContinuation::Configured => Some(&root),
+                    locked_query::OwnerContinuation::Configured(goal) => Some((&root, goal)),
                 };
                 Some(active.verify_owner(&completed, inputs, configured)?)
             } else {

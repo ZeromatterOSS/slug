@@ -246,6 +246,17 @@ impl InstalledCqueryAdmission {
         Self::parse_locked_pair(body, expected)
     }
 
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    pub(super) fn parse_locked_hub(
+        bytes: &'static [u8],
+        expected: SelectedToolSourcesPolicy,
+    ) -> anyhow::Result<Self> {
+        let body = bytes
+            .strip_prefix(b"slug-locked-hub-v1\n")
+            .context("missing locked hub authorization")?;
+        Self::parse_locked_pair(body, expected)
+    }
+
     // Only the reviewed rows are shared. Each caller requires its own authority.
     #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
     fn parse_locked_pair(
@@ -450,6 +461,14 @@ fn locked_pair_launch_requires_its_own_envelope_and_both_pins() {
     let launch = bytes(LAUNCH, &rows);
     let owner = bytes("slug-locked-owner-v1\n", &rows);
     let configured = bytes("slug-locked-configured-v1\n", &rows);
+    let hub = bytes("slug-locked-hub-v1\n", &rows);
+    assert!(InstalledCqueryAdmission::parse_locked_hub(hub, expected).is_ok());
+    assert!(InstalledCqueryAdmission::parse_locked_hub(configured, expected).is_err());
+    assert!(InstalledCqueryAdmission::parse_locked_configured(hub, expected).is_err());
+    assert!(InstalledCqueryAdmission::parse_locked_owner(hub, expected).is_err());
+    assert!(InstalledCqueryAdmission::parse_locked_pair_launch(hub, expected).is_err());
+    assert!(InstalledCqueryAdmission::parse_query_handoff(hub, expected).is_err());
+    assert!(InstalledCqueryAdmission::parse(hub).is_err());
     assert!(InstalledCqueryAdmission::parse_locked_configured(configured, expected).is_ok());
     assert!(InstalledCqueryAdmission::parse_locked_owner(configured, expected).is_err());
     assert!(InstalledCqueryAdmission::parse_locked_pair_launch(configured, expected).is_err());
@@ -463,6 +482,7 @@ fn locked_pair_launch_requires_its_own_envelope_and_both_pins() {
         bytes("slug-locked-configured-v1\n", &format!("{generate}{query}")),
     ] {
         assert!(InstalledCqueryAdmission::parse_locked_configured(invalid, expected).is_err());
+        assert!(InstalledCqueryAdmission::parse_locked_hub(invalid, expected).is_err());
     }
     assert!(InstalledCqueryAdmission::parse_locked_owner(owner, expected).is_ok());
     assert!(InstalledCqueryAdmission::parse_locked_owner(launch, expected).is_err());

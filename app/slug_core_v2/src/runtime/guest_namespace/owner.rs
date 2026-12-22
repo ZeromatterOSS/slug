@@ -30,7 +30,7 @@ impl ActiveSelectedExtension<'_> {
         &mut self,
         replay: &SelectedProcessReplay,
         inputs: [FileContentDigest; 3],
-        root: Option<&CqueryCommandRoot>,
+        configured: Option<(&CqueryCommandRoot, locked_query::ConfiguredGoal)>,
     ) -> Result<OwnerReceipt, NativeDemandSessionError> {
         let records = self.advance_for_replay(replay)?;
         let result = records.result();
@@ -72,7 +72,7 @@ impl ActiveSelectedExtension<'_> {
                 .runtime
                 .block_on(repository_workspace_driver::command_source_work(
                     Some(scope),
-                    owner_attempt(runtime, guard, &key, root.map(|_| result)),
+                    owner_attempt(runtime, guard, &key, configured.as_ref().map(|_| result)),
                 ));
             // The transaction must be gone and its tasks drained before progress.
             guard.command().wait_command_idle()?;
@@ -146,11 +146,12 @@ impl ActiveSelectedExtension<'_> {
         let (certificate, watches, events) = checked?;
         // Generate has already been appended. Only the configured admission
         // can keep the command live after the owner's terminal has retired.
-        let configured = match root {
+        let configured = match configured {
             None => None,
-            Some(root) => Some(configured::resume(
+            Some((root, goal)) => Some(configured::resume(
                 guard,
                 root,
+                goal,
                 result,
                 certificate,
                 scope,

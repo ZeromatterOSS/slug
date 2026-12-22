@@ -22,6 +22,8 @@ use crate::runtime::installed_cquery_admission::InstalledCqueryAdmission;
 mod frontier;
 #[path = "locked_query/generate.rs"]
 mod generate;
+#[path = "locked_query/hub_files.rs"]
+mod hub_files;
 #[path = "locked_query/outputs.rs"]
 mod outputs;
 #[path = "locked_query/prepared.rs"]
@@ -34,10 +36,14 @@ mod repositories;
 mod routes;
 
 pub(in crate::runtime::dice) use frontier::verify_frontier;
+pub(in crate::runtime::dice) use hub_files::verify_batch;
+pub(in crate::runtime::dice) use hub_files::verify_realization;
 pub(in crate::runtime::dice) use outputs::string_array;
 pub(in crate::runtime::dice) use prepared::verify as verify_prepared;
+pub(in crate::runtime::dice) use qualification::ConfiguredGoal;
 pub(in crate::runtime::dice) use qualification::ConfiguredReceipt;
 pub(in crate::runtime::dice) use qualification::GeneratedReceipt;
+pub(in crate::runtime::dice) use qualification::HubReceipt;
 pub(in crate::runtime::dice) use qualification::LaunchPermit;
 pub(in crate::runtime::dice) use qualification::LockedQueryRequest;
 pub(in crate::runtime::dice) use qualification::OwnerContinuation;

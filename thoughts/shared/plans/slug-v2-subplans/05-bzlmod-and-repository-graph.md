@@ -48,8 +48,10 @@ The [installed O3 diagnostic](current-packet.md#current-result-and-next-checks)
 authorizes locked Query and Generate and captures 903 entries. Separate
 owner admission permits replay through the terminal certificate on the
 same offline writer. Check the hub and 454 locked spokes, selected inputs,
-watch digests and ordered warning batch before discard. A launch-only
-admission cannot enter terminal replay.
+watch digests and ordered warning batch before discard. The configured
+check stops at the certified hub reservation. Only the separate hub
+permit allows ordered File progress and provisional issuance. Verify
+the CLI's direct `defs.bzl` load against that generation before discard.
 
 The protected 54 s run reaches `WorkDeadline` after two writer handoffs and
 24 source attempts. The graph starts 784 computations with 399 singleton path

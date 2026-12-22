@@ -7,6 +7,7 @@ use slug_identity_v2::CanonicalRepoName;
 use slug_loading_v2::SelectedExtensionProcessInput;
 use slug_loading_v2::SelectedExtensionProcessInputKey;
 
+use super::ConfiguredGoal;
 use super::LockedQueryRequest;
 use super::OwnerContinuation;
 use super::refused;
@@ -51,7 +52,15 @@ impl Approval {
             ),
             LockedQueryRequest::ResumeConfigured(bytes) => (
                 InstalledCqueryAdmission::parse_locked_configured(bytes, expected()?),
-                Some(Launch::Owner(OwnerContinuation::Configured)),
+                Some(Launch::Owner(OwnerContinuation::Configured(
+                    ConfiguredGoal::ObserveReservation,
+                ))),
+            ),
+            LockedQueryRequest::ConsumeHub(bytes) => (
+                InstalledCqueryAdmission::parse_locked_hub(bytes, expected()?),
+                Some(Launch::Owner(OwnerContinuation::Configured(
+                    ConfiguredGoal::ConsumeHub,
+                ))),
             ),
         };
         Ok((

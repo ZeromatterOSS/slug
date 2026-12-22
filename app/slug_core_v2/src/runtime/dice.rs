@@ -10528,6 +10528,16 @@ impl NativeDemandCommand<'_> {
                 },
             );
         }
+        self.progress_admitted_needs(needs, allow_workspace_stage_handoff)
+    }
+
+    // The installed hub check admits only a verified singleton. It must use
+    // the same progress, issuance and input refresh as the ordinary command.
+    fn progress_admitted_needs(
+        &mut self,
+        needs: &slug_bzlmod_v2::SourcePreparationNeeds,
+        allow_workspace_stage_handoff: bool,
+    ) -> Result<NativeDemandProgress, NativeDemandSessionError> {
         self.validate_source_progress(needs)?;
         if allow_workspace_stage_handoff {
             #[cfg(all(
