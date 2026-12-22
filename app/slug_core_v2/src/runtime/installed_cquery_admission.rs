@@ -57,6 +57,7 @@ pub(super) enum ConfiguredGoal {
     ConsumePython,
     ConsumePythonHub,
     ConsumeUv,
+    ConsumeKotlin,
 }
 
 pub(super) struct InstalledCqueryAdmission {
@@ -328,6 +329,10 @@ impl InstalledCqueryAdmission {
                 "missing locked python hub authorization",
             ),
             ConsumeUv => ("slug-locked-uv-v1\n", "missing locked uv authorization"),
+            ConsumeKotlin => (
+                "slug-locked-kotlin-v1\n",
+                "missing locked kotlin authorization",
+            ),
         };
         let body = bytes.strip_prefix(prefix.as_bytes()).context(reason)?;
         Self::parse_locked_pair(body, expected)
@@ -555,6 +560,7 @@ fn locked_pair_launch_requires_its_own_envelope_and_both_pins() {
         (ConsumePython, "slug-locked-python-v1\n"),
         (ConsumePythonHub, "slug-locked-python-hub-v1\n"),
         (ConsumeUv, "slug-locked-uv-v1\n"),
+        (ConsumeKotlin, "slug-locked-kotlin-v1\n"),
     ];
     for (goal, header) in goals {
         let parse =

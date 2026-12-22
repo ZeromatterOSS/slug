@@ -6,12 +6,13 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 
 ## Next check
 
-Continue at the sole `@@rules_kotlin+` archive request. Match the
-[1.9.6 archive and version patch](../../../../tests/v2_oracle/fixtures/configured-cli-authentic/fixture.toml#L309-L330).
-Verify the original `kotlin/internal` BUILD and toolchain reads. Check the
-mapped [capabilities request](../../../../MODULE.bazel.lock#L221-L245) at
-ordinal one before granting a writer. Stop there. Do not acquire the
-compiler, KSP or other sibling repositories.
+Continue at Kotlin’s `com_github_jetbrains_kotlin` capabilities request.
+Verify the 0755 `WORKSPACE` before admitting a single source snapshot
+of `rules_kotlin+`. Check three 0644 templates in order (`BUILD.bazel`,
+`artifacts.bzl`, `capabilities.bzl`), the BUILD substitution, and no
+automatic marker. Bind the fresh capabilities read to the original
+`kotlin/internal` package and verify `default_toolchain`. Stop before
+the next request. Do not acquire the compiler or grant a sibling.
 
 Keep the diagnostic test-only. Slug reads Java toolchain declarations
 in Rust. Never fetch a JDK or run Java to implement Slug.
@@ -61,8 +62,8 @@ identity before comparing the old rows. Coverage can vary between runs.
 
 ## Current result and next checks
 
-Clean `9fe890b37` plus tree `f02b23a48` resumed `cquery //app/slug_cli_v2:slug`
-in 20.13 s (Linux O3, 565 local objects). The [original root](../../../../app/slug_core_v2/src/runtime/guest_namespace/configured.rs)
+Clean `b6a73c984` plus tree `2206a91a1` resumed `cquery //app/slug_cli_v2:slug`
+in 20.61 s (Linux O3, 565 local objects). The [original root](../../../../app/slug_core_v2/src/runtime/guest_namespace/configured.rs)
 requested `@@rules_rust++crate+slug_crates` at ordinal zero.
 The [writer](../../../../app/slug_core_v2/src/runtime/guest_namespace/file_writer.rs)
 completed 223 files in 30 batches. Each [batch](../../../../app/slug_core_v2/src/runtime/source_preparation/locked_query/hub_files.rs)
@@ -196,8 +197,15 @@ had ten defaults and no active configuration. Its [five arguments](../../../../a
 matched the no-version call at ordinal zero. The single 0755 BUILD
 and automatic empty marker matched. The [fresh package](../../../../app/slug_core_v2/src/runtime/guest_namespace/uv_load.rs)
 declared only `00_uv_toolchain_none` with the incompatible target
-constraint. After 261 path retries the root stopped at
-`@@rules_kotlin+`. No interpreter or UV binary was fetched.
+constraint. No interpreter or UV binary was fetched.
+
+The [Kotlin archive](../../../../tests/v2_oracle/fixtures/configured-cli-authentic/fixture.toml#L309-L330)
+matched the 1.9.6 mirror order, version patch and patched MODULE.
+The root read `kotlin/internal/BUILD.bazel` and `toolchains.bzl` in the
+issued generation. Its [capabilities request](../../../../app/slug_core_v2/src/runtime/guest_namespace/kotlin_reservation.rs)
+matched the registered target, four imports, five ordered calls and both
+[arguments](../../../../MODULE.bazel.lock#L221-L245). After 278 path retries the
+root stopped at ordinal one, before any writes or compiler acquisition.
 
 The same offline writer ran Query and Generate once each. The 903
 captured entries and `Cargo.Bazel.lock` (`b5283ccd…`) matched the hub,
@@ -205,7 +213,7 @@ captured entries and `Cargo.Bazel.lock` (`b5283ccd…`) matched the hub,
 verified nine root imports and the hub, Linux x86-64 protoc and Git
 routes. Selection covered their observations, four watched inputs and
 two ordered warnings. Discard restored DICE and accepted state. A fresh
-request refused, as did the ordinary launcher (`c10d3a56…`, 8.02 s).
+request refused, as did the ordinary launcher (`aa1bf3fd…`, 8.01 s).
 
 Use the fixture above with the ordinary daemon constructor. These tests
 use `admission` (`1c2c7961…`) only for comparison. For each separate
@@ -236,6 +244,7 @@ policy file also pin its `<field>_sha256` in the manifest.
 | `installed_ordinary_consumes_locked_python_and_discards` | `installed_locked_python` | `python_admission` `bbc2edfe…` | Through the Python extension and pending hub reservation |
 | `installed_ordinary_consumes_locked_python_hub_and_discards` | `installed_locked_python_hub` | `python_hub_admission` `fb278d11…` | Through all 30 Python toolchain declarations |
 | `installed_ordinary_consumes_locked_uv_and_discards` | `installed_locked_uv` | `uv_admission` `04e7ae8f…` | Through the single incompatible UV registration |
+| `installed_ordinary_consumes_locked_kotlin_and_discards` | `installed_locked_kotlin` | `kotlin_admission` `543663bb…` | Through the Kotlin archive and pending capabilities reservation |
 
 Use the [reviewed policy](../../../../app/slug_core_v2/src/runtime/installed_cquery_admission.rs)
 with runtime rows and just the Query row for preparation. Prefix those
@@ -245,7 +254,7 @@ From handoff onward, prefix the full reviewed body with the exact
 header and LF. For these `installed_locked_<suffix>` modes, replace
 underscores in the suffix with hyphens and use `slug-locked-<suffix>-v1`
 (e.g. `slug-locked-proto-java-v1`). Check dispatch order and the receipt
-after discard and fresh refusal. All 377 altered policies stopped before
+after discard and fresh refusal. All 406 altered policies stopped before
 dispatch.
 
 Both calls from `@@rules_rust++crate` reached
@@ -256,11 +265,11 @@ matched 24 words with the workspace root from `MODULE.bazel` at 11 and
 Cargo and Rustc at 21 and 23. Both used the same config and splicing
 manifest at 5 and 7.
 
-Protected Cquery passed in 983 s (`6841650e…`). Both lanes covered 182
+Protected Cquery passed in 982 s (`7282ded6…`). Both lanes covered 182
 SourceTargets. The 13 committed tag 26 pairs preserved the baseline's
-first 7 pairs (`60c6570d…`) and the unbatched run's first 8 (`092655fc…`).
+first 6 pairs (`37e8bf2d…`) and the unbatched run's first 8 (`cecbafc2…`).
 Tag 24 and all seven sections agreed. Through pair 8, visits fell from
-37,265 to 22,924.
+37,472 to 23,133.
 
 Clean `359edc589` plus tree `a04da2b2c` passed the
 [installed launcher qualification](../../../../tests/v2_fixture_support/installed_repository_qualification/README.md)
@@ -521,7 +530,8 @@ C++ declarations, shell and Apple registrations, the Protobuf and Java
 toolchain BUILD files, Java’s compatibility proxy, the missing-JDK fallback
 and all 37 generated registration packages. The Python hub loads 30
 declarations across ten platforms. UV adds one incompatible registration.
-Full graph completion and publication remain open.
+Kotlin reaches the capabilities reservation. Full graph completion and
+publication remain open.
 
 The Stage 10 action graph comparison and isolated REAPI fixed point follow
 the configured correctness gate. See [bootstrap readiness][readiness].

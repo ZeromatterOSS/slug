@@ -101,6 +101,11 @@ only defaults, one 0755 BUILD and the automatic marker. Match the
 original package's single incompatible registration. No interpreter,
 UV binary or compiler is needed.
 
+For Kotlin, verify the patched 1.9.6 archive and the original package
+reads. Match the default toolchain registration, four imports and five
+ordered calls. Only the capabilities request at ordinal one may be
+pending. The archive permit stops before granting any writer.
+
 Locked archive acquisition checks the live offline command scope before
 and after I/O. The daemon retains its separate lifetime checks.
 

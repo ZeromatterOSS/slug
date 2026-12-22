@@ -57,6 +57,8 @@ use crate::runtime::dice::source_preparation::locked_query::verify_winsdk_spec;
 
 #[path = "jdk_reservation.rs"]
 mod jdk;
+#[path = "kotlin_reservation.rs"]
+mod kotlin;
 #[path = "python_registration.rs"]
 pub(super) mod python;
 
@@ -84,6 +86,7 @@ enum Selection {
     JavaProxy,
     LocalJdk,
     RemoteJdk(RemoteJdk),
+    Kotlin,
 }
 
 fn reservation(need: &SourcePreparationNeeds) -> Option<&RepositoryWorkspaceReservationDemand> {
@@ -185,6 +188,14 @@ pub(super) async fn verify_remote_jdk(
     verify_selected(tx, command, need, Selection::RemoteJdk(config)).await
 }
 
+pub(super) async fn verify_kotlin(
+    tx: &mut dice::DiceTransaction,
+    command: &NativeDemandCommand<'_>,
+    need: &SourcePreparationNeeds,
+) -> Result<(), NativeDemandSessionError> {
+    verify_selected(tx, command, need, Selection::Kotlin).await
+}
+
 async fn verify_selected(
     tx: &mut dice::DiceTransaction,
     command: &NativeDemandCommand<'_>,
@@ -204,6 +215,7 @@ async fn verify_selected(
                 Selection::JavaProxy => "locked_java_proxy_reservation",
                 Selection::LocalJdk => "locked_local_jdk_reservation",
                 Selection::RemoteJdk(_) => "locked_remote_jdk_reservation",
+                Selection::Kotlin => "locked_kotlin_reservation",
             },
             reason: reason.into(),
         };
@@ -231,6 +243,7 @@ async fn verify_selected(
             0,
         ),
         Selection::LocalJdk => (JDK_REPO, jdk::NAME, "rules_java++toolchains", jdk::ORDINAL),
+        Selection::Kotlin => (kotlin::REPO, kotlin::NAME, kotlin::OWNER, 1),
         Selection::RemoteJdk(config) => (
             config.repo,
             config.name,
@@ -246,7 +259,8 @@ async fn verify_selected(
         | Selection::Apple
         | Selection::JavaProxy
         | Selection::LocalJdk
-        | Selection::RemoteJdk(_) => HostSelectedExtensionOwnerKind::ModuleExtension,
+        | Selection::RemoteJdk(_)
+        | Selection::Kotlin => HostSelectedExtensionOwnerKind::ModuleExtension,
         Selection::Winsdk => HostSelectedExtensionOwnerKind::InnateRepositoryRule,
     };
     let demand = reservation(need).ok_or_else(|| refused("expected_single_reservation"))?;
@@ -269,6 +283,8 @@ async fn verify_selected(
         Selection::Apple => verify_apple_spec(demand.repo_spec()),
         Selection::JavaProxy => verify_java_proxy_spec(demand.repo_spec()),
         Selection::LocalJdk => verify_jdk_spec(demand.repo_spec()),
+        Selection::Kotlin if kotlin::capabilities(demand.repo_spec()) => Ok(()),
+        Selection::Kotlin => Err("unexpected_capabilities_request"),
         Selection::RemoteJdk(config) => {
             if !jdk::registered_config(config) {
                 return Err(refused("unexpected_jdk_config"));
@@ -421,6 +437,18 @@ async fn verify_selected(
             symbol == "toolchains"
                 && label == &CanonicalLabel::parse("@@rules_java+//java:extensions.bzl").unwrap(),
         )
+    } else if matches!(selection, Selection::Kotlin) {
+        let metadata = Profile::RulesKotlin.module();
+        if !matches!(module.identity(), HostCanonicalSelectedModuleIdentity::Module {
+            name, normalized_version
+        } if (name, normalized_version) == metadata)
+        {
+            return Err(refused("kotlin_owner_module"));
+        }
+        kotlin::verify_registration(tx, key.workspace())
+            .await
+            .map_err(refused)?;
+        (metadata, kotlin::owner_matches(owner, route))
     } else if matches!(selection, Selection::JavaProxy) {
         let profile = Profile::RulesJava;
         let metadata = profile.module();
@@ -533,6 +561,17 @@ async fn verify_selected(
             .map_err(refused)?;
         for &(path, len, sha) in jdk::DECLARATIONS {
             check_file(path, len, sha)?;
+        }
+        return verify_certificate(tx, route, demand, name)
+            .await
+            .map_err(refused);
+    }
+    if matches!(selection, Selection::Kotlin) {
+        Profile::RulesKotlin
+            .verify(command, &entry.request)
+            .map_err(refused)?;
+        for file in kotlin::DECLARATIONS {
+            check_file(file.path, file.len, file.sha256)?;
         }
         return verify_certificate(tx, route, demand, name)
             .await
@@ -655,6 +694,9 @@ async fn verify_certificate(
     }
     if key.owner().unique_name().as_str() == "rules_java++toolchains" {
         return jdk::verify_calls(certificate, key.ordinal());
+    }
+    if key.owner().unique_name().as_str() == kotlin::OWNER {
+        return kotlin::verify_calls(certificate);
     }
     if rows.len() != usize::from(matches!(name, CC | APPLE)) {
         return Err("changed_owner_certificate");

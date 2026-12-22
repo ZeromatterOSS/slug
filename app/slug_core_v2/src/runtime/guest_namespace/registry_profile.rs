@@ -35,6 +35,7 @@ pub(super) enum Profile {
     Protobuf,
     RulesJava,
     RulesPython,
+    RulesKotlin,
 }
 
 struct Pins {
@@ -138,6 +139,19 @@ impl Profile {
                 module_sha: "d01f995ecd137abf30238ad9ce97f8fc3ac57289c8b24bd0bf53324d937a14f8",
                 version_patch_sha: Some(
                     "a9ffb62ba1d8e9ebad5225bd2cde6e8ff20688060fff8d14133ca9bb237fb48b",
+                ),
+            },
+            Self::RulesKotlin => Pins {
+                repo: "rules_kotlin+",
+                module: ("rules_kotlin", "1.9.6"),
+                strip_prefix: "",
+                mirrored: true,
+                overlays: &[],
+                archive: "https://github.com/bazelbuild/rules_kotlin/releases/download/v1.9.6/rules_kotlin-v1.9.6.tar.gz",
+                archive_sha: "3b772976fec7bdcda1d84b9d39b176589424c047eb2175bed09aac630e50af43",
+                module_sha: "d269a01a18ee74d0335450b10f62c9ed81f2321d7958a2934e44272fe82dcef3",
+                version_patch_sha: Some(
+                    "0f3709e770aa0ea0fe0226e8025f13ab6fdf2894579f48393b68385107cbadb1",
                 ),
             },
         }
@@ -356,6 +370,7 @@ mod tests {
             Profile::Protobuf,
             Profile::RulesJava,
             Profile::RulesPython,
+            Profile::RulesKotlin,
         ] {
             check_mirror(row);
         }
@@ -492,6 +507,40 @@ mod tests {
             },
             Pins {
                 overlays: &OVERLAYS,
+                ..row.pins()
+            },
+        ] {
+            req.repo_spec = profile(pins, REGISTRY).unwrap();
+            assert!(parse_archive_plan(&req.repo_spec).is_ok());
+            assert!(row.check(&pair, &req).is_err());
+        }
+    }
+
+    #[test]
+    fn locked_kotlin_profile_requires_the_patched_root_module_and_original_mirror() {
+        let row = Profile::RulesKotlin;
+        check_patch(
+            row,
+            "",
+            "sha256-DzcJ53CqDqD+AiboAl8Tq2/fKJRXn0g5O2g4UQfLrbE=",
+        );
+        let pair = RegistryUrls::new([BASE, REGISTRY]);
+        let mut req = expected(row, REGISTRY);
+        assert_eq!(
+            req.repo_spec.attributes.get("integrity"),
+            Some(&Value::String(
+                "sha256-O3cpdv7Hvc2h2EudObF2WJQkwEfrIXW+0JqsYw5Qr0M=".into()
+            ))
+        );
+        for pins in [
+            Pins {
+                // MODULE.bazel before the registry's version patch.
+                module_sha: "6c0830dd56507fd71ee43bc60435a6761c3b8c00a2a6e157013b74def25fd22a",
+                ..row.pins()
+            },
+            Pins {
+                // A redirect would change the original mirror key.
+                archive: "https://github.com/bazel-contrib/rules_kotlin/releases/download/v1.9.6/rules_kotlin-v1.9.6.tar.gz",
                 ..row.pins()
             },
         ] {

@@ -366,6 +366,13 @@ impl Stage {
                 writer.check_stop(need)?;
                 next_repository::report_frontier(need, "UV")?;
                 uv_load::verify(tx, command, &writer.reservation, build).await?;
+                if goal >= ConfiguredGoal::ConsumeKotlin {
+                    return Grant::archive(tx, command, need, Profile::RulesKotlin).await;
+                }
+            }
+            Self::Registry(Profile::RulesKotlin, _) => {
+                next_repository::report_frontier(need, "KOTLIN")?;
+                host_reservation::verify_kotlin(tx, command, need).await?;
             }
             _ => {}
         }
@@ -727,8 +734,12 @@ pub(super) fn resume(
             }
             Stage::Uv(writer, _) => {
                 receipt.uv = Some(writer.receipt());
-                return Ok(receipt);
+                if goal == ConfiguredGoal::ConsumeUv {
+                    return Ok(receipt);
+                }
+                grant.issue(Profile::RulesKotlin, command, &need, &check)?
             }
+            Stage::Registry(Profile::RulesKotlin, _) => return Ok(receipt),
             // rules_cc is already present when its toolchain rule asks
             // for a snapshot. This sequence never issues that archive.
             Stage::Registry(Profile::RulesCc, _) => return Err(refused("unexpected_cc_archive")),

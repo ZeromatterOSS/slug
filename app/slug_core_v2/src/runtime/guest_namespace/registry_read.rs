@@ -90,6 +90,7 @@ impl Issued {
                     "protobuf+" => PROTOBUF_FILES,
                     "rules_java+" => JAVA_FILES,
                     "rules_python+" => PYTHON_FILES,
+                    "rules_kotlin+" => KOTLIN_FILES,
                     _ => return Err(refused("unexpected_archive")),
                 },
                 candidates: Vec::new(),
@@ -223,6 +224,21 @@ pub(super) const PYTHON_FILES: &[BaseFile] = &[
         path: "python/private/python.bzl",
         len: 54_960,
         sha256: "d9ade73ad9107f5ee9f8021382cd85791e85c903acac152a84b9245e5bd738fd",
+    },
+];
+
+// rules_kotlin 1.9.6 registers //kotlin/internal:default_toolchain.
+// Its BUILD calls kt_configure_toolchains from the adjacent module.
+pub(super) const KOTLIN_FILES: &[BaseFile] = &[
+    BaseFile {
+        path: "kotlin/internal/BUILD.bazel",
+        len: 1_047,
+        sha256: "e7aaf8d387f34d80b000453648bd5f35189e2133bce8c71e7443cdc7e8c976ce",
+    },
+    BaseFile {
+        path: "kotlin/internal/toolchains.bzl",
+        len: 14_239,
+        sha256: "075ef01a1d8e716e800cec557808108688c70e8e473507f10a36ec090c16f576",
     },
 ];
 
@@ -452,6 +468,21 @@ fn locked_python_read_requires_both_extension_sources() {
             ("/repo/python/extensions/python.bzl", 1),
             ("/repo/python/private/pythons_hub.bzl", 1),
             ("/repo/python/private/python.bzl", 2),
+        ],
+    );
+}
+
+#[test]
+fn locked_kotlin_read_requires_the_internal_build_and_toolchains_module() {
+    check_load_chain(
+        KOTLIN_FILES,
+        &[
+            ("/repo/kotlin/BUILD.bazel", 0),
+            ("/repo/kotlin/internal/BUILD", 0),
+            ("/repo/kotlin/internal/BUILD.bazel", 1),
+            ("/repo/kotlin/internal/BUILD.bazel", 1),
+            ("/repo/kotlin/internal/opts.bzl", 1),
+            ("/repo/kotlin/internal/toolchains.bzl", 2),
         ],
     );
 }

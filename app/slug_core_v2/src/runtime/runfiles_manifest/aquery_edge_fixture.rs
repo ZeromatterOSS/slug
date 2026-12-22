@@ -893,6 +893,12 @@ fn installed_ordinary_consumes_locked_uv_and_discards() {
     check_ordinary_platform(ConfiguredGoal::ConsumeUv);
 }
 
+#[test]
+#[ignore = "requires the offline self-workspace and reviewed Kotlin archive policy"]
+fn installed_ordinary_consumes_locked_kotlin_and_discards() {
+    check_ordinary_platform(ConfiguredGoal::ConsumeKotlin);
+}
+
 fn check_ordinary_platform(goal: ConfiguredGoal) {
     let fixture = manifest();
     let (profile, field, sha, name) = match goal {
@@ -980,6 +986,12 @@ fn check_ordinary_platform(goal: ConfiguredGoal) {
             "uv_admission_sha256",
             "UV",
         ),
+        ConfiguredGoal::ConsumeKotlin => (
+            "installed_locked_kotlin",
+            "kotlin_admission",
+            "kotlin_admission_sha256",
+            "KOTLIN",
+        ),
         _ => unreachable!(),
     };
     assert_eq!(fixture["production_edge_profile"], profile);
@@ -993,7 +1005,9 @@ fn check_ordinary_platform(goal: ConfiguredGoal) {
     let graph = owner.configured.expect("verified configured request");
     let hub = graph.hub.expect("verified CLI direct load");
     let host = graph.host.expect("verified host constraints");
-    if goal >= ConfiguredGoal::ConsumePython {
+    if goal >= ConfiguredGoal::ConsumeKotlin {
+        assert_eq!(graph.registry_reads, 7);
+    } else if goal >= ConfiguredGoal::ConsumePython {
         assert_eq!(graph.registry_reads, 6);
     } else if goal >= ConfiguredGoal::ConsumeProtoJava {
         assert_eq!(graph.registry_reads, 5);
