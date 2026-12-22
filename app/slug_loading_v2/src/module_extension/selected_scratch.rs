@@ -440,8 +440,10 @@ impl Key for ExtensionDiscoveryKey {
         cancellation: &CancellationContext,
     ) -> Self::Value {
         let authority = active_discovery(ctx, &self.0).await?;
-        let child_only = authority.purpose() != DiscoveryPurpose::Ordinary;
-        if child_only && self.0.process_index() != 0 {
+        let child_only = !matches!(authority.purpose(), DiscoveryPurpose::Ordinary);
+        let successor = matches!(authority.purpose(), DiscoveryPurpose::ScratchChildPair(_))
+            && self.0.process_index() == 1;
+        if child_only && self.0.process_index() != 0 && !successor {
             return Err(ReplayError::Foreign.into());
         }
         let outcome = evaluate(
@@ -455,9 +457,19 @@ impl Key for ExtensionDiscoveryKey {
             },
         )
         .await?;
-        // No new demand (including a download) or terminal can escape the
-        // retry. The recorded path must actually have a child operation.
-        if child_only {
+        if successor {
+            // The resumed invocation can reach a new Label path after the
+            // first process. Never forward a mixed Need or a new download.
+            match &outcome {
+                SourcePreparationOutcome::Need(need) if need.only_path_observations().is_some() => {
+                }
+                SourcePreparationOutcome::Complete(Evaluation::Checkpoint(observed))
+                    if observed.prefix().process_index() == 1 => {}
+                _ => return Err(SelectedScratchPrefixError::unsupported()),
+            }
+        } else if child_only {
+            // No new demand or terminal can escape the initial retry or
+            // revalidation of that checkpoint during replay.
             let SourcePreparationOutcome::Complete(Evaluation::Checkpoint(observed)) = &outcome
             else {
                 return Err(SelectedScratchPrefixError::unsupported());
@@ -524,6 +536,7 @@ async fn active_discovery(
         .get::<SelectedExtensionProcessInput>();
     if discovery.workspace == key.workspace
         && discovery.policy == key.policy
+        && discovery.selects_owner(key.owner())
         && key.process_index() <= discovery.completed(key.owner())
         && matches!(authority, Ok(SelectedExtensionProcessInput::Discover(authority))
             if Arc::ptr_eq(authority, &discovery))
@@ -582,7 +595,7 @@ pub(crate) async fn ordinary_checkpoint_authority(
 ) -> Result<Option<(Arc<SelectedExtensionDiscovery>, Instant)>, SelectedScratchPrefixError> {
     if key.is_ordinary() {
         let authority = active_ordinary_checkpoint(ctx, key).await?;
-        if authority.purpose() == DiscoveryPurpose::ProbeScratchChild {
+        if matches!(authority.purpose(), DiscoveryPurpose::ProbeScratchChild) {
             return Err(ReplayError::Inactive.into());
         }
         return Ok(Some((authority, discovery_deadline(ctx)?)));
@@ -610,7 +623,9 @@ pub(crate) async fn reobserve_ordinary_checkpoint(
 ) -> Result<Outcome, SelectedScratchPrefixError> {
     let authority = active_ordinary_checkpoint(ctx, key).await?;
     // Only an explicit claim can re-observe the refusal-only checkpoint.
-    if authority.purpose() == DiscoveryPurpose::ProbeScratchChild && expected_authority.is_none() {
+    if matches!(authority.purpose(), DiscoveryPurpose::ProbeScratchChild)
+        && expected_authority.is_none()
+    {
         return Err(ReplayError::Inactive.into());
     }
     if expected_authority.is_some_and(|expected| {
@@ -700,7 +715,11 @@ pub(super) async fn compute_observed_owner(
             }
             SelectedExtensionProcessInput::First(key) => first_process_need(ctx, &key).await,
             SelectedExtensionProcessInput::Discover(discovery) => {
-                if discovery.purpose() != DiscoveryPurpose::Ordinary
+                let completed = discovery.completed(&owner.owner);
+                // A claimed result must be revalidated against the recorder.
+                // A newly successful pure evaluation cannot bypass that check.
+                if completed == 0
+                    && !matches!(discovery.purpose(), DiscoveryPurpose::Ordinary)
                     && let Some(pure) =
                         try_owner_pure(ctx, owner, PureInvocationsMode::Observed, true).await
                 {
@@ -710,7 +729,7 @@ pub(super) async fn compute_observed_owner(
                     owner.workspace.dupe(),
                     owner.owner.clone(),
                     discovery.policy,
-                    discovery.completed(&owner.owner) as u8,
+                    completed as u8,
                 );
                 compute_extension_discovery(ctx, key, &discovery).await
             }

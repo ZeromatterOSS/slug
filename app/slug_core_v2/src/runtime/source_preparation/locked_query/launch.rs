@@ -1,7 +1,8 @@
-//! One selected process under a fresh, explicitly admitted command. Loading
-//! still grants only first-claim discovery and never accepts a replay record.
+//! One Query per fresh command. Only an explicit pair admission can carry
+//! its result into the same owner's Generate preparation.
 use dupe::Dupe;
 use slug_bzlmod_v2::SelectedScratchPrefix;
+use slug_identity_v2::CanonicalRepoName;
 use slug_loading_v2::SelectedExtensionProcessInput;
 use slug_loading_v2::SelectedExtensionProcessInputKey;
 
@@ -12,7 +13,7 @@ use crate::runtime::installed_cquery_admission::InstalledCqueryAdmission;
 use crate::runtime::repository_io::RepositorySessionToken;
 use crate::runtime::repository_physical_root::SelectedProcessObservation;
 
-pub(super) struct Approval(());
+pub(super) struct Approval(Option<CanonicalRepoName>);
 
 impl Approval {
     pub(super) fn parse(
@@ -21,7 +22,25 @@ impl Approval {
         let expected = super::super::genuine_root::inputs_tool_policy().map_err(refused)?;
         let policy = InstalledCqueryAdmission::parse_single_query_launch(bytes, expected)
             .map_err(NativeDemandSessionError::Computation)?;
-        Ok((policy, Self(())))
+        Ok((policy, Self(None)))
+    }
+
+    pub(super) fn parse_handoff(
+        bytes: &'static [u8],
+    ) -> Result<(InstalledCqueryAdmission, Self), NativeDemandSessionError> {
+        let expected = super::super::genuine_root::inputs_tool_policy().map_err(refused)?;
+        let policy = InstalledCqueryAdmission::parse_query_handoff(bytes, expected)
+            .map_err(NativeDemandSessionError::Computation)?;
+        Ok((
+            policy,
+            Self(Some(
+                CanonicalRepoName::parse("@@rules_rust++crate").unwrap(),
+            )),
+        ))
+    }
+
+    pub(super) fn pair_owner(&self) -> Option<CanonicalRepoName> {
+        self.0.clone()
     }
 
     pub(super) fn bind(
@@ -30,6 +49,7 @@ impl Approval {
         scope: Arc<source_service::SourceServiceScope>,
     ) -> LaunchPermit {
         LaunchPermit {
+            handoff: self.0.is_some(),
             session: command.repository_session,
             scope,
             input: command.selected_extension_process.dupe(),
@@ -40,12 +60,17 @@ impl Approval {
 // No Clone. Equality of the DICE input uses the identity of this discovery,
 // not the workspace or the contents of a structurally identical prefix.
 pub(in crate::runtime::dice) struct LaunchPermit {
+    handoff: bool,
     session: RepositorySessionToken,
     scope: Arc<source_service::SourceServiceScope>,
     input: Option<SelectedExtensionProcessInput>,
 }
 
 impl LaunchPermit {
+    pub(in crate::runtime::dice) fn is_handoff(&self) -> bool {
+        self.handoff
+    }
+
     fn live_input(
         &self,
         command: &NativeDemandCommand<'_>,
@@ -59,7 +84,11 @@ impl LaunchPermit {
                 .repository_materializer
                 .session_is_active(self.session)
             || !Arc::ptr_eq(&self.scope, command.extension_discovery_scope()?)
-            || !input.prepares_scratch_child()
+            || !(if self.handoff {
+                input.is_scratch_child_pair() && !input.has_ordinary_replay()
+            } else {
+                input.prepares_scratch_child()
+            })
             || !SelectedExtensionProcessInputKey::equality(
                 &self.input,
                 &command.selected_extension_process,
@@ -92,7 +121,7 @@ impl LaunchPermit {
         self,
         command: &NativeDemandCommand<'_>,
         view: &PreparedGuestNamespaceViewLease,
-        observation: SelectedProcessObservation,
+        observation: &SelectedProcessObservation,
     ) -> Result<(), NativeDemandSessionError> {
         observation
             .check_scope(&self.scope, &|| {
@@ -194,7 +223,13 @@ fn locked_query_permit_rejects_replaced_input_and_fresh_session() {
     };
     let mut first = start();
     let command = first.command();
-    let permit = Approval(()).bind(command, command.extension_discovery_scope().unwrap().dupe());
+    let scope = command.extension_discovery_scope().unwrap();
+    let permit = Approval(None).bind(command, scope.dupe());
+    let pair = Approval(Some(
+        CanonicalRepoName::parse("@@rules_rust++crate").unwrap(),
+    ))
+    .bind(command, scope.dupe());
+    assert!(pair.live_input(command).is_err());
     assert!(permit.live_input(command).is_ok());
     let workspace = runtime.repository_materializer.workspace();
     for replacement in [

@@ -6,6 +6,7 @@ use slug_bzlmod_v2::HostGeneratedRepositoryMappingEntries;
 use slug_bzlmod_v2::MAX_SELECTED_SCRATCH_PROCESSES;
 use slug_bzlmod_v2::SelectedLabelSourceRecipe;
 use slug_bzlmod_v2::SelectedScratchProcessResult;
+use slug_identity_v2::CanonicalRepoName;
 use slug_workspace_v2::FileContentDigest;
 
 use super::*;
@@ -43,7 +44,7 @@ impl SelectedExtensionReplay {
                 observed.prefix() == prefix && prefix.predecessor() == previous.map(Self::result)
             }
             CheckpointOrigin::Ordinary(origin) => {
-                *origin.0 == DiscoveryPurpose::Ordinary
+                origin.0.allows_result(&result)
                     && observed.prefix().same_instance(prefix)
                     && Self::matches_predecessor(previous, prefix)
             }
@@ -186,8 +187,23 @@ pub struct SelectedExtensionDiscovery {
 }
 
 impl SelectedExtensionDiscovery {
-    pub(super) fn purpose(&self) -> DiscoveryPurpose {
-        *self.origin.0
+    pub(super) fn purpose(&self) -> &DiscoveryPurpose {
+        &self.origin.0
+    }
+
+    // The admission names one owner. Once we have a record, retain that
+    // exact owner across the handoff, including its full extension identity.
+    pub(super) fn selects_owner(&self, owner: &HostSelectedExtensionOwner) -> bool {
+        match self.purpose() {
+            DiscoveryPurpose::ScratchChildPair(name) => {
+                owner.unique_name() == name
+                    && self
+                        .histories()
+                        .first()
+                        .is_none_or(|record| record.result().prefix().owner().as_ref() == owner)
+            }
+            _ => true,
+        }
     }
 
     fn histories(&self) -> &[SelectedExtensionReplay] {
@@ -221,11 +237,30 @@ impl SelectedExtensionDiscovery {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Allocative)]
+#[derive(Debug, Allocative)]
 pub(super) enum DiscoveryPurpose {
     Ordinary,
     ProbeScratchChild,
     PrepareScratchChild,
+    ScratchChildPair(CanonicalRepoName),
+}
+
+impl DiscoveryPurpose {
+    fn allows_result(&self, result: &SelectedScratchProcessResult) -> bool {
+        match self {
+            Self::Ordinary => true,
+            Self::ProbeScratchChild | Self::PrepareScratchChild => false,
+            Self::ScratchChildPair(owner) => {
+                let prefix = result.prefix();
+                prefix.owner().unique_name() == owner
+                    && prefix.process_index() == 0
+                    && prefix.predecessor().is_none()
+                    && result.return_code() == 0
+                    && result.stdout().is_empty()
+                    && result.stderr().is_empty()
+            }
+        }
+    }
 }
 
 /// Keep the immutable purpose with the command identity so a prepared
@@ -1032,7 +1067,7 @@ impl SelectedExtensionProcessInput {
     }
 
     pub fn probes_scratch_child(&self) -> bool {
-        matches!(self, Self::Discover(d) if d.purpose() == DiscoveryPurpose::ProbeScratchChild)
+        matches!(self, Self::Discover(d) if matches!(d.purpose(), DiscoveryPurpose::ProbeScratchChild))
     }
 
     /// Start a fresh pure-first command that may prepare its first scratch
@@ -1048,7 +1083,23 @@ impl SelectedExtensionProcessInput {
 
     #[doc(hidden)]
     pub fn prepares_scratch_child(&self) -> bool {
-        matches!(self, Self::Discover(d) if d.purpose() == DiscoveryPurpose::PrepareScratchChild)
+        matches!(self, Self::Discover(d) if matches!(d.purpose(), DiscoveryPurpose::PrepareScratchChild))
+    }
+
+    /// Discover one owner's first scratch child call and, after Core admits
+    /// its silent success, the immediate successor. No terminal or third call.
+    #[doc(hidden)]
+    pub fn scratch_child_pair(workspace: NormalizedAbsolutePath, owner: CanonicalRepoName) -> Self {
+        Self::discovery(
+            workspace,
+            SelectedScratchPolicy::plain(),
+            DiscoveryPurpose::ScratchChildPair(owner),
+        )
+    }
+
+    #[doc(hidden)]
+    pub fn is_scratch_child_pair(&self) -> bool {
+        matches!(self, Self::Discover(d) if matches!(d.purpose(), DiscoveryPurpose::ScratchChildPair(_)))
     }
 
     fn discovery(
@@ -1081,13 +1132,14 @@ impl SelectedExtensionProcessInput {
         let Self::Discover(discovery) = self else {
             return Err(ReplayError::Inactive.into());
         };
-        if discovery.purpose() == DiscoveryPurpose::ProbeScratchChild {
+        if matches!(discovery.purpose(), DiscoveryPurpose::ProbeScratchChild) {
             return Err(ReplayError::Inactive.into());
         }
         let key = observed.checkpoint_key();
         let previous = discovery.history(key.owner());
         if key.workspace() != &discovery.workspace
             || key.policy() != &discovery.policy
+            || !discovery.selects_owner(key.owner())
             || key.process_index() >= MAX_SELECTED_SCRATCH_PROCESSES
             || key.process_index() != previous.map_or(0, SelectedExtensionReplay::completed)
             || !observed.matches_key(&key)
@@ -1114,7 +1166,9 @@ impl SelectedExtensionProcessInput {
         let Self::Discover(discovery) = self else {
             return Err(ReplayError::Inactive.into());
         };
-        if discovery.purpose() != DiscoveryPurpose::Ordinary {
+        if !discovery.purpose().allows_result(next.result())
+            || self.is_scratch_child_pair() && !discovery.histories().is_empty()
+        {
             return Err(ReplayError::Inactive.into());
         }
         let prefix = next.result().prefix();
@@ -1176,7 +1230,9 @@ impl SelectedExtensionProcessInput {
                 first.workspace() == &key.workspace && first.owner() == &key.owner
             }
             Self::Replay(replay) => replay.for_owner(key),
-            Self::Discover(discovery) => discovery.workspace == key.workspace,
+            Self::Discover(discovery) => {
+                discovery.workspace == key.workspace && discovery.selects_owner(&key.owner)
+            }
         }
     }
 

@@ -14,7 +14,16 @@ async fn scratch_test_inputs(
     snapshot: RepositoryEnvironmentSnapshot,
     deadline: Option<std::time::Instant>,
 ) -> dice::DiceTransaction {
-    scratch_test_transaction(transaction, tracker, resources, snapshot, deadline, None).await
+    scratch_test_transaction(
+        transaction,
+        tracker,
+        resources,
+        snapshot,
+        deadline,
+        None,
+        |_, _| {},
+    )
+    .await
 }
 
 async fn scratch_test_transaction(
@@ -24,6 +33,7 @@ async fn scratch_test_transaction(
     snapshot: RepositoryEnvironmentSnapshot,
     deadline: Option<std::time::Instant>,
     process: Option<ScratchTestProcess>,
+    configure: impl FnOnce(&mut dice::DiceTransactionUpdater, &mut dice::UserComputationData),
 ) -> dice::DiceTransaction {
     let workspace = NormalizedAbsolutePath::new(REPO_RULE_WORKSPACE).unwrap();
     let mut data = dice::UserComputationData {
@@ -80,6 +90,7 @@ async fn scratch_test_transaction(
             snapshot,
         )])
         .unwrap();
+    configure(&mut updater, &mut data);
     updater.commit_with_data(data).await
 }
 fn scratch_test_resources() -> slug_bzlmod_v2::SelectedScratchResources {
@@ -361,6 +372,7 @@ async fn set_scratch_test_process(
             tracked: tracked.cloned(),
             authority,
         }),
+        |_, _| {},
     )
     .await
 }
@@ -702,10 +714,14 @@ ext = module_extension(implementation=impl, environ=['FACTOR', 'MISSING', 'FACTO
 
 fn scratch_child_inputs(
     key: &HostSelectedExtensionOwnerPureObservationKey,
-) -> [SelectedExtensionProcessInput; 2] {
+) -> [SelectedExtensionProcessInput; 3] {
     [
         SelectedExtensionProcessInput::probe_scratch_child(key.0.workspace.dupe()),
         SelectedExtensionProcessInput::prepare_scratch_child(key.0.workspace.dupe()),
+        SelectedExtensionProcessInput::scratch_child_pair(
+            key.0.workspace.dupe(),
+            key.0.owner.unique_name().clone(),
+        ),
     ]
 }
 
@@ -819,7 +835,7 @@ async fn scratch_child_preparation_rechecks_only_the_live_first_claim() {
     let extension = SCRATCH_TEST_EXTENSION.replace("ctx.execute(['generator'", "ctx.execute([p");
     let (tx, key, tracker, resources) =
         ordinary_checkpoint_test(SCRATCH_TEST_MODULE, &extension).await;
-    let [probe, prepare] = scratch_child_inputs(&key);
+    let [probe, prepare, _] = scratch_child_inputs(&key);
     assert!(probe.probes_scratch_child() && !probe.prepares_scratch_child());
     assert!(prepare.prepares_scratch_child() && !prepare.probes_scratch_child());
     let mut tx = enable_scratch_child(tx, &probe, &tracker, &resources).await;
@@ -893,6 +909,8 @@ async fn scratch_child_preparation_rechecks_only_the_live_first_claim() {
         0
     );
 }
+
+include!("pair_tests.rs");
 
 #[tokio::test]
 async fn scratch_child_probe_preserves_pure_paths_reflection_errors_and_prints() {

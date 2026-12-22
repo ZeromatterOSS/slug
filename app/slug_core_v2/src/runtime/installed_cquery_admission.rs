@@ -202,6 +202,39 @@ impl InstalledCqueryAdmission {
         Ok(policy)
     }
 
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    pub(super) fn parse_query_handoff(
+        bytes: &'static [u8],
+        expected: SelectedToolSourcesPolicy,
+    ) -> anyhow::Result<Self> {
+        let body = bytes
+            .strip_prefix(b"slug-locked-query-handoff-v1\n")
+            .context("missing locked Query handoff authorization")?;
+        let policy = Self::parse(body)?;
+        let [query, generate] = policy.executions.as_slice() else {
+            anyhow::bail!("expected only locked Query then Generate");
+        };
+        query
+            .require_first_query(expected)
+            .and_then(|()| query.require_crate_site())
+            .and_then(|()| generate.require_locked_generate())
+            .map_err(anyhow::Error::msg)?;
+        Ok(policy)
+    }
+
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    pub(super) fn generate_tool_policy() -> Result<SelectedToolSourcesPolicy, &'static str> {
+        use SelectedToolRole::*;
+        let operands = [(Generator, 0), (Cargo, 21), (Rustc, 23)].map(|(role, argument_index)| {
+            SelectedToolOperand {
+                role,
+                argument_index,
+            }
+        });
+        SelectedToolSourcesPolicy::new(&operands, ElfMetadataPolicy::default())
+            .map_err(|_| "generate_tools")
+    }
+
     // Compare the observed checkpoint without returning launch or image-reuse policy.
     #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
     pub(super) fn compare_first_query(
@@ -209,13 +242,30 @@ impl InstalledCqueryAdmission {
         observed: &ObservedSelectedExtensionScratchPrefix,
         expected: SelectedToolSourcesPolicy,
     ) -> Result<(), &'static str> {
+        self.compare_locked_execute(observed, |row| row.require_first_query(expected))
+    }
+
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    pub(super) fn compare_locked_generate(
+        &self,
+        observed: &ObservedSelectedExtensionScratchPrefix,
+    ) -> Result<(), &'static str> {
+        self.compare_locked_execute(observed, ExecuteAdmission::require_locked_generate)
+    }
+
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    fn compare_locked_execute(
+        &self,
+        observed: &ObservedSelectedExtensionScratchPrefix,
+        check: impl FnOnce(&ExecuteAdmission) -> Result<(), &'static str>,
+    ) -> Result<(), &'static str> {
         let (admission, generator) =
             self.matching_execute(observed)
                 .map_err(|error| match error {
                     ExecuteMismatch::Site(_) => "site_mismatch",
                     ExecuteMismatch::Refused(reason) => reason,
                 })?;
-        admission.require_first_query(expected)?;
+        check(admission)?;
         let download = generator.download().ok_or("generator_download")?;
         if !observed.download_requests().contains(download.request()) {
             return Err("generator_request");
@@ -330,6 +380,56 @@ fn single_query_launch_requires_explicit_authority_and_exactly_one_site() {
 
 #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
 #[test]
+fn query_handoff_requires_two_ordered_reviewed_sites_and_separate_authority() {
+    const HEADER: &str = "slug-cquery-admission-v1\nfile\t/etc/ld.so.cache\n";
+    const HANDOFF: &str = "slug-locked-query-handoff-v1\n";
+    const SITE: &str = concat!(
+        "execute\t@@rules_rust++crate\t@@rules_rust+//crate_universe/private:common_utils.bzl\t",
+        "5f1d1693df24dca62b6471927dda84b95dd8e8908d7eea24d6e2402185790eb4\t1875\t1876\t",
+    );
+    const GENERATOR: &str = "482b82fc521cf3bbc5b4b3946198c0f273608ee63f1691c54c2e7efc3bece656";
+    let query = format!("{SITE}0\t{GENERATOR}\tquery\t12\t9\t11\n");
+    let generate = format!("{SITE}1\t{GENERATOR}\tgenerate\t24\t21\t23\n");
+    let body = format!("{HEADER}{query}{generate}").leak().as_bytes();
+    let comparison = InstalledCqueryAdmission::parse(body).unwrap();
+    let expected = comparison.executions[0].tools;
+    let parse = |envelope: &str, rows: &str| {
+        let bytes = format!("{envelope}{HEADER}{rows}").leak().as_bytes();
+        InstalledCqueryAdmission::parse_query_handoff(bytes, expected)
+    };
+    let rows = format!("{query}{generate}");
+    let policy = parse(HANDOFF, &rows).unwrap();
+    assert_eq!(policy.sources.len(), 1);
+    let owner = &policy.executions[0].site.owner;
+    assert!(policy.has_immediate_successor(owner, 0));
+    assert!(!policy.has_immediate_successor(owner, 1));
+    assert!(parse("", &rows).is_err());
+    assert!(parse("slug-locked-query-launch-v1\n", &rows).is_err());
+    assert!(parse(HANDOFF, &query).is_err());
+    assert!(parse(HANDOFF, &format!("{generate}{query}")).is_err());
+    let extra = generate.replace("\t1876\t1\t", "\t1876\t3\t");
+    assert!(parse(HANDOFF, &format!("{rows}{extra}")).is_err());
+    for changed in [
+        rows.replace("\t9\t11", "\t11\t9"),
+        rows.replace("\t21\t23", "\t23\t21"),
+        rows.replace("\t21\t23", "\t21\t-"),
+        rows.replace("\tgenerate\t", "\tquery\t"),
+        rows.replace("\t24\t", "\t25\t"),
+        rows.replace("\t1876\t1\t", "\t1876\t2\t"),
+        rows.replace("@@rules_rust++crate", "@@other+ext"),
+        rows.replace("common_utils.bzl", "other.bzl"),
+        rows.replace("5f1d1693", "5f1d1694"),
+        rows.replace("1875\t1876", "1876\t1877"),
+        rows.replace("482b82fc", "482b82fd"),
+        format!("{query}{}", generate.replace("482b82fc", "482b82fd")),
+    ] {
+        assert_ne!(changed, rows);
+        assert!(parse(HANDOFF, &changed).is_err(), "{changed}");
+    }
+}
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+#[test]
 fn first_query_requires_the_original_ordinal_command_and_tool_roles() {
     let row = |ordinal, verb, count, cargo, rustc| {
         let digest = "0000000000000000000000000000000000000000000000000000000000000000";
@@ -393,6 +493,40 @@ fn tool_image_reuse_requires_the_next_admitted_execute_of_the_same_owner() {
 }
 
 impl ExecuteAdmission {
+    // Both calls go through the same rules_rust 0.73.0 execute() and cargo-bazel
+    // download. Moving both rows together must still fail before Query dispatch.
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    fn require_crate_site(&self) -> Result<(), &'static str> {
+        const SOURCE: &str = "5f1d1693df24dca62b6471927dda84b95dd8e8908d7eea24d6e2402185790eb4";
+        const GENERATOR: &str = "482b82fc521cf3bbc5b4b3946198c0f273608ee63f1691c54c2e7efc3bece656";
+        let site = &self.site;
+        if site.owner.as_str() != "rules_rust++crate"
+            || site.label
+                != CanonicalLabel::parse("@@rules_rust+//crate_universe/private:common_utils.bzl")
+                    .unwrap()
+            || site.sha256 != sha256(SOURCE).unwrap()
+            || (site.start, site.end) != (1875, 1876)
+        {
+            return Err("site_mismatch");
+        }
+        if self.generator != sha256(GENERATOR).unwrap() {
+            return Err("generator_digest");
+        }
+        Ok(())
+    }
+
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    fn require_locked_generate(&self) -> Result<(), &'static str> {
+        self.require_crate_site()?;
+        if self.site.ordinal != 1 || self.verb != "generate" || self.argument_count != 24 {
+            return Err("locked_generate");
+        }
+        if self.tools != InstalledCqueryAdmission::generate_tool_policy()? {
+            return Err("generate_tools");
+        }
+        Ok(())
+    }
+
     #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
     fn require_first_query(&self, expected: SelectedToolSourcesPolicy) -> Result<(), &'static str> {
         if self.site.ordinal != 0 || self.verb != "query" || self.argument_count != 12 {

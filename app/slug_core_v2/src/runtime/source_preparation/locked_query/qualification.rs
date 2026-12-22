@@ -1,4 +1,4 @@
-//! Both checks discard the view. Neither can authorize replay or publication.
+//! Only the two-site check can resume after Query. All checks discard the command.
 use std::time::Duration;
 use std::time::Instant;
 
@@ -18,6 +18,7 @@ pub(in crate::runtime::dice) use launch::LaunchPermit;
 pub(in crate::runtime::dice) enum LockedQueryRequest {
     Prepare(&'static [u8]),
     LaunchOnce(&'static [u8]),
+    PrepareGenerate(&'static [u8]),
 }
 
 fn refused(reason: &'static str) -> NativeDemandSessionError {
@@ -60,6 +61,10 @@ impl WorkspaceRuntime {
                 let (policy, approval) = launch::Approval::parse(bytes)?;
                 (policy, Some(approval))
             }
+            LockedQueryRequest::PrepareGenerate(bytes) => {
+                let (policy, approval) = launch::Approval::parse_handoff(bytes)?;
+                (policy, Some(approval))
+            }
         };
         let (runtime, guest) = policy
             .policies(&root.workspace, self.image_resources.descriptor_budget())
@@ -68,7 +73,13 @@ impl WorkspaceRuntime {
         request.guest_namespace = Some(guest);
 
         let started = Instant::now();
-        let mut guard = self.start_child_preparation(request)?;
+        let mut guard = match approval.as_ref().and_then(launch::Approval::pair_owner) {
+            Some(owner) => self.start_child_command(
+                request,
+                SelectedExtensionProcessInput::scratch_child_pair(root.workspace.dupe(), owner),
+            )?,
+            None => self.start_child_preparation(request)?,
+        };
         let command = guard.command();
         let prior = command.prior.clone();
         let session = command.repository_session;
@@ -107,6 +118,19 @@ impl WorkspaceRuntime {
         &self,
         request: NativeDemandRequestInputBundle,
     ) -> Result<NativeDemandAbortGuard<'_>, NativeDemandSessionError> {
+        self.start_child_command(
+            request,
+            SelectedExtensionProcessInput::prepare_scratch_child(
+                self.repository_materializer.workspace().dupe(),
+            ),
+        )
+    }
+
+    fn start_child_command(
+        &self,
+        request: NativeDemandRequestInputBundle,
+        input: SelectedExtensionProcessInput,
+    ) -> Result<NativeDemandAbortGuard<'_>, NativeDemandSessionError> {
         let preflight = self
             .begin_native_demand_command_with_source(request, NativeDemandSourceScope::Offline)?;
         let mut guard = NativeDemandAbortGuard::new(preflight.into_command());
@@ -115,10 +139,7 @@ impl WorkspaceRuntime {
             Err(error) => return guard.abort(NativeDemandSessionError::InputImage(error)),
         };
         let command = guard.command.as_mut().expect("live preparation");
-        command.selected_extension_process =
-            Some(SelectedExtensionProcessInput::prepare_scratch_child(
-                self.repository_materializer.workspace().dupe(),
-            ));
+        command.selected_extension_process = Some(input);
         command.extension_stage_parent = Some(parent);
         Ok(guard)
     }
@@ -131,7 +152,7 @@ impl WorkspaceRuntime {
         permit: Option<LaunchPermit>,
     ) -> Result<(), NativeDemandSessionError> {
         let NativeCommandOutcome::Claimed(mut claim) =
-            self.drive_guarded_command_attempts(root, guard, None, None, None)?
+            self.drive_guarded_command_attempts(root.clone(), guard, None, None, None)?
         else {
             return Err(refused("missing_first_claim"));
         };
@@ -140,9 +161,10 @@ impl WorkspaceRuntime {
             Ok(Some(_)) => return claim.guard.abort(refused("unexpected_predecessor")),
             Err(error) => return claim.guard.abort(error),
         }
+        let handoff = permit.as_ref().is_some_and(LaunchPermit::is_handoff);
         let tools = match policy.tool_policy(&claim.observed) {
-            Ok((tools, false)) => tools,
-            Ok((_, true)) => return claim.guard.abort(refused("unexpected_successor")),
+            Ok((tools, next)) if next == handoff => tools,
+            Ok(_) => return claim.guard.abort(refused("unexpected_successor")),
             Err(error) => return claim.guard.abort(error),
         };
         // The comparison pins and the separate authorization must agree
@@ -157,13 +179,13 @@ impl WorkspaceRuntime {
             }
             _ => Err("unexpected_launch_authority"),
         };
-        if checked.is_ok()
+        if let Ok(inputs) = checked
             && let Some(permit) = permit
         {
-            return active.execute_locked_query_once(permit);
+            return active.execute_locked_query(permit, root, policy, inputs);
         }
         active.discard()?;
-        checked.map_err(refused)
+        checked.map(drop).map_err(refused)
     }
 
     fn check_child_retirement(

@@ -619,6 +619,30 @@ fn installed_ordinary_launches_locked_query_once_and_discards() {
     );
 }
 
+#[test]
+#[ignore = "requires the offline installed self-workspace and explicit Query handoff policy"]
+fn installed_ordinary_prepares_locked_generate_and_discards() {
+    let fixture = manifest();
+    assert_eq!(
+        fixture["production_edge_profile"],
+        "installed_locked_query_handoff"
+    );
+    let authorization = read_pinned(
+        &fixture,
+        "handoff_admission",
+        "handoff_admission_sha256",
+        ADMISSION_BYTES,
+    );
+    let elapsed = check_ordinary_locked_query(
+        ordinary_query_inputs(&fixture),
+        LockedQueryRequest::PrepareGenerate(authorization.leak()),
+    );
+    println!(
+        "SLUG_PREPARED_GENERATE ordinal=1 discarded=true elapsed_ms={}",
+        elapsed.as_millis()
+    );
+}
+
 fn check_ordinary_locked_query(
     inputs: FixtureInputs,
     authorization: LockedQueryRequest,

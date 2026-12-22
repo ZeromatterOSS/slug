@@ -6,20 +6,19 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 
 ## Next check
 
-Qualify the locked Query → Generate handoff under a separate two-site
-[admission](../../../../app/slug_core_v2/src/runtime/installed_cquery_admission.rs).
-Keep one offline writer and the original 27 s work plus 3 s cleanup.
-Only the admitted owner may retry a typed missing scratch child. Preserve
-pure evaluation for other owners and leave all single-step modes closed
-to replay.
+Qualify both locked launches in one ordinary offline Cquery command.
+Require a distinct [admission](../../../../app/slug_core_v2/src/runtime/installed_cquery_admission.rs)
+before discovery. Reuse the proved handoff, its writer and the original
+27 s work plus 3 s cleanup. Only this mode may dispatch Generate, once,
+with the authenticated Query predecessor. Keep the comparison, preparation
+and single-launch modes unchanged.
 
-After silent Query success, authorize its exact result once. Resume on
-the advanced discovery input with fresh path checks and conditional
-tool-image reuse. Require the same owner's ordinal-one Generate (24 words,
-Cargo 21, Rustc 23) and the identical predecessor. Prove preparation and
-discard before qualifying both launches together. Reject changed inputs,
-extra Executes, repinning and early terminals. Generic execution stays
-Disabled through the [Stage 5][stage5] gates.
+Verify the native Generate receipt, the three output manifests and the
+generated repository tree against the [pinned test](../../../../app/slug_core_v2/src/runtime/source_preparation/genuine_query_probe.rs). Discard
+without publication, then prove ordinary refusal on the same runtime.
+Reject a changed input, repin, third Execute or early terminal. Terminal
+revalidation and the full configured closure follow. General execution
+stays Disabled through the [Stage 5][stage5] gates.
 
 ## Protected replay
 
@@ -61,13 +60,14 @@ identity before comparing the old rows. Coverage can vary between runs.
 
 ## Current result and next checks
 
-Clean `77331ba55` plus tree `f3ff196af` ran the first locked Query once
-on `cquery //app/slug_cli_v2:slug` in 10.23 s (Linux O3, 565 local
-objects). The native result matched the live scope, facts and prefix,
-exited zero and had two empty streams. Discard restored accepted state,
-cleared DICE policy and retired the session. A fresh request on the same
-runtime refused. The installed launcher (`8d640c82…`) still refused in
-8.00 s with identical stderr and empty stdout.
+Clean `09eab9a91` plus tree `0bb38e389` ran one silent, successful Query
+and prepared Generate in 11.03 s on `cquery //app/slug_cli_v2:slug`
+(Linux O3, 565 local objects). One offline writer kept the original
+clock, exact predecessor and revalidated tool images. The shared
+workspace digests, scratch bytes and modes matched. Generate never ran.
+Discard restored DICE and accepted state, retired the session and left
+a fresh request blocked. The ordinary launcher (`9464fc90…`) refused in
+8.01 s with unchanged stderr and empty stdout.
 
 Use the fixture above with the ordinary daemon constructor. These sibling
 tests read `admission` (`1c2c7961…`) only for comparison.
@@ -83,19 +83,24 @@ tests read `admission` (`1c2c7961…`) only for comparison.
   `launch_admission_sha256` (`12f73350…`). The first line is
   `slug-locked-query-launch-v1` followed by LF and the reviewed single-site
   admission. Require exactly one dispatch marker and a successful receipt.
+- `installed_ordinary_prepares_locked_generate_and_discards` uses
+  `installed_locked_query_handoff`. Pin `handoff_admission` with
+  `handoff_admission_sha256` (`56641d3a…`). Use `slug-locked-query-handoff-v1`,
+  LF and both reviewed rows with their runtime policy. Require one Query
+  dispatch, `SLUG_PREPARED_GENERATE` and a fresh refusal.
 
 The owner `@@rules_rust++crate` reached
 `@@rules_rust+//crate_universe/private:common_utils.bzl` (0.73.0, SHA-256
 `5f1d1693…`, bytes `[1875,1876)`). The generator `482b82fc…`, 12-word Query,
 lockfile at 3, scratch config and splicing manifest at 5 and 7, and issued
-Cargo and Rustc at 9 and 11 matched. Removing launch authority, swapping
-or omitting roles, changing either digest or adding a successor or another
-owner all caused refusal before dispatch.
+Cargo and Rustc at 9 and 11 matched. Generate matched ordinal one,
+24 words, Cargo and Rustc at 21 and 23 and the issued workspace root
+from `MODULE.bazel`. All 16 altered policies stopped before dispatch.
 
-Protected Cquery passed in 989 s (`4ee8d93f…`). Both lanes covered 184
-SourceTargets. The 13 committed tag 26 pairs preserved both 11-pair
-prefixes (`0d5020cb…`), tag 24 and all seven sections. Through pair 11,
-visits fell from 37,284 to 31,651.
+Protected Cquery passed in 984 s (`6a033073…`). Both lanes covered 182
+SourceTargets. The 13 committed tag 26 pairs preserved the six-pair baseline
+(`cd90188c…`), eight-pair unbatched prefix (`41d7ca1a…`), tag 24 and
+all seven sections. Through pair eight, visits fell from 37,423 to 23,082.
 
 Clean `359edc589` plus tree `a04da2b2c` passed the
 [installed launcher qualification](../../../../tests/v2_fixture_support/installed_repository_qualification/README.md)

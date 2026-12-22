@@ -18,11 +18,14 @@ use super::WorkspaceRuntime;
 use super::genuine_root;
 use crate::runtime::installed_cquery_admission::InstalledCqueryAdmission;
 
+#[path = "locked_query/generate.rs"]
+mod generate;
 #[path = "locked_query/prepared.rs"]
 mod prepared;
 #[path = "locked_query/qualification.rs"]
 mod qualification;
 
+pub(in crate::runtime::dice) use prepared::verify as verify_prepared;
 pub(in crate::runtime::dice) use qualification::LaunchPermit;
 pub(in crate::runtime::dice) use qualification::LockedQueryRequest;
 
@@ -87,69 +90,91 @@ impl Comparison {
         }) {
             return Err("locked_query_grammar");
         }
-        let lock = recheck(ctx, observed, 3).await?;
-        let workspace = observed.prefix().workspace().as_path();
-        if !matches!(lock.recipe().source(), HostRepositoryLabelPathSource::Root(root) if root.as_path() == workspace)
-            || lock.image_key().namespace() != PathObservationNamespace::Host
-            || lock.image_key().anchor_root().as_path() != workspace
-            || !lock.recipe().transforms().is_empty()
-            || lock.recipe().label() != &CanonicalLabel::parse("@@//:Cargo.Bazel.lock").unwrap()
-            || lock.selected_file().as_path().strip_prefix(workspace).ok()
-                != Some(Path::new("Cargo.Bazel.lock"))
-        {
-            return Err("lockfile_binding");
-        }
-
-        let cargo = recheck(ctx, observed, 9).await?;
-        let rustc = recheck(ctx, observed, 11).await?;
-        if cargo.repository() != rustc.repository() {
-            return Err("tool_generation_mismatch");
-        }
-        let marker = CanonicalLabel::parse(
-            "@@rules_rust++rust_host_tools+slug_rust_host_tools//:slug_rust_host_tools",
-        )
-        .unwrap();
-        for (source, child) in [(cargo, "bin/cargo"), (rustc, "bin/rustc")] {
-            let recipe = source.recipe();
-            if recipe.label() != &marker {
-                return Err("tool_marker");
-            }
-            if !matches!(recipe.transforms(), [SelectedLabelSourceTransform::Parent, step] if step.child() == Some(child))
-            {
-                return Err("tool_derivation");
-            }
-            let Some((
-                request,
-                RepositoryMaterialization::Immutable {
-                    canonical_repo,
-                    repo_spec,
-                    generation_root,
-                    observation_instance,
-                    ..
-                },
-            )) = source.repository()
-            else {
-                return Err("tool_generation_missing");
-            };
-            if !matches!(recipe.source(), HostRepositoryLabelPathSource::External(route) if route.is_immutable_materialization())
-                || canonical_repo != marker.package().repo()
-                || canonical_repo != &request.id.canonical_repo
-                || repo_spec != &request.repo_spec
-                || source.image_key().anchor_root().as_path() != generation_root
-                || source.image_key().namespace()
-                    != PathObservationNamespace::Materialization(*observation_instance)
-                || source
-                    .selected_file()
-                    .as_path()
-                    .strip_prefix(generation_root)
-                    .ok()
-                    != Some(Path::new(child))
-            {
-                return Err("tool_generation_binding");
-            }
-        }
-        Ok(())
+        check_root_input(ctx, observed, 3, "Cargo.Bazel.lock", false).await?;
+        check_tools(ctx, observed, 9, 11).await
     }
+}
+
+async fn check_root_input(
+    ctx: &mut DiceComputations<'_>,
+    observed: &ObservedSelectedExtensionScratchPrefix,
+    index: usize,
+    file: &str,
+    parent: bool,
+) -> Verdict {
+    let lock = recheck(ctx, observed, index).await?;
+    let workspace = observed.prefix().workspace().as_path();
+    if !matches!(lock.recipe().source(), HostRepositoryLabelPathSource::Root(root) if root.as_path() == workspace)
+        || lock.image_key().namespace() != PathObservationNamespace::Host
+        || lock.image_key().anchor_root().as_path() != workspace
+        || !matches!(
+            (parent, lock.recipe().transforms()),
+            (false, []) | (true, [SelectedLabelSourceTransform::Parent])
+        )
+        || lock.recipe().label() != &CanonicalLabel::parse(&format!("@@//:{file}")).unwrap()
+        || lock.selected_file().as_path().strip_prefix(workspace).ok()
+            != Some(Path::new(if parent { "" } else { file }))
+    {
+        return Err("root_label_binding");
+    }
+    Ok(())
+}
+
+async fn check_tools(
+    ctx: &mut DiceComputations<'_>,
+    observed: &ObservedSelectedExtensionScratchPrefix,
+    cargo_index: usize,
+    rustc_index: usize,
+) -> Verdict {
+    let cargo = recheck(ctx, observed, cargo_index).await?;
+    let rustc = recheck(ctx, observed, rustc_index).await?;
+    if cargo.repository() != rustc.repository() {
+        return Err("tool_generation_mismatch");
+    }
+    let marker = CanonicalLabel::parse(
+        "@@rules_rust++rust_host_tools+slug_rust_host_tools//:slug_rust_host_tools",
+    )
+    .unwrap();
+    for (source, child) in [(cargo, "bin/cargo"), (rustc, "bin/rustc")] {
+        let recipe = source.recipe();
+        if recipe.label() != &marker {
+            return Err("tool_marker");
+        }
+        if !matches!(recipe.transforms(), [SelectedLabelSourceTransform::Parent, step] if step.child() == Some(child))
+        {
+            return Err("tool_derivation");
+        }
+        let Some((
+            request,
+            RepositoryMaterialization::Immutable {
+                canonical_repo,
+                repo_spec,
+                generation_root,
+                observation_instance,
+                ..
+            },
+        )) = source.repository()
+        else {
+            return Err("tool_generation_missing");
+        };
+        if !matches!(recipe.source(), HostRepositoryLabelPathSource::External(route) if route.is_immutable_materialization())
+            || canonical_repo != marker.package().repo()
+            || canonical_repo != &request.id.canonical_repo
+            || repo_spec != &request.repo_spec
+            || source.image_key().anchor_root().as_path() != generation_root
+            || source.image_key().namespace()
+                != PathObservationNamespace::Materialization(*observation_instance)
+            || source
+                .selected_file()
+                .as_path()
+                .strip_prefix(generation_root)
+                .ok()
+                != Some(Path::new(child))
+        {
+            return Err("tool_generation_binding");
+        }
+    }
+    Ok(())
 }
 
 // Resolve only the issued recipe in this transaction. An outstanding Need

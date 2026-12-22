@@ -8193,17 +8193,15 @@ impl WorkspaceRuntime {
         let mut revision_retries = 0usize;
         let mut revision_events = None;
         let prepares_first = first_preparation.is_some();
-        let prepares_child = guard
-            .command()
-            .selected_extension_process
-            .as_ref()
-            .is_some_and(slug_loading_v2::SelectedExtensionProcessInput::prepares_scratch_child);
+        let discovery = guard.command().selected_extension_process.as_ref();
+        let pair = discovery.is_some_and(|input| input.is_scratch_child_pair());
+        let prepares_child = pair || discovery.is_some_and(|input| input.prepares_scratch_child());
         let ordinary = guard.command().is_ordinary_extension_command();
-        let keeps_writer_scope = prepares_first || selected_scope.is_some() && ordinary;
-        let refreshes_replayed_sources = ordinary
-            && guard.command().selected_extension_process.as_ref().is_some_and(
-                slug_loading_v2::SelectedExtensionProcessInput::has_ordinary_replay,
-            );
+        let refreshes_replayed_sources =
+            ordinary && discovery.is_some_and(|input| input.has_ordinary_replay());
+        let keeps_writer_scope = prepares_first
+            || selected_scope.is_some() && ordinary
+            || pair && refreshes_replayed_sources;
         loop {
             attempts += 1;
             if let Some(graph) = &mut guard.qualification_graph {
@@ -10513,6 +10511,22 @@ impl NativeDemandCommand<'_> {
         }
         if needs.selected_extension_process_request().is_some() {
             return Err(NativeDemandSessionError::SelectedExtensionProcessRefused);
+        }
+        // Between the two calls only an issued path observation may cause
+        // another graph attempt. Never acquire or mutate a new workspace.
+        if self
+            .selected_extension_process
+            .as_ref()
+            .is_some_and(|input| input.is_scratch_child_pair() && input.has_ordinary_replay())
+            && needs.only_path_observations().is_none()
+        {
+            return Err(
+                NativeDemandSessionError::SelectedExtensionCheckpointRefused {
+                    ordinal: 1,
+                    stage: "handoff",
+                    reason: "unexpected_successor_need".into(),
+                },
+            );
         }
         self.validate_source_progress(needs)?;
         if allow_workspace_stage_handoff {

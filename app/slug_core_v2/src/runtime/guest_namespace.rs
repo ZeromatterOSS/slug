@@ -28,6 +28,15 @@ pub(super) mod attempt;
 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
 #[path = "guest_namespace/install.rs"]
 mod install;
+#[cfg(all(
+    test,
+    feature = "installed-cquery-diagnostic",
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+#[path = "guest_namespace/query_handoff.rs"]
+mod query_handoff;
 #[path = "guest_namespace/reader.rs"]
 mod reader;
 #[cfg(all(test, target_os = "linux"))]
@@ -269,12 +278,14 @@ pub(super) struct ActiveSelectedExtension<'a> {
     stage_parent: input_image::CaptureStageParent,
 }
 impl<'a> ActiveSelectedExtension<'a> {
-    // A child-only command can inspect its view but cannot hand it to a
-    // process, attach its tools or issue a replay record.
+    // Child discovery never confers generic launch, tool or replay authority.
     pub(super) fn require_process_execution(&self) -> Result<(), NativeDemandSessionError> {
         let input = self.guard.command().selected_extension_process.as_ref();
-        if input.is_some_and(|input| input.prepares_scratch_child() || input.probes_scratch_child())
-        {
+        if input.is_some_and(|input| {
+            input.prepares_scratch_child()
+                || input.probes_scratch_child()
+                || input.is_scratch_child_pair()
+        }) {
             return Err(NativeDemandSessionError::SelectedExtensionProcessRefused);
         }
         Ok(())
@@ -295,31 +306,6 @@ impl<'a> ActiveSelectedExtension<'a> {
     > {
         self.require_process_execution()?;
         self.dispatch_selected_view(replay, keep_base)
-    }
-
-    #[cfg(all(
-        test,
-        feature = "installed-cquery-diagnostic",
-        target_os = "linux",
-        target_arch = "x86_64",
-        target_pointer_width = "64"
-    ))]
-    pub(super) fn execute_locked_query_once(
-        mut self,
-        permit: source_preparation::locked_query::LaunchPermit,
-    ) -> Result<(), NativeDemandSessionError> {
-        // Neither the active command nor its observation escapes this call.
-        // A dispatch error can follow execution. Never retry or issue replay.
-        let result = (|| {
-            permit.check(self.guard.command(), &self.view)?;
-            // Report the boundary even if capture and retirement both fail.
-            // Only the native receipt below attests that the payload ran.
-            eprintln!("SLUG_LOCKED_QUERY_DISPATCH ordinal=0");
-            let observation = self.dispatch_selected_view(None, false)?;
-            permit.finish(self.guard.command(), &self.view, observation)
-        })();
-        self.discard()?;
-        result
     }
 
     #[cfg(all(
@@ -364,6 +350,19 @@ impl<'a> ActiveSelectedExtension<'a> {
         previous: Option<&SelectedProcessReplay>,
     ) -> Result<SelectedProcessReplay, NativeDemandSessionError> {
         self.require_process_execution()?;
+        self.record_selected_process(observation, previous)
+    }
+
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    fn record_selected_process(
+        &self,
+        observation: &mut crate::runtime::repository_physical_root::SelectedProcessObservation,
+        previous: Option<&SelectedProcessReplay>,
+    ) -> Result<SelectedProcessReplay, NativeDemandSessionError> {
         let command = self.guard.command();
         let progress = command
             .workspace_progress
@@ -504,10 +503,25 @@ impl<'a> ActiveSelectedExtension<'a> {
         replay: &SelectedProcessReplay,
         retain_tool_images: bool,
     ) -> Result<NativeCommandOutcome<'a, R::Terminal>, NativeDemandSessionError> {
+        let records = match self.advance_for_replay(replay) {
+            Ok(records) => records,
+            Err(error) => return self.guard.abort(error),
+        };
+        self.drive_after_replay(root, replay, records, retain_tool_images)
+    }
+
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    fn advance_for_replay<'r>(
+        &mut self,
+        replay: &'r SelectedProcessReplay,
+    ) -> Result<&'r slug_loading_v2::SelectedExtensionReplay, NativeDemandSessionError> {
         let records = self.verify_replay(replay)?;
         let command = self.guard.command();
         let runtime = command.runtime;
-        let borrowed_scope = (!command.owns_command_scope).then(|| replay.command_scope());
         let input = command
             .selected_extension_process
             .as_ref()
@@ -528,7 +542,24 @@ impl<'a> ActiveSelectedExtension<'a> {
         command
             .refresh_ordinary_extension_inputs(replay.command_scope().work_deadline())
             .map_err(selected_scratch_source::repository_execute_refresh_context)?;
+        Ok(records)
+    }
 
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    fn drive_after_replay<R: NativeCommandRoot>(
+        self,
+        root: R,
+        replay: &SelectedProcessReplay,
+        records: &slug_loading_v2::SelectedExtensionReplay,
+        retain_tool_images: bool,
+    ) -> Result<NativeCommandOutcome<'a, R::Terminal>, NativeDemandSessionError> {
+        let command = self.guard.command();
+        let runtime = command.runtime;
+        let borrowed_scope = (!command.owns_command_scope).then(|| replay.command_scope());
         // These leases are only candidates for a fresh authenticated successor.
         // After the final admitted Execute they can retire before graph evaluation.
         let previous_images = if retain_tool_images && self.view.is_valid() {
@@ -1439,16 +1470,18 @@ impl NativeDemandCommand<'_> {
                 target_arch = "x86_64",
                 target_pointer_width = "64"
             ))]
-            if input.prepares_scratch_child() {
+            if input.prepares_scratch_child() || input.is_scratch_child_pair() {
                 let comparison = self
                     .runtime
                     .blocked_query_comparison
                     .as_ref()
                     .ok_or_else(|| refused("missing_comparison".into()))?;
-                comparison
-                    .compare(transaction, &observed)
-                    .await
-                    .map_err(|reason| refused(reason.into()))?;
+                if input.is_scratch_child_pair() && input.has_ordinary_replay() {
+                    comparison.compare_generate(transaction, &observed).await
+                } else {
+                    comparison.compare(transaction, &observed).await
+                }
+                .map_err(|reason| refused(reason.into()))?;
                 self.runtime.validate_selected_command_scope(scope)?;
             }
             if input.probes_scratch_child() {

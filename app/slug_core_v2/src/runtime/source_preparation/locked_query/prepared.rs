@@ -1,17 +1,25 @@
 use std::path::Path;
 
 use slug_bzlmod_v2::SelectedToolRole;
+use slug_workspace_v2::FileContentDigest;
 use slug_workspace_v2::PathObservationNamespace;
 
 use super::genuine_root;
 use crate::runtime::dice::guest_namespace::PreparedGuestNamespaceViewLease;
 
-pub(super) fn verify(view: &PreparedGuestNamespaceViewLease) -> Result<(), &'static str> {
+pub(in crate::runtime::dice) fn verify(
+    view: &PreparedGuestNamespaceViewLease,
+) -> Result<[FileContentDigest; 3], &'static str> {
     let facts = view.facts();
     let tools = facts.profile().tool_sources();
     let captures = view.sources().tools();
     let observed = tools.prefix();
-    let expected = genuine_root::inputs_tool_policy()?;
+    let generate = observed.prefix().process_index() == 1;
+    let expected = match observed.prefix().process_index() {
+        0 => genuine_root::inputs_tool_policy()?,
+        1 => super::InstalledCqueryAdmission::generate_tool_policy()?,
+        _ => return Err("prepared_ordinal"),
+    };
     if !view.is_valid()
         || tools.policy() != expected
         || tools.sources().len() != expected.operands().len()
@@ -62,21 +70,32 @@ pub(super) fn verify(view: &PreparedGuestNamespaceViewLease) -> Result<(), &'sta
 
     let workspace = observed.prefix().workspace().as_path();
     let data = facts.data_sources().ok_or("prepared_label_data")?;
-    for path in ["Cargo.Bazel.lock", "Cargo.toml", ".cargo/config.toml"] {
+    let digest = |path: &str| {
         let mut issued = data.requests().requests().zip(data.sources());
-        if !issued.any(|(request, source)| {
-            let selected = request.selection();
-            let file = selected.selected_file();
-            selected.image_key().namespace() == PathObservationNamespace::Host
-                && selected.recipe().label().package().repo().is_root()
-                && file.as_path().strip_prefix(workspace).ok() == Some(Path::new(path))
-                && data
-                    .member(source)
-                    .and_then(|(image, index)| image.entries().get(index))
-                    .is_some_and(|entry| entry.path() == file && entry.file_digest().is_some())
-        }) {
-            return Err("prepared_workspace_data");
-        }
+        issued
+            .find_map(|(request, source)| {
+                let selected = request.selection();
+                let file = selected.selected_file();
+                if selected.image_key().namespace() != PathObservationNamespace::Host
+                    || !selected.recipe().label().package().repo().is_root()
+                    || file.as_path().strip_prefix(workspace).ok() != Some(Path::new(path))
+                {
+                    return None;
+                }
+                let (image, index) = data.member(source)?;
+                let entry = image.entries().get(index)?;
+                (entry.path() == file)
+                    .then(|| entry.file_digest())
+                    .flatten()
+            })
+            .ok_or("prepared_workspace_data")
+    };
+    if generate {
+        digest("Cargo.lock")?;
     }
-    Ok(())
+    Ok([
+        digest("Cargo.Bazel.lock")?,
+        digest("Cargo.toml")?,
+        digest(".cargo/config.toml")?,
+    ])
 }
