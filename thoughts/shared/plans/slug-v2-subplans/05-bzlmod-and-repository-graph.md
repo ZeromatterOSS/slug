@@ -91,6 +91,12 @@ and both extension reads before advancing the declared environment name
 and each dynamic name separately. Match the mapped wildcard, rule source
 and complete owner request to the sole fresh Python hub reservation.
 This permit ends before creating the workspace.
+A separate test-only permit checks all hub arguments, three ordered
+0644 writes and the automatic marker. Match the original BUILD read
+and both direct loads. Compare the 30 declarations in source order,
+keeping execution constraints distinct from target constraints. Stop
+before acquiring any interpreter or granting the next repository.
+
 Locked archive acquisition checks the live offline command scope before
 and after I/O. The daemon retains its separate lifetime checks.
 

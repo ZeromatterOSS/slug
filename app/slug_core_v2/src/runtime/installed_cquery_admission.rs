@@ -55,6 +55,7 @@ pub(super) enum ConfiguredGoal {
     ConsumeLocalJdk,
     ConsumeRemoteJdks,
     ConsumePython,
+    ConsumePythonHub,
 }
 
 pub(super) struct InstalledCqueryAdmission {
@@ -321,6 +322,10 @@ impl InstalledCqueryAdmission {
                 "slug-locked-python-v1\n",
                 "missing locked python authorization",
             ),
+            ConsumePythonHub => (
+                "slug-locked-python-hub-v1\n",
+                "missing locked python hub authorization",
+            ),
         };
         let body = bytes.strip_prefix(prefix.as_bytes()).context(reason)?;
         Self::parse_locked_pair(body, expected)
@@ -546,6 +551,7 @@ fn locked_pair_launch_requires_its_own_envelope_and_both_pins() {
         (ConsumeLocalJdk, "slug-locked-local-jdk-v1\n"),
         (ConsumeRemoteJdks, "slug-locked-remote-jdks-v1\n"),
         (ConsumePython, "slug-locked-python-v1\n"),
+        (ConsumePythonHub, "slug-locked-python-hub-v1\n"),
     ];
     for (goal, header) in goals {
         let parse =

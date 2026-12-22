@@ -1,13 +1,14 @@
-//! Stop at the configured root's Python hub reservation. Do not load the
-//! generated package or authorize any of the interpreter repositories.
+//! Authenticate the configured root's Python hub without granting its
+//! interpreter repositories or the separate UV registration.
+use slug_bzlmod_v2::HostSelectedRegistrationPatterns;
 use slug_bzlmod_v2::HostSelectedRegistrationPatternsObservationKey;
 
 use super::super::registry_read::BaseFile;
 use super::super::registry_read::PYTHON_FILES;
 use super::*;
+use crate::runtime::dice::source_preparation::locked_query::PYTHON_HUB_REPO as REPO;
 
 const HUB: &str = "pythons_hub";
-const REPO: &str = "rules_python++python+pythons_hub";
 const EXTENSION: &str = "@@rules_python+//python/extensions:python.bzl";
 const RULE: &str = "@@rules_python+//python/private:pythons_hub.bzl";
 const HUB_FILE: BaseFile = BaseFile {
@@ -24,11 +25,11 @@ fn refused(reason: &'static str) -> NativeDemandSessionError {
     }
 }
 
-pub(super) async fn verify(
+pub(in super::super) async fn verify<'a>(
     tx: &mut dice::DiceTransaction,
     command: &NativeDemandCommand<'_>,
-    need: &SourcePreparationNeeds,
-) -> Result<(), NativeDemandSessionError> {
+    need: &'a SourcePreparationNeeds,
+) -> Result<&'a RepositoryWorkspaceReservationDemand, NativeDemandSessionError> {
     let demand = reservation(need).ok_or_else(|| refused("expected_single_reservation"))?;
     let key = demand.key();
     let rule = &demand.repo_spec().rule_id;
@@ -61,16 +62,7 @@ pub(super) async fn verify(
         .as_ref()
         .as_ref()
         .map_err(|_| refused("registration_error"))?;
-    let alias = ApparentRepoName::new(HUB).unwrap();
-    if !registered(selected.toolchains().map(|row| {
-        (
-            row.mapping_context().as_str(),
-            row.raw_pattern(),
-            row.mapping_target(&alias).map(|repo| repo.as_str()),
-        )
-    })) {
-        return Err(refused("wrong_python_registration"));
-    }
+    registration(selected).map_err(refused)?;
 
     // Loading derives this route from the unique owner-certificate row.
     // Compare its actual ordinal and entire RepoSpec, without guessing a
@@ -111,6 +103,7 @@ pub(super) async fn verify(
     let profile = Profile::RulesPython;
     let (label, symbol, context, mapping) = request.parts();
     let (unique, namespace, _, overrides) = request.namespace_parts();
+    let alias = ApparentRepoName::new(HUB).unwrap();
     let imports = request.validation_parts().0.iter().map(|import| {
         let (local, generated, _) = import.parts();
         (local, generated)
@@ -148,7 +141,22 @@ pub(super) async fn verify(
             .ok_or_else(|| refused("missing_python_declaration"))?;
         file.verify(&command.path_observations, &path)?;
     }
-    Ok(())
+    Ok(demand)
+}
+
+pub(in super::super) fn registration(
+    selected: &HostSelectedRegistrationPatterns,
+) -> Result<(), &'static str> {
+    let alias = ApparentRepoName::new(HUB).unwrap();
+    registered(selected.toolchains().map(|row| {
+        (
+            row.mapping_context().as_str(),
+            row.raw_pattern(),
+            row.mapping_target(&alias).map(|repo| repo.as_str()),
+        )
+    }))
+    .then_some(())
+    .ok_or("wrong_python_registration")
 }
 
 // rules_python 1.7.0 MODULE.bazel:39-61,455. The UV registration is a

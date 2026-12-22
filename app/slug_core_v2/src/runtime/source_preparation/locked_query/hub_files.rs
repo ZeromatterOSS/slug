@@ -40,6 +40,12 @@ pub(in crate::runtime::dice) use jdk_files::verify_jdk_build;
 pub(in crate::runtime::dice) use jdk_files::verify_jdk_prefix;
 pub(in crate::runtime::dice) use jdk_files::verify_jdk_spec;
 
+#[path = "python_hub.rs"]
+mod python_hub;
+pub(in crate::runtime::dice) use python_hub::PYTHON_HUB_REPO;
+pub(in crate::runtime::dice) use python_hub::verify_python_hub_build;
+pub(in crate::runtime::dice) use python_hub::verify_python_hub_rule;
+
 #[path = "remote_jdk.rs"]
 mod remote_jdk;
 pub(in crate::runtime::dice) use remote_jdk::REMOTE_JDKS;
@@ -239,6 +245,7 @@ enum Files<'a> {
     Shell,
     Apple,
     JavaProxy,
+    PythonHub,
     RemoteJdk {
         repo: &'static str,
         build: &'a str,
@@ -249,6 +256,7 @@ impl Files<'_> {
     fn mode(self) -> u16 {
         match self {
             Self::AutomaticBoundary { mode, .. } => mode,
+            Self::PythonHub => 0o644,
             Self::Hub(_)
             | Self::Toolchains
             | Self::Cc
@@ -302,6 +310,12 @@ fn files(transcript: &RepositoryWorkspaceTranscript) -> Check<Files<'_>> {
             verify_java_proxy_spec(spec)?;
             Ok(Files::JavaProxy)
         }
+        PYTHON_HUB_REPO => {
+            // The verified route supplies the ordinal. The writer matches
+            // its owner, ordinal and full RepoSpec against this reservation.
+            verify_python_hub_rule(spec)?;
+            Ok(Files::PythonHub)
+        }
         super::TOOLCHAINS_REPO if reservation.ordinal() == super::TOOLCHAINS_ORDINAL => {
             super::verify_toolchains_spec(spec)?;
             Ok(Files::Toolchains)
@@ -349,7 +363,7 @@ fn verify_file<'a>(
         Files::AutomaticBoundary { writes, .. } => {
             *writes.get(index).ok_or("unexpected_generated_file_index")?
         }
-        Files::Toolchains | Files::Shell | Files::Apple | Files::JavaProxy => {
+        Files::Toolchains | Files::Shell | Files::Apple | Files::JavaProxy | Files::PythonHub => {
             let (path, body) = file()?;
             let digest = || {
                 let mut hash = Sha256::new();
@@ -362,6 +376,8 @@ fn verify_file<'a>(
                 apple_files::verify_file(index, path, body.len(), digest)?;
             } else if matches!(files, Files::JavaProxy) {
                 verify_java_file(index, path, body.len(), digest)?;
+            } else if matches!(files, Files::PythonHub) {
+                python_hub::verify_file(index, path, body.len(), digest)?;
             } else {
                 verify_toolchains_file(index, path, body.len(), digest)?;
             }
@@ -461,6 +477,7 @@ pub(in crate::runtime::dice) fn verify_realization(
         Files::AutomaticBoundary { writes, .. } => (writes.len(), true),
         Files::Cc | Files::Shell | Files::Apple => (1, true),
         Files::JavaProxy => (2, true),
+        Files::PythonHub => (3, true),
     };
     let mut entries = match (automatic, realization.created_repo_boundary()) {
         (false, None) => 1,
@@ -591,6 +608,15 @@ mod tests {
         spec: RepoSpec,
         ordinal: usize,
     ) -> RepositoryWorkspaceTranscript {
+        transcript_with_body_limit(repo, spec, ordinal, 4096)
+    }
+
+    pub(super) fn transcript_with_body_limit(
+        repo: &str,
+        spec: RepoSpec,
+        ordinal: usize,
+        body_bytes: u64,
+    ) -> RepositoryWorkspaceTranscript {
         let reservation = RepositoryWorkspaceReservation::new(
             NormalizedAbsolutePath::new("/workspace").unwrap(),
             crate::runtime::dice::physical_root_owner_for_test(),
@@ -600,7 +626,7 @@ mod tests {
             NormalizedAbsolutePath::new("/external/hub").unwrap(),
             PathObservationInstanceId::new(1),
             7,
-            RepositoryWorkspaceRetentionLimits::new(1, 1024 * 1024, 4096).unwrap(),
+            RepositoryWorkspaceRetentionLimits::new(1, 1024 * 1024, body_bytes).unwrap(),
         )
         .unwrap();
         RepositoryWorkspaceTranscript::new(Arc::new(reservation), 0o755).unwrap()

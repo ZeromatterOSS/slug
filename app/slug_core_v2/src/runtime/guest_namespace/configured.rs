@@ -32,6 +32,10 @@ mod jdk_load;
 mod jdk_lookup;
 #[path = "next_repository.rs"]
 mod next_repository;
+#[path = "python_hub_load.rs"]
+mod python_hub_load;
+#[path = "python_hub_spec.rs"]
+mod python_hub_spec;
 #[path = "registry_profile.rs"]
 mod registry_profile;
 #[path = "registry_read.rs"]
@@ -65,6 +69,7 @@ enum Stage {
     JavaProxy(Writer, PathObservationDemand),
     LocalJdk(Writer, PathObservationDemand),
     RemoteJdk(Writer, PathObservationDemand, usize),
+    PythonHub(Writer, PathObservationDemand),
 }
 
 // The transaction authenticates exactly the next step. Only the drained
@@ -84,6 +89,7 @@ enum Grant {
     LocalJdk,
     JdkWrite,
     RemoteJdk(usize),
+    PythonHub(usize),
 }
 
 impl Grant {
@@ -109,7 +115,8 @@ impl Grant {
             return Err(refused("missing_remote_jdk_grant"));
         }
         let writer = Writer::reserve(command, need)?;
-        let build = remote_jdk_load::pending(command, &writer.reservation, REMOTE_JDKS[expected])?;
+        let config = REMOTE_JDKS[expected];
+        let build = writer.pending_build(command, config.repo, config.ordinal)?;
         Ok(Stage::RemoteJdk(writer, build, expected))
     }
 
@@ -333,7 +340,16 @@ impl Stage {
             }
             Self::Registry(Profile::RulesPython, _) if need.repository_environment().is_none() => {
                 next_repository::report_frontier(need, "PYTHON")?;
-                host_reservation::verify_python(tx, command, need).await?;
+                let demand = host_reservation::python::verify(tx, command, need).await?;
+                if goal >= ConfiguredGoal::ConsumePythonHub {
+                    python_hub_spec::verify(demand.repo_spec()).map_err(refused)?;
+                    return Ok(Grant::PythonHub(demand.key().ordinal()));
+                }
+            }
+            Self::PythonHub(writer, build) if writer.materialized => {
+                writer.check_stop(need)?;
+                next_repository::report_frontier(need, "PYTHON_HUB")?;
+                python_hub_load::verify(tx, command, &writer.reservation, build).await?;
             }
             _ => {}
         }
@@ -373,6 +389,7 @@ pub(super) fn resume(
         jdk_configs: 0,
         jdk_config_batches: 0,
         python_env_names: 0,
+        python_hub: None,
     };
     loop {
         check(guard.command())?;
@@ -502,7 +519,8 @@ pub(super) fn resume(
         | Stage::Shell(writer, _)
         | Stage::JavaProxy(writer, _)
         | Stage::LocalJdk(writer, _)
-        | Stage::RemoteJdk(writer, _, _) = &mut stage
+        | Stage::RemoteJdk(writer, _, _)
+        | Stage::PythonHub(writer, _) = &mut stage
             && !writer.materialized
         {
             if !need.repository_materializations().is_empty() {
@@ -665,7 +683,22 @@ pub(super) fn resume(
                     grant.reserve_jdk_config(command, &need, receipt.jdk_configs)?
                 }
             }
-            Stage::Registry(Profile::RulesPython, _) => return Ok(receipt),
+            Stage::Registry(Profile::RulesPython, _) => {
+                if goal == ConfiguredGoal::ConsumePython {
+                    return Ok(receipt);
+                }
+                let Grant::PythonHub(ordinal) = grant else {
+                    return Err(refused("missing_python_hub_grant"));
+                };
+                let writer = Writer::reserve(command, &need)?;
+                let build =
+                    writer.pending_build(command, locked_query::PYTHON_HUB_REPO, ordinal)?;
+                Stage::PythonHub(writer, build)
+            }
+            Stage::PythonHub(writer, _) => {
+                receipt.python_hub = Some(writer.receipt());
+                return Ok(receipt);
+            }
             // rules_cc is already present when its toolchain rule asks
             // for a snapshot. This sequence never issues that archive.
             Stage::Registry(Profile::RulesCc, _) => return Err(refused("unexpected_cc_archive")),

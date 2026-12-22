@@ -881,6 +881,12 @@ fn installed_ordinary_consumes_locked_python_and_discards() {
     check_ordinary_platform(ConfiguredGoal::ConsumePython);
 }
 
+#[test]
+#[ignore = "requires the offline self-workspace and reviewed Python hub policy"]
+fn installed_ordinary_consumes_locked_python_hub_and_discards() {
+    check_ordinary_platform(ConfiguredGoal::ConsumePythonHub);
+}
+
 fn check_ordinary_platform(goal: ConfiguredGoal) {
     let fixture = manifest();
     let (profile, field, sha, name) = match goal {
@@ -955,6 +961,12 @@ fn check_ordinary_platform(goal: ConfiguredGoal) {
             "python_admission",
             "python_admission_sha256",
             "PYTHON",
+        ),
+        ConfiguredGoal::ConsumePythonHub => (
+            "installed_locked_python_hub",
+            "python_hub_admission",
+            "python_hub_admission_sha256",
+            "PYTHON_HUB",
         ),
         _ => unreachable!(),
     };
@@ -1085,6 +1097,18 @@ fn check_ordinary_platform(goal: ConfiguredGoal) {
         detail.push_str(" python_env_names=3");
     } else {
         assert_eq!(graph.python_env_names, 0);
+    }
+    assert_eq!(
+        graph.python_hub.is_some(),
+        goal >= ConfiguredGoal::ConsumePythonHub
+    );
+    if let Some(hub) = graph.python_hub {
+        assert_eq!((hub.files, hub.records), (3, 3));
+        assert!((1..=3).contains(&hub.batches));
+        detail.push_str(&format!(
+            " python_hub_files=3 python_hub_batches={} python_toolchains=30",
+            hub.batches
+        ));
     }
     println!(
         "SLUG_CONSUMED_{name} ordinals=0,1 entries={} repositories=455 watches={} events={} path_retries={} hub_ordinal={} files={} batches={} load=defs.bzl registry_reads={} host_files={} host_batches={} constraints=x86_64,linux{detail} discarded=true elapsed_ms={}",

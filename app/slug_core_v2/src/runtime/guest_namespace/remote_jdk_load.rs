@@ -18,32 +18,6 @@ const PREFIXED: &str = "prefix_version_setting";
 const VERSION: &str = "version_setting";
 const ALIAS: &str = "version_or_prefix_version_setting";
 
-pub(super) fn pending(
-    command: &NativeDemandCommand<'_>,
-    demand: &RepositoryWorkspaceReservationDemand,
-    config: RemoteJdk,
-) -> Result<PathObservationDemand, NativeDemandSessionError> {
-    let slot = demand
-        .find_in(command.current_workspace_epoch())
-        .ok()
-        .flatten()
-        .ok_or_else(|| refused("missing_remote_jdk_slot"))?
-        .reservation();
-    if slot.repository().as_str() != config.repo || slot.ordinal() != config.ordinal {
-        return Err(refused("foreign_remote_jdk_slot"));
-    }
-    let file = PathObservationDemand::new(
-        PathObservationNamespace::Materialization(slot.instance()),
-        NormalizedAbsolutePath::new(slot.display_root().as_path().join(BUILD))
-            .map_err(|_| refused("invalid_remote_jdk_build_path"))?,
-        PathObservationOperation::FileBytes,
-    );
-    if command.path_observations.get(&file).is_some() {
-        return Err(refused("reused_remote_jdk_build"));
-    }
-    Ok(file)
-}
-
 pub(super) async fn verify(
     tx: &mut dice::DiceTransaction,
     command: &NativeDemandCommand<'_>,
