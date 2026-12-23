@@ -35,6 +35,8 @@ mod jdk_load;
 mod kotlin_load;
 #[path = "next_repository.rs"]
 mod next_repository;
+#[path = "platform_load.rs"]
+mod platform_load;
 #[path = "python_hub_load.rs"]
 mod python_hub_load;
 #[path = "python_hub_spec.rs"]
@@ -408,6 +410,14 @@ impl Stage {
                 writer.check_stop(need)?;
                 next_repository::report_frontier(need, "SWIFT_LOCAL")?;
                 swift_load::verify(tx, command, &writer.reservation, build).await?;
+                if goal >= ConfiguredGoal::ConsumePlatformMetadata {
+                    platform_load::build(command)?;
+                    return Grant::archive(tx, command, need, Profile::PackageMetadata).await;
+                }
+            }
+            Self::Registry(Profile::PackageMetadata, _) => {
+                next_repository::report_frontier(need, "PLATFORM_METADATA")?;
+                platform_load::pending(command, need)?;
             }
             Self::SwiftLocal(_, _) if !need.workspace_operations().is_empty() => {
                 compiler_lookup::verify_swift(tx, command).await?;
@@ -848,8 +858,12 @@ pub(super) fn resume(
             }
             Stage::SwiftLocal(writer, _) => {
                 receipt.swift_local = Some(writer.receipt());
-                return Ok(receipt);
+                if goal == ConfiguredGoal::ConsumeSwiftLocal {
+                    return Ok(receipt);
+                }
+                grant.issue(Profile::PackageMetadata, command, &need, &check)?
             }
+            Stage::Registry(Profile::PackageMetadata, _) => return Ok(receipt),
             Stage::FromArchive(_, Rule::Kotlin(_), None) => {
                 return Err(refused("missing_kotlin_snapshot"));
             }

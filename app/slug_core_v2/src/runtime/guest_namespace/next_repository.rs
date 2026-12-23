@@ -31,6 +31,31 @@ fn token(text: &str) -> &str {
     }
 }
 
+// The platforms BUILD loads can be requested alongside independent paths.
+// Compare the entire frontier. Ordinary progress still receives it intact.
+fn frontier(
+    need: &SourcePreparationNeeds,
+    profile: Profile,
+) -> Result<&Arc<RepositoryMaterializationRequest>, &'static str> {
+    let requests = need.repository_materializations();
+    let request = requests.values().next().ok_or("no_materialization")?;
+    if requests.len() != 1 || request.id.canonical_repo.as_str() != profile.repo() {
+        return Err("unexpected_frontier");
+    }
+    let mut expected = SourcePreparationNeeds::repository(request.as_ref().clone());
+    if let Some(paths) = need.path_observations()
+        && profile == Profile::PackageMetadata
+    {
+        expected = expected
+            .try_union(&SourcePreparationNeeds::path(paths.clone()))
+            .map_err(|_| "unexpected_frontier")?;
+    }
+    if *need != expected {
+        return Err("unexpected_frontier");
+    }
+    Ok(request)
+}
+
 pub(super) async fn admit(
     tx: &mut dice::DiceTransaction,
     command: &NativeDemandCommand<'_>,
@@ -39,7 +64,6 @@ pub(super) async fn admit(
 ) -> Result<Arc<RepositoryMaterializationRequest>, NativeDemandSessionError> {
     let workspace = command.runtime.repository_materializer.workspace();
     let requests = need.repository_materializations();
-    let first = requests.values().next();
     let refuse = |reason: &'static str| {
         eprintln!("SLUG_LOCKED_NEXT count={} refused={reason}", requests.len());
         NativeDemandSessionError::SelectedExtensionCheckpointRefused {
@@ -48,12 +72,8 @@ pub(super) async fn admit(
             reason: reason.into(),
         }
     };
-    let request = first.ok_or_else(|| refuse("no_materialization"))?;
-    if requests.len() != 1
-        || *need != SourcePreparationNeeds::repository(request.as_ref().clone())
-        || &request.id.workspace != workspace
-        || request.id.canonical_repo.as_str() != profile.repo()
-    {
+    let request = frontier(need, profile).map_err(refuse)?;
+    if &request.id.workspace != workspace {
         return Err(refuse("unexpected_frontier"));
     }
     if command.issued_requests.contains_key(&request.id)
@@ -184,5 +204,96 @@ fn locked_next_repository_limits_diagnostic_tokens() {
     );
     for value in ["", "a\nb", "key=value", "/private/root", &"x".repeat(161)] {
         assert_eq!(token(value), "redacted");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use slug_bzlmod_v2::RepoRuleId;
+    use slug_bzlmod_v2::RepoSpec;
+    use slug_bzlmod_v2::RepositoryMaterializationRequestId;
+    use slug_bzlmod_v2::RootModuleBootstrapRequest;
+    use slug_identity_v2::CanonicalLabel;
+    use slug_identity_v2::CanonicalRepoName;
+    use slug_workspace_v2::NeedPathObservations;
+    use slug_workspace_v2::NormalizedAbsolutePath;
+    use slug_workspace_v2::PathObservationDemand;
+    use slug_workspace_v2::PathObservationNamespace;
+    use slug_workspace_v2::PathObservationOperation;
+
+    use super::*;
+
+    fn archive(profile: Profile) -> SourcePreparationNeeds {
+        SourcePreparationNeeds::repository(RepositoryMaterializationRequest {
+            id: RepositoryMaterializationRequestId {
+                workspace: NormalizedAbsolutePath::new("/workspace").unwrap(),
+                canonical_repo: CanonicalRepoName::new(profile.repo()).unwrap(),
+            },
+            kind: Kind::Immutable,
+            repo_spec: RepoSpec {
+                rule_id: RepoRuleId {
+                    bzl_file: CanonicalLabel::parse(
+                        "@@bazel_tools//tools/build_defs/repo:http.bzl",
+                    )
+                    .unwrap(),
+                    rule_name: "http_archive".into(),
+                },
+                attributes: Arc::default(),
+            },
+        })
+    }
+
+    fn paths() -> SourcePreparationNeeds {
+        SourcePreparationNeeds::path(NeedPathObservations::singleton(PathObservationDemand::new(
+            PathObservationNamespace::Host,
+            NormalizedAbsolutePath::new("/workspace/BUILD").unwrap(),
+            PathObservationOperation::Lstat,
+        )))
+    }
+
+    #[test]
+    fn locked_platform_metadata_alone_allows_companion_paths() {
+        for (profile, accepts_paths) in [
+            (Profile::PackageMetadata, true),
+            (Profile::Platforms, false),
+            (Profile::RulesShell, false),
+            (Profile::RulesCc, false),
+            (Profile::Apple, false),
+            (Profile::Protobuf, false),
+            (Profile::RulesJava, false),
+            (Profile::RulesPython, false),
+            (Profile::RulesKotlin, false),
+            (Profile::RulesSwift, false),
+        ] {
+            let one = archive(profile);
+            let mixed = one.try_union(&paths()).unwrap();
+            assert!(frontier(&one, profile).is_ok());
+            assert!(frontier(&paths(), profile).is_err());
+            assert_eq!(
+                frontier(&mixed, profile).is_ok(),
+                accepts_paths,
+                "{profile:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn locked_platform_metadata_rejects_sibling_and_hidden_bootstrap() {
+        let metadata = archive(Profile::PackageMetadata);
+        let other = archive(Profile::RulesSwift);
+        let both = metadata.try_union(&other).unwrap();
+        let extra = SourcePreparationNeeds::root_module_bootstrap(RootModuleBootstrapRequest {
+            workspace: NormalizedAbsolutePath::new("/workspace").unwrap(),
+        });
+        for (profile, sibling) in [
+            (Profile::PackageMetadata, other),
+            (Profile::RulesSwift, metadata),
+        ] {
+            assert!(frontier(&sibling, profile).is_err());
+            for wrong in [&both, &archive(profile).try_union(&extra).unwrap()] {
+                assert!(frontier(wrong, profile).is_err());
+                assert!(frontier(&wrong.try_union(&paths()).unwrap(), profile).is_err());
+            }
+        }
     }
 }

@@ -842,6 +842,7 @@ platform_checks! {
     installed_ordinary_consumes_locked_kotlin_capabilities_and_discards => ConsumeKotlinCapabilities, "kotlin_capabilities";
     installed_ordinary_consumes_locked_swift_and_discards => ConsumeSwift, "swift";
     installed_ordinary_consumes_locked_swift_local_and_discards => ConsumeSwiftLocal, "swift_local";
+    installed_ordinary_consumes_locked_platform_metadata_and_discards => ConsumePlatformMetadata, "platform_metadata";
 }
 
 fn check_ordinary_platform(goal: ConfiguredGoal, suffix: &str) {
@@ -867,7 +868,9 @@ fn check_ordinary_platform(goal: ConfiguredGoal, suffix: &str) {
     let graph = owner.configured.expect("verified configured request");
     let hub = graph.hub.expect("verified CLI direct load");
     let host = graph.host.expect("verified host constraints");
-    if goal >= ConfiguredGoal::ConsumeSwift {
+    if goal >= ConfiguredGoal::ConsumePlatformMetadata {
+        assert_eq!(graph.registry_reads, 9);
+    } else if goal >= ConfiguredGoal::ConsumeSwift {
         assert_eq!(graph.registry_reads, 8);
     } else if goal >= ConfiguredGoal::ConsumeKotlin {
         assert_eq!(graph.registry_reads, 7);
@@ -1025,6 +1028,9 @@ fn check_ordinary_platform(goal: ConfiguredGoal, suffix: &str) {
         );
     } else {
         assert_eq!(graph.swift_env_names, 0);
+    }
+    if goal >= ConfiguredGoal::ConsumePlatformMetadata {
+        detail.push_str(" metadata_files=2 pending_providers=3 python_config_ordinal=0");
     }
     println!(
         "SLUG_CONSUMED_{name} ordinals=0,1 entries={} repositories=455 watches={} events={} path_retries={} hub_ordinal={} files={} batches={} load=defs.bzl registry_reads={} host_files={} host_batches={} constraints=x86_64,linux{detail} discarded=true elapsed_ms={}",

@@ -93,6 +93,7 @@ impl Issued {
                     "rules_python+" => PYTHON_FILES,
                     "rules_kotlin+" => KOTLIN_FILES,
                     "rules_swift+" => SWIFT_FILES,
+                    "package_metadata+" => METADATA_FILES,
                     _ => return Err(refused("unexpected_archive")),
                 },
                 candidates: Vec::new(),
@@ -241,6 +242,26 @@ pub(super) const KOTLIN_FILES: &[BaseFile] = &[
         path: "kotlin/internal/toolchains.bzl",
         len: 14_239,
         sha256: "075ef01a1d8e716e800cec557808108688c70e8e473507f10a36ec090c16f576",
+    },
+];
+
+// platforms 1.1.0 loads both package_metadata 0.0.3 rules before
+// requesting their provider files alongside the Python reservation.
+pub(super) const PLATFORMS_BUILD: BaseFile = BaseFile {
+    path: "BUILD",
+    len: 1_658,
+    sha256: "6615424132fa87d90e3af0a6706ca7cd5d9e0a08986e9a05d7b472f22b164d65",
+};
+const METADATA_FILES: &[BaseFile] = &[
+    BaseFile {
+        path: "licenses/rules/license.bzl",
+        len: 2_724,
+        sha256: "fed95d88092319208a8b42fbc404b13ae4c769d5d18398644d4850ed8ff1daf1",
+    },
+    BaseFile {
+        path: "rules/package_metadata.bzl",
+        len: 2_172,
+        sha256: "b491ee23ccc59d2467dfcad3127857861737ad110c480d41a5c8195cf7ad1b6c",
     },
 ];
 
@@ -502,6 +523,20 @@ fn locked_swift_read_requires_the_extension_and_local_configuration_sources() {
             ("/repo/swift/toolchains/swift_toolchain.bzl", 3),
             ("/repo/swift/internal/feature_names.bzl", 4),
             ("/repo/swift/internal/toolchain_utils.bzl", 5),
+        ],
+    );
+}
+
+#[test]
+fn locked_platform_metadata_requires_both_direct_files() {
+    check_load_chain(
+        METADATA_FILES,
+        &[
+            ("/repo/rules/license.bzl", 0),
+            ("/repo/licenses/rules/license.bzl", 1),
+            ("/repo/licenses/providers/license_kind_info.bzl", 1),
+            ("/repo/rules/package_metadata.bzl", 2),
+            ("/repo/providers/package_metadata_info.bzl", 2),
         ],
     );
 }

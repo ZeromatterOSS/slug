@@ -37,6 +37,7 @@ pub(super) enum Profile {
     RulesPython,
     RulesKotlin,
     RulesSwift,
+    PackageMetadata,
 }
 
 struct Pins {
@@ -167,6 +168,17 @@ impl Profile {
                 version_patch_sha: Some(
                     "4386831f878dc47f89103c2359aa36b880391cdcf05b7d0758d01a807b70198c",
                 ),
+            },
+            Self::PackageMetadata => Pins {
+                repo: "package_metadata+",
+                module: ("package_metadata", "0.0.3"),
+                strip_prefix: "supply-chain-0.0.3/metadata",
+                mirrored: true,
+                overlays: &[],
+                archive: "https://github.com/bazel-contrib/supply-chain/releases/download/v0.0.3/supply-chain-v0.0.3.tar.gz",
+                archive_sha: "0e89367f1cb6d93a5a1afea4b55b11ea6b28f63f653b47154153677ca7d4afea",
+                module_sha: "77890552ecea9e284b5424c9de827a58099348763a4359e975c359a83d4faa83",
+                version_patch_sha: None,
             },
         }
     }
@@ -386,6 +398,7 @@ mod tests {
             Profile::RulesPython,
             Profile::RulesKotlin,
             Profile::RulesSwift,
+            Profile::PackageMetadata,
         ] {
             check_mirror(row);
         }
@@ -424,16 +437,24 @@ mod tests {
     #[test]
     fn locked_protobuf_and_rules_java_require_distinct_unpatched_archives() {
         let pair = RegistryUrls::new([BASE, REGISTRY]);
-        for (row, prefix, integrity) in [
+        for (row, other, prefix, integrity) in [
             (
                 Profile::Protobuf,
+                Profile::RulesJava,
                 "protobuf-33.4",
                 "sha256-aH6YpHGXO1xf1xF1DEC4uCwK3jP2Sdtl4AspDyk0Wis=",
             ),
             (
                 Profile::RulesJava,
+                Profile::Protobuf,
                 "",
                 "sha256-Thooolwu+lNQDJKNIs7/vFBd2VszWi0CWDaik7WSIS8=",
+            ),
+            (
+                Profile::PackageMetadata,
+                Profile::Protobuf,
+                "supply-chain-0.0.3/metadata",
+                "sha256-Dok2fxy22TpaGv6ktVsR6mso9j9lO0cVQVNnfKfUr+o=",
             ),
         ] {
             let req = expected(row, REGISTRY);
@@ -463,11 +484,6 @@ mod tests {
                 overlays: &OVERLAYS,
                 ..row.pins()
             };
-            let other = if row == Profile::Protobuf {
-                Profile::RulesJava
-            } else {
-                Profile::Protobuf
-            };
             for pins in [patched, overlaid, other.pins()] {
                 let mut changed = req.clone();
                 changed.repo_spec = profile(pins, REGISTRY).unwrap();
@@ -482,6 +498,38 @@ mod tests {
             assert!(parse_archive_plan(&changed.repo_spec).is_ok());
             assert!(row.check(&pair, &changed).is_err());
         }
+    }
+
+    #[test]
+    fn locked_platform_metadata_requires_the_nested_prefix_and_selected_module() {
+        let row = Profile::PackageMetadata;
+        let pair = RegistryUrls::new([BASE, REGISTRY]);
+        let mut req = expected(row, REGISTRY);
+        let attrs = &req.repo_spec.attributes;
+        assert_eq!(req.id.canonical_repo.as_str(), "package_metadata+");
+        assert_eq!(
+            attrs.get("remote_module_file_urls"),
+            Some(&Value::Iterable(Arc::new([Value::String(
+                format!("{REGISTRY}/modules/package_metadata/0.0.3/MODULE.bazel").into(),
+            )])))
+        );
+        assert_eq!(
+            attrs.get("remote_module_file_integrity"),
+            Some(&Value::String(
+                "sha256-d4kFUuzqnihLVCTJ3oJ6WAmTSHY6Q1npdcNZqD1PqoM=".into()
+            ))
+        );
+        // The release also contains files outside the metadata subdirectory.
+        req.repo_spec = profile(
+            Pins {
+                strip_prefix: "supply-chain-0.0.3",
+                ..row.pins()
+            },
+            REGISTRY,
+        )
+        .unwrap();
+        assert!(parse_archive_plan(&req.repo_spec).is_ok());
+        assert!(row.check(&pair, &req).is_err());
     }
 
     #[test]

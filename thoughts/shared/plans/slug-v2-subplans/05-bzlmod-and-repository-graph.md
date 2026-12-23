@@ -119,6 +119,11 @@ compiler paths and one executable BUILD. Check the three direct modules,
 the Xcode implementation and 18 Apple registrations without running a
 compiler or granting the next request.
 
+The platforms BUILD needs the selected package_metadata archive
+alongside path observations. Admit that exact combination only for this
+profile. Verify both direct files and stop at the Python configuration
+reservation with the three provider files still pending.
+
 Locked archive acquisition checks the live offline command scope before
 and after I/O. The daemon retains its separate lifetime checks.
 
