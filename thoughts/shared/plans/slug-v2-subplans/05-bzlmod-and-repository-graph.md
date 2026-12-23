@@ -191,6 +191,12 @@ ten regular files to the sealed state. Require the original transaction
 to confirm `NoPackage` and the same listing without additional input.
 Stop at the fresh `lib` lookup with the C++ environment unchanged.
 
+The library permit checks the remaining `rustc_lib` patterns. Require
+the same transaction to confirm each package boundary, the missing
+`codegen-backends` directory and both listings. Reuse the target
+listing for `*.so*` and `*.rmeta`. Independently verify all six paths
+with Loading's matcher. Stop before the first `rust-lld` lookup.
+
 Locked archive acquisition checks the live offline command scope before
 and after I/O. The daemon retains its separate lifetime checks.
 

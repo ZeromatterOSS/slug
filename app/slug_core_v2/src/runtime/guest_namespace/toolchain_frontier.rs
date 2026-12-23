@@ -114,6 +114,7 @@ fn path_limit(goal: ConfiguredGoal) -> Option<usize> {
         ConfiguredGoal::ConsumeRustToolsGeneration => Some(0),
         ConfiguredGoal::ConsumeRustToolsPackage => Some(rust_package::SOURCE_END),
         ConfiguredGoal::ConsumeRustToolsGlob => Some(rust_package::GLOB_END),
+        ConfiguredGoal::ConsumeRustToolsLibraries => Some(rust_package::LIBRARIES_END),
         _ => None,
     }
 }
@@ -167,17 +168,19 @@ impl Run {
         }
     }
 
-    // Only replay the boundary and listing once the original root has
-    // consumed both and requested the next pattern in this transaction.
+    // Replay completed glob inputs only when the original root has
+    // requested the next pattern or filegroup in this transaction.
     pub(super) async fn observe(
         &self,
         tx: &mut dice::DiceTransaction,
         command: &NativeDemandCommand<'_>,
         need: &SourcePreparationNeeds,
     ) -> Result<(), NativeDemandSessionError> {
-        if self.package_paths != rust_package::GLOB_END {
-            return self.verify(command);
-        }
+        let directories = match self.package_paths {
+            rust_package::GLOB_END => &rust_glob::RUSTC_LIB[..1],
+            rust_package::LIBRARIES_END => &rust_glob::RUSTC_LIB[..],
+            _ => return self.verify(command),
+        };
         self.verify_environment(command)?;
         compiler_environment::verify(command, need)?;
         let request = self
@@ -186,7 +189,7 @@ impl Run {
             .ok_or_else(|| refused("unissued_rust_glob"))?;
         let live = self.rust.generation(command, request)?;
         verify_package_request(live, &command.path_observations, self.package_paths, need)?;
-        rust_glob::verify(tx, command, request, live).await
+        rust_glob::verify(tx, command, request, live, directories).await
     }
 
     pub(super) fn materialized(&self) -> bool {
@@ -223,6 +226,10 @@ impl Run {
             return Err(refused("excess_rust_toolchain_progress"));
         }
         let after = match index {
+            FILES_END if self.package_paths == rust_package::LIBRARIES_END => {
+                "RUST_TOOLS_LIBRARIES"
+            }
+            FILES_END if self.package_paths > rust_package::GLOB_END => "RUST_LIBRARY_READ",
             FILES_END if self.package_paths == rust_package::GLOB_END => "RUST_TOOLS_GLOB",
             FILES_END if self.package_paths > rust_package::SOURCE_END => "RUST_GLOB_READ",
             FILES_END if self.package_paths == rust_package::SOURCE_END => "RUST_TOOLS_PACKAGE",
@@ -486,6 +493,14 @@ fn locked_rust_tools_archives_preserve_the_earlier_stops() {
     );
     assert_eq!(path_limit(ConfiguredGoal::ConsumeRustToolsPackage), Some(5));
     assert_eq!(path_limit(ConfiguredGoal::ConsumeRustToolsGlob), Some(9));
+    assert_eq!(
+        record_limit(ConfiguredGoal::ConsumeRustToolsLibraries),
+        Some(9)
+    );
+    assert_eq!(
+        path_limit(ConfiguredGoal::ConsumeRustToolsLibraries),
+        Some(24)
+    );
 }
 
 #[test]

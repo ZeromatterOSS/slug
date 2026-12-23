@@ -1121,7 +1121,7 @@ mod tests {
         use slug_workspace_v2::PathDirectoryName;
         let (live, listing) = glob_fixture("j");
         let state = live.final_state().entries();
-        let check = |entries| rust_glob::matches_bin(state, &PathDirectoryEntries::new(entries));
+        let check = |entries| rust_glob::BIN.matches(state, &PathDirectoryEntries::new(entries));
         let rows = listing.entries();
         assert!(check(rows.to_vec()));
         assert!(!check(rows[1..].to_vec()));
@@ -1140,9 +1140,6 @@ mod tests {
             assert!(!check(altered));
         }
         let (other, listing) = glob_fixture("j.so");
-        assert!(!rust_glob::matches_bin(
-            other.final_state().entries(),
-            &listing
-        ));
+        assert!(!rust_glob::BIN.matches(other.final_state().entries(), &listing));
     }
 }

@@ -1,5 +1,5 @@
 //! The generated rules_rust 0.73.0 package. Repository ignore checks
-//! precede BUILD.bazel. Its first glob starts by resolving bin/*.so.
+//! precede BUILD.bazel and the ordered rustc_lib patterns.
 use slug_bzlmod_v2::RepositoryWorkspaceNode;
 use slug_bzlmod_v2::RepositoryWorkspaceRealization;
 use slug_workspace_v2::AnchoredResolvedPathObservationKey;
@@ -15,8 +15,8 @@ enum Read {
     BuildStat,
     BuildBytes,
     Directory(&'static str),
-    Marker(&'static str),
-    BinEntries,
+    MissingMetadata(&'static str),
+    Entries(&'static str, rust_glob::Listing),
 }
 
 const READS: [Read; 5] = [
@@ -26,24 +26,39 @@ const READS: [Read; 5] = [
     Read::BuildStat,
     Read::BuildBytes,
 ];
-// Bazel checks for a nested package before expanding the wildcard.
-// Both BUILD marker lookups carry metadata continuations.
-const BIN_GLOB: [Read; 4] = [
-    Read::Directory("bin"),
-    Read::Marker("bin/BUILD.bazel"),
-    Read::Marker("bin/BUILD"),
-    Read::BinEntries,
-];
 pub(super) const SOURCE_END: usize = READS.len();
-pub(super) const GLOB_END: usize = SOURCE_END + BIN_GLOB.len();
+pub(super) const GLOB_END: usize = SOURCE_END + 4;
+// Four directories with two BUILD checks each, one missing literal and
+// two listings. The target library listing also serves the rmeta include.
+pub(super) const LIBRARIES_END: usize = GLOB_END + 4 * 3 + 1 + 2;
+
+fn glob_reads(segment: rust_glob::Segment) -> impl Iterator<Item = Read> {
+    match segment {
+        rust_glob::Segment::Missing(path) => [Some(Read::MissingMetadata(path)), None, None, None],
+        rust_glob::Segment::Directory {
+            path,
+            markers: [bazel, build],
+            listing,
+        } => [
+            Some(Read::Directory(path)),
+            Some(Read::MissingMetadata(bazel)),
+            Some(Read::MissingMetadata(build)),
+            listing.map(|profile| Read::Entries(path, profile)),
+        ],
+    }
+    .into_iter()
+    .flatten()
+}
 
 impl Read {
     fn path(self) -> &'static str {
         match self {
             Self::Root => "",
-            Self::Absent(name) | Self::Directory(name) | Self::Marker(name) => name,
+            Self::Absent(name)
+            | Self::Directory(name)
+            | Self::MissingMetadata(name)
+            | Self::Entries(name, _) => name,
             Self::BuildStat | Self::BuildBytes => "BUILD.bazel",
-            Self::BinEntries => "bin",
         }
     }
 
@@ -66,14 +81,14 @@ impl Read {
                     && stat.kind() == PathNodeKind::Directory
                     && stat.permissions() == i32::from(dir.mode())
             }
-            (Self::Absent(_) | Self::Marker(_), None, Lstat(Missing)) => true,
+            (Self::Absent(_) | Self::MissingMetadata(_), None, Lstat(Missing)) => true,
             (
-                Self::BinEntries,
+                Self::Entries(_, profile),
                 Some(dir),
                 PathObservationResult::DirectoryEntries(Present(entries)),
             ) => {
                 matches!(dir.node(), RepositoryWorkspaceNode::Directory)
-                    && rust_glob::matches_bin(live.final_state().entries(), entries)
+                    && profile.matches(live.final_state().entries(), entries)
             }
             (Self::BuildStat, Some(file), Lstat(Present(stat))) => {
                 file.mode() == 0o755
@@ -90,8 +105,15 @@ impl Read {
     }
 }
 
+fn reads() -> impl Iterator<Item = Read> {
+    READS
+        .into_iter()
+        .chain(rust_glob::RUSTC_LIB.into_iter().flat_map(glob_reads))
+        .chain([Read::Directory("lib/rustlib/x86_64-unknown-linux-gnu/bin")])
+}
+
 // Verify the whole prefix and reject any lookahead. The last request
-// proves that the root moved past the generated source. Leave it pending.
+// belongs to rust-lld. Leave it pending.
 pub(super) fn next(
     live: &RepositoryWorkspaceRealization,
     observed: &PathObservationEpoch,
@@ -103,12 +125,7 @@ pub(super) fn next(
         .map_err(|_| refused("invalid_rust_generation_anchor"))?;
     let root = anchor.root();
     let mut pending = None;
-    for (index, read) in READS
-        .into_iter()
-        .chain(BIN_GLOB)
-        .chain([Read::Directory("lib")])
-        .enumerate()
-    {
+    for (index, read) in reads().enumerate() {
         let path = if matches!(read, Read::Root) {
             root.clone()
         } else {
@@ -117,7 +134,7 @@ pub(super) fn next(
         };
         let operation = match read {
             Read::BuildBytes => PathObservationOperation::FileBytes,
-            Read::BinEntries => PathObservationOperation::DirectoryEntries,
+            Read::Entries(..) => PathObservationOperation::DirectoryEntries,
             _ => PathObservationOperation::Lstat,
         };
         let key = PathObservationDemand::new(anchor.namespace(), path, operation);
@@ -132,7 +149,7 @@ pub(super) fn next(
     }
     let (read, key) = pending.ok_or_else(|| refused("excess_rust_package_progress"))?;
     let paths = NeedPathObservations::singleton(key);
-    if matches!(read, Read::BuildBytes | Read::BinEntries) {
+    if matches!(read, Read::BuildBytes | Read::Entries(..)) {
         return Ok(paths);
     }
     let logical = match read {
@@ -143,7 +160,40 @@ pub(super) fn next(
     let route = AnchoredResolvedPathObservationKey::new(anchor, path)
         .map_err(|_| refused("invalid_rust_generation_path"))?;
     Ok(match read {
-        Read::Directory(_) | Read::Marker(_) => route.prepare_metadata_read(paths),
+        Read::Directory(_) | Read::MissingMetadata(_) => route.prepare_metadata_read(paths),
         _ => route.prepare_file_read(paths),
     })
+}
+
+#[test]
+fn locked_rust_tools_libraries_share_prefixes_and_stop_before_the_linker() {
+    let target = "lib/rustlib/x86_64-unknown-linux-gnu";
+    let mut expected = Vec::new();
+    for suffix in ["lib", "lib/rustlib", target] {
+        expected.push((suffix.to_owned(), "directory"));
+        expected.push((format!("{suffix}/BUILD.bazel"), "missing"));
+        expected.push((format!("{suffix}/BUILD"), "missing"));
+        if suffix == "lib" {
+            expected.push((suffix.to_owned(), "listing"));
+        }
+    }
+    expected.extend([
+        (format!("{target}/codegen-backends"), "missing"),
+        (format!("{target}/lib"), "directory"),
+        (format!("{target}/lib/BUILD.bazel"), "missing"),
+        (format!("{target}/lib/BUILD"), "missing"),
+        (format!("{target}/lib"), "listing"),
+        (format!("{target}/bin"), "directory"),
+    ]);
+    let actual = reads().skip(GLOB_END).map(|read| {
+        let operation = match read {
+            Read::Directory(_) => "directory",
+            Read::MissingMetadata(_) => "missing",
+            Read::Entries(..) => "listing",
+            _ => panic!("unexpected source read during glob"),
+        };
+        (read.path().to_owned(), operation)
+    });
+    assert_eq!(LIBRARIES_END, 24);
+    assert!(actual.eq(expected));
 }

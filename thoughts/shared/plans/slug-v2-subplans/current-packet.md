@@ -6,13 +6,13 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 
 ## Next check
 
-Use a separate permit for the remaining four patterns in `rustc_lib`.
-Start with `lib/*.so*`. Verify the issued metadata, missing directories,
-package boundaries and full listings against the same generation.
-Reuse shared prefixes and the one target library listing for both
-`*.so*` and `*.rmeta`. Recompute after each mixed observation. Leave
-the C++ slot empty and all 29 names pending. Stop at the first lookup
-for the next filegroup, `rust-lld`.
+Use a separate permit to finish the Rust tools package. Start at the
+target `bin` lookup for `rust-lld`. Verify the linker exclusions and
+`gcc-ld` children, the literal `rust-objcopy` lookup and the recursive
+`self-contained/**` glob. Reuse the library listings for LLVM and the
+standard library. Check the resulting toolchain and filegroups in the
+original transaction, then stop at the next complete request. Leave
+all 29 C++ names pending and the compiler workspace empty.
 
 Keep the diagnostic test-only. Slug reads Java toolchain declarations
 in Rust. Never fetch a JDK or run Java to implement Slug.
@@ -62,8 +62,8 @@ identity before comparing the old rows. Coverage can vary between runs.
 
 ## Current result and next checks
 
-Clean `120a1c7bc` plus tree `80c8331d4` resumed `cquery //app/slug_cli_v2:slug`
-in 23.83 s (Linux O3, 565 local objects). The [original root](../../../../app/slug_core_v2/src/runtime/guest_namespace/configured.rs)
+Clean `0bee17b69` plus tree `1cb43fb2b` resumed `cquery //app/slug_cli_v2:slug`
+in 24.29 s (Linux O3, 565 local objects). The [original root](../../../../app/slug_core_v2/src/runtime/guest_namespace/configured.rs)
 requested `@@rules_rust++crate+slug_crates` at ordinal zero.
 The [writer](../../../../app/slug_core_v2/src/runtime/guest_namespace/file_writer.rs)
 completed 223 files in 30 batches. Each [batch](../../../../app/slug_core_v2/src/runtime/source_preparation/locked_query/hub_files.rs)
@@ -306,13 +306,22 @@ matched `bin/*.so`. The four observations added no source attempts or
 decoded bytes. At 380 path retries, the root requested `lib` metadata
 with all 29 C++ names still pending.
 
+The library permit added 15 observations. Four directories had no
+nested package. `codegen-backends` was missing. Listings of `lib`
+and the target library directory matched all 4 and 37 sealed entries.
+Both target patterns used the same listing. Loading's glob matcher
+independently expanded the five `rustc_lib` patterns over the verified
+files to six paths, including both copies of the versioned LLVM library.
+At 395 path retries the root requested target `bin` metadata for
+`rust-lld` alongside the same 29 C++ names. Neither advanced.
+
 The same offline writer ran Query and Generate once each. The 903
 captured entries and `Cargo.Bazel.lock` (`b5283ccd…`) matched the hub,
 453 HTTP spokes and one Git spoke. The [route checks](../../../../app/slug_core_v2/src/runtime/source_preparation/locked_query/routes.rs)
 verified nine root imports and the hub, Linux x86-64 protoc and Git
 routes. Selection covered their observations, four watched inputs and
 two ordered warnings. Discard restored DICE and accepted state. A fresh
-request refused, as did the ordinary launcher (`dd9f5c18…`, 8.01 s).
+request refused, as did the ordinary launcher (`6e77e762…`, 7.99 s).
 
 Use the fixture above with the ordinary daemon constructor. These tests
 use `admission` (`1c2c7961…`) only for comparison. For each separate
@@ -358,6 +367,7 @@ policy file also pin its `<field>_sha256` in the manifest.
 | `installed_ordinary_consumes_locked_rust_tools_generation_and_discards` | `installed_locked_rust_tools_generation` | `rust_tools_generation_admission` `bfc87762…` | Provisional Rust generation, stopping before its first lookup |
 | `installed_ordinary_consumes_locked_rust_tools_package_and_discards` | `installed_locked_rust_tools_package` | `rust_tools_package_admission` `6a3a74b9…` | Generated Rust BUILD verified, first glob pending |
 | `installed_ordinary_consumes_locked_rust_tools_glob_and_discards` | `installed_locked_rust_tools_glob` | `rust_tools_glob_admission` `1cc233bd…` | First Rust glob verified, stopping before the library directory |
+| `installed_ordinary_consumes_locked_rust_tools_libraries_and_discards` | `installed_locked_rust_tools_libraries` | `rust_tools_libraries_admission` `afe18d3a…` | Six Rust library paths verified, stopping before the linker |
 
 Use the [reviewed policy](../../../../app/slug_core_v2/src/runtime/installed_cquery_admission.rs)
 with runtime rows and just the Query row for preparation. Prefix those
@@ -367,7 +377,7 @@ From handoff onward, prefix the full reviewed body with the exact
 header and LF. For these `installed_locked_<suffix>` modes, replace
 underscores in the suffix with hyphens and use `slug-locked-<suffix>-v1`
 (e.g. `slug-locked-proto-java-v1`). Check dispatch order and the receipt
-after discard and fresh refusal. All 917 altered policies stopped before
+after discard and fresh refusal. All 961 altered policies stopped before
 dispatch.
 
 Both calls from `@@rules_rust++crate` reached
@@ -378,11 +388,11 @@ matched 24 words with the workspace root from `MODULE.bazel` at 11 and
 Cargo and Rustc at 21 and 23. Both used the same config and splicing
 manifest at 5 and 7.
 
-Protected Cquery passed in 981.23 s (`d07d44db…`). Both lanes covered 182
+Protected Cquery passed in 980.07 s (`02c8adb5…`). Both lanes covered 182
 SourceTargets. The 13 committed tag 26 pairs preserved the baseline's
-first 11 pairs (`3bb781d4…`) and the unbatched run's first 11 (`3bb781d4…`).
-Tag 24 and all seven sections agreed. Through pair 11, visits fell from
-37,332 to 31,699.
+first 6 pairs (`74e19868…`) and the unbatched run's first 8 (`8138b5eb…`).
+Tag 24 and all seven sections agreed. Through pair 8, visits fell from
+37,553 to 23,220.
 
 Clean `359edc589` plus tree `a04da2b2c` passed the
 [installed launcher qualification](../../../../tests/v2_fixture_support/installed_repository_qualification/README.md)
@@ -647,8 +657,8 @@ Kotlin loads the generated capabilities for its default toolchain. Swift
 loads 18 Xcode registrations. The root reads the generated Python
 configuration and all nine platform metadata and license modules. The
 Rust tools repository is provisional with six archives and three files.
-The first glob is verified and the C++ workspace remains empty. The
-remaining patterns, full graph and publication are open.
+The five `rustc_lib` patterns are verified. The C++ workspace remains
+empty. Rust package completion, full graph and publication remain open.
 
 The Stage 10 action graph comparison and isolated REAPI fixed point follow
 the configured correctness gate. See [bootstrap readiness][readiness].
