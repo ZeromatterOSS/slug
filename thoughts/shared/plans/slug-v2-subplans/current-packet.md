@@ -6,12 +6,11 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 
 ## Next check
 
-Under a separate permit, verify both unused reservations together.
-Check that neither NETRC nor HOME can trigger a credential lookup.
-Pass the full request once to the ordinary workspace driver. Require
-two fresh, disjoint workspaces under the same lease and pin both empty
-transcripts. Recompute the original root and inspect the entire next
-request. Stop before advancing any paths, downloads or host probes.
+Under a separate permit, verify the complete Rustc and C++ request.
+Pass it intact to the ordinary workspace driver. Apply only the first
+pinned Rustc archive from the offline fixture. Require the same leases,
+one verified Rust record and an unchanged C++ transcript and environment.
+Inspect the next complete root request before any further progress.
 
 Keep the diagnostic test-only. Slug reads Java toolchain declarations
 in Rust. Never fetch a JDK or run Java to implement Slug.
@@ -61,8 +60,8 @@ identity before comparing the old rows. Coverage can vary between runs.
 
 ## Current result and next checks
 
-Clean `6e2100fc5` plus tree `8ebaaca0b` resumed `cquery //app/slug_cli_v2:slug`
-in 22.62 s (Linux O3, 565 local objects). The [original root](../../../../app/slug_core_v2/src/runtime/guest_namespace/configured.rs)
+Clean `3a7e393a0` plus tree `bb4d5e5c9` resumed `cquery //app/slug_cli_v2:slug`
+in 22.70 s (Linux O3, 565 local objects). The [original root](../../../../app/slug_core_v2/src/runtime/guest_namespace/configured.rs)
 requested `@@rules_rust++crate+slug_crates` at ordinal zero.
 The [writer](../../../../app/slug_core_v2/src/runtime/guest_namespace/file_writer.rs)
 completed 223 files in 30 batches. Each [batch](../../../../app/slug_core_v2/src/runtime/source_preparation/locked_query/hub_files.rs)
@@ -250,13 +249,21 @@ matched the [nightly Rust tools](../../../../app/slug_core_v2/src/runtime/guest_
 at ordinal 124 and `local_config_cc` at ordinal 1. Both were unused.
 The generated configuration and platforms reads still matched.
 
+The [pair permit](../../../../app/slug_core_v2/src/runtime/guest_namespace/toolchain_pair.rs)
+reserved both workspaces on one lease. Both transcripts stayed empty.
+Earlier Host observations showed that the guest home directory was missing.
+The [next request](../../../../app/slug_core_v2/src/runtime/guest_namespace/toolchain_frontier.rs)
+combined the first [Rustc archive](../../../../app/slug_core_v2/src/runtime/guest_namespace/rust_archive.rs)
+with [29 C++ environment names](../../../../app/slug_core_v2/src/runtime/guest_namespace/compiler_environment.rs).
+The check stopped before serving either part of that request.
+
 The same offline writer ran Query and Generate once each. The 903
 captured entries and `Cargo.Bazel.lock` (`b5283ccd…`) matched the hub,
 453 HTTP spokes and one Git spoke. The [route checks](../../../../app/slug_core_v2/src/runtime/source_preparation/locked_query/routes.rs)
 verified nine root imports and the hub, Linux x86-64 protoc and Git
 routes. Selection covered their observations, four watched inputs and
 two ordered warnings. Discard restored DICE and accepted state. A fresh
-request refused, as did the ordinary launcher (`e2f6fbdc…`, 8.00 s).
+request refused, as did the ordinary launcher (`80ae3692…`, 8.01 s).
 
 Use the fixture above with the ordinary daemon constructor. These tests
 use `admission` (`1c2c7961…`) only for comparison. For each separate
@@ -295,6 +302,7 @@ policy file also pin its `<field>_sha256` in the manifest.
 | `installed_ordinary_consumes_locked_metadata_providers_and_discards` | `installed_locked_metadata_providers` | `metadata_providers_admission` `f18c6de1…` | Through three provider reads with the Python reservation unused |
 | `installed_ordinary_consumes_locked_python_config_and_discards` | `installed_locked_python_config` | `python_config_admission` `61c63af6…` | Through the generated configuration and the platforms license loads |
 | `installed_ordinary_consumes_locked_python_paths_and_discards` | `installed_locked_python_paths` | `python_paths_admission` `02915131…` | Through the unused Rust and C++ reservations |
+| `installed_ordinary_consumes_locked_toolchain_pair_and_discards` | `installed_locked_toolchain_pair` | `toolchain_pair_admission` `47df3af5…` | Both reservations, stopping before Rustc and the C++ environment |
 
 Use the [reviewed policy](../../../../app/slug_core_v2/src/runtime/installed_cquery_admission.rs)
 with runtime rows and just the Query row for preparation. Prefix those
@@ -304,7 +312,7 @@ From handoff onward, prefix the full reviewed body with the exact
 header and LF. For these `installed_locked_<suffix>` modes, replace
 underscores in the suffix with hyphens and use `slug-locked-<suffix>-v1`
 (e.g. `slug-locked-proto-java-v1`). Check dispatch order and the receipt
-after discard and fresh refusal. All 637 altered policies stopped before
+after discard and fresh refusal. All 674 altered policies stopped before
 dispatch.
 
 Both calls from `@@rules_rust++crate` reached
@@ -315,11 +323,11 @@ matched 24 words with the workspace root from `MODULE.bazel` at 11 and
 Cargo and Rustc at 21 and 23. Both used the same config and splicing
 manifest at 5 and 7.
 
-Protected Cquery passed in 983.93 s (`b7ab7522…`). Both lanes covered 182
+Protected Cquery passed in 981.75 s (`0058882d…`). Both lanes covered 182
 SourceTargets. The 13 committed tag 26 pairs preserved the baseline's
-first 11 pairs (`532270c9…`) and the unbatched run's first 11 (`532270c9…`).
+first 11 pairs (`413e541e…`) and the unbatched run's first 11 (`413e541e…`).
 Tag 24 and all seven sections agreed. Through pair 11, visits fell from
-37,123 to 31,496.
+37,297 to 31,671.
 
 Clean `359edc589` plus tree `a04da2b2c` passed the
 [installed launcher qualification](../../../../tests/v2_fixture_support/installed_repository_qualification/README.md)
@@ -582,8 +590,8 @@ and all 37 generated registration packages. The Python hub loads 30
 declarations across ten platforms. UV adds one incompatible registration.
 Kotlin loads the generated capabilities for its default toolchain. Swift
 loads 18 Xcode registrations. The root reads the generated Python
-configuration and all nine platform metadata and license modules. Both
-implementation workspaces are still unused. Full graph completion and
+configuration and all nine platform metadata and license modules. The
+Rust and C++ workspaces are reserved. Full graph completion and
 publication remain open.
 
 The Stage 10 action graph comparison and isolated REAPI fixed point follow

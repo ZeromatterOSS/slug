@@ -114,7 +114,7 @@ fn reservation(need: &SourcePreparationNeeds) -> Option<&RepositoryWorkspaceRese
 
 // Match the entire frontier, independent of owner iteration order. Do not
 // hand a projection to the ordinary workspace driver.
-fn toolchain_pair(
+pub(super) fn toolchain_pair(
     need: &SourcePreparationNeeds,
 ) -> Option<(
     &RepositoryWorkspaceReservationDemand,

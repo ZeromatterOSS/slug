@@ -140,6 +140,13 @@ reads before stopping. Authenticate the two unused implementation
 reservations in the same transaction, including the Rust proxy and
 hub and the C++ toolchain declaration. Grant neither workspace.
 
+The pair permit uses a single ordinary dispatch and pins both fresh
+reservations and their empty states. Require the earlier missing Host
+parent for the guest HOME and no NETRC override. Reject any observations
+below that parent. Match the complete request for archive operation zero
+on the original Rust transcript and all 29 missing compiler names.
+Stop before either advances.
+
 Locked archive acquisition checks the live offline command scope before
 and after I/O. The daemon retains its separate lifetime checks.
 
