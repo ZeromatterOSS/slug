@@ -1,5 +1,5 @@
-//! First unwritten batch after the six archives, rules_rust 0.73.0
-//! rust/private/repositories.bzl:467–508. No grant to apply the writes.
+//! The single file batch after the six archives, rules_rust 0.73.0
+//! rust/private/repositories.bzl:467–508. The caller controls dispatch.
 use sha2::Digest;
 use sha2::Sha256;
 use slug_bzlmod_v2::RepositoryEnvironmentSnapshot;
@@ -11,6 +11,8 @@ use super::NativeDemandCommand;
 use super::NativeDemandSessionError;
 use super::refused;
 use super::rust_archive;
+
+pub(super) const COUNT: usize = 3;
 
 // Bazel 9.2, Linux x86_64 nightly 2025-09-14, edition 2024, default link flags.
 const BUILD_SHA256: [u8; 32] = [

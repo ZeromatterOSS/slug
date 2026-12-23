@@ -849,6 +849,7 @@ platform_checks! {
     installed_ordinary_consumes_locked_toolchain_pair_and_discards => ConsumeToolchainPair, "toolchain_pair";
     installed_ordinary_consumes_locked_rustc_archive_and_discards => ConsumeRustcArchive, "rustc_archive";
     installed_ordinary_consumes_locked_rust_tools_archives_and_discards => ConsumeRustToolsArchives, "rust_tools_archives";
+    installed_ordinary_consumes_locked_rust_tools_files_and_discards => ConsumeRustToolsFiles, "rust_tools_files";
 }
 
 fn check_ordinary_platform(goal: ConfiguredGoal, suffix: &str) {
@@ -1072,16 +1073,20 @@ fn check_ordinary_platform(goal: ConfiguredGoal, suffix: &str) {
         assert_eq!(graph.toolchain_slots, 0);
     }
     let expected = match goal {
-        ConfiguredGoal::ConsumeRustToolsArchives => 6,
-        ConfiguredGoal::ConsumeRustcArchive => 1,
-        _ => 0,
+        ConfiguredGoal::ConsumeRustToolsFiles => (6, 3),
+        ConfiguredGoal::ConsumeRustToolsArchives => (6, 0),
+        ConfiguredGoal::ConsumeRustcArchive => (1, 0),
+        _ => (0, 0),
     };
-    assert_eq!(graph.rust_archives, expected);
+    assert_eq!((graph.rust_archives, graph.rust_files), expected);
     if graph.rust_archives > 0 {
         detail.push_str(" rustc_archive=true");
     }
     if graph.rust_archives > 1 {
         detail.push_str(&format!(" rust_archives={}", graph.rust_archives));
+    }
+    if graph.rust_files > 0 {
+        detail.push_str(&format!(" rust_files={}", graph.rust_files));
     }
     println!(
         "SLUG_CONSUMED_{name} ordinals=0,1 entries={} repositories=455 watches={} events={} path_retries={} hub_ordinal={} files={} batches={} load=defs.bzl registry_reads={} host_files={} host_batches={} constraints=x86_64,linux{detail} discarded=true elapsed_ms={}",

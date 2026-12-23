@@ -1,5 +1,7 @@
 //! One dispatch of the authenticated Rust and C++ reservations. Keep the
-//! original writer identities and each accepted archive through every retry.
+//! original writer identities and each accepted record through every retry.
+use slug_bzlmod_v2::RepositoryMaterializationKind;
+use slug_bzlmod_v2::RepositoryMaterializationRequest;
 use slug_bzlmod_v2::RepositoryWorkspaceEpoch;
 use slug_bzlmod_v2::RepositoryWorkspaceMode;
 use slug_bzlmod_v2::RepositoryWorkspaceOperation;
@@ -110,15 +112,6 @@ impl Pair {
         })
     }
 
-    pub(super) fn rust_request(
-        &self,
-        command: &NativeDemandCommand<'_>,
-        demand: &RepositoryWorkspaceOperationDemand,
-    ) -> bool {
-        self.current(command.current_workspace_epoch())
-            .is_some_and(|rust| rust.is_exact_next_request(demand.request()))
-    }
-
     pub(super) fn verify(
         &self,
         command: &NativeDemandCommand<'_>,
@@ -128,28 +121,20 @@ impl Pair {
         }
         Ok(())
     }
-
-    pub(super) fn after_rustc(
-        self,
-        command: &NativeDemandCommand<'_>,
-        demand: &RepositoryWorkspaceOperationDemand,
-    ) -> Result<Archives, NativeDemandSessionError> {
-        Archives::start(self).after_archive(command, demand)
-    }
 }
 
 // Each record owns its predecessor and successor. Keep the original record
 // allocations so a retry never needs to compare extracted archive bodies.
-pub(super) struct Archives {
+pub(super) struct RustTranscript {
     pair: Pair,
     records: Vec<Arc<RepositoryWorkspaceRecord>>,
 }
 
-impl Archives {
-    fn start(pair: Pair) -> Self {
+impl RustTranscript {
+    pub(super) fn start(pair: Pair) -> Self {
         Self {
             pair,
-            records: Vec::with_capacity(rust_archive::COUNT),
+            records: Vec::with_capacity(rust_archive::COUNT + rust_files::COUNT),
         }
     }
 
@@ -166,7 +151,7 @@ impl Archives {
                 .all(|(pin, actual)| Arc::ptr_eq(pin, actual))
     }
 
-    fn completed(
+    fn completed_archive(
         mut self,
         epoch: &RepositoryWorkspaceEpoch,
         offered: &RepositoryWorkspaceRequest,
@@ -225,10 +210,82 @@ impl Archives {
         }
         rust_archive::verify(demand, self.len())?;
         let receipt = self
-            .completed(command.current_workspace_epoch(), demand.request())
+            .completed_archive(command.current_workspace_epoch(), demand.request())
             .ok_or_else(|| refused("wrong_rust_archive_record"))?;
         receipt.verify(command)?;
         Ok(receipt)
+    }
+
+    // The ordinary driver may make partial progress. Accept this batch
+    // only when every File completed on the exact preceding state.
+    fn completed_files(
+        mut self,
+        epoch: &RepositoryWorkspaceEpoch,
+        demand: &RepositoryWorkspaceOperationDemand,
+    ) -> Option<Self> {
+        let tx = self.pair.bound(epoch)?;
+        let head = demand.request();
+        if self.len() != rust_archive::COUNT
+            || demand.file_tail().len() + 1 != rust_files::COUNT
+            || head.index() != self.len()
+            || !Arc::ptr_eq(head.reservation(), tx.reservation())
+            || !Arc::ptr_eq(tx.initial(), &self.pair.rust.initial)
+            || !Arc::ptr_eq(head.predecessor(), self.records.last()?.next())
+        {
+            return None;
+        }
+        let (prefix, writes) = tx.records().split_at_checked(self.len())?;
+        if !self.same_records(prefix) || writes.len() != rust_files::COUNT {
+            return None;
+        }
+        let offered = std::iter::once(head.operation()).chain(demand.file_tail());
+        for (record, operation) in writes.iter().zip(offered) {
+            let request = record.request();
+            if request.index() != self.len()
+                || !Arc::ptr_eq(request.reservation(), tx.reservation())
+                || !Arc::ptr_eq(request.predecessor(), self.records.last()?.next())
+                || !matches!(operation, RepositoryWorkspaceOperation::File { .. })
+                || request.operation() != operation
+                || record.result() != &RepositoryWorkspaceResult::Unit
+                || record.next().mode() != RepositoryWorkspaceMode::Archive
+            {
+                return None;
+            }
+            self.records.push(record.clone());
+        }
+        Some(self)
+    }
+
+    pub(super) fn after_files(
+        self,
+        command: &NativeDemandCommand<'_>,
+        demand: &RepositoryWorkspaceOperationDemand,
+    ) -> Result<Self, NativeDemandSessionError> {
+        self.completed_files(command.current_workspace_epoch(), demand)
+            .ok_or_else(|| refused("wrong_rust_toolchain_files"))
+    }
+
+    // The authored WORKSPACE.bazel supplies the repository boundary.
+    // Sealing must keep all nine records and their actual final state.
+    pub(super) fn pending_realization(
+        &self,
+        epoch: &RepositoryWorkspaceEpoch,
+        request: &RepositoryMaterializationRequest,
+    ) -> bool {
+        let RepositoryMaterializationKind::GeneralWorkspace(realization) = &request.kind else {
+            return false;
+        };
+        let Some(tx) = self.current(epoch) else {
+            return false;
+        };
+        let issued = realization.transcript();
+        self.len() == rust_archive::COUNT + rust_files::COUNT
+            && request.validate_general_workspace_binding().is_ok()
+            && Arc::ptr_eq(issued.reservation(), tx.reservation())
+            && Arc::ptr_eq(issued.initial(), tx.initial())
+            && std::ptr::eq(issued.records(), tx.records())
+            && realization.created_repo_boundary().is_none()
+            && Arc::ptr_eq(realization.final_state(), tx.current())
     }
 
     fn current<'a>(
@@ -236,10 +293,8 @@ impl Archives {
         epoch: &'a RepositoryWorkspaceEpoch,
     ) -> Option<&'a RepositoryWorkspaceTranscript> {
         let tx = self.pair.bound(epoch)?;
-        (!self.records.is_empty()
-            && self.same_records(tx.records())
-            && Arc::ptr_eq(tx.initial(), &self.pair.rust.initial))
-        .then_some(tx)
+        (self.same_records(tx.records()) && Arc::ptr_eq(tx.initial(), &self.pair.rust.initial))
+            .then_some(tx)
     }
 
     pub(super) fn verify(
@@ -249,7 +304,7 @@ impl Archives {
         if self.current(command.current_workspace_epoch()).is_none()
             || !self.pair.unpublished(command)
         {
-            return Err(refused("changed_rust_archive_record"));
+            return Err(refused("changed_rust_toolchain_record"));
         }
         Ok(())
     }
@@ -431,7 +486,7 @@ mod tests {
             request.predecessor()
         ));
         let complete = |epoch: &RepositoryWorkspaceEpoch, request: &RepositoryWorkspaceRequest| {
-            Archives::start(pins(&before)).completed(epoch, request)
+            RustTranscript::start(pins(&before)).completed_archive(epoch, request)
         };
         assert!(complete(&before, &request).is_none());
         assert!(complete(&after, record.request()).is_none());
@@ -482,8 +537,8 @@ mod tests {
         let before = epochs()();
         let (first, request) = append(&before);
         let start = || {
-            Archives::start(pins(&before))
-                .completed(&first, &request)
+            RustTranscript::start(pins(&before))
+                .completed_archive(&first, &request)
                 .unwrap()
         };
         let (mut epoch, second) = append(&first);
@@ -493,11 +548,11 @@ mod tests {
         let (other_first, _) = append(&before);
         let (other_epoch, foreign) = append(&other_first);
         assert_eq!(second, foreign);
-        assert!(start().completed(&epoch, &foreign).is_none());
-        assert!(start().completed(&other_epoch, &second).is_none());
-        assert!(start().completed(&epoch, &request).is_none());
+        assert!(start().completed_archive(&epoch, &foreign).is_none());
+        assert!(start().completed_archive(&other_epoch, &second).is_none());
+        assert!(start().completed_archive(&epoch, &request).is_none());
 
-        let mut receipt = start().completed(&epoch, &second).unwrap();
+        let mut receipt = start().completed_archive(&epoch, &second).unwrap();
         assert_eq!(receipt.len(), 2);
         assert!(receipt.current(&other_epoch).is_none());
         for expected in 3..=6 {
@@ -509,11 +564,180 @@ mod tests {
                     .is_exact_next_request(&request)
             );
             assert!(receipt.current(&next).is_none());
-            receipt = receipt.completed(&next, &request).unwrap();
+            receipt = receipt.completed_archive(&next, &request).unwrap();
             assert_eq!(receipt.len(), expected);
             epoch = next;
         }
         let (seventh, request) = append(&epoch);
-        assert!(receipt.completed(&seventh, &request).is_none());
+        assert!(receipt.completed_archive(&seventh, &request).is_none());
+    }
+
+    fn six_archives(initial: &RepositoryWorkspaceEpoch) -> RepositoryWorkspaceEpoch {
+        let mut epoch = initial.clone();
+        for index in 0..6 {
+            let tx = &epoch.transcripts().unwrap()[1];
+            let digest = [index; 32];
+            epoch = epoch
+                .complete(
+                    archive(tx, Some(digest), "tool"),
+                    RepositoryWorkspaceResult::Archive(digest),
+                    RepositoryWorkspaceMode::Archive,
+                    tx.current().entries().to_vec(),
+                )
+                .unwrap();
+        }
+        epoch
+    }
+
+    fn pinned(epoch: &RepositoryWorkspaceEpoch) -> RustTranscript {
+        RustTranscript {
+            pair: pins(epoch),
+            records: epoch.transcripts().unwrap()[1].records().to_vec(),
+        }
+    }
+
+    fn file(path: &str, bytes: &[u8]) -> RepositoryWorkspaceOperation {
+        RepositoryWorkspaceOperation::File {
+            path: path.into(),
+            body: bytes.to_vec().into(),
+            mode: 0o755,
+        }
+    }
+
+    fn offer(epoch: &RepositoryWorkspaceEpoch) -> RepositoryWorkspaceOperationDemand {
+        let tx = &epoch.transcripts().unwrap()[1];
+        let head = tx.request(file("WORKSPACE.bazel", b"workspace")).unwrap();
+        RepositoryWorkspaceOperationDemand::new(Arc::new(head), Arc::from([]))
+            .unwrap()
+            .with_file_tail(vec![file("BUILD.bazel", b"build"), file("rust", b"")])
+    }
+
+    fn write(
+        epoch: &RepositoryWorkspaceEpoch,
+        files: &[RepositoryWorkspaceOperation],
+    ) -> RepositoryWorkspaceEpoch {
+        use slug_bzlmod_v2::RepositoryWorkspaceEntry;
+        use slug_bzlmod_v2::RepositoryWorkspaceNode;
+
+        let mut epoch = epoch.clone();
+        for op in files {
+            let RepositoryWorkspaceOperation::File { path, body, mode } = op else {
+                unreachable!()
+            };
+            let tx = &epoch.transcripts().unwrap()[1];
+            let mut entries = tx.current().entries().to_vec();
+            entries.push(
+                RepositoryWorkspaceEntry::new(
+                    path.clone(),
+                    *mode,
+                    RepositoryWorkspaceNode::File(body.clone()),
+                )
+                .unwrap(),
+            );
+            entries.sort_unstable_by(|a, b| a.path().cmp(b.path()));
+            epoch = epoch
+                .complete(
+                    tx.request(op.clone()).unwrap(),
+                    RepositoryWorkspaceResult::Unit,
+                    RepositoryWorkspaceMode::Archive,
+                    entries,
+                )
+                .unwrap();
+        }
+        epoch
+    }
+
+    fn files() -> [RepositoryWorkspaceOperation; 3] {
+        [
+            file("WORKSPACE.bazel", b"workspace"),
+            file("BUILD.bazel", b"build"),
+            file("rust", b""),
+        ]
+    }
+
+    #[test]
+    fn locked_rust_tools_files_require_all_three_writes_on_the_exact_archive_prefix() {
+        let seed = epochs()();
+        let prior = six_archives(&seed);
+        let other = six_archives(&seed);
+        let demand = offer(&prior);
+        let completed =
+            |epoch: &RepositoryWorkspaceEpoch| pinned(&prior).completed_files(epoch, &demand);
+        let writes = files();
+        for count in 0..3 {
+            assert!(completed(&write(&prior, &writes[..count])).is_none());
+        }
+        let next = write(&prior, &writes);
+        let accepted = completed(&next).unwrap();
+        assert_eq!(accepted.len(), 9);
+        assert!(accepted.current(&next).is_some());
+        assert!(accepted.current(&write(&prior, &writes)).is_none());
+        assert!(completed(&write(&other, &writes)).is_none());
+        assert!(
+            pinned(&prior)
+                .completed_files(&next, &offer(&other))
+                .is_none()
+        );
+        assert!(completed(&write(&next, &[file("extra", b"")])).is_none());
+        let mut changed = files();
+        changed.swap(1, 2);
+        assert!(completed(&write(&prior, &changed)).is_none());
+        for i in 0..3 {
+            let mut changed = files();
+            let RepositoryWorkspaceOperation::File { body, .. } = &mut changed[i] else {
+                unreachable!()
+            };
+            *body = b"changed".to_vec().into();
+            assert!(completed(&write(&prior, &changed)).is_none());
+        }
+    }
+
+    #[test]
+    fn locked_rust_tools_files_require_the_pending_realization_of_the_live_writer() {
+        use slug_bzlmod_v2::RepositoryMaterializationRequestId;
+
+        let prior = six_archives(&epochs()());
+        let next = write(&prior, &files());
+        let receipt = pinned(&prior)
+            .completed_files(&next, &offer(&prior))
+            .unwrap();
+        let request = |epoch: &RepositoryWorkspaceEpoch| {
+            let tx = &epoch.transcripts().unwrap()[1];
+            let slot = tx.reservation();
+            RepositoryMaterializationRequest {
+                id: RepositoryMaterializationRequestId {
+                    workspace: slot.workspace().clone(),
+                    canonical_repo: slot.repository().clone(),
+                },
+                repo_spec: slot.expected_repo_spec().as_ref().clone(),
+                kind: RepositoryMaterializationKind::GeneralWorkspace(
+                    tx.realize_successful_repository_for_seal(tx.records().len())
+                        .unwrap(),
+                ),
+            }
+        };
+        let live = request(&next);
+        assert!(receipt.pending_realization(&next, &live));
+        let rebuilt = request(&write(&prior, &files()));
+        assert_eq!(rebuilt, live);
+        assert!(!receipt.pending_realization(&next, &rebuilt));
+        assert!(!receipt.pending_realization(&next, &request(&prior)));
+        let mut changed = live.clone();
+        changed.id.canonical_repo = CanonicalRepoName::new("other").unwrap();
+        assert!(!receipt.pending_realization(&next, &changed));
+        let mut changed = live.clone();
+        changed.kind = RepositoryMaterializationKind::Immutable;
+        assert!(!receipt.pending_realization(&next, &changed));
+        let cc = &next.transcripts().unwrap()[0];
+        let advanced = next
+            .complete(
+                cc.request(RepositoryWorkspaceOperation::Exists("".into()))
+                    .unwrap(),
+                RepositoryWorkspaceResult::Exists(true),
+                RepositoryWorkspaceMode::Archive,
+                cc.current().entries().to_vec(),
+            )
+            .unwrap();
+        assert!(!receipt.pending_realization(&advanced, &live));
     }
 }

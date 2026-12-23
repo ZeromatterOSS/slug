@@ -68,6 +68,7 @@ pub(super) enum ConfiguredGoal {
     ConsumeToolchainPair,
     ConsumeRustcArchive,
     ConsumeRustToolsArchives,
+    ConsumeRustToolsFiles,
 }
 
 pub(super) struct InstalledCqueryAdmission {
@@ -383,6 +384,10 @@ impl InstalledCqueryAdmission {
                 "slug-locked-rust-tools-archives-v1\n",
                 "missing locked rust tools archives authorization",
             ),
+            ConsumeRustToolsFiles => (
+                "slug-locked-rust-tools-files-v1\n",
+                "missing locked rust tools files authorization",
+            ),
         };
         let body = bytes.strip_prefix(prefix.as_bytes()).context(reason)?;
         Self::parse_locked_pair(body, expected)
@@ -633,13 +638,16 @@ fn locked_pair_launch_requires_its_own_envelope_and_both_pins() {
             ConsumeRustToolsArchives,
             "slug-locked-rust-tools-archives-v1\n",
         ),
+        (ConsumeRustToolsFiles, "slug-locked-rust-tools-files-v1\n"),
     ];
-    for (goal, header) in goals {
+    // The parser borrows static bytes. Allocate each positive input once
+    // even though every other admission must reject it.
+    let inputs = goals.map(|(goal, header)| (goal, header, bytes(header, &rows)));
+    for (goal, header, valid) in inputs {
         let parse =
             |input| InstalledCqueryAdmission::parse_locked_configured(input, expected, goal);
-        let valid = bytes(header, &rows);
-        for (other, prefix) in goals {
-            assert_eq!(parse(bytes(prefix, &rows)).is_ok(), goal == other);
+        for (other, _, input) in inputs {
+            assert_eq!(parse(input).is_ok(), goal == other);
         }
         assert!(InstalledCqueryAdmission::parse_locked_owner(valid, expected).is_err());
         assert!(InstalledCqueryAdmission::parse_locked_pair_launch(valid, expected).is_err());

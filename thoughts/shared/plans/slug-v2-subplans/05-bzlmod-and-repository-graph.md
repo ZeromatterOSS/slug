@@ -165,6 +165,13 @@ and preceding record at every step. At operation six check the exact
 ordered file batch, including modes, the BUILD digest and absence of
 `BAZEL_RUST_STDLIB_LINKFLAGS`. Stop before applying the files.
 
+The file permit submits the complete request once. Require three
+consecutive File records on the six pinned archive records, with the
+offered bytes and modes and no new source attempts or transfers.
+Recompute the root. Verify the exact nine-record realization, including
+the final state and authored boundary, alongside the 29 pending C++
+names. Stop before materialization or environment discovery.
+
 Locked archive acquisition checks the live offline command scope before
 and after I/O. The daemon retains its separate lifetime checks.
 

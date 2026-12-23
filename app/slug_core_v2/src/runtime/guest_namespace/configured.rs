@@ -529,6 +529,7 @@ pub(super) fn resume(
         python_paths: 0,
         toolchain_slots: 0,
         rust_archives: 0,
+        rust_files: 0,
     };
     loop {
         check(guard.command())?;
@@ -639,7 +640,7 @@ pub(super) fn resume(
             let next = pair.advance(command, &need, goal, scope)?;
             check(command)?;
             let Some(next) = next else { return Ok(receipt) };
-            receipt.rust_archives = next.archives();
+            (receipt.rust_archives, receipt.rust_files) = next.counts();
             stage = Stage::ToolchainPair(run, next);
             continue;
         }
