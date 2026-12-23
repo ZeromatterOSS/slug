@@ -6,6 +6,7 @@ use slug_bzlmod_v2::RepositoryWorkspaceEpoch;
 use slug_bzlmod_v2::RepositoryWorkspaceMode;
 use slug_bzlmod_v2::RepositoryWorkspaceOperation;
 use slug_bzlmod_v2::RepositoryWorkspaceOperationDemand;
+use slug_bzlmod_v2::RepositoryWorkspaceRealization;
 use slug_bzlmod_v2::RepositoryWorkspaceRecord;
 use slug_bzlmod_v2::RepositoryWorkspaceRequest;
 use slug_bzlmod_v2::RepositoryWorkspaceReservation;
@@ -26,6 +27,18 @@ impl Pin {
             slot: tx.reservation().clone(),
             initial: tx.initial().clone(),
         }
+    }
+
+    fn unpublished(&self, command: &NativeDemandCommand<'_>) -> bool {
+        let repository = self.slot.repository();
+        command
+            .repository_results
+            .entry_for_repository(repository)
+            .is_none()
+            && !command
+                .issued_requests
+                .keys()
+                .any(|id| &id.canonical_repo == repository)
     }
 
     fn matches(&self, tx: &RepositoryWorkspaceTranscript) -> bool {
@@ -104,12 +117,7 @@ impl Pair {
     }
 
     fn unpublished(&self, command: &NativeDemandCommand<'_>) -> bool {
-        [&self.rust, &self.cc].into_iter().all(|pin| {
-            command
-                .repository_results
-                .entry_for_repository(pin.slot.repository())
-                .is_none()
-        })
+        self.rust.unpublished(command) && self.cc.unpublished(command)
     }
 
     pub(super) fn verify(
@@ -307,6 +315,27 @@ impl RustTranscript {
             return Err(refused("changed_rust_toolchain_record"));
         }
         Ok(())
+    }
+
+    // Finalization retires the physical writer, but leaves its transcript
+    // in this command's epoch. Only the Rust reservation may now have a result.
+    pub(super) fn generation<'a>(
+        &self,
+        command: &'a NativeDemandCommand<'_>,
+        request: &Arc<RepositoryMaterializationRequest>,
+    ) -> Result<&'a RepositoryWorkspaceRealization, NativeDemandSessionError> {
+        if !self.pending_realization(command.current_workspace_epoch(), request)
+            || !self.pair.cc.unpublished(command)
+            || !command
+                .issued_requests
+                .get(&request.id)
+                .is_some_and(|issued| Arc::ptr_eq(issued, request))
+            || command.reusable_requests.contains_key(&request.id)
+        {
+            return Err(refused("changed_rust_toolchain_issuance"));
+        }
+        let slot = &self.pair.rust.slot;
+        file_writer::sealed_generation(command, slot.repository(), |actual| actual == slot.as_ref())
     }
 
     pub(super) fn rust_request(
@@ -739,5 +768,108 @@ mod tests {
             )
             .unwrap();
         assert!(!receipt.pending_realization(&advanced, &live));
+    }
+
+    fn realization() -> RepositoryWorkspaceRealization {
+        let epoch = write(&six_archives(&epochs()()), &files());
+        epoch.transcripts().unwrap()[1]
+            .realize_successful_repository_for_seal(9)
+            .unwrap()
+    }
+
+    #[test]
+    fn locked_rust_tools_generation_requires_the_root_instance_and_exact_source() {
+        use slug_bzlmod_v2::RepositoryMaterializationPathPolicy as Policy;
+        use slug_bzlmod_v2::RepositoryMaterializationResult as Result;
+        use slug_bzlmod_v2::RepositoryMaterializationSuccess as Success;
+
+        let live = realization();
+        let slot = live.reservation();
+        let issued = Result::Success(Success::Immutable {
+            generation_root: slot.display_root().as_path().to_owned(),
+            observation_instance: slot.instance(),
+            source_identity: live.source_identity().clone(),
+            path_policy: Policy::GenerationRoot,
+        });
+        assert!(file_writer::generation_matches(&live, &issued));
+        for index in 0..4 {
+            let mut changed = issued.clone();
+            let Result::Success(Success::Immutable {
+                generation_root,
+                observation_instance,
+                source_identity,
+                path_policy,
+            }) = &mut changed
+            else {
+                unreachable!()
+            };
+            match index {
+                0 => generation_root.push("."),
+                1 => *observation_instance = PathObservationInstanceId::new(2),
+                2 => *source_identity = "other".into(),
+                _ => *path_policy = Policy::VerifiedSelectedRegistryArchive,
+            }
+            assert!(!file_writer::generation_matches(&live, &changed));
+        }
+        assert!(!file_writer::generation_matches(
+            &live,
+            &Result::Success(Success::Local)
+        ));
+    }
+
+    #[test]
+    fn locked_rust_tools_generation_requires_the_fresh_anchored_repo_read() {
+        use slug_bzlmod_v2::NeedRepositoryEnvironmentNames;
+        use slug_bzlmod_v2::RepositoryEnvironmentNameFrontier;
+        use slug_workspace_v2::AnchoredResolvedPathObservationKey;
+        use slug_workspace_v2::NeedPathObservations;
+
+        let live = realization();
+        let anchor = live.final_state().resolution_anchor().unwrap();
+        let root = anchor.root();
+        let key = |path: &str| {
+            AnchoredResolvedPathObservationKey::new(anchor.clone(), root.as_path().join(path))
+                .unwrap()
+        };
+        let missing = PathObservationDemand::new(
+            anchor.namespace(),
+            root.clone(),
+            PathObservationOperation::Lstat,
+        );
+        let paths = NeedPathObservations::singleton(missing.clone());
+        let read = key("REPO.bazel").prepare_file_read(paths.clone());
+        let env = SourcePreparationNeeds::environment(
+            NeedRepositoryEnvironmentNames::new(
+                live.reservation().workspace().clone(),
+                RepositoryEnvironmentNameFrontier::from_unsorted(["CC".into()]),
+            )
+            .unwrap(),
+        );
+        let mixed = |p| env.try_union(&SourcePreparationNeeds::path(p)).unwrap();
+        let empty = PathObservationEpoch::empty();
+        let check = |need: &SourcePreparationNeeds| {
+            toolchain_frontier::verify_first_read(&live, &empty, need).is_ok()
+        };
+        let need = mixed(read.clone());
+        assert!(check(&need));
+        assert!(!check(&env));
+        assert!(!check(&SourcePreparationNeeds::path(read)));
+        assert!(!check(&mixed(paths.clone())));
+        assert!(!check(&mixed(
+            key("BUILD.bazel").prepare_file_read(paths.clone())
+        )));
+        assert!(!check(&mixed(
+            key("REPO.bazel").prepare_metadata_read(paths)
+        )));
+        let extra = SourcePreparationNeeds::repository_workspace_operation(Arc::new(offer(
+            &six_archives(&epochs()()),
+        )));
+        assert!(!check(&need.try_union(&extra).unwrap()));
+        let prior = PathObservationEpoch::new([(
+            missing,
+            PathObservationResult::Lstat(PathOperationResult::Missing),
+        )])
+        .unwrap();
+        assert!(toolchain_frontier::verify_first_read(&live, &prior, &need).is_err());
     }
 }

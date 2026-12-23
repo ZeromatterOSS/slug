@@ -3,7 +3,9 @@
 //! Only a previously observed missing Host parent can rule out that file.
 use slug_bzlmod_v2::RepositoryEnvironmentNameFrontier;
 use slug_bzlmod_v2::RepositoryEnvironmentSnapshot;
-use slug_bzlmod_v2::RepositoryWorkspaceOperationDemand;
+use slug_bzlmod_v2::RepositoryWorkspaceRealization;
+use slug_workspace_v2::AnchoredResolvedPathObservationKey;
+use slug_workspace_v2::NeedPathObservations;
 use slug_workspace_v2::ResolvedPathObservationKey;
 use slug_workspace_v2::ResolvedPathState;
 
@@ -90,17 +92,20 @@ const FILES_END: usize = rust_archive::COUNT + rust_files::COUNT;
 
 pub(super) struct Run {
     rust: toolchain_pair::RustTranscript,
+    issued: Option<Arc<RepositoryMaterializationRequest>>,
     environment: RepositoryEnvironmentSnapshot,
     known: RepositoryEnvironmentNameFrontier,
 }
 
 // In every case inspect the next complete request before stopping.
-fn limit(goal: ConfiguredGoal) -> Option<usize> {
+fn record_limit(goal: ConfiguredGoal) -> Option<usize> {
     match goal {
         ConfiguredGoal::ConsumeToolchainPair => Some(0),
         ConfiguredGoal::ConsumeRustcArchive => Some(1),
         ConfiguredGoal::ConsumeRustToolsArchives => Some(rust_archive::COUNT),
-        ConfiguredGoal::ConsumeRustToolsFiles => Some(FILES_END),
+        ConfiguredGoal::ConsumeRustToolsFiles | ConfiguredGoal::ConsumeRustToolsGeneration => {
+            Some(FILES_END)
+        }
         _ => None,
     }
 }
@@ -111,11 +116,12 @@ impl Run {
         need: &SourcePreparationNeeds,
         goal: ConfiguredGoal,
     ) -> Result<Self, NativeDemandSessionError> {
-        if limit(goal).is_none() {
+        if record_limit(goal).is_none() {
             return Err(refused("unexpected_toolchain_permit"));
         }
         before(command)?;
         let run = Self {
+            issued: None,
             environment: command.inputs.request.repository_environment.clone(),
             known: command.repository_environment_frontier.clone(),
             rust: toolchain_pair::RustTranscript::start(toolchain_pair::Pair::reserve(
@@ -126,7 +132,7 @@ impl Run {
         Ok(run)
     }
 
-    pub(super) fn verify(
+    fn verify_environment(
         &self,
         command: &NativeDemandCommand<'_>,
     ) -> Result<(), NativeDemandSessionError> {
@@ -135,7 +141,24 @@ impl Run {
         {
             return Err(refused("changed_toolchain_environment"));
         }
-        self.rust.verify(command)
+        Ok(())
+    }
+
+    pub(super) fn verify(
+        &self,
+        command: &NativeDemandCommand<'_>,
+    ) -> Result<(), NativeDemandSessionError> {
+        self.verify_environment(command)?;
+        if let Some(request) = &self.issued {
+            self.rust.generation(command, request)?;
+            Ok(())
+        } else {
+            self.rust.verify(command)
+        }
+    }
+
+    pub(super) fn materialized(&self) -> bool {
+        self.issued.is_some()
     }
 
     pub(super) fn counts(&self) -> (usize, usize) {
@@ -145,7 +168,7 @@ impl Run {
     }
 
     // Each dispatch takes the complete original request. Recompute the
-    // root after each archive and after the complete file batch.
+    // root after each archive, the complete file batch and finalization.
     pub(super) fn advance(
         self,
         command: &mut NativeDemandCommand<'_>,
@@ -153,23 +176,73 @@ impl Run {
         goal: ConfiguredGoal,
         scope: &source_service::SourceServiceScope,
     ) -> Result<Option<Self>, NativeDemandSessionError> {
-        self.verify(command)?;
+        self.verify_environment(command)?;
         let index = self.rust.len();
-        let stop = limit(goal).ok_or_else(|| refused("unexpected_toolchain_permit"))?;
-        if index > stop {
+        let stop = record_limit(goal).ok_or_else(|| refused("unexpected_toolchain_permit"))?;
+        if index > stop
+            || (self.materialized() && goal != ConfiguredGoal::ConsumeRustToolsGeneration)
+        {
             return Err(refused("excess_rust_toolchain_progress"));
         }
         let after = match index {
+            FILES_END if self.materialized() => "RUST_TOOLS_GENERATION",
             0 => "TOOLCHAIN_PAIR",
             1 => "RUSTC_ARCHIVE",
             rust_archive::COUNT => "RUST_TOOLS_ARCHIVES",
             FILES_END => "RUST_TOOLS_FILES",
             _ => "RUST_TOOL",
         };
-        let Some(demand) = mixed_request(command, need, after, &self.rust)? else {
-            // The materialization is authenticated, never dispatched here.
+        check_frontier(command, need, after)?;
+        if let Some(request) = &self.issued {
+            let realization = self.rust.generation(command, request)?;
+            verify_native_owner(command, request, realization)?;
+            verify_first_read(realization, &command.path_observations, need)?;
             return Ok(None);
-        };
+        }
+        self.rust.verify(command)?;
+        if index == FILES_END {
+            let request = need
+                .repository_materializations()
+                .values()
+                .next()
+                .filter(|request| {
+                    self.rust
+                        .pending_realization(command.current_workspace_epoch(), request)
+                })
+                .ok_or_else(|| refused("unexpected_rust_toolchain_realization"))?;
+            verify_mixed(
+                need,
+                SourcePreparationNeeds::repository(request.as_ref().clone()),
+            )?;
+            if goal != ConfiguredGoal::ConsumeRustToolsGeneration {
+                return Ok(None);
+            }
+            let prior = scope.snapshot();
+            if command.progress_admitted_needs(need, false)? != NativeDemandProgress::Repositories {
+                return Err(refused("unexpected_rust_generation_progress"));
+            }
+            let after = scope.snapshot();
+            if prior.source_attempts != after.source_attempts
+                || prior.transferred_bytes != after.transferred_bytes
+            {
+                return Err(refused("unexpected_rust_generation_source"));
+            }
+            let next = Self {
+                issued: Some(request.clone()),
+                ..self
+            };
+            next.verify(command)?;
+            return Ok(Some(next));
+        }
+        let demand = need
+            .workspace_operations()
+            .values()
+            .next()
+            .ok_or_else(|| refused("missing_rust_toolchain_request"))?;
+        verify_mixed(
+            need,
+            SourcePreparationNeeds::repository_workspace_operation(demand.clone()),
+        )?;
         if !self.rust.rust_request(command, demand) {
             return Err(refused("unexpected_toolchain_successor"));
         }
@@ -241,12 +314,11 @@ fn acquire_archive(
     Ok(())
 }
 
-fn mixed_request<'a>(
+fn check_frontier(
     command: &NativeDemandCommand<'_>,
-    need: &'a SourcePreparationNeeds,
+    need: &SourcePreparationNeeds,
     after: &'static str,
-    rust: &toolchain_pair::RustTranscript,
-) -> Result<Option<&'a RepositoryWorkspaceOperationDemand>, NativeDemandSessionError> {
+) -> Result<(), NativeDemandSessionError> {
     before(command)?;
     let names = need
         .repository_environment()
@@ -258,48 +330,93 @@ fn mixed_request<'a>(
         need.workspace_reservations().len(),
         need.repository_materializations().len()
     );
-    compiler_environment::verify(command, need)?;
+    compiler_environment::verify(command, need)
+}
+
+fn verify_mixed(
+    need: &SourcePreparationNeeds,
+    request: SourcePreparationNeeds,
+) -> Result<(), NativeDemandSessionError> {
     let environment = need
         .repository_environment()
         .ok_or_else(|| refused("missing_compiler_environment"))?;
-    let (operation, request) = if rust.len() == FILES_END {
-        let request = need
-            .repository_materializations()
-            .values()
-            .next()
-            .filter(|request| rust.pending_realization(command.current_workspace_epoch(), request))
-            .ok_or_else(|| refused("unexpected_rust_toolchain_realization"))?;
-        (
-            None,
-            SourcePreparationNeeds::repository(request.as_ref().clone()),
-        )
-    } else {
-        let demand = need
-            .workspace_operations()
-            .values()
-            .next()
-            .ok_or_else(|| refused("missing_rust_toolchain_request"))?;
-        (
-            Some(demand.as_ref()),
-            SourcePreparationNeeds::repository_workspace_operation(demand.clone()),
-        )
-    };
     let expected = SourcePreparationNeeds::environment(environment.clone())
         .try_union(&request)
         .map_err(|_| refused("toolchain_request_conflict"))?;
     if expected != *need {
         return Err(refused("unexpected_toolchain_successor"));
     }
-    Ok(operation)
+    Ok(())
+}
+
+// The result epoch alone does not prove that the command still owns the
+// physical root. Select the one live association after the retry drains.
+fn verify_native_owner(
+    command: &NativeDemandCommand<'_>,
+    request: &Arc<RepositoryMaterializationRequest>,
+    realization: &RepositoryWorkspaceRealization,
+) -> Result<(), NativeDemandSessionError> {
+    let selected = command
+        .runtime
+        .repository_materializer
+        .selected_epoch(command.repository_session, std::slice::from_ref(request))
+        .map_err(NativeDemandSessionError::Repository)?;
+    let repo = &request.id.canonical_repo;
+    let entry = command
+        .repository_results
+        .entry_for_repository(repo)
+        .ok_or_else(|| refused("missing_rust_generation"))?;
+    if !selected.entry_for_repository(repo).is_some_and(|live| {
+        Arc::ptr_eq(&live.request, &entry.request)
+            && file_writer::generation_matches(realization, &live.result)
+    }) {
+        return Err(refused("changed_rust_generation_owner"));
+    }
+    Ok(())
+}
+
+// The repository ignore check resolves REPO.bazel before package loading.
+// Require its entire continuation, even though the first missing fact is
+// only an Lstat of the generation root. Do not progress that path here.
+pub(super) fn verify_first_read(
+    realization: &RepositoryWorkspaceRealization,
+    observed: &PathObservationEpoch,
+    need: &SourcePreparationNeeds,
+) -> Result<(), NativeDemandSessionError> {
+    let anchor = realization
+        .final_state()
+        .resolution_anchor()
+        .map_err(|_| refused("invalid_rust_generation_anchor"))?;
+    let root = anchor.root();
+    let missing = PathObservationDemand::new(
+        anchor.namespace(),
+        root.clone(),
+        PathObservationOperation::Lstat,
+    );
+    if observed.get(&missing).is_some() {
+        return Err(refused("observed_rust_generation_root"));
+    }
+    let path = root.as_path().join("REPO.bazel");
+    let key = AnchoredResolvedPathObservationKey::new(anchor, path)
+        .map_err(|_| refused("invalid_rust_generation_path"))?;
+    let expected = key.prepare_file_read(NeedPathObservations::singleton(missing));
+    verify_mixed(need, SourcePreparationNeeds::path(expected))
 }
 
 #[test]
 fn locked_rust_tools_archives_preserve_the_earlier_stops() {
-    assert_eq!(limit(ConfiguredGoal::ConsumePythonPaths), None);
-    assert_eq!(limit(ConfiguredGoal::ConsumeToolchainPair), Some(0));
-    assert_eq!(limit(ConfiguredGoal::ConsumeRustcArchive), Some(1));
-    assert_eq!(limit(ConfiguredGoal::ConsumeRustToolsArchives), Some(6));
-    assert_eq!(limit(ConfiguredGoal::ConsumeRustToolsFiles), Some(9));
+    assert_eq!(record_limit(ConfiguredGoal::ConsumePythonPaths), None);
+    assert_eq!(record_limit(ConfiguredGoal::ConsumeToolchainPair), Some(0));
+    assert_eq!(record_limit(ConfiguredGoal::ConsumeRustcArchive), Some(1));
+    assert_eq!(
+        record_limit(ConfiguredGoal::ConsumeRustToolsArchives),
+        Some(6)
+    );
+    assert_eq!(record_limit(ConfiguredGoal::ConsumeRustToolsFiles), Some(9));
+    assert_eq!(
+        record_limit(ConfiguredGoal::ConsumeRustToolsGeneration),
+        Some(9)
+    );
 }
 
 #[test]

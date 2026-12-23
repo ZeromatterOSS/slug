@@ -530,6 +530,7 @@ pub(super) fn resume(
         toolchain_slots: 0,
         rust_archives: 0,
         rust_files: 0,
+        rust_generation: false,
     };
     loop {
         check(guard.command())?;
@@ -641,6 +642,7 @@ pub(super) fn resume(
             check(command)?;
             let Some(next) = next else { return Ok(receipt) };
             (receipt.rust_archives, receipt.rust_files) = next.counts();
+            receipt.rust_generation = next.materialized();
             stage = Stage::ToolchainPair(run, next);
             continue;
         }

@@ -6,6 +6,7 @@ use slug_bzlmod_v2::RepositoryMaterializationResult;
 use slug_bzlmod_v2::RepositoryMaterializationSuccess;
 use slug_bzlmod_v2::RepositoryWorkspaceNode;
 use slug_bzlmod_v2::RepositoryWorkspaceOperation;
+use slug_bzlmod_v2::RepositoryWorkspaceRealization;
 use slug_bzlmod_v2::RepositoryWorkspaceReservation;
 use slug_bzlmod_v2::RepositoryWorkspaceReservationDemand;
 use slug_bzlmod_v2::RepositoryWorkspaceTranscript;
@@ -299,14 +300,12 @@ pub(super) fn issued_file(
     sealed_file(command, key.repository(), path, |slot| demand.matches(slot))
 }
 
-// An earlier writer has already been dropped when a later package loads
-// one of its files. Check its slot on the command's still-live realization.
-pub(super) fn sealed_file(
-    command: &NativeDemandCommand<'_>,
+// Prove the generation without requiring a later file observation.
+pub(super) fn sealed_generation<'a>(
+    command: &'a NativeDemandCommand<'_>,
     repository: &CanonicalRepoName,
-    path: &'static str,
     matches_slot: impl FnOnce(&RepositoryWorkspaceReservation) -> bool,
-) -> Result<PathObservationDemand, NativeDemandSessionError> {
+) -> Result<&'a RepositoryWorkspaceRealization, NativeDemandSessionError> {
     let entry = command
         .repository_results
         .entry_for_repository(repository)
@@ -324,29 +323,48 @@ pub(super) fn sealed_file(
         return Err(refused("wrong_generated_kind"));
     };
     let reservation = realization.reservation();
-    let RepositoryMaterializationResult::Success(RepositoryMaterializationSuccess::Immutable {
-        generation_root,
-        observation_instance,
-        source_identity,
-        path_policy: RepositoryMaterializationPathPolicy::GenerationRoot,
-    }) = &entry.result
-    else {
-        return Err(refused("unsealed_generated_generation"));
-    };
     if reservation.workspace() != command.runtime.repository_materializer.workspace()
         || reservation.repository() != repository
         || !matches_slot(reservation)
         || entry.request.validate_general_workspace_binding().is_err()
         || command.current_workspace_epoch().lease() != Some(reservation.lease())
-        || *observation_instance != reservation.instance()
-        || generation_root.as_os_str() != reservation.display_root().as_path().as_os_str()
-        || source_identity != realization.source_identity()
+        || !generation_matches(realization, &entry.result)
     {
         return Err(refused("foreign_generated_generation"));
     }
+    Ok(realization)
+}
+
+pub(super) fn generation_matches(
+    realization: &RepositoryWorkspaceRealization,
+    result: &RepositoryMaterializationResult,
+) -> bool {
+    let slot = realization.reservation();
+    matches!(result,
+        RepositoryMaterializationResult::Success(RepositoryMaterializationSuccess::Immutable {
+            generation_root,
+            observation_instance,
+            source_identity,
+            path_policy: RepositoryMaterializationPathPolicy::GenerationRoot,
+        }) if *observation_instance == slot.instance()
+            && generation_root.as_os_str() == slot.display_root().as_path().as_os_str()
+            && source_identity == realization.source_identity()
+    )
+}
+
+// An earlier writer has already been dropped when a later package loads
+// one of its files. Check its slot on the command's still-live realization.
+pub(super) fn sealed_file(
+    command: &NativeDemandCommand<'_>,
+    repository: &CanonicalRepoName,
+    path: &'static str,
+    matches_slot: impl FnOnce(&RepositoryWorkspaceReservation) -> bool,
+) -> Result<PathObservationDemand, NativeDemandSessionError> {
+    let realization = sealed_generation(command, repository, matches_slot)?;
+    let slot = realization.reservation();
     let file = PathObservationDemand::new(
-        PathObservationNamespace::Materialization(*observation_instance),
-        NormalizedAbsolutePath::new(generation_root.join(path))
+        PathObservationNamespace::Materialization(slot.instance()),
+        NormalizedAbsolutePath::new(slot.display_root().as_path().join(path))
             .map_err(|_| refused("invalid_generated_path"))?,
         PathObservationOperation::FileBytes,
     );

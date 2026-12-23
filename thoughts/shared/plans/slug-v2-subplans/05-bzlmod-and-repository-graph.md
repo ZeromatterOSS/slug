@@ -172,6 +172,12 @@ Recompute the root. Verify the exact nine-record realization, including
 the final state and authored boundary, alongside the 29 pending C++
 names. Stop before materialization or environment discovery.
 
+The generation permit issues only that realization. Verify the original
+request and all nine records, then check the provisional result against
+the command's live native root. Require the exact generation path,
+observation instance and source identity. Recompute and stop at the
+first anchored `REPO.bazel` lookup with the same 29 C++ names pending.
+
 Locked archive acquisition checks the live offline command scope before
 and after I/O. The daemon retains its separate lifetime checks.
 
