@@ -122,7 +122,10 @@ compiler or granting the next request.
 The platforms BUILD needs the selected package_metadata archive
 alongside path observations. Admit that exact combination only for this
 profile. Verify both direct files and stop at the Python configuration
-reservation with the three provider files still pending.
+reservation with the three provider files still pending. The provider
+permit checks the unused reservation, advances exactly five fresh paths
+and verifies the three reads against that archive. Require the same
+unissued reservation on recomputation.
 
 Locked archive acquisition checks the live offline command scope before
 and after I/O. The daemon retains its separate lifetime checks.

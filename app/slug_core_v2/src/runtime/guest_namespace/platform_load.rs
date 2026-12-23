@@ -1,18 +1,34 @@
 //! The configured root asks for three metadata providers in the same
-//! turn as the Python config reservation. Neither request is serviced here.
+//! turn as the Python config reservation. Verify the path turn without
+//! taking ownership of the workspace.
 use slug_bzlmod_v2::HostSelectedExtensionOwnerKind;
 use slug_bzlmod_v2::OverrideAttributeValue as Value;
 use slug_bzlmod_v2::RepoSpec;
+use slug_bzlmod_v2::RepositoryWorkspaceReservationDemand;
 use slug_workspace_v2::NeedPathObservations;
 
+use super::registry_read::BaseFile;
 use super::registry_read::PLATFORMS_BUILD;
 use super::*;
 
-// The two direct .bzl reads are tracked separately by registry_read::Issued.
-const PROVIDERS: [&str; 3] = [
-    "licenses/providers/license_kind_info.bzl",
-    "providers/package_attribute_info.bzl",
-    "providers/package_metadata_info.bzl",
+// package_metadata 0.0.3, after stripping supply-chain-0.0.3/metadata.
+// Both direct modules load the same package_attribute_info.bzl.
+const PROVIDERS: &[BaseFile; 3] = &[
+    BaseFile {
+        path: "licenses/providers/license_kind_info.bzl",
+        len: 849,
+        sha256: "68d2d4904cdcbf58d9da68ebf973f86921da1c17459186253a73e53158c43e54",
+    },
+    BaseFile {
+        path: "providers/package_attribute_info.bzl",
+        len: 1_130,
+        sha256: "49f45f6fd77af89b35d6128fb2cfc86536b78f6210a917b1fd19f6997348e9f7",
+    },
+    BaseFile {
+        path: "providers/package_metadata_info.bzl",
+        len: 900,
+        sha256: "9837cc4fd540a2a228a5065e9df5aa13089aac4aa744f75b15bbcc8e253fa190",
+    },
 ];
 const CONFIG: &str = "@@rules_python+//python/private:internal_config_repo.bzl";
 
@@ -39,10 +55,10 @@ fn missing(
     epoch.get(key).is_none() && paths.demands().binary_search(key).is_ok()
 }
 
-pub(super) fn pending(
+pub(super) fn pending<'a>(
     command: &NativeDemandCommand<'_>,
-    need: &SourcePreparationNeeds,
-) -> Result<(), NativeDemandSessionError> {
+    need: &'a SourcePreparationNeeds,
+) -> Result<&'a Arc<RepositoryWorkspaceReservationDemand>, NativeDemandSessionError> {
     let paths = need
         .path_observations()
         .ok_or_else(|| refused("missing_provider_paths"))?;
@@ -65,15 +81,75 @@ pub(super) fn pending(
     {
         return Err(refused("changed_python_config"));
     }
-    for path in PROVIDERS {
-        let key = Profile::PackageMetadata
-            .issued_file(command, path)
-            .map_err(refused)?;
+    for file in PROVIDERS {
+        let key = provider_key(command, file)?;
         if !missing(&command.path_observations, paths, &key) {
             return Err(refused("unexpected_metadata_provider"));
         }
     }
-    Ok(())
+    Ok(request)
+}
+
+fn provider_key(
+    command: &NativeDemandCommand<'_>,
+    file: &BaseFile,
+) -> Result<PathObservationDemand, NativeDemandSessionError> {
+    Profile::PackageMetadata
+        .issued_file(command, file.path)
+        .map_err(refused)
+}
+
+pub(super) struct Providers {
+    request: Arc<RepositoryWorkspaceReservationDemand>,
+    namespace: PathObservationNamespace,
+}
+
+pub(super) async fn prepare(
+    tx: &mut dice::DiceTransaction,
+    command: &NativeDemandCommand<'_>,
+    need: &SourcePreparationNeeds,
+) -> Result<Providers, NativeDemandSessionError> {
+    let request = pending(command, need)?;
+    host_reservation::verify_python_slot(tx, command, request).await?;
+    Ok(Providers {
+        request: request.clone(),
+        namespace: provider_key(command, &PROVIDERS[0])?.namespace(),
+    })
+}
+
+impl Providers {
+    pub(super) fn reservation(&self) -> &Arc<RepositoryWorkspaceReservationDemand> {
+        &self.request
+    }
+
+    pub(super) fn verify(
+        &self,
+        command: &NativeDemandCommand<'_>,
+    ) -> Result<(), NativeDemandSessionError> {
+        if !host_reservation::unused(command, &self.request) {
+            return Err(refused("used_python_config"));
+        }
+        build(command)?;
+        // The retained Issued witness separately rechecks the archive root
+        // and both direct modules. Each pending key was absent at prepare.
+        for file in PROVIDERS {
+            let key = provider_key(command, file)?;
+            fulfilled(self.namespace, &command.path_observations, &key, file)?;
+        }
+        Ok(())
+    }
+}
+
+fn fulfilled(
+    namespace: PathObservationNamespace,
+    epoch: &PathObservationEpoch,
+    key: &PathObservationDemand,
+    file: &BaseFile,
+) -> Result<(), NativeDemandSessionError> {
+    if key.namespace() != namespace {
+        return Err(refused("changed_metadata_generation"));
+    }
+    file.verify(epoch, key)
 }
 
 #[test]
@@ -124,4 +200,34 @@ fn locked_platform_metadata_pending_provider_requires_a_fresh_same_generation_de
     )])
     .unwrap();
     assert!(!missing(&prior, &paths, &key));
+}
+
+#[test]
+fn locked_metadata_providers_require_present_pinned_bytes_in_the_pending_generation() {
+    use slug_workspace_v2::PathObservationInstanceId;
+
+    let file = BaseFile {
+        path: "providers/package_attribute_info.bzl",
+        len: 3,
+        sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+    };
+    let namespace =
+        |id| PathObservationNamespace::Materialization(PathObservationInstanceId::new(id));
+    let key = PathObservationDemand::new(
+        namespace(7),
+        NormalizedAbsolutePath::new(format!("/repo/{}", file.path)).unwrap(),
+        PathObservationOperation::FileBytes,
+    );
+    let epoch = |bytes: &[u8]| {
+        PathObservationEpoch::new([(
+            key.clone(),
+            PathObservationResult::FileBytes(PathOperationResult::Present(Arc::from(bytes))),
+        )])
+        .unwrap()
+    };
+    let valid = epoch(b"abc");
+    assert!(fulfilled(namespace(7), &valid, &key, &file).is_ok());
+    assert!(fulfilled(namespace(8), &valid, &key, &file).is_err());
+    assert!(fulfilled(namespace(7), &epoch(b"abd"), &key, &file).is_err());
+    assert!(fulfilled(namespace(7), &PathObservationEpoch::empty(), &key, &file).is_err());
 }

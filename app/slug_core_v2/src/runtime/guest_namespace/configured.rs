@@ -1,6 +1,7 @@
 //! Resume the original root. Each installed policy fixes its stopping point
 //! before discovery. No result from these checks is published.
 use slug_bzlmod_v2::RepositoryMaterializationRequest;
+use slug_bzlmod_v2::RepositoryWorkspaceReservationDemand;
 use slug_bzlmod_v2::SourcePreparationNeeds;
 use slug_loading_v2::HostSelectedExtensionOwnerCertificate;
 
@@ -70,6 +71,7 @@ enum Stage {
     AwaitHub,
     Hub(Writer),
     Registry(Profile, registry_read::Issued),
+    MetadataProviders(registry_read::Issued, platform_load::Providers),
     Host(Writer),
     Toolchains(Writer),
     WinSdk(Writer),
@@ -105,6 +107,7 @@ enum Grant {
     KotlinCapabilities,
     SwiftLocal,
     SwiftWrite,
+    MetadataProviders(platform_load::Providers),
 }
 
 impl Grant {
@@ -417,6 +420,16 @@ impl Stage {
             }
             Self::Registry(Profile::PackageMetadata, _) => {
                 next_repository::report_frontier(need, "PLATFORM_METADATA")?;
+                if goal >= ConfiguredGoal::ConsumeMetadataProviders {
+                    if !need.path_observations().is_some_and(|paths| {
+                        fresh_batch(&command.path_observations, paths.demands())
+                    }) {
+                        return Err(refused("unexpected_provider_batch"));
+                    }
+                    return platform_load::prepare(tx, command, need)
+                        .await
+                        .map(Grant::MetadataProviders);
+                }
                 platform_load::pending(command, need)?;
             }
             Self::SwiftLocal(_, _) if !need.workspace_operations().is_empty() => {
@@ -513,6 +526,20 @@ pub(super) fn resume(
                 );
             }
         };
+        // Inspect the very next root result, even if it only wants paths.
+        // This permit cannot advance a second round or reserve a workspace.
+        if let Stage::MetadataProviders(issued, providers) = &stage {
+            next_repository::report_frontier(&need, "METADATA_PROVIDERS")?;
+            let command = guard.command();
+            issued.verify(command)?;
+            providers.verify(command)?;
+            if !same_reservation(&need, providers.reservation()) {
+                return Err(refused("changed_pending_python_config"));
+            }
+            refresh(command, scope.work_deadline())?;
+            check(command)?;
+            return Ok(receipt);
+        }
         if need.only_path_observations().is_some() {
             if let Stage::Registry(_, issued) = &mut stage {
                 issued.observe(guard.command(), &need)?;
@@ -863,7 +890,19 @@ pub(super) fn resume(
                 }
                 grant.issue(Profile::PackageMetadata, command, &need, &check)?
             }
-            Stage::Registry(Profile::PackageMetadata, _) => return Ok(receipt),
+            Stage::Registry(Profile::PackageMetadata, issued) => {
+                if goal == ConfiguredGoal::ConsumePlatformMetadata {
+                    return Ok(receipt);
+                }
+                let Grant::MetadataProviders(providers) = grant else {
+                    return Err(refused("missing_provider_grant"));
+                };
+                provider_paths(command, &need)?;
+                providers.verify(command)?;
+                receipt.path_retries += 1;
+                Stage::MetadataProviders(issued, providers)
+            }
+            Stage::MetadataProviders(..) => return Err(refused("unexpected_provider_retry")),
             Stage::FromArchive(_, Rule::Kotlin(_), None) => {
                 return Err(refused("missing_kotlin_snapshot"));
             }
@@ -872,6 +911,54 @@ pub(super) fn resume(
             Stage::Registry(Profile::RulesCc, _) => return Err(refused("unexpected_cc_archive")),
         };
     }
+}
+
+// Independent roots can add unrelated requests. The untouched Python
+// reservation must still be present, including its original owner and spec.
+fn same_reservation(
+    need: &SourcePreparationNeeds,
+    expected: &Arc<RepositoryWorkspaceReservationDemand>,
+) -> bool {
+    let mut matching = need.workspace_reservations().values().filter(|demand| {
+        demand.key().workspace() == expected.key().workspace()
+            && demand.key().repository() == expected.key().repository()
+    });
+    matching.next() == Some(expected) && matching.next().is_none()
+}
+
+fn fresh_batch(epoch: &PathObservationEpoch, paths: &[PathObservationDemand]) -> bool {
+    paths.len() == 5 && paths.iter().all(|key| epoch.get(key).is_none())
+}
+
+fn completed_batch(
+    epoch: &PathObservationEpoch,
+    prior: usize,
+    paths: &[PathObservationDemand],
+) -> bool {
+    epoch.observations().len().checked_sub(prior) == Some(paths.len())
+        && paths.iter().all(|key| epoch.get(key).is_some())
+}
+
+fn provider_paths(
+    command: &mut NativeDemandCommand<'_>,
+    need: &SourcePreparationNeeds,
+) -> Result<(), NativeDemandSessionError> {
+    command.validate_source_progress(need)?;
+    let paths = need
+        .path_observations()
+        .ok_or_else(|| refused("missing_mixed_paths"))?
+        .demands();
+    let prior = command.path_observations.observations().len();
+    // Keep the validated reservation in the request. Passing a pure path
+    // request here would enable anchored reads beyond the five issued keys.
+    if need.only_path_observations().is_some()
+        || command.progress_path_observations(need, PathObservationRound::Ordinary)?
+            != Some(NativeDemandProgress::Paths)
+        || !completed_batch(&command.path_observations, prior, paths)
+    {
+        return Err(refused("unexpected_provider_progress"));
+    }
+    Ok(())
 }
 
 fn refresh(
@@ -907,6 +994,81 @@ fn refresh(
         return Err(refused("changed_configured_paths"));
     }
     Ok(())
+}
+
+#[test]
+fn locked_metadata_providers_require_exactly_five_new_observations_without_lookahead() {
+    let keys: [_; 6] = std::array::from_fn(|i| {
+        PathObservationDemand::new(
+            PathObservationNamespace::Host,
+            NormalizedAbsolutePath::new(format!("/repo/file{i}")).unwrap(),
+            PathObservationOperation::FileBytes,
+        )
+    });
+    let epoch = |keys: &[PathObservationDemand]| {
+        PathObservationEpoch::new(keys.iter().cloned().map(|key| {
+            (
+                key,
+                PathObservationResult::FileBytes(PathOperationResult::Missing),
+            )
+        }))
+        .unwrap()
+    };
+    let batch = &keys[..5];
+    assert!(fresh_batch(&epoch(&keys[5..]), batch));
+    assert!(!fresh_batch(&epoch(&keys[..1]), batch));
+    assert!(!fresh_batch(&PathObservationEpoch::empty(), &keys));
+    assert!(!fresh_batch(&PathObservationEpoch::empty(), &keys[..4]));
+    assert!(completed_batch(&epoch(&keys), 1, batch));
+    assert!(!completed_batch(&epoch(&keys), 0, batch));
+    assert!(!completed_batch(&epoch(&keys[1..]), 0, batch));
+}
+
+#[test]
+fn locked_metadata_providers_recheck_the_original_python_demand_at_the_next_root() {
+    use slug_bzlmod_v2::RepoRuleId;
+    use slug_bzlmod_v2::RepoSpec;
+    use slug_bzlmod_v2::source_preparation::RepositoryWorkspaceStableKey;
+    use slug_identity_v2::CanonicalRepoName;
+
+    let request = |repo: &str, ordinal: usize, rule: &str| {
+        let key = RepositoryWorkspaceStableKey::new(
+            NormalizedAbsolutePath::new("/workspace").unwrap(),
+            crate::runtime::dice::physical_root_owner_for_test(),
+            CanonicalRepoName::new(repo).unwrap(),
+            ordinal,
+        )
+        .unwrap();
+        let spec = RepoSpec {
+            rule_id: RepoRuleId {
+                bzl_file: CanonicalLabel::parse(
+                    "@@rules_python+//python/private:internal_config_repo.bzl",
+                )
+                .unwrap(),
+                rule_name: rule.into(),
+            },
+            attributes: Arc::default(),
+        };
+        Arc::new(RepositoryWorkspaceReservationDemand::new(Arc::new(key), Arc::new(spec)).unwrap())
+    };
+    let one = SourcePreparationNeeds::repository_workspace_reservation;
+    let expected = request("internal", 0, "internal_config_repo");
+    let sibling = one(request("other", 1, "other"));
+    let unchanged = one(request("internal", 0, "internal_config_repo"));
+    assert!(same_reservation(&unchanged, &expected));
+    assert!(same_reservation(
+        &sibling.try_union(&unchanged).unwrap(),
+        &expected
+    ));
+    assert!(!same_reservation(&sibling, &expected));
+    assert!(!same_reservation(
+        &one(request("internal", 1, "internal_config_repo")),
+        &expected
+    ));
+    assert!(!same_reservation(
+        &one(request("internal", 0, "other")),
+        &expected
+    ));
 }
 
 #[test]

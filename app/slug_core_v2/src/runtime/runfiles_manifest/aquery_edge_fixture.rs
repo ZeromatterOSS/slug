@@ -843,6 +843,7 @@ platform_checks! {
     installed_ordinary_consumes_locked_swift_and_discards => ConsumeSwift, "swift";
     installed_ordinary_consumes_locked_swift_local_and_discards => ConsumeSwiftLocal, "swift_local";
     installed_ordinary_consumes_locked_platform_metadata_and_discards => ConsumePlatformMetadata, "platform_metadata";
+    installed_ordinary_consumes_locked_metadata_providers_and_discards => ConsumeMetadataProviders, "metadata_providers";
 }
 
 fn check_ordinary_platform(goal: ConfiguredGoal, suffix: &str) {
@@ -1031,6 +1032,9 @@ fn check_ordinary_platform(goal: ConfiguredGoal, suffix: &str) {
     }
     if goal >= ConfiguredGoal::ConsumePlatformMetadata {
         detail.push_str(" metadata_files=2 pending_providers=3 python_config_ordinal=0");
+    }
+    if goal >= ConfiguredGoal::ConsumeMetadataProviders {
+        detail.push_str(" mixed_paths=5 provider_reads=3 python_config_unused=true");
     }
     println!(
         "SLUG_CONSUMED_{name} ordinals=0,1 entries={} repositories=455 watches={} events={} path_retries={} hub_ordinal={} files={} batches={} load=defs.bzl registry_reads={} host_files={} host_batches={} constraints=x86_64,linux{detail} discarded=true elapsed_ms={}",

@@ -25,6 +25,7 @@ use slug_identity_v2::ApparentRepoName;
 use slug_identity_v2::CanonicalLabel;
 use slug_loading_v2::HostCanonicalRepositoryRouteObservationKey;
 use slug_loading_v2::HostSelectedExtensionOwnerCertificateObservationKey;
+use slug_loading_v2::ObservedHostCanonicalRepositoryRoute;
 use slug_workspace_v2::NormalizedAbsolutePath;
 use slug_workspace_v2::PathObservationDemand;
 use slug_workspace_v2::PathObservationEpoch;
@@ -78,6 +79,7 @@ const APPLE_COMPILER: &str = "local_config_apple_cc";
 const APPLE_COMPILER_REPO: &str =
     "apple_support++apple_cc_configure_extension+local_config_apple_cc";
 const JAVA_PROXY: &str = "compatibility_proxy";
+const PYTHON_INTERNAL: &str = "rules_python_internal";
 
 #[derive(Clone, Copy)]
 enum Selection {
@@ -118,6 +120,68 @@ fn matches_route(
             .generated_effect_seed()
             .is_some_and(|seed| seed.owner() == key.owner() && seed.ordinal() == key.ordinal())
         && route.mapping_target(&ApparentRepoName::new(name).unwrap()) == Some(key.repository())
+}
+
+pub(super) fn unused(
+    command: &NativeDemandCommand<'_>,
+    demand: &RepositoryWorkspaceReservationDemand,
+) -> bool {
+    let epoch = command.current_workspace_epoch();
+    let repo = demand.key().repository();
+    matches!(demand.find_in(epoch), Ok(None))
+        && !epoch.transcripts().is_some_and(|rows| {
+            rows.iter()
+                .any(|row| row.reservation().repository() == repo)
+        })
+        && command
+            .repository_results
+            .entry_for_repository(repo)
+            .is_none()
+}
+
+async fn unused_route(
+    tx: &mut dice::DiceTransaction,
+    command: &NativeDemandCommand<'_>,
+    demand: &RepositoryWorkspaceReservationDemand,
+) -> Result<ObservedHostCanonicalRepositoryRoute, &'static str> {
+    if !unused(command, demand) {
+        return Err("reused_reservation");
+    }
+    let key = demand.key();
+    let route_key = HostCanonicalRepositoryRouteObservationKey::new(
+        key.workspace().clone(),
+        key.repository().clone(),
+    );
+    let Ok(SourcePreparationOutcome::Complete(Ok(observed))) = tx.compute(&route_key).await else {
+        return Err("route_observation");
+    };
+    Ok(observed)
+}
+
+fn checked_route<'a>(
+    observed: &'a ObservedHostCanonicalRepositoryRoute,
+    demand: &RepositoryWorkspaceReservationDemand,
+    name: &str,
+) -> Result<&'a HostCanonicalRepositoryRoute, &'static str> {
+    let route = observed.result().as_ref().as_ref().map_err(|_| "route")?;
+    if !matches_route(route, demand, name) {
+        return Err("changed_route");
+    }
+    Ok(route)
+}
+
+// platform_load has already checked this exact mixed frontier. Checking the
+// generated route here grants no reservation or repository operation.
+pub(super) async fn verify_python_slot(
+    tx: &mut dice::DiceTransaction,
+    command: &NativeDemandCommand<'_>,
+    demand: &RepositoryWorkspaceReservationDemand,
+) -> Result<(), NativeDemandSessionError> {
+    let observed = unused_route(tx, command, demand)
+        .await
+        .map_err(super::refused)?;
+    checked_route(&observed, demand, PYTHON_INTERNAL).map_err(super::refused)?;
+    Ok(())
 }
 
 pub(super) async fn verify(
@@ -281,7 +345,6 @@ async fn verify_selected(
     };
     let demand = reservation(need).ok_or_else(|| refused("expected_single_reservation"))?;
     let key = demand.key();
-    let epoch = command.current_workspace_epoch();
     if key.workspace() != command.runtime.repository_materializer.workspace()
         || key.repository().as_str() != repo
         || key.owner().kind() != kind
@@ -311,33 +374,8 @@ async fn verify_selected(
         }
     }
     .map_err(refused)?;
-    if !matches!(demand.find_in(epoch), Ok(None))
-        || epoch.transcripts().is_some_and(|rows| {
-            rows.iter()
-                .any(|row| row.reservation().repository() == key.repository())
-        })
-        || command
-            .repository_results
-            .entry_for_repository(key.repository())
-            .is_some()
-    {
-        return Err(refused("reused_reservation"));
-    }
-    let route_key = HostCanonicalRepositoryRouteObservationKey::new(
-        key.workspace().clone(),
-        key.repository().clone(),
-    );
-    let Ok(SourcePreparationOutcome::Complete(Ok(observed))) = tx.compute(&route_key).await else {
-        return Err(refused("route_observation"));
-    };
-    let route = observed
-        .result()
-        .as_ref()
-        .as_ref()
-        .map_err(|_| refused("route"))?;
-    if !matches_route(route, demand, name) {
-        return Err(refused("changed_route"));
-    }
+    let observed = unused_route(tx, command, demand).await.map_err(refused)?;
+    let route = checked_route(&observed, demand, name).map_err(refused)?;
     if matches!(
         selection,
         Selection::Winsdk
@@ -1001,6 +1039,17 @@ fn check_reservation_route(canonical: &str, name: &str, slot: usize, bzl: &str, 
     let mut changed = spec;
     changed.rule_id.rule_name = "other".into();
     assert!(!matches(slot, name, changed));
+}
+
+#[test]
+fn locked_metadata_providers_bind_the_python_config_route() {
+    check_reservation_route(
+        "rules_python++config+rules_python_internal",
+        PYTHON_INTERNAL,
+        0,
+        "@@rules_python+//python/private:internal_config_repo.bzl",
+        "internal_config_repo",
+    );
 }
 
 #[test]
