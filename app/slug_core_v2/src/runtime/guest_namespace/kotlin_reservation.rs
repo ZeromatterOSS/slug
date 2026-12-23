@@ -7,10 +7,11 @@ use slug_loading_v2::HostSelectedExtensionOwnerCertificate;
 
 use super::super::registry_read::BaseFile;
 use super::*;
+pub(super) use crate::runtime::dice::source_preparation::locked_query::KOTLIN_REPO as REPO;
+use crate::runtime::dice::source_preparation::locked_query::verify_kotlin_spec;
 
 pub(super) const OWNER: &str = "rules_kotlin++rules_kotlin_extensions";
 pub(super) const NAME: &str = "com_github_jetbrains_kotlin";
-pub(super) const REPO: &str = "rules_kotlin++rules_kotlin_extensions+com_github_jetbrains_kotlin";
 const GIT: &str = "com_github_jetbrains_kotlin_git";
 const EXTENSION: &str = "@@rules_kotlin+//src/main/starlark/core/repositories:bzlmod_setup.bzl";
 const COMPILER_BZL: &str = "@@rules_kotlin+//src/main/starlark/core/repositories:compiler.bzl";
@@ -121,12 +122,7 @@ fn extension<'a>(
 }
 
 pub(super) fn capabilities(spec: &RepoSpec) -> bool {
-    let attrs = &spec.attributes;
-    spec.rule_id.bzl_file == CanonicalLabel::parse(COMPILER_BZL).unwrap()
-        && spec.rule_id.rule_name == RULE
-        && attrs.len() == 2
-        && matches!(attrs.get("git_repository_name"), Some(Value::String(s)) if s == GIT)
-        && matches!(attrs.get("compiler_version"), Some(Value::String(s)) if s == "1.9.23")
+    verify_kotlin_spec(spec).is_ok()
 }
 
 // MODULE.bazel.lock:221–276. The certificate shares a mapping across all

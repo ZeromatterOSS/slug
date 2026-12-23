@@ -105,6 +105,10 @@ For Kotlin, verify the patched 1.9.6 archive and the original package
 reads. Match the default toolchain registration, four imports and five
 ordered calls. Only the capabilities request at ordinal one may be
 pending. The archive permit stops before granting any writer.
+The capabilities permit checks WORKSPACE before one source snapshot
+and three ordered templates. Require fresh reads of the issued module
+and its importers. Verify the default toolchain without acquiring the
+compiler or any sibling repository.
 
 Locked archive acquisition checks the live offline command scope before
 and after I/O. The daemon retains its separate lifetime checks.

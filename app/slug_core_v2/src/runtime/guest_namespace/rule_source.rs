@@ -1,11 +1,13 @@
 //! A rule reads its own immutable archive through a fresh source snapshot.
-//! Bind that request, the first observed bytes and the writer's declaration.
+//! Bind that request, its observed leaves and the writer's declaration.
+use slug_bzlmod_v2::HostRepositoryLabelPathValue;
 use slug_bzlmod_v2::RepositoryMaterializationPathPolicy;
 use slug_bzlmod_v2::RepositoryMaterializationResult;
 use slug_bzlmod_v2::RepositoryMaterializationSuccess;
 use slug_bzlmod_v2::RepositorySourceSnapshotEpoch;
 use slug_bzlmod_v2::RepositorySourceSnapshotRequest;
 use slug_bzlmod_v2::RepositorySourceSnapshotState;
+use slug_bzlmod_v2::RepositoryWorkspaceOperation;
 
 use super::*;
 
@@ -13,20 +15,23 @@ pub(super) enum Rule {
     Cc,
     // The module must remain unread until the Apple registration stage.
     Apple(PathObservationDemand),
+    // The generated capabilities module is distinct from the three inputs.
+    Kotlin(PathObservationDemand),
 }
 
 impl Rule {
-    fn input(&self) -> (Profile, &'static str) {
+    fn input(&self) -> (Profile, &'static [&'static str]) {
         match self {
-            Self::Cc => (Profile::RulesCc, locked_query::CC_TEMPLATE),
-            Self::Apple(_) => (Profile::Apple, locked_query::APPLE_SOURCE),
+            Self::Cc => (Profile::RulesCc, &[locked_query::CC_TEMPLATE]),
+            Self::Apple(_) => (Profile::Apple, &[locked_query::APPLE_SOURCE]),
+            Self::Kotlin(_) => (Profile::RulesKotlin, &locked_query::KOTLIN_TEMPLATES),
         }
     }
 }
 
 pub(super) struct Approved {
     request: Arc<RepositorySourceSnapshotRequest>,
-    path: &'static str,
+    paths: &'static [&'static str],
 }
 
 fn fresh<'a>(
@@ -45,7 +50,7 @@ pub(super) async fn admit(
     command: &NativeDemandCommand<'_>,
     need: &SourcePreparationNeeds,
 ) -> Result<Approved, NativeDemandSessionError> {
-    let (profile, path) = rule.input();
+    let (profile, paths) = rule.input();
     let epoch = command.current_source_snapshot_epoch();
     let request = fresh(&epoch, need)
         .filter(|request| request.repository().as_str() == profile.repo())
@@ -80,13 +85,18 @@ pub(super) async fn admit(
     }
     Ok(Approved {
         request: request.clone(),
-        path,
+        paths,
     })
 }
 
 pub(super) struct Issued {
     state: RepositorySourceSnapshotState,
-    leaf: PathObservationDemand,
+    leaves: Leaves,
+}
+
+enum Leaves {
+    Single(PathObservationDemand),
+    Kotlin(Box<[PathObservationDemand; 3]>),
 }
 
 impl Approved {
@@ -107,18 +117,30 @@ impl Approved {
             .flatten()
             .ok_or_else(|| refused("missing_rule_snapshot"))?;
         let slot = state.reservation();
-        let leaf = PathObservationDemand::new(
-            PathObservationNamespace::Materialization(slot.instance()),
-            NormalizedAbsolutePath::new(slot.display_root().as_path().join(self.path))
-                .map_err(|_| refused("invalid_rule_leaf_path"))?,
-            PathObservationOperation::FileBytes,
-        );
-        if command.path_observations.get(&leaf).is_some() {
-            return Err(refused("reused_rule_leaf"));
-        }
+        let fresh_leaf = |path: &str| {
+            let leaf = PathObservationDemand::new(
+                PathObservationNamespace::Materialization(slot.instance()),
+                NormalizedAbsolutePath::new(slot.display_root().as_path().join(path))
+                    .map_err(|_| refused("invalid_rule_leaf_path"))?,
+                PathObservationOperation::FileBytes,
+            );
+            if command.path_observations.get(&leaf).is_some() {
+                return Err(refused("reused_rule_leaf"));
+            }
+            Ok(leaf)
+        };
+        let leaves = match self.paths {
+            [path] => Leaves::Single(fresh_leaf(path)?),
+            [build, artifacts, capabilities] => Leaves::Kotlin(Box::new([
+                fresh_leaf(build)?,
+                fresh_leaf(artifacts)?,
+                fresh_leaf(capabilities)?,
+            ])),
+            _ => return Err(refused("unexpected_rule_sources")),
+        };
         Ok(Issued {
             state: state.clone(),
-            leaf,
+            leaves,
         })
     }
 }
@@ -146,17 +168,98 @@ impl Issued {
         }
         // verify_batch independently binds the declared file digest and the
         // operation to the same reviewed input.
-        let Some(PathObservationResult::FileBytes(PathOperationResult::Present(bytes))) =
-            command.path_observations.get(&self.leaf).map(Arc::as_ref)
-        else {
-            return Err(refused("missing_rule_leaf_read"));
+        let read = |leaf: &PathObservationDemand| match command
+            .path_observations
+            .get(leaf)
+            .map(Arc::as_ref)
+        {
+            Some(PathObservationResult::FileBytes(PathOperationResult::Present(bytes))) => {
+                Ok(bytes.as_ref())
+            }
+            _ => Err(refused("missing_rule_leaf_read")),
         };
-        match rule {
-            Rule::Cc => locked_query::verify_cc_source(bytes),
-            Rule::Apple(_) => locked_query::verify_apple_build(bytes),
+        match (rule, &self.leaves) {
+            (Rule::Cc, Leaves::Single(leaf)) => locked_query::verify_cc_source(read(leaf)?),
+            (Rule::Apple(_), Leaves::Single(leaf)) => locked_query::verify_apple_build(read(leaf)?),
+            (Rule::Kotlin(_), Leaves::Kotlin(leaves)) => {
+                // The writer checks the complete unmixed offer and exact
+                // transcript. Only a realization can require all three reads.
+                let next = match need.workspace_operations().values().next() {
+                    Some(op)
+                        if need.workspace_operations().len() == 1
+                            && need.repository_materializations().is_empty() =>
+                    {
+                        let request = op.request();
+                        let RepositoryWorkspaceOperation::Template {
+                            source,
+                            mode: 0o644,
+                            ..
+                        } = request.operation()
+                        else {
+                            return Err(refused("expected_kotlin_template"));
+                        };
+                        Some((request.index(), source))
+                    }
+                    None if need.repository_materializations().len() == 1 => None,
+                    _ => return Err(refused("unexpected_kotlin_source_step")),
+                };
+                for index in kotlin_reads(leaves, next)? {
+                    locked_query::verify_kotlin_source(index, read(&leaves[index])?)
+                        .map_err(refused)?;
+                }
+                Ok(())
+            }
+            _ => Err("changed_rule_leaves"),
         }
         .map_err(refused)
     }
+}
+
+// compiler.bzl:18–41. WORKSPACE is already record zero at the file
+// barrier. Each following Template reads its own label from this snapshot.
+fn kotlin_reads(
+    leaves: &[PathObservationDemand; 3],
+    next: Option<(usize, &HostRepositoryLabelPathValue)>,
+) -> Result<std::ops::Range<usize>, NativeDemandSessionError> {
+    let Some((record, source)) = next else {
+        return Ok(0..leaves.len());
+    };
+    if !(1..=leaves.len()).contains(&record)
+        || source.namespace() != leaves[record - 1].namespace()
+        || source.path() != leaves[record - 1].path()
+    {
+        return Err(refused("wrong_kotlin_template_leaf"));
+    }
+    Ok(record - 1..record)
+}
+
+#[test]
+fn locked_kotlin_snapshot_binds_each_template_after_workspace_and_rechecks_all_at_seal() {
+    use slug_workspace_v2::PathObservationInstanceId;
+
+    let namespace =
+        |id| PathObservationNamespace::Materialization(PathObservationInstanceId::new(id));
+    let leaves = locked_query::KOTLIN_TEMPLATES.map(|path| {
+        PathObservationDemand::new(
+            namespace(7),
+            NormalizedAbsolutePath::new(std::path::Path::new("/snapshot").join(path)).unwrap(),
+            PathObservationOperation::FileBytes,
+        )
+    });
+    for (index, leaf) in leaves.iter().enumerate() {
+        let source = HostRepositoryLabelPathValue::new(leaf.path().clone(), namespace(7)).unwrap();
+        let record = index + 1;
+        assert_eq!(
+            kotlin_reads(&leaves, Some((record, &source))).unwrap(),
+            index..record
+        );
+        for wrong in [0, 4, usize::MAX, record % 3 + 1] {
+            assert!(kotlin_reads(&leaves, Some((wrong, &source))).is_err());
+        }
+        let stale = HostRepositoryLabelPathValue::new(leaf.path().clone(), namespace(8)).unwrap();
+        assert!(kotlin_reads(&leaves, Some((record, &stale))).is_err());
+    }
+    assert_eq!(kotlin_reads(&leaves, None).unwrap(), 0..3);
 }
 
 #[test]

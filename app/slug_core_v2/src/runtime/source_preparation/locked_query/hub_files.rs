@@ -40,6 +40,13 @@ pub(in crate::runtime::dice) use jdk_files::verify_jdk_build;
 pub(in crate::runtime::dice) use jdk_files::verify_jdk_prefix;
 pub(in crate::runtime::dice) use jdk_files::verify_jdk_spec;
 
+#[path = "kotlin_files.rs"]
+mod kotlin_files;
+pub(in crate::runtime::dice) use kotlin_files::KOTLIN_REPO;
+pub(in crate::runtime::dice) use kotlin_files::KOTLIN_TEMPLATES;
+pub(in crate::runtime::dice) use kotlin_files::verify_kotlin_source;
+pub(in crate::runtime::dice) use kotlin_files::verify_kotlin_spec;
+
 #[path = "python_hub.rs"]
 mod python_hub;
 pub(in crate::runtime::dice) use python_hub::PYTHON_HUB_REPO;
@@ -252,6 +259,7 @@ enum Files<'a> {
     Apple,
     JavaProxy,
     PythonHub,
+    Kotlin,
     RemoteJdk {
         repo: &'static str,
         build: &'a str,
@@ -259,11 +267,13 @@ enum Files<'a> {
 }
 
 impl Files<'_> {
-    fn mode(self) -> u16 {
+    fn mode(self, index: usize) -> u16 {
         match self {
             Self::AutomaticBoundary { mode, .. } => mode,
             Self::PythonHub => 0o644,
-            Self::Hub(_)
+            Self::Kotlin if index != 0 => 0o644,
+            Self::Kotlin
+            | Self::Hub(_)
             | Self::Toolchains
             | Self::Cc
             | Self::Shell
@@ -329,6 +339,10 @@ fn files(transcript: &RepositoryWorkspaceTranscript) -> Check<Files<'_>> {
                 mode: 0o755,
             })
         }
+        KOTLIN_REPO if reservation.ordinal() == 1 => {
+            verify_kotlin_spec(spec)?;
+            Ok(Files::Kotlin)
+        }
         super::TOOLCHAINS_REPO if reservation.ordinal() == super::TOOLCHAINS_ORDINAL => {
             super::verify_toolchains_spec(spec)?;
             Ok(Files::Toolchains)
@@ -352,7 +366,7 @@ fn verify_file<'a>(
     operation: &'a RepositoryWorkspaceOperation,
 ) -> Check<(&'a str, &'a RepositoryWorkspaceBody)> {
     let file = || match operation {
-        RepositoryWorkspaceOperation::File { path, body, mode } if *mode == files.mode() => {
+        RepositoryWorkspaceOperation::File { path, body, mode } if *mode == files.mode(index) => {
             Ok((path.as_str(), body))
         }
         _ => Err("unexpected_generated_write"),
@@ -360,6 +374,7 @@ fn verify_file<'a>(
     let workspace;
     let (name, bytes) = match files {
         Files::Cc => return cc_template::verify(index, operation),
+        Files::Kotlin => return kotlin_files::verify(index, operation),
         Files::RemoteJdk { repo, build } => match index {
             0 => {
                 workspace = format!("workspace(name = \"{repo}\")\n");
@@ -429,6 +444,7 @@ pub(in crate::runtime::dice) fn verify_batch(
     let files = files(transcript)?;
     match files {
         Files::Cc => cc_template::verify_declaration(demand)?,
+        Files::Kotlin => kotlin_files::verify_declaration(demand)?,
         Files::Apple => apple_files::verify_declaration(demand)?,
         _ if !demand.declared_sources().is_empty() => return Err("mixed_generated_write"),
         _ => {}
@@ -491,6 +507,7 @@ pub(in crate::runtime::dice) fn verify_realization(
         Files::Cc | Files::Shell | Files::Apple => (1, true),
         Files::JavaProxy => (2, true),
         Files::PythonHub => (3, true),
+        Files::Kotlin => (4, false),
     };
     let mut entries = match (automatic, realization.created_repo_boundary()) {
         (false, None) => 1,
@@ -516,7 +533,7 @@ pub(in crate::runtime::dice) fn verify_realization(
         let (path, verified) = verify_file(files, index, record.request().operation())?;
         let entry = state.entry(path).ok_or("missing_generated_file")?;
         if !matches!(record.result(), RepositoryWorkspaceResult::Unit)
-            || entry.mode() != files.mode()
+            || entry.mode() != files.mode(index)
             || !matches!(entry.node(), RepositoryWorkspaceNode::File(body) if body == verified)
         {
             return Err("changed_generated_file");

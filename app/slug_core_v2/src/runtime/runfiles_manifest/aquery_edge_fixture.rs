@@ -899,6 +899,12 @@ fn installed_ordinary_consumes_locked_kotlin_and_discards() {
     check_ordinary_platform(ConfiguredGoal::ConsumeKotlin);
 }
 
+#[test]
+#[ignore = "requires the offline self-workspace and reviewed Kotlin capabilities policy"]
+fn installed_ordinary_consumes_locked_kotlin_capabilities_and_discards() {
+    check_ordinary_platform(ConfiguredGoal::ConsumeKotlinCapabilities);
+}
+
 fn check_ordinary_platform(goal: ConfiguredGoal) {
     let fixture = manifest();
     let (profile, field, sha, name) = match goal {
@@ -991,6 +997,12 @@ fn check_ordinary_platform(goal: ConfiguredGoal) {
             "kotlin_admission",
             "kotlin_admission_sha256",
             "KOTLIN",
+        ),
+        ConfiguredGoal::ConsumeKotlinCapabilities => (
+            "installed_locked_kotlin_capabilities",
+            "kotlin_capabilities_admission",
+            "kotlin_capabilities_admission_sha256",
+            "KOTLIN_CAPABILITIES",
         ),
         _ => unreachable!(),
     };
@@ -1140,6 +1152,14 @@ fn check_ordinary_platform(goal: ConfiguredGoal) {
     if let Some(uv) = graph.uv {
         assert_eq!((uv.files, uv.records, uv.batches), (1, 1, 1));
         detail.push_str(" uv_files=1 uv_batches=1 uv_toolchains=1");
+    }
+    assert_eq!(
+        graph.kotlin_capabilities.is_some(),
+        goal >= ConfiguredGoal::ConsumeKotlinCapabilities
+    );
+    if let Some(kotlin) = graph.kotlin_capabilities {
+        assert_eq!((kotlin.files, kotlin.records, kotlin.batches), (4, 4, 4));
+        detail.push_str(" kotlin_files=4 kotlin_batches=4 kotlin_snapshots=1 kotlin_toolchains=1");
     }
     println!(
         "SLUG_CONSUMED_{name} ordinals=0,1 entries={} repositories=455 watches={} events={} path_retries={} hub_ordinal={} files={} batches={} load=defs.bzl registry_reads={} host_files={} host_batches={} constraints=x86_64,linux{detail} discarded=true elapsed_ms={}",

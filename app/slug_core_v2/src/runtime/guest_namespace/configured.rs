@@ -31,6 +31,8 @@ mod java_proxy_load;
 mod jdk_load;
 #[path = "jdk_lookup.rs"]
 mod jdk_lookup;
+#[path = "kotlin_load.rs"]
+mod kotlin_load;
 #[path = "next_repository.rs"]
 mod next_repository;
 #[path = "python_hub_load.rs"]
@@ -95,6 +97,7 @@ enum Grant {
     RemoteJdk(usize),
     PythonHub(usize),
     Uv,
+    KotlinCapabilities,
 }
 
 impl Grant {
@@ -259,7 +262,10 @@ impl Stage {
                     return Ok(Grant::Shell);
                 }
             }
-            Self::FromArchive(_, rule, None) if !need.source_snapshots().is_empty() => {
+            Self::FromArchive(writer, rule, None) if !need.source_snapshots().is_empty() => {
+                if !snapshot_ready(rule, writer.receipt()) {
+                    return Err(refused("unexpected_snapshot_predecessor"));
+                }
                 return rule_source::admit(rule, tx, command, need)
                     .await
                     .map(Grant::Snapshot);
@@ -373,11 +379,26 @@ impl Stage {
             Self::Registry(Profile::RulesKotlin, _) => {
                 next_repository::report_frontier(need, "KOTLIN")?;
                 host_reservation::verify_kotlin(tx, command, need).await?;
+                if goal >= ConfiguredGoal::ConsumeKotlinCapabilities {
+                    return Ok(Grant::KotlinCapabilities);
+                }
+            }
+            Self::FromArchive(writer, Rule::Kotlin(module), Some(_)) if writer.materialized => {
+                writer.check_stop(need)?;
+                next_repository::report_frontier(need, "KOTLIN_CAPABILITIES")?;
+                kotlin_load::verify(tx, command, &writer.reservation, module).await?;
             }
             _ => {}
         }
         Ok(Grant::None)
     }
+}
+
+// compiler.bzl writes WORKSPACE before the first template's file
+// barrier. The C++ and Apple rules read their source before any write.
+fn snapshot_ready(rule: &Rule, receipt: locked_query::FileReceipt) -> bool {
+    let n = usize::from(matches!(rule, Rule::Kotlin(_)));
+    (receipt.records, receipt.files, receipt.batches) == (n, n, n)
 }
 
 pub(super) fn resume(
@@ -414,6 +435,7 @@ pub(super) fn resume(
         python_env_names: 0,
         python_hub: None,
         uv: None,
+        kotlin_capabilities: None,
     };
     loop {
         check(guard.command())?;
@@ -485,25 +507,34 @@ pub(super) fn resume(
                 }
             }
             Stage::FromArchive(writer, rule, source) if !writer.materialized => {
-                let (names, observed) = match rule {
-                    Rule::Cc => (rule_environment::CC, &mut receipt.cc_env_names),
-                    Rule::Apple(_) => (rule_environment::APPLE, &mut receipt.apple_env_names),
+                let env = match rule {
+                    Rule::Cc => Some((rule_environment::CC, &mut receipt.cc_env_names)),
+                    Rule::Apple(_) => Some((rule_environment::APPLE, &mut receipt.apple_env_names)),
+                    Rule::Kotlin(_) => None,
                 };
-                if rule_environment::retry(command, &need, names, source.is_some(), observed)? {
+                if let Some((names, observed)) = env
+                    && rule_environment::retry(command, &need, names, source.is_some(), observed)?
+                {
                     continue;
                 }
                 if let Grant::Snapshot(approved) = grant {
-                    if source.is_some() || writer.receipt().files != 0 {
+                    if source.is_some() || !snapshot_ready(rule, writer.receipt()) {
                         return Err(refused("late_rule_snapshot"));
                     }
                     *source = Some(approved.issue(command, &need)?);
                     check(command)?;
                     continue;
                 }
-                source
-                    .as_ref()
-                    .ok_or_else(|| refused("missing_rule_snapshot_grant"))?
-                    .verify(rule, command, &need)?;
+                if let Some(issued) = source {
+                    issued.verify(rule, command, &need)?;
+                } else if !matches!(rule, Rule::Kotlin(_))
+                    || writer.receipt().records != 0
+                    || need.workspace_operations().len() != 1
+                {
+                    return Err(refused("missing_rule_snapshot_grant"));
+                }
+                // Writer::advance checks the sole source-free WORKSPACE
+                // offer before Kotlin can acquire its template inputs.
             }
             Stage::Shell(writer, _) if !writer.materialized => {
                 if rule_environment::retry(
@@ -739,7 +770,29 @@ pub(super) fn resume(
                 }
                 grant.issue(Profile::RulesKotlin, command, &need, &check)?
             }
-            Stage::Registry(Profile::RulesKotlin, _) => return Ok(receipt),
+            Stage::Registry(Profile::RulesKotlin, _) => {
+                if goal == ConfiguredGoal::ConsumeKotlin {
+                    return Ok(receipt);
+                }
+                if !matches!(grant, Grant::KotlinCapabilities) {
+                    return Err(refused("missing_kotlin_capabilities_grant"));
+                }
+                let writer = Writer::reserve(command, &need)?;
+                let module = writer.pending_file(
+                    command,
+                    locked_query::KOTLIN_REPO,
+                    1,
+                    "capabilities.bzl",
+                )?;
+                Stage::FromArchive(writer, Rule::Kotlin(module), None)
+            }
+            Stage::FromArchive(writer, Rule::Kotlin(_), Some(_)) => {
+                receipt.kotlin_capabilities = Some(writer.receipt());
+                return Ok(receipt);
+            }
+            Stage::FromArchive(_, Rule::Kotlin(_), None) => {
+                return Err(refused("missing_kotlin_snapshot"));
+            }
             // rules_cc is already present when its toolchain rule asks
             // for a snapshot. This sequence never issues that archive.
             Stage::Registry(Profile::RulesCc, _) => return Err(refused("unexpected_cc_archive")),
@@ -780,6 +833,34 @@ fn refresh(
         return Err(refused("changed_configured_paths"));
     }
     Ok(())
+}
+
+#[test]
+fn locked_kotlin_snapshot_requires_one_workspace_record_but_earlier_rules_start_empty() {
+    let file = PathObservationDemand::new(
+        PathObservationNamespace::Host,
+        NormalizedAbsolutePath::new("/repo/capabilities.bzl").unwrap(),
+        PathObservationOperation::FileBytes,
+    );
+    let receipt = |records, files, batches| locked_query::FileReceipt {
+        records,
+        files,
+        batches,
+    };
+    for rule in [Rule::Cc, Rule::Apple(file.clone())] {
+        assert!(snapshot_ready(&rule, receipt(0, 0, 0)));
+        assert!(!snapshot_ready(&rule, receipt(1, 1, 1)));
+    }
+    let rule = Rule::Kotlin(file);
+    assert!(snapshot_ready(&rule, receipt(1, 1, 1)));
+    for changed in [
+        receipt(0, 0, 0),
+        receipt(1, 0, 0),
+        receipt(1, 1, 0),
+        receipt(2, 2, 2),
+    ] {
+        assert!(!snapshot_ready(&rule, changed));
+    }
 }
 
 #[test]

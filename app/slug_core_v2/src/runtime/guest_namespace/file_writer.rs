@@ -59,13 +59,23 @@ impl Writer {
         Ok(writer)
     }
 
-    // Remember the exact leaf before any writes. A later package witness
-    // must consume that same newly issued BUILD from the original root.
     pub(super) fn pending_build(
         &self,
         command: &NativeDemandCommand<'_>,
         repo: &str,
         ordinal: usize,
+    ) -> Result<PathObservationDemand, NativeDemandSessionError> {
+        self.pending_file(command, repo, ordinal, "BUILD.bazel")
+    }
+
+    // Remember the exact leaf before any writes. A later package witness
+    // must consume that same newly issued file from the original root.
+    pub(super) fn pending_file(
+        &self,
+        command: &NativeDemandCommand<'_>,
+        repo: &str,
+        ordinal: usize,
+        path: &'static str,
     ) -> Result<PathObservationDemand, NativeDemandSessionError> {
         let transcript = self.transcript(command)?;
         let slot = transcript.reservation();
@@ -77,7 +87,7 @@ impl Writer {
         }
         let file = PathObservationDemand::new(
             PathObservationNamespace::Materialization(slot.instance()),
-            NormalizedAbsolutePath::new(slot.display_root().as_path().join("BUILD.bazel"))
+            NormalizedAbsolutePath::new(slot.display_root().as_path().join(path))
                 .map_err(|_| refused("invalid_pending_build_path"))?,
             PathObservationOperation::FileBytes,
         );
@@ -251,6 +261,7 @@ pub(super) fn sealed_file(
     };
     let mode = match (repository.as_str(), path) {
         (locked_query::WINSDK_REPO, _)
+        | (locked_query::KOTLIN_REPO, "capabilities.bzl")
         | (locked_query::JDK_REPO, "BUILD.bazel")
         | (locked_query::PYTHON_HUB_REPO, "BUILD.bazel") => 0o644,
         _ => 0o755,
