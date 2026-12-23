@@ -105,9 +105,16 @@ impl Approved {
         command: &mut NativeDemandCommand<'_>,
         need: &SourcePreparationNeeds,
     ) -> Result<Issued, NativeDemandSessionError> {
-        if fresh(&command.current_source_snapshot_epoch(), need) != Some(&self.request)
-            || command.progress_admitted_needs(need, false)? != NativeDemandProgress::Workspaces
-        {
+        if fresh(&command.current_source_snapshot_epoch(), need) != Some(&self.request) {
+            return Err(refused("unexpected_rule_snapshot_progress"));
+        }
+        let scope = command.extension_discovery_scope()?.clone();
+        let progress = scope
+            .with_source_preview(&self.request, self.paths, || {
+                command.progress_admitted_needs(need, false)
+            })
+            .ok_or_else(|| refused("invalid_rule_preview"))??;
+        if progress != NativeDemandProgress::Workspaces {
             return Err(refused("unexpected_rule_snapshot_progress"));
         }
         let epoch = command.current_source_snapshot_epoch();

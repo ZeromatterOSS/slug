@@ -287,6 +287,11 @@ struct ScopeState {
     buffer: SourceBufferState,
     #[cfg(all(test, target_os = "linux"))]
     census: Option<super::source_charge_census::CensusState>,
+    #[cfg(all(test, feature = "installed-cquery-diagnostic", target_os = "linux"))]
+    source_preview: Option<(
+        Arc<slug_bzlmod_v2::RepositorySourceSnapshotRequest>,
+        &'static [&'static str],
+    )>,
 }
 
 #[cfg(all(
@@ -1168,6 +1173,42 @@ impl SourceServiceScope {
     pub(in crate::runtime::dice) fn first_error_for_test(&self) -> Option<SourceServiceError> {
         self.first_error()
     }
+    // Retain only bytes already being read by this snapshot's final scan.
+    // Never hold the scope lock across workspace progress or a callback.
+    #[cfg(all(test, feature = "installed-cquery-diagnostic", target_os = "linux"))]
+    pub(in crate::runtime) fn with_source_preview<T>(
+        &self,
+        request: &Arc<slug_bzlmod_v2::RepositorySourceSnapshotRequest>,
+        paths: &'static [&'static str],
+        progress: impl FnOnce() -> T,
+    ) -> Option<T> {
+        struct Reset<'a>(&'a SourceServiceScope);
+        impl Drop for Reset<'_> {
+            fn drop(&mut self) {
+                self.0.state().source_preview = None;
+            }
+        }
+        {
+            let mut state = self.state();
+            if state.source_preview.is_some() || !(1..=3).contains(&paths.len()) {
+                return None;
+            }
+            state.source_preview = Some((request.clone(), paths));
+        }
+        let _reset = Reset(self);
+        Some(progress())
+    }
+
+    #[cfg(all(test, feature = "installed-cquery-diagnostic", target_os = "linux"))]
+    pub(in crate::runtime) fn source_preview(
+        &self,
+        request: &Arc<slug_bzlmod_v2::RepositorySourceSnapshotRequest>,
+    ) -> Option<&'static [&'static str]> {
+        let state = self.state();
+        let (expected, paths) = state.source_preview.as_ref()?;
+        Arc::ptr_eq(expected, request).then_some(*paths)
+    }
+
     pub(in crate::runtime) fn charge(
         &self,
         counter: SourceCounter,

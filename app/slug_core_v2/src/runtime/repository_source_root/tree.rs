@@ -1,5 +1,6 @@
 //! Bounded nofollow digest capture. Optional copying writes directly to the
-//! selected backing; no file payload Vec/Arc is retained by the tree.
+//! selected backing. Only the installed diagnostic may separately retain
+//! a bounded preview of requested leaves from the final digest walk.
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
 
@@ -14,10 +15,15 @@ use crate::runtime::repository_root_io::RootedFrame;
 
 #[path = "tree/digest_window.rs"]
 mod digest_window;
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+#[path = "tree/preview.rs"]
+pub(super) mod preview;
 
 pub(in crate::runtime::repository_physical_root) struct CapturedTree {
     entries: Vec<Entry>,
     frames: Vec<RootedFrame>,
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    pub(super) preview: Option<Box<preview::Preview>>,
     _credit: ResourceCredit,
 }
 
@@ -162,6 +168,8 @@ pub(super) fn capture(
         resources,
         scope,
         CaptureAccess::Ordinary(destination, active),
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+        None,
     )
 }
 
@@ -173,6 +181,7 @@ pub(super) fn capture_native(
     resources: &Arc<RepositoryRootResources>,
     scope: &Arc<SourceServiceScope>,
     active: &(dyn Fn() -> bool + Sync),
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))] frozen: bool,
 ) -> Result<CapturedTree, PhysicalRootError> {
     capture_tree(
         source,
@@ -180,6 +189,10 @@ pub(super) fn capture_native(
         resources,
         scope,
         CaptureAccess::Native(active),
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+        frozen
+            .then(|| preview::Capture::new(reservation, resources, scope))
+            .flatten(),
     )
 }
 
@@ -194,6 +207,9 @@ fn capture_tree(
     resources: &Arc<RepositoryRootResources>,
     scope: &Arc<SourceServiceScope>,
     access: CaptureAccess<'_, '_>,
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))] mut preview: Option<
+        preview::Capture,
+    >,
 ) -> Result<CapturedTree, PhysicalRootError> {
     let (destination, active, native): (_, &dyn Fn() -> bool, _) = match access {
         CaptureAccess::Ordinary(destination, active) => (destination, active, None),
@@ -324,11 +340,17 @@ fn capture_tree(
                             let opened = source.open_digest_parent(parent, &running)?;
                             digest_parent = Some((index, opened));
                         }
-                        digest_parent.as_ref().unwrap().1.digest_file(
-                            path,
-                            &running,
-                            &mut file_buffer,
-                        )?
+                        let parent = &digest_parent.as_ref().unwrap().1;
+                        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+                        let sink = preview.as_mut().and_then(|p| p.sink(path, framed.size));
+                        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+                        if let Some(sink) = sink {
+                            source.read_file_with_buffer(path, &running, &mut file_buffer, sink)?
+                        } else {
+                            parent.digest_file(path, &running, &mut file_buffer)?
+                        }
+                        #[cfg(not(all(test, feature = "installed-cquery-diagnostic")))]
+                        parent.digest_file(path, &running, &mut file_buffer)?
                     }
                     None => {
                         source.read_file_with_buffer(path, &running, &mut file_buffer, |bytes| {
@@ -414,6 +436,8 @@ fn capture_tree(
     Ok(CapturedTree {
         entries,
         frames,
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+        preview: preview.and_then(|p| p.finish(reservation)),
         _credit: credit,
     })
 }

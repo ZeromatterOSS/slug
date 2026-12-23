@@ -67,6 +67,7 @@ pub(super) enum ConfiguredGoal {
     ConsumePythonPaths,
     ConsumeToolchainPair,
     ConsumeRustcArchive,
+    ConsumeRustToolsArchives,
 }
 
 pub(super) struct InstalledCqueryAdmission {
@@ -378,6 +379,10 @@ impl InstalledCqueryAdmission {
                 "slug-locked-rustc-archive-v1\n",
                 "missing locked rustc archive authorization",
             ),
+            ConsumeRustToolsArchives => (
+                "slug-locked-rust-tools-archives-v1\n",
+                "missing locked rust tools archives authorization",
+            ),
         };
         let body = bytes.strip_prefix(prefix.as_bytes()).context(reason)?;
         Self::parse_locked_pair(body, expected)
@@ -624,6 +629,10 @@ fn locked_pair_launch_requires_its_own_envelope_and_both_pins() {
         (ConsumePythonPaths, "slug-locked-python-paths-v1\n"),
         (ConsumeToolchainPair, "slug-locked-toolchain-pair-v1\n"),
         (ConsumeRustcArchive, "slug-locked-rustc-archive-v1\n"),
+        (
+            ConsumeRustToolsArchives,
+            "slug-locked-rust-tools-archives-v1\n",
+        ),
     ];
     for (goal, header) in goals {
         let parse =

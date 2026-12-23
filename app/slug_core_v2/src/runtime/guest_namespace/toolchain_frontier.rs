@@ -88,7 +88,7 @@ pub(super) async fn verify_missing(
 
 enum Progress {
     Reserved(toolchain_pair::Pair),
-    Rustc(toolchain_pair::Rustc),
+    Archives(toolchain_pair::Archives),
 }
 
 pub(super) struct Run {
@@ -97,16 +97,23 @@ pub(super) struct Run {
     known: RepositoryEnvironmentNameFrontier,
 }
 
+// In every case inspect the next complete request before stopping.
+fn limit(goal: ConfiguredGoal) -> Option<usize> {
+    match goal {
+        ConfiguredGoal::ConsumeToolchainPair => Some(0),
+        ConfiguredGoal::ConsumeRustcArchive => Some(1),
+        ConfiguredGoal::ConsumeRustToolsArchives => Some(rust_archive::COUNT),
+        _ => None,
+    }
+}
+
 impl Run {
     pub(super) fn reserve(
         command: &mut NativeDemandCommand<'_>,
         need: &SourcePreparationNeeds,
         goal: ConfiguredGoal,
     ) -> Result<Self, NativeDemandSessionError> {
-        if !matches!(
-            goal,
-            ConfiguredGoal::ConsumeToolchainPair | ConfiguredGoal::ConsumeRustcArchive
-        ) {
+        if limit(goal).is_none() {
             return Err(refused("unexpected_toolchain_permit"));
         }
         before(command)?;
@@ -130,12 +137,19 @@ impl Run {
         }
         match &self.progress {
             Progress::Reserved(pair) => pair.verify(command),
-            Progress::Rustc(rustc) => rustc.verify(command),
+            Progress::Archives(archives) => archives.verify(command),
         }
     }
 
-    // Only the drained original request can reach the writer. The compiler
-    // names stay pending through both the archive write and the next attempt.
+    pub(super) fn archives(&self) -> usize {
+        match &self.progress {
+            Progress::Reserved(_) => 0,
+            Progress::Archives(archives) => archives.len(),
+        }
+    }
+
+    // Each dispatch takes the complete original request. Recompute the
+    // root after each archive, even when the next call is also pinned.
     pub(super) fn advance(
         self,
         command: &mut NativeDemandCommand<'_>,
@@ -144,57 +158,72 @@ impl Run {
         scope: &source_service::SourceServiceScope,
     ) -> Result<Option<Self>, NativeDemandSessionError> {
         self.verify(command)?;
-        match self.progress {
-            Progress::Reserved(pair) => {
-                let demand = mixed_request(command, need, "TOOLCHAIN_PAIR")?;
-                if !pair.rust_request(command, demand) {
-                    return Err(refused("unexpected_toolchain_successor"));
-                }
-                rust_archive::verify(demand)?;
-                if goal == ConfiguredGoal::ConsumeToolchainPair {
-                    return Ok(None);
-                }
-                let prior = scope.snapshot();
-                if goal != ConfiguredGoal::ConsumeRustcArchive
-                    || command.progress_admitted_needs(need, false)?
-                        != NativeDemandProgress::Workspaces
-                {
-                    return Err(refused("unexpected_rustc_progress"));
-                }
-                let after = scope.snapshot();
-                // The same-command archive cache can avoid a second extraction.
-                // Even a hit must verify the complete compressed source again.
-                // rules-rust-073-toolchain-owner/native-inputs.json:207–212.
-                if after.source_attempts <= prior.source_attempts
-                    || after.transferred_bytes.checked_sub(prior.transferred_bytes)
-                        != Some(83_872_880)
-                {
-                    return Err(refused("unexpected_rustc_source_cost"));
-                }
-                eprintln!(
-                    "SLUG_LOCKED_RUSTC_SOURCE attempts={} transferred={} decoded={} written={}",
-                    after.source_attempts - prior.source_attempts,
-                    after.transferred_bytes - prior.transferred_bytes,
-                    after.decoded_bytes - prior.decoded_bytes,
-                    after.written_bytes - prior.written_bytes,
-                );
-                let rustc = pair.after_rustc(command, demand)?;
-                let next = Self {
-                    progress: Progress::Rustc(rustc),
-                    ..self
-                };
-                next.verify(command)?;
-                Ok(Some(next))
-            }
-            Progress::Rustc(rustc) => {
-                let demand = mixed_request(command, need, "RUSTC_ARCHIVE")?;
-                if !rustc.rust_request(command, demand) {
-                    return Err(refused("unexpected_rustc_successor"));
-                }
-                rust_archive::verify_successor(demand)?;
-                Ok(None)
-            }
+        let index = self.archives();
+        let stop = limit(goal).ok_or_else(|| refused("unexpected_toolchain_permit"))?;
+        if index > stop {
+            return Err(refused("excess_rust_archive"));
         }
+        let after = match index {
+            0 => "TOOLCHAIN_PAIR",
+            1 => "RUSTC_ARCHIVE",
+            rust_archive::COUNT => "RUST_TOOLS_ARCHIVES",
+            _ => "RUST_TOOL",
+        };
+        let demand = mixed_request(command, need, after)?;
+        let bound = match &self.progress {
+            Progress::Reserved(pair) => pair.rust_request(command, demand),
+            Progress::Archives(archives) => archives.rust_request(command, demand),
+        };
+        if !bound {
+            return Err(refused("unexpected_toolchain_successor"));
+        }
+        if index == rust_archive::COUNT {
+            rust_files::verify(command, demand)?;
+            eprintln!(
+                "SLUG_LOCKED_RUST_TOOLS_BUDGET attempts={} limit={}",
+                scope.snapshot().source_attempts,
+                scope.limits().source_attempts,
+            );
+            return Ok(None);
+        }
+        rust_archive::verify(demand, index)?;
+        if index == stop {
+            return Ok(None);
+        }
+        let size = rust_archive::size(index).ok_or_else(|| refused("unknown_tool_archive"))?;
+        let prior = scope.snapshot();
+        if command.progress_admitted_needs(need, false)? != NativeDemandProgress::Workspaces {
+            return Err(refused("unexpected_tool_archive_progress"));
+        }
+        let after = scope.snapshot();
+        // The reviewed offline profile has a digest-addressed entry for
+        // each tool. Reuse still verifies the entire compressed input.
+        let attempts = after.source_attempts - prior.source_attempts;
+        let transferred = after.transferred_bytes - prior.transferred_bytes;
+        let decoded = after.decoded_bytes - prior.decoded_bytes;
+        let written = after.written_bytes - prior.written_bytes;
+        if index == 0 {
+            eprintln!(
+                "SLUG_LOCKED_RUSTC_SOURCE attempts={attempts} transferred={transferred} decoded={decoded} written={written}"
+            );
+        } else {
+            eprintln!(
+                "SLUG_LOCKED_RUST_TOOL_SOURCE index={index} attempts={attempts} transferred={transferred} decoded={decoded} written={written}"
+            );
+        }
+        if attempts != 1 || transferred != size {
+            return Err(refused("unexpected_tool_archive_source_cost"));
+        }
+        let archives = match self.progress {
+            Progress::Reserved(pair) => pair.after_rustc(command, demand)?,
+            Progress::Archives(archives) => archives.after_archive(command, demand)?,
+        };
+        let next = Self {
+            progress: Progress::Archives(archives),
+            ..self
+        };
+        next.verify(command)?;
+        Ok(Some(next))
     }
 }
 
@@ -232,6 +261,14 @@ fn mixed_request<'a>(
         return Err(refused("unexpected_toolchain_successor"));
     }
     Ok(demand)
+}
+
+#[test]
+fn locked_rust_tools_archives_preserve_the_earlier_stops() {
+    assert_eq!(limit(ConfiguredGoal::ConsumePythonPaths), None);
+    assert_eq!(limit(ConfiguredGoal::ConsumeToolchainPair), Some(0));
+    assert_eq!(limit(ConfiguredGoal::ConsumeRustcArchive), Some(1));
+    assert_eq!(limit(ConfiguredGoal::ConsumeRustToolsArchives), Some(6));
 }
 
 #[test]

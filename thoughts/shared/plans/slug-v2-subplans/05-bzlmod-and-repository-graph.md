@@ -153,6 +153,18 @@ structurally when the writer binds its physical root, then pin the new
 record and its exact predecessor. Check the Clippy request against that
 record. Keep the C++ transcript empty and the environment unchanged.
 
+Only the installed diagnostic may retain up to three named inputs of
+at most 8 KiB each during the final read-only scan. Require the exact
+snapshot request, original scope and live sealed frame. Rehash before
+use. Missing credit or evidence takes the ordinary charged path. An
+explicit certificate takes precedence.
+
+The six-archive permit repeats the mixed request check and recomputes
+the root after each archive. Pin the source size and digest, operation
+and preceding record at every step. At operation six check the exact
+ordered file batch, including modes, the BUILD digest and absence of
+`BAZEL_RUST_STDLIB_LINKFLAGS`. Stop before applying the files.
+
 Locked archive acquisition checks the live offline command scope before
 and after I/O. The daemon retains its separate lifetime checks.
 

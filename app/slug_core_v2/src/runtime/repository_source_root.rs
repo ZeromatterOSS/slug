@@ -35,6 +35,8 @@ pub(in crate::runtime) struct RepositorySourceRoot {
     pub(super) origin_scope: Arc<SourceServiceScope>,
     anchor: MaterializationPathAnchor,
     verification_frames: Option<tree::RegularFileFrames>,
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    preview: Option<Box<tree::preview::Preview>>,
     _state_credit: ResourceCredit,
     _credit: ResourceCredit,
 }
@@ -255,6 +257,14 @@ impl RepositorySourceRoot {
             let preflight = credit.fd_metadata()?;
             self.validate_backing()?;
             let io = RootIo::new(&self.file, limits(self.reservation())?)?;
+            // A caller-supplied certificate always wins, even on a mismatch.
+            // The private preview cannot cross command or stage boundaries.
+            #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+            let certificate = certificate.or_else(|| {
+                let preview = self.preview.as_ref()?;
+                (stage.is_none() && Arc::ptr_eq(scope, &self.origin_scope))
+                    .then_some(&preview.epoch)
+            });
             let certified = certificate.filter(|_| {
                 self.verification_frames.is_some()
                     && self.frozen_archive_quota.is_some()
@@ -440,8 +450,15 @@ impl SourceRootBuilder {
             });
         self.check(scope, active)?;
         let io = RootIo::new(&self.file, limits(&self.reservation)?)?;
-        let captured =
-            tree::capture_native(&io, &self.reservation, &self.resources, scope, active)?;
+        let captured = tree::capture_native(
+            &io,
+            &self.reservation,
+            &self.resources,
+            scope,
+            active,
+            #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+            self.frozen_archive_quota.is_some(),
+        )?;
         #[cfg(all(test, feature = "native-probe-observer"))]
         if let Some(span) = capture_span {
             span.finish();
@@ -497,6 +514,8 @@ impl SourceRootBuilder {
             backing: self.backing,
             origin_scope: self.scope,
             anchor,
+            #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+            preview: verification_frames.as_ref().and(actual.preview),
             verification_frames,
             _state_credit: state_credit,
             _credit: credit,

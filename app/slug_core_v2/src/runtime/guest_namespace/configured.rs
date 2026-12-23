@@ -58,6 +58,8 @@ mod rule_environment;
 mod rule_source;
 #[path = "rust_archive.rs"]
 mod rust_archive;
+#[path = "rust_files.rs"]
+mod rust_files;
 #[path = "shell_load.rs"]
 mod shell_load;
 #[path = "shell_lookup.rs"]
@@ -526,7 +528,7 @@ pub(super) fn resume(
         python_config: None,
         python_paths: 0,
         toolchain_slots: 0,
-        rustc_archive: false,
+        rust_archives: 0,
     };
     loop {
         check(guard.command())?;
@@ -637,7 +639,7 @@ pub(super) fn resume(
             let next = pair.advance(command, &need, goal, scope)?;
             check(command)?;
             let Some(next) = next else { return Ok(receipt) };
-            receipt.rustc_archive = true;
+            receipt.rust_archives = next.archives();
             stage = Stage::ToolchainPair(run, next);
             continue;
         }

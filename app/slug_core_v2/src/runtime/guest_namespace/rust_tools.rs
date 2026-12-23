@@ -24,32 +24,7 @@ const VERSION: &str = "nightly/2025-09-14";
 // The tools call supplies dev_components=false and omits None arguments.
 fn expected() -> RepoSpec {
     let mut hashes = SmallMap::new();
-    for (tool, sha) in [
-        (
-            "cargo",
-            "cbc76e93946fb4658b692f9d71dbd4861f942b5b2bf6e34b072ba708d00e89e8",
-        ),
-        (
-            "clippy",
-            "98bb5375ef6648d6e59fe8558e12df854e73653db2b6c7ee8891ffa0336f7622",
-        ),
-        (
-            "llvm-tools",
-            "7302ec9a0447d5e21d918428b629a1d76ff934a562660e19b275fad707cf83dc",
-        ),
-        (
-            "rust-std",
-            "9a0a34cc7a11eb74f408ab7a5eafd063bcce3726c9bb89351ed7f2811fa35b1a",
-        ),
-        (
-            "rustc",
-            "0aa143cf401827874af7114f6466c0c87d4e31dfd6a2355c50db2e0c71bd45c7",
-        ),
-        (
-            "rustfmt",
-            "d9206e55ee07ae3ba9de7190142a8e422a72f300726fa8e094a6300c7128aa82",
-        ),
-    ] {
+    for (tool, sha) in super::super::rust_archive::hashes() {
         hashes.insert(
             Key::String(format!("2025-09-14/{tool}-nightly-{TRIPLE}.tar.xz").into()),
             Value::String(sha.into()),

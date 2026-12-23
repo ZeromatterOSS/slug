@@ -6,12 +6,12 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 
 ## Next check
 
-Verify the remaining five pinned tool archives under one separate
-permit. Apply Clippy, Cargo, rustfmt, LLVM tools and the Rust standard
-library in order. At each step verify the entire mixed request, issue it
-intact on the same writer and recompute the original root. Check every
-archive record and keep the C++ workspace and environment unchanged.
-Stop before the first file write or any unexpected request.
+Use a separate permit to apply the three pending Rust files as one
+batch. Verify the six preceding archive records and the complete mixed
+request, including all 29 missing C++ names, before dispatch. Check the
+three new records against their requests, leave the compiler workspace
+untouched and recompute the original root. Inspect the full next request
+before granting any further work.
 
 Keep the diagnostic test-only. Slug reads Java toolchain declarations
 in Rust. Never fetch a JDK or run Java to implement Slug.
@@ -61,8 +61,8 @@ identity before comparing the old rows. Coverage can vary between runs.
 
 ## Current result and next checks
 
-Clean `e1392459b` plus tree `a184169f9` resumed `cquery //app/slug_cli_v2:slug`
-in 22.73 s (Linux O3, 565 local objects). The [original root](../../../../app/slug_core_v2/src/runtime/guest_namespace/configured.rs)
+Clean `d347d5c80` plus tree `3481e146b` resumed `cquery //app/slug_cli_v2:slug`
+in 23.21 s (Linux O3, 565 local objects). The [original root](../../../../app/slug_core_v2/src/runtime/guest_namespace/configured.rs)
 requested `@@rules_rust++crate+slug_crates` at ordinal zero.
 The [writer](../../../../app/slug_core_v2/src/runtime/guest_namespace/file_writer.rs)
 completed 223 files in 30 batches. Each [batch](../../../../app/slug_core_v2/src/runtime/source_preparation/locked_query/hub_files.rs)
@@ -264,13 +264,27 @@ the extracted archive added no decoded or written bytes. The Rust
 transcript gained one record. The next root requested Clippy at index
 one with the same 29 C++ names. The compiler workspace was still empty.
 
+The first six-archive run exhausted the 64 source attempts just before
+the standard library. The [final scan](../../../../app/slug_core_v2/src/runtime/repository_source_root/tree/preview.rs)
+now retains up to three named rule inputs per snapshot under existing
+credit. The sealed reader verifies the frame and digest when the root
+requests the bytes. This saved five reads across C++, Apple and Kotlin.
+The full run used 60 of 64 attempts.
+
+The six-archive permit advanced through Clippy, Cargo, rustfmt, LLVM
+tools and the standard library. The writer verified 171,520,576 compressed
+bytes including Rustc. Each record extended the same transcript. At
+operation six, the [pending batch](../../../../app/slug_core_v2/src/runtime/guest_namespace/rust_files.rs)
+matched `WORKSPACE.bazel`, `BUILD.bazel` and the empty repository marker.
+No file was applied. All 29 C++ names were still pending.
+
 The same offline writer ran Query and Generate once each. The 903
 captured entries and `Cargo.Bazel.lock` (`b5283ccd…`) matched the hub,
 453 HTTP spokes and one Git spoke. The [route checks](../../../../app/slug_core_v2/src/runtime/source_preparation/locked_query/routes.rs)
 verified nine root imports and the hub, Linux x86-64 protoc and Git
 routes. Selection covered their observations, four watched inputs and
 two ordered warnings. Discard restored DICE and accepted state. A fresh
-request refused, as did the ordinary launcher (`5127ffe6…`, 8.01 s).
+request refused, as did the ordinary launcher (`d85cc11a…`, 8.02 s).
 
 Use the fixture above with the ordinary daemon constructor. These tests
 use `admission` (`1c2c7961…`) only for comparison. For each separate
@@ -311,6 +325,7 @@ policy file also pin its `<field>_sha256` in the manifest.
 | `installed_ordinary_consumes_locked_python_paths_and_discards` | `installed_locked_python_paths` | `python_paths_admission` `02915131…` | Through the unused Rust and C++ reservations |
 | `installed_ordinary_consumes_locked_toolchain_pair_and_discards` | `installed_locked_toolchain_pair` | `toolchain_pair_admission` `47df3af5…` | Both reservations, stopping before Rustc and the C++ environment |
 | `installed_ordinary_consumes_locked_rustc_archive_and_discards` | `installed_locked_rustc_archive` | `rustc_archive_admission` `c3b84225…` | Rustc archive, stopping before Clippy and the C++ environment |
+| `installed_ordinary_consumes_locked_rust_tools_archives_and_discards` | `installed_locked_rust_tools_archives` | `rust_tools_archives_admission` `925be216…` | All six Rust archives, stopping before file writes |
 
 Use the [reviewed policy](../../../../app/slug_core_v2/src/runtime/installed_cquery_admission.rs)
 with runtime rows and just the Query row for preparation. Prefix those
@@ -320,7 +335,7 @@ From handoff onward, prefix the full reviewed body with the exact
 header and LF. For these `installed_locked_<suffix>` modes, replace
 underscores in the suffix with hyphens and use `slug-locked-<suffix>-v1`
 (e.g. `slug-locked-proto-java-v1`). Check dispatch order and the receipt
-after discard and fresh refusal. All 712 altered policies stopped before
+after discard and fresh refusal. All 751 altered policies stopped before
 dispatch.
 
 Both calls from `@@rules_rust++crate` reached
@@ -331,11 +346,11 @@ matched 24 words with the workspace root from `MODULE.bazel` at 11 and
 Cargo and Rustc at 21 and 23. Both used the same config and splicing
 manifest at 5 and 7.
 
-Protected Cquery passed in 981.43 s (`a541757c…`). Both lanes covered 182
+Protected Cquery passed in 982.22 s (`275b951e…`). Both lanes covered 182
 SourceTargets. The 13 committed tag 26 pairs preserved the baseline's
-first 11 pairs (`9bdfedb2…`) and the unbatched run's first 11 (`9bdfedb2…`).
-Tag 24 and all seven sections agreed. Through pair 11, visits fell from
-37,434 to 31,797.
+first 6 pairs (`a3bf9436…`) and the unbatched run's first 8 (`8bbc621d…`).
+Tag 24 and all seven sections agreed. Through pair 8, visits fell from
+37,356 to 23,022.
 
 Clean `359edc589` plus tree `a04da2b2c` passed the
 [installed launcher qualification](../../../../tests/v2_fixture_support/installed_repository_qualification/README.md)
@@ -599,8 +614,9 @@ declarations across ten platforms. UV adds one incompatible registration.
 Kotlin loads the generated capabilities for its default toolchain. Swift
 loads 18 Xcode registrations. The root reads the generated Python
 configuration and all nine platform metadata and license modules. The
-Rust workspace contains the verified Rustc archive. The C++ workspace
-remains empty. Full graph completion and publication remain open.
+Rust workspace contains six verified archives. Its three generated files
+are pending and the C++ workspace remains empty. Full graph completion
+and publication remain open.
 
 The Stage 10 action graph comparison and isolated REAPI fixed point follow
 the configured correctness gate. See [bootstrap readiness][readiness].

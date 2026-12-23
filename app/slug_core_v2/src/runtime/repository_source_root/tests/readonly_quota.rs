@@ -1068,3 +1068,99 @@ fn native_source_certificate_reuses_manifest_frames_at_the_acquisition_limit() {
     ));
     fixture.actor.discard(fixture.token).unwrap();
 }
+
+#[cfg(feature = "installed-cquery-diagnostic")]
+#[test]
+#[ignore = "actual CLI Source freeze and first read at the acquisition limit"]
+fn native_source_preview_serves_only_the_named_leaf_after_sealing() {
+    use slug_workspace_v2::NormalizedAbsolutePath;
+    use slug_workspace_v2::PathObservationOperation;
+    use slug_workspace_v2::PathObservationResult;
+    use slug_workspace_v2::PathOperationResult;
+
+    use crate::runtime::dice::source_service::SourceCounter;
+    use crate::runtime::dice::source_service::SourceServiceError;
+    use crate::runtime::repository_root_io::read_work_for_test;
+
+    let workspace = tempfile::tempdir().unwrap();
+    for leaf in ["payload", "other"] {
+        std::fs::write(workspace.path().join(leaf), b"source bytes").unwrap();
+    }
+    let mut fixture = Fixture::new(workspace.path());
+    let scope = fixture.scope.clone();
+    let request = fixture.ticket.reservation().request().clone();
+    let (output, _, _, _) = scope
+        .with_source_preview(&request, &["payload"], || {
+            fixture.finalize(FrozenArchiveQuota::MINIMUM, Fault::None)
+        })
+        .unwrap();
+    let output = output.unwrap();
+    let anchor = output.receipt.root().anchor();
+    let leaf = |name: &str| {
+        PathObservationDemand::new(
+            anchor.namespace(),
+            NormalizedAbsolutePath::new(anchor.root().as_path().join(name)).unwrap(),
+            PathObservationOperation::FileBytes,
+        )
+    };
+    let selected = leaf("payload");
+    let other = leaf("other");
+    assert!(scope.source_preview(&request).is_none());
+    fixture
+        .actor
+        .adopt_source_snapshot(fixture.token, &fixture.ticket, output.receipt, &scope)
+        .unwrap();
+
+    // An explicit, incorrect certificate must take the ordinary charged path.
+    let wrong = PathObservationEpoch::new([(
+        selected.clone(),
+        PathObservationResult::FileBytes(PathOperationResult::Present(Arc::from(
+            b"wrong bytes!".as_slice(),
+        ))),
+    )])
+    .unwrap();
+    let prior = scope.snapshot();
+    let ordinary = fixture
+        .actor
+        .observe_native_certificate(
+            fixture.token,
+            [selected.clone()],
+            &wrong,
+            &mut |_| {},
+            &mut |_, _, _| {},
+        )
+        .unwrap();
+    assert_eq!(scope.snapshot().source_attempts, prior.source_attempts + 1);
+    assert_ne!(ordinary.get(&selected), wrong.get(&selected));
+
+    scope
+        .charge(
+            SourceCounter::SourceAttempts,
+            scope.limits().source_attempts - scope.snapshot().source_attempts,
+        )
+        .unwrap();
+    let before = scope.snapshot();
+    let work = read_work_for_test::begin();
+    let result = fixture
+        .actor
+        .observe_native(fixture.token, [selected.clone()])
+        .unwrap();
+    assert_eq!(result.get(&selected), ordinary.get(&selected));
+    assert!(matches!(result.get(&selected).unwrap().as_ref(),
+        PathObservationResult::FileBytes(PathOperationResult::Present(bytes))
+            if bytes.as_ref() == b"source bytes"
+    ));
+    assert_eq!(work.snapshot(), read_work_for_test::Snapshot::default());
+    assert_eq!(scope.snapshot().decoded_bytes, before.decoded_bytes);
+    drop(work);
+    // An identical body in a different leaf is still a new acquisition.
+    assert!(matches!(
+        fixture.actor.observe_native(fixture.token, [other]),
+        Err(
+            crate::runtime::repository_io::RepositorySessionError::SourceService(
+                SourceServiceError::Limit(SourceCounter::SourceAttempts)
+            )
+        )
+    ));
+    fixture.actor.discard(fixture.token).unwrap();
+}

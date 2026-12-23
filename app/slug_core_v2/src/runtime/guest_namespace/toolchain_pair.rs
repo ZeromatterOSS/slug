@@ -1,5 +1,5 @@
 //! One dispatch of the authenticated Rust and C++ reservations. Keep the
-//! original writer identities through the next configured-root attempt.
+//! original writer identities and each accepted archive through every retry.
 use slug_bzlmod_v2::RepositoryWorkspaceEpoch;
 use slug_bzlmod_v2::RepositoryWorkspaceMode;
 use slug_bzlmod_v2::RepositoryWorkspaceOperation;
@@ -129,15 +129,50 @@ impl Pair {
         Ok(())
     }
 
-    // Physical setup may rebuild the empty seed. Bind each request to its own
-    // initial state and compare only the index-zero request across that handoff.
-    fn completed(
+    pub(super) fn after_rustc(
         self,
+        command: &NativeDemandCommand<'_>,
+        demand: &RepositoryWorkspaceOperationDemand,
+    ) -> Result<Archives, NativeDemandSessionError> {
+        Archives::start(self).after_archive(command, demand)
+    }
+}
+
+// Each record owns its predecessor and successor. Keep the original record
+// allocations so a retry never needs to compare extracted archive bodies.
+pub(super) struct Archives {
+    pair: Pair,
+    records: Vec<Arc<RepositoryWorkspaceRecord>>,
+}
+
+impl Archives {
+    fn start(pair: Pair) -> Self {
+        Self {
+            pair,
+            records: Vec::with_capacity(rust_archive::COUNT),
+        }
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.records.len()
+    }
+
+    fn same_records(&self, records: &[Arc<RepositoryWorkspaceRecord>]) -> bool {
+        records.len() == self.len()
+            && self
+                .records
+                .iter()
+                .zip(records)
+                .all(|(pin, actual)| Arc::ptr_eq(pin, actual))
+    }
+
+    fn completed(
+        mut self,
         epoch: &RepositoryWorkspaceEpoch,
         offered: &RepositoryWorkspaceRequest,
-    ) -> Option<Rustc> {
-        let tx = self.bound(epoch)?;
-        let [record] = tx.records() else { return None };
+    ) -> Option<Self> {
+        let tx = self.pair.bound(epoch)?;
+        let (record, prefix) = tx.records().split_last()?;
         let RepositoryWorkspaceOperation::Archive(effect) = offered.operation() else {
             return None;
         };
@@ -145,54 +180,64 @@ impl Pair {
             return None;
         };
         let recorded = record.request();
-        if offered.index() != 0
-            || !Arc::ptr_eq(offered.reservation(), &self.rust.slot)
-            || !Arc::ptr_eq(offered.predecessor(), &self.rust.initial)
-            || !Arc::ptr_eq(recorded.reservation(), &self.rust.slot)
-            || !Arc::ptr_eq(recorded.predecessor(), tx.initial())
-            || recorded != offered
+        let rust = &self.pair.rust;
+        if self.len() >= rust_archive::COUNT
+            || !self.same_records(prefix)
+            || offered.index() != self.len()
+            || recorded.index() != self.len()
+            || !Arc::ptr_eq(offered.reservation(), &rust.slot)
+            || !Arc::ptr_eq(recorded.reservation(), &rust.slot)
+            || recorded.operation() != offered.operation()
             || tx.current().mode() != RepositoryWorkspaceMode::Archive
             || effect.expected_sha256() != Some(*digest)
         {
             return None;
         }
-        Some(Rustc {
-            pair: Pair {
-                rust: Pin::new(tx),
-                ..self
-            },
-            record: record.clone(),
-        })
+        // Physical setup can rebuild only the empty seed. All later requests
+        // must use the exact state retained by the preceding record.
+        if let Some(last) = self.records.last() {
+            if !Arc::ptr_eq(tx.initial(), &rust.initial)
+                || !Arc::ptr_eq(offered.predecessor(), last.next())
+                || !Arc::ptr_eq(recorded.predecessor(), last.next())
+            {
+                return None;
+            }
+        } else {
+            if !Arc::ptr_eq(offered.predecessor(), &rust.initial)
+                || !Arc::ptr_eq(recorded.predecessor(), tx.initial())
+                || tx.initial() != &rust.initial
+            {
+                return None;
+            }
+            self.pair.rust.initial = tx.initial().clone();
+        }
+        self.records.push(record.clone());
+        Some(self)
     }
 
-    pub(super) fn after_rustc(
+    pub(super) fn after_archive(
         self,
         command: &NativeDemandCommand<'_>,
         demand: &RepositoryWorkspaceOperationDemand,
-    ) -> Result<Rustc, NativeDemandSessionError> {
-        rust_archive::verify(demand)?;
+    ) -> Result<Self, NativeDemandSessionError> {
+        if self.len() >= rust_archive::COUNT {
+            return Err(refused("unexpected_rust_archive_count"));
+        }
+        rust_archive::verify(demand, self.len())?;
         let receipt = self
             .completed(command.current_workspace_epoch(), demand.request())
-            .ok_or_else(|| refused("wrong_rustc_archive_record"))?;
+            .ok_or_else(|| refused("wrong_rust_archive_record"))?;
         receipt.verify(command)?;
         Ok(receipt)
     }
-}
 
-// The immutable record owns the rebound predecessor and the exact successor.
-// Rechecking it never compares the extracted archive bodies.
-pub(super) struct Rustc {
-    pair: Pair,
-    record: Arc<RepositoryWorkspaceRecord>,
-}
-
-impl Rustc {
     fn current<'a>(
         &self,
         epoch: &'a RepositoryWorkspaceEpoch,
     ) -> Option<&'a RepositoryWorkspaceTranscript> {
         let tx = self.pair.bound(epoch)?;
-        (matches!(tx.records(), [only] if Arc::ptr_eq(only, &self.record))
+        (!self.records.is_empty()
+            && self.same_records(tx.records())
             && Arc::ptr_eq(tx.initial(), &self.pair.rust.initial))
         .then_some(tx)
     }
@@ -204,7 +249,7 @@ impl Rustc {
         if self.current(command.current_workspace_epoch()).is_none()
             || !self.pair.unpublished(command)
         {
-            return Err(refused("changed_rustc_archive_record"));
+            return Err(refused("changed_rust_archive_record"));
         }
         Ok(())
     }
@@ -337,27 +382,33 @@ mod tests {
         }
     }
 
-    #[test]
-    fn locked_rustc_archive_pins_the_rebound_seed_and_only_one_completion() {
+    fn archive(
+        rust: &RepositoryWorkspaceTranscript,
+        digest: Option<[u8; 32]>,
+        prefix: &str,
+    ) -> RepositoryWorkspaceRequest {
         use slug_bzlmod_v2::GeneratedRepositoryArchiveEffect;
         use slug_bzlmod_v2::GeneratedRepositoryArchiveFormat;
 
+        rust.request(RepositoryWorkspaceOperation::Archive(
+            GeneratedRepositoryArchiveEffect::new(
+                Arc::from(["https://example.test/rust.tar.xz".into()]),
+                digest,
+                prefix.into(),
+                GeneratedRepositoryArchiveFormat::TarXz,
+                "".into(),
+                "".into(),
+            )
+            .unwrap(),
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn locked_rustc_archive_pins_the_rebound_seed_and_only_one_completion() {
         let before = epochs()();
         let rust = &before.transcripts().unwrap()[1];
-        let offer = |digest, prefix: &str| {
-            rust.request(RepositoryWorkspaceOperation::Archive(
-                GeneratedRepositoryArchiveEffect::new(
-                    Arc::from(["https://example.test/rust.tar.xz".into()]),
-                    digest,
-                    prefix.into(),
-                    GeneratedRepositoryArchiveFormat::TarXz,
-                    "".into(),
-                    "".into(),
-                )
-                .unwrap(),
-            ))
-            .unwrap()
-        };
+        let offer = |digest, prefix: &str| archive(rust, digest, prefix);
         let digest = Some([17; 32]);
         let request = offer(digest, "rustc");
         let publish = |request| {
@@ -380,7 +431,7 @@ mod tests {
             request.predecessor()
         ));
         let complete = |epoch: &RepositoryWorkspaceEpoch, request: &RepositoryWorkspaceRequest| {
-            pins(&before).completed(epoch, request)
+            Archives::start(pins(&before)).completed(epoch, request)
         };
         assert!(complete(&before, &request).is_none());
         assert!(complete(&after, record.request()).is_none());
@@ -410,5 +461,59 @@ mod tests {
                 .unwrap();
             assert!(receipt.current(&advanced).is_none());
         }
+    }
+
+    #[test]
+    fn locked_rust_tools_archives_require_the_original_prefix_and_predecessor_through_six() {
+        let append = |epoch: &RepositoryWorkspaceEpoch| {
+            let rust = &epoch.transcripts().unwrap()[1];
+            let digest = [rust.records().len() as u8; 32];
+            let request = archive(rust, Some(digest), "tool");
+            let next = epoch
+                .complete(
+                    request.clone(),
+                    RepositoryWorkspaceResult::Archive(digest),
+                    RepositoryWorkspaceMode::Archive,
+                    rust.current().entries().to_vec(),
+                )
+                .unwrap();
+            (next, request)
+        };
+        let before = epochs()();
+        let (first, request) = append(&before);
+        let start = || {
+            Archives::start(pins(&before))
+                .completed(&first, &request)
+                .unwrap()
+        };
+        let (mut epoch, second) = append(&first);
+
+        // Replay from the same slot and seed. The states compare equal, but
+        // neither the earlier record nor its successor can substitute.
+        let (other_first, _) = append(&before);
+        let (other_epoch, foreign) = append(&other_first);
+        assert_eq!(second, foreign);
+        assert!(start().completed(&epoch, &foreign).is_none());
+        assert!(start().completed(&other_epoch, &second).is_none());
+        assert!(start().completed(&epoch, &request).is_none());
+
+        let mut receipt = start().completed(&epoch, &second).unwrap();
+        assert_eq!(receipt.len(), 2);
+        assert!(receipt.current(&other_epoch).is_none());
+        for expected in 3..=6 {
+            let (next, request) = append(&epoch);
+            assert!(
+                receipt
+                    .current(&epoch)
+                    .unwrap()
+                    .is_exact_next_request(&request)
+            );
+            assert!(receipt.current(&next).is_none());
+            receipt = receipt.completed(&next, &request).unwrap();
+            assert_eq!(receipt.len(), expected);
+            epoch = next;
+        }
+        let (seventh, request) = append(&epoch);
+        assert!(receipt.completed(&seventh, &request).is_none());
     }
 }
