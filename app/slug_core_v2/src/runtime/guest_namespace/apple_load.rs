@@ -11,16 +11,21 @@ use slug_loading_v2::CoercedAttributeValue;
 use slug_loading_v2::PackageTargetKind;
 use slug_loading_v2::package::NativeToolchainTarget;
 
+use super::registry_read::BaseFile;
 use super::*;
 use crate::runtime::dice::source_preparation::locked_query::APPLE_REPO;
 
-const MODULE: &str = "configs/platforms.bzl";
+pub(super) const PLATFORMS: BaseFile = BaseFile {
+    path: "configs/platforms.bzl",
+    len: 4_659,
+    sha256: "92cefa26d30a39a446627cbead20126a8fb57dedb209a3ed6468d2dc4a64df19",
+};
 const WILDCARD: &str = "@local_config_apple_cc_toolchains//:all";
 const COMPILERS: &str = "apple_support++apple_cc_configure_extension+local_config_apple_cc";
 // apple_support 1.24.2 crosstool/BUILD.toolchains expands each entry in
 // APPLE_PLATFORMS_CONSTRAINTS in insertion order, once per execution CPU.
 const EXEC: [&str; 2] = ["arm64", "x86_64"];
-const TARGETS: [(&str, &str, &str, &str); 18] = [
+pub(super) const TARGETS: [(&str, &str, &str, &str); 18] = [
     ("darwin_arm64", "macos", "arm64", "device"),
     ("darwin_arm64e", "macos", "arm64e", "device"),
     ("darwin_x86_64", "macos", "x86_64", "device"),
@@ -45,7 +50,7 @@ pub(super) fn pending_module(
     command: &NativeDemandCommand<'_>,
 ) -> Result<PathObservationDemand, NativeDemandSessionError> {
     let file = Profile::Apple
-        .issued_file(command, MODULE)
+        .issued_file(command, PLATFORMS.path)
         .map_err(refused)?;
     if command.path_observations.get(&file).is_some() {
         return Err(refused("reused_apple_module"));
@@ -65,7 +70,7 @@ pub(super) async fn verify(
     // Require the original configured root's first read in the generation
     // selected before the write, before consulting the package observation.
     if &Profile::Apple
-        .issued_file(command, MODULE)
+        .issued_file(command, PLATFORMS.path)
         .map_err(refused)?
         != file
     {
@@ -76,10 +81,7 @@ pub(super) async fn verify(
     else {
         return Err(refused("missing_configured_apple_module"));
     };
-    if bytes.len() != 4659
-        || hex::encode(Sha256::digest(bytes))
-            != "92cefa26d30a39a446627cbead20126a8fb57dedb209a3ed6468d2dc4a64df19"
-    {
+    if bytes.len() != PLATFORMS.len || hex::encode(Sha256::digest(bytes)) != PLATFORMS.sha256 {
         return Err(refused("changed_apple_module"));
     }
     let inventory = toolchain_load::registered_package(
@@ -169,7 +171,7 @@ fn loads(direct: &[BzlModuleIdentity], reachable: &[BzlModuleIdentity]) -> bool 
     direct == reachable
         && module.label == CanonicalLabel::parse("@@apple_support+//configs:platforms.bzl").unwrap()
         && module.source.archive_coordinate()
-            == Some((module.label.package().repo(), Path::new(MODULE)))
+            == Some((module.label.package().repo(), Path::new(PLATFORMS.path)))
 }
 
 fn declaration(
@@ -179,18 +181,13 @@ fn declaration(
     exec: &[CanonicalLabel],
     target: &[CanonicalLabel],
 ) -> bool {
-    let ([exec_os, exec_cpu], [os, cpu, apple, kind]) = (exec, target) else {
+    let [exec_os, exec_cpu] = exec else {
         return false;
     };
-    let Some(&(arch, system, processor, environment)) = TARGETS.get(index / EXEC.len()) else {
+    let Some(arch) = target_arch(index / EXEC.len(), target) else {
         return false;
     };
     let host = EXEC[index % EXEC.len()];
-    let matches = |label: &CanonicalLabel, repo: &str, package: &str, leaf: &str| {
-        label.package().repo().as_str() == repo
-            && label.package().package().as_str() == package
-            && label.target().as_str() == leaf
-    };
     name == format!("cc-toolchain-{arch}-{host}")
         && matches(
             implementation,
@@ -200,10 +197,25 @@ fn declaration(
         )
         && matches(exec_os, "platforms", "os", "macos")
         && matches(exec_cpu, "platforms", "cpu", host)
-        && matches(os, "platforms", "os", system)
+}
+
+fn matches(label: &CanonicalLabel, repo: &str, package: &str, leaf: &str) -> bool {
+    label.package().repo().as_str() == repo
+        && label.package().package().as_str() == package
+        && label.target().as_str() == leaf
+}
+
+// Both the C++ and Swift registrations enumerate this dictionary in order.
+pub(super) fn target_arch(index: usize, target: &[CanonicalLabel]) -> Option<&'static str> {
+    let [os, cpu, apple, kind] = target else {
+        return None;
+    };
+    let &(arch, system, processor, environment) = TARGETS.get(index)?;
+    (matches(os, "platforms", "os", system)
         && matches(cpu, "platforms", "cpu", processor)
         && matches(apple, "apple_support+", "constraints", "apple")
-        && matches(kind, "apple_support+", "constraints", environment)
+        && matches(kind, "apple_support+", "constraints", environment))
+    .then_some(arch)
 }
 
 #[test]
@@ -223,7 +235,7 @@ fn locked_apple_wildcard_binds_both_siblings_and_archive_alias() {
         label: CanonicalLabel::parse("@@apple_support+//configs:platforms.bzl").unwrap(),
         source: ModuleSourceOrigin::registry_archive(
             CanonicalRepoName::new("apple_support+").unwrap(),
-            Arc::new(MODULE.into()),
+            Arc::new(PLATFORMS.path.into()),
         )
         .unwrap(),
         repository_mapping: Arc::from([]),

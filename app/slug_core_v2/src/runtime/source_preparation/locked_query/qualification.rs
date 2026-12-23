@@ -66,6 +66,8 @@ pub(in crate::runtime::dice) struct ConfiguredReceipt {
     pub(in crate::runtime::dice) python_hub: Option<FileReceipt>,
     pub(in crate::runtime::dice) uv: Option<FileReceipt>,
     pub(in crate::runtime::dice) kotlin_capabilities: Option<FileReceipt>,
+    pub(in crate::runtime::dice) swift_env_names: usize,
+    pub(in crate::runtime::dice) swift_local: Option<FileReceipt>,
 }
 
 pub(in crate::runtime::dice) struct FileReceipt {

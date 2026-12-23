@@ -841,6 +841,7 @@ platform_checks! {
     installed_ordinary_consumes_locked_kotlin_and_discards => ConsumeKotlin, "kotlin";
     installed_ordinary_consumes_locked_kotlin_capabilities_and_discards => ConsumeKotlinCapabilities, "kotlin_capabilities";
     installed_ordinary_consumes_locked_swift_and_discards => ConsumeSwift, "swift";
+    installed_ordinary_consumes_locked_swift_local_and_discards => ConsumeSwiftLocal, "swift_local";
 }
 
 fn check_ordinary_platform(goal: ConfiguredGoal, suffix: &str) {
@@ -1011,6 +1012,19 @@ fn check_ordinary_platform(goal: ConfiguredGoal, suffix: &str) {
     if let Some(kotlin) = graph.kotlin_capabilities {
         assert_eq!((kotlin.files, kotlin.records, kotlin.batches), (4, 4, 4));
         detail.push_str(" kotlin_files=4 kotlin_batches=4 kotlin_snapshots=1 kotlin_toolchains=1");
+    }
+    assert_eq!(
+        graph.swift_local.is_some(),
+        goal >= ConfiguredGoal::ConsumeSwiftLocal
+    );
+    if let Some(swift) = graph.swift_local {
+        assert_eq!(graph.swift_env_names, 2);
+        assert_eq!((swift.files, swift.records, swift.batches), (1, 1, 1));
+        detail.push_str(
+            " swift_env_names=2 swift_misses=4 swift_files=1 swift_batches=1 swift_toolchains=18",
+        );
+    } else {
+        assert_eq!(graph.swift_env_names, 0);
     }
     println!(
         "SLUG_CONSUMED_{name} ordinals=0,1 entries={} repositories=455 watches={} events={} path_retries={} hub_ordinal={} files={} batches={} load=defs.bzl registry_reads={} host_files={} host_batches={} constraints=x86_64,linux{detail} discarded=true elapsed_ms={}",

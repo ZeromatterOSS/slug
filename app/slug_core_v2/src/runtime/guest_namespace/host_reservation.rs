@@ -62,7 +62,7 @@ mod kotlin;
 #[path = "python_registration.rs"]
 pub(super) mod python;
 #[path = "swift_reservation.rs"]
-mod swift;
+pub(super) mod swift;
 
 pub(super) const SWIFT_FILES: &[super::registry_read::BaseFile] = swift::DECLARATIONS;
 
@@ -347,6 +347,7 @@ async fn verify_selected(
             | Selection::JavaProxy
             | Selection::LocalJdk
             | Selection::RemoteJdk(_)
+            | Selection::Swift
     ) {
         let platform = tx
             .compute(&RepositoryPlatformKey::new(key.workspace().clone()))

@@ -114,6 +114,10 @@ Verify the patched Swift 3.1.2 archive and its five extension sources.
 Check the mapped local wildcard, all 11 imports and 15 calls. Keep
 the selected and generated `rules_shell` aliases distinct. Stop at the
 empty local configuration request before granting a writer.
+The local Swift permit requires the installed environment, four missing
+compiler paths and one executable BUILD. Check the three direct modules,
+the Xcode implementation and 18 Apple registrations without running a
+compiler or granting the next request.
 
 Locked archive acquisition checks the live offline command scope before
 and after I/O. The daemon retains its separate lifetime checks.

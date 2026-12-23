@@ -17,6 +17,8 @@ use crate::runtime::dice::source_preparation::locked_query::REMOTE_JDKS;
 mod apple_load;
 #[path = "cc_load.rs"]
 mod cc_load;
+#[path = "compiler_lookup.rs"]
+mod compiler_lookup;
 #[path = "file_writer.rs"]
 mod file_writer;
 #[path = "host_load.rs"]
@@ -29,8 +31,6 @@ mod hub_load;
 mod java_proxy_load;
 #[path = "jdk_load.rs"]
 mod jdk_load;
-#[path = "jdk_lookup.rs"]
-mod jdk_lookup;
 #[path = "kotlin_load.rs"]
 mod kotlin_load;
 #[path = "next_repository.rs"]
@@ -53,6 +53,8 @@ mod rule_source;
 mod shell_load;
 #[path = "shell_lookup.rs"]
 mod shell_lookup;
+#[path = "swift_load.rs"]
+mod swift_load;
 #[path = "toolchain_load.rs"]
 mod toolchain_load;
 #[path = "uv_load.rs"]
@@ -76,6 +78,7 @@ enum Stage {
     RemoteJdk(Writer, PathObservationDemand, usize),
     PythonHub(Writer, PathObservationDemand),
     Uv(Writer, PathObservationDemand),
+    SwiftLocal(Writer, PathObservationDemand),
 }
 
 // The transaction authenticates exactly the next step. Only the drained
@@ -98,6 +101,8 @@ enum Grant {
     PythonHub(usize),
     Uv,
     KotlinCapabilities,
+    SwiftLocal,
+    SwiftWrite,
 }
 
 impl Grant {
@@ -329,7 +334,7 @@ impl Stage {
                 }
             }
             Self::LocalJdk(_, _) if !need.workspace_operations().is_empty() => {
-                jdk_lookup::verify(tx, command).await?;
+                compiler_lookup::verify_javac(tx, command).await?;
                 return Ok(Grant::JdkWrite);
             }
             Self::RemoteJdk(writer, build, index) if writer.materialized => {
@@ -394,6 +399,19 @@ impl Stage {
             Self::Registry(Profile::RulesSwift, _) => {
                 next_repository::report_frontier(need, "SWIFT")?;
                 host_reservation::verify_swift(tx, command, need).await?;
+                if goal >= ConfiguredGoal::ConsumeSwiftLocal {
+                    rule_environment::require_swift_frontier(command)?;
+                    return Ok(Grant::SwiftLocal);
+                }
+            }
+            Self::SwiftLocal(writer, build) if writer.materialized => {
+                writer.check_stop(need)?;
+                next_repository::report_frontier(need, "SWIFT_LOCAL")?;
+                swift_load::verify(tx, command, &writer.reservation, build).await?;
+            }
+            Self::SwiftLocal(_, _) if !need.workspace_operations().is_empty() => {
+                compiler_lookup::verify_swift(tx, command).await?;
+                return Ok(Grant::SwiftWrite);
             }
             _ => {}
         }
@@ -443,6 +461,8 @@ pub(super) fn resume(
         python_hub: None,
         uv: None,
         kotlin_capabilities: None,
+        swift_env_names: 0,
+        swift_local: None,
     };
     loop {
         check(guard.command())?;
@@ -571,6 +591,20 @@ pub(super) fn resume(
                     return Err(refused("missing_javac_lookup"));
                 }
             }
+            Stage::SwiftLocal(writer, _) if !writer.materialized => {
+                if rule_environment::retry(
+                    command,
+                    &need,
+                    rule_environment::SWIFT,
+                    writer.receipt().records != 0,
+                    &mut receipt.swift_env_names,
+                )? {
+                    continue;
+                }
+                if !need.workspace_operations().is_empty() && !matches!(grant, Grant::SwiftWrite) {
+                    return Err(refused("missing_swift_lookup"));
+                }
+            }
             _ => {}
         }
         if let Stage::Hub(writer)
@@ -583,6 +617,7 @@ pub(super) fn resume(
         | Stage::LocalJdk(writer, _)
         | Stage::RemoteJdk(writer, _, _)
         | Stage::PythonHub(writer, _)
+        | Stage::SwiftLocal(writer, _)
         | Stage::Uv(writer, _) = &mut stage
             && !writer.materialized
         {
@@ -800,7 +835,21 @@ pub(super) fn resume(
                 }
                 grant.issue(Profile::RulesSwift, command, &need, &check)?
             }
-            Stage::Registry(Profile::RulesSwift, _) => return Ok(receipt),
+            Stage::Registry(Profile::RulesSwift, _) => {
+                if goal == ConfiguredGoal::ConsumeSwift {
+                    return Ok(receipt);
+                }
+                if !matches!(grant, Grant::SwiftLocal) {
+                    return Err(refused("missing_swift_local_grant"));
+                }
+                let writer = Writer::reserve(command, &need)?;
+                let build = writer.pending_file(command, locked_query::SWIFT_REPO, 14, "BUILD")?;
+                Stage::SwiftLocal(writer, build)
+            }
+            Stage::SwiftLocal(writer, _) => {
+                receipt.swift_local = Some(writer.receipt());
+                return Ok(receipt);
+            }
             Stage::FromArchive(_, Rule::Kotlin(_), None) => {
                 return Err(refused("missing_kotlin_snapshot"));
             }

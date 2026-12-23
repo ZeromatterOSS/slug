@@ -6,13 +6,13 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 
 ## Next check
 
-Continue at `@@rules_swift++non_module_deps+build_bazel_rules_swift_local_config`.
-Require the installed `CC` and `PATH` values. Check the pending names
-`Path` and `ProgramData`. Verify `swiftc.exe` and `swiftc` both miss
-before admitting the sole 0755 BUILD (1,094 bytes, `625aa6a7…`). Check
-the automatic marker, fresh package, three direct loads and Xcode
-registrations. Stop at the next request. Never run a compiler or grant a
-sibling as part of this check.
+Resume the request for `@@package_metadata+` 0.0.3 and 21 paths.
+Verify the issued `platforms/BUILD`. For each archive allow one
+verified request plus only the root's pending paths. Keep the request
+intact for ordinary progress. Check five fresh modules before admitting
+`@@rules_license+` 1.0.0 if requested next. Check its four modules, the
+three direct loads and the `:incompatible` constraint. Stop before the
+next grant.
 
 Keep the diagnostic test-only. Slug reads Java toolchain declarations
 in Rust. Never fetch a JDK or run Java to implement Slug.
@@ -62,8 +62,8 @@ identity before comparing the old rows. Coverage can vary between runs.
 
 ## Current result and next checks
 
-Clean `efb7ecc4f` plus tree `6e4c5562a` resumed `cquery //app/slug_cli_v2:slug`
-in 20.99 s (Linux O3, 565 local objects). The [original root](../../../../app/slug_core_v2/src/runtime/guest_namespace/configured.rs)
+Clean `5347af8c2` plus tree `c7a1fc163` resumed `cquery //app/slug_cli_v2:slug`
+in 21.63 s (Linux O3, 565 local objects). The [original root](../../../../app/slug_core_v2/src/runtime/guest_namespace/configured.rs)
 requested `@@rules_rust++crate+slug_crates` at ordinal zero.
 The [writer](../../../../app/slug_core_v2/src/runtime/guest_namespace/file_writer.rs)
 completed 223 files in 30 batches. Each [batch](../../../../app/slug_core_v2/src/runtime/source_preparation/locked_query/hub_files.rs)
@@ -157,7 +157,7 @@ to the generated module and the root's original reads.
 
 The [local JDK permit](../../../../app/slug_core_v2/src/runtime/guest_namespace/jdk_reservation.rs)
 matched 81 ordered calls and 46 imports across two modules. Only ordinal
-six advanced. With `JAVA_HOME` absent, both [javac lookups](../../../../app/slug_core_v2/src/runtime/guest_namespace/jdk_lookup.rs)
+six advanced. With `JAVA_HOME` absent, both [javac lookups](../../../../app/slug_core_v2/src/runtime/guest_namespace/compiler_lookup.rs)
 ended at missing leaves. Between the 0755 `WORKSPACE` and 0644 `BUILD.bazel`
 writes, [Exists](../../../../app/slug_core_v2/src/runtime/source_preparation/locked_query/jdk_files.rs)
 returned false for `nosystemjdk/bin/java` without changing the tree.
@@ -216,9 +216,13 @@ The [Swift archive](../../../../tests/v2_oracle/fixtures/configured-cli-authenti
 matched 3.1.2 with its version patch. Five fresh source reads and the
 [wildcard registration](../../../../app/slug_core_v2/src/runtime/guest_namespace/swift_reservation.rs)
 matched 11 imports and 15 calls. The generated `rules_shell` alias
-shadowed the selected module. After 301 path retries the root stopped
-at the empty local configuration request at ordinal 14, before any
-Swift writer or host lookup.
+shadowed the selected module. At ordinal 14 the [local configuration](../../../../app/slug_core_v2/src/runtime/guest_namespace/swift_load.rs)
+matched `CC` and `PATH` and verified that `Path` and `ProgramData` were
+absent. Neither `swiftc.exe` nor `swiftc` existed in either search root.
+One 0755 BUILD (1,094 bytes, `625aa6a7…`) and the automatic empty marker
+yielded a fresh package, three direct loads and 18 Xcode registrations.
+After 322 path retries the next request mixed one `package_metadata+`
+archive with 21 paths. It received no grant.
 
 The same offline writer ran Query and Generate once each. The 903
 captured entries and `Cargo.Bazel.lock` (`b5283ccd…`) matched the hub,
@@ -226,7 +230,7 @@ captured entries and `Cargo.Bazel.lock` (`b5283ccd…`) matched the hub,
 verified nine root imports and the hub, Linux x86-64 protoc and Git
 routes. Selection covered their observations, four watched inputs and
 two ordered warnings. Discard restored DICE and accepted state. A fresh
-request refused, as did the ordinary launcher (`d99ff6e0…`, 8.01 s).
+request refused, as did the ordinary launcher (`a2066e45…`, 8.03 s).
 
 Use the fixture above with the ordinary daemon constructor. These tests
 use `admission` (`1c2c7961…`) only for comparison. For each separate
@@ -260,6 +264,7 @@ policy file also pin its `<field>_sha256` in the manifest.
 | `installed_ordinary_consumes_locked_kotlin_and_discards` | `installed_locked_kotlin` | `kotlin_admission` `543663bb…` | Through the Kotlin archive and pending capabilities reservation |
 | `installed_ordinary_consumes_locked_kotlin_capabilities_and_discards` | `installed_locked_kotlin_capabilities` | `kotlin_capabilities_admission` `a55b2081…` | Through the generated capabilities and default Kotlin toolchain |
 | `installed_ordinary_consumes_locked_swift_and_discards` | `installed_locked_swift` | `swift_admission` `db27436e…` | Through the Swift archive and pending local configuration |
+| `installed_ordinary_consumes_locked_swift_local_and_discards` | `installed_locked_swift_local` | `swift_local_admission` `2fe45a03…` | Through the generated Swift package and Xcode registrations |
 
 Use the [reviewed policy](../../../../app/slug_core_v2/src/runtime/installed_cquery_admission.rs)
 with runtime rows and just the Query row for preparation. Prefix those
@@ -269,7 +274,7 @@ From handoff onward, prefix the full reviewed body with the exact
 header and LF. For these `installed_locked_<suffix>` modes, replace
 underscores in the suffix with hyphens and use `slug-locked-<suffix>-v1`
 (e.g. `slug-locked-proto-java-v1`). Check dispatch order and the receipt
-after discard and fresh refusal. All 467 altered policies stopped before
+after discard and fresh refusal. All 499 altered policies stopped before
 dispatch.
 
 Both calls from `@@rules_rust++crate` reached
@@ -280,11 +285,11 @@ matched 24 words with the workspace root from `MODULE.bazel` at 11 and
 Cargo and Rustc at 21 and 23. Both used the same config and splicing
 manifest at 5 and 7.
 
-Protected Cquery passed in 983 s (`cb145722…`). Both lanes covered 182
+Protected Cquery passed in 982.5 s (`44ac488c…`). Both lanes covered 182
 SourceTargets. The 13 committed tag 26 pairs preserved the baseline's
-first 6 pairs (`668ae038…`) and the unbatched run's first 8 (`cf23d2f1…`).
-Tag 24 and all seven sections agreed. Through pair 8, visits fell from
-37,499 to 23,165.
+first 11 pairs (`922acdfc…`) and the unbatched run's first 11 (`922acdfc…`).
+Tag 24 and all seven sections agreed. Through pair 11, visits fell from
+37,205 to 31,565.
 
 Clean `359edc589` plus tree `a04da2b2c` passed the
 [installed launcher qualification](../../../../tests/v2_fixture_support/installed_repository_qualification/README.md)
@@ -546,8 +551,8 @@ toolchain BUILD files, Java’s compatibility proxy, the missing-JDK fallback
 and all 37 generated registration packages. The Python hub loads 30
 declarations across ten platforms. UV adds one incompatible registration.
 Kotlin loads the generated capabilities for its default toolchain. Swift
-reaches its local configuration request. Full graph completion and
-publication remain open.
+loads 18 Xcode registrations. Full graph completion and publication
+remain open.
 
 The Stage 10 action graph comparison and isolated REAPI fixed point follow
 the configured correctness gate. See [bootstrap readiness][readiness].

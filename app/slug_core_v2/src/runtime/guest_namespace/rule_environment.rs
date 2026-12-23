@@ -33,6 +33,8 @@ const DISABLE_CC: &str = "BAZEL_DO_NOT_DETECT_CPP_TOOLCHAIN";
 pub(super) const CC: &[&str] = &[DISABLE_CC];
 pub(super) const SHELL: &[&str] = &["BAZEL_SH", "PATH", "WINDIR"];
 pub(super) const JDK: &[&str] = &["JAVA_HOME"];
+// rules_swift 3.1.2 swift_autoconfiguration.bzl:408–412, in frontier order.
+pub(super) const SWIFT: &[&str] = &["CC", "PATH", "Path", "ProgramData"];
 pub(super) const APPLE: &[&str] = &[
     "BAZEL_NO_APPLE_CPP_TOOLCHAIN",
     "BAZEL_USE_CPP_ONLY_TOOLCHAIN",
@@ -68,6 +70,39 @@ pub(super) fn require_jdk_search(
     if env.get("JAVA_HOME").is_some() || env.get("PATH").map(AsRef::as_ref) != Some("/usr/bin:/bin")
     {
         return Err(refused("unexpected_local_jdk_environment"));
+    }
+    Ok(())
+}
+
+fn require_swift_search(
+    env: &RepositoryEnvironmentSnapshot,
+) -> Result<(), NativeDemandSessionError> {
+    if env.get("CC").map(AsRef::as_ref) != Some("/usr/bin/gcc")
+        || env.get("PATH").map(AsRef::as_ref) != Some("/usr/bin:/bin")
+        || env.get("Path").is_some()
+        || env.get("ProgramData").is_some()
+    {
+        return Err(refused("unexpected_swift_environment"));
+    }
+    Ok(())
+}
+
+// Present names start known. A previously observed absence would also
+// be known, and must not silently shorten this rule's first request.
+fn swift_frontier(known: &RepositoryEnvironmentNameFrontier) -> bool {
+    SWIFT
+        .iter()
+        .copied()
+        .filter(|name| known.contains(name))
+        .eq(["CC", "PATH"])
+}
+
+pub(super) fn require_swift_frontier(
+    command: &NativeDemandCommand<'_>,
+) -> Result<(), NativeDemandSessionError> {
+    require_swift_search(&command.inputs.request.repository_environment)?;
+    if !swift_frontier(&command.repository_environment_frontier) {
+        return Err(refused("unexpected_swift_frontier"));
     }
     Ok(())
 }
@@ -311,6 +346,53 @@ fn locked_jdk_environment_requires_absent_home_and_the_reviewed_path() {
     assert_eq!(count(&["JAVA_HOME"]), Some(1));
     assert_eq!(count(&["JAVA_HOME", "PATH"]), None);
     assert_eq!(count(&["JDK_HOME"]), None);
+}
+
+#[test]
+fn locked_swift_environment_requires_the_reviewed_values_and_two_fresh_absences() {
+    use slug_bzlmod_v2::NeedRepositoryEnvironmentNames;
+    use slug_bzlmod_v2::RepositoryEnvironmentEntry as Entry;
+
+    let cc = Entry::new("CC", "/usr/bin/gcc");
+    let path = Entry::new("PATH", "/usr/bin:/bin");
+    let snapshot = |rows: Vec<Entry>| RepositoryEnvironmentSnapshot::from_canonical(rows).unwrap();
+    let env = snapshot(vec![cc.clone(), path.clone()]);
+    assert!(require_swift_search(&env).is_ok());
+    for rows in [
+        vec![path.clone()],
+        vec![cc.clone()],
+        vec![Entry::new("CC", "/usr/bin/clang"), path.clone()],
+        vec![cc.clone(), Entry::new("PATH", "/bin:/usr/bin")],
+        vec![cc.clone(), path.clone(), Entry::new("Path", "")],
+        vec![cc, path, Entry::new("ProgramData", "")],
+    ] {
+        assert!(require_swift_search(&snapshot(rows)).is_err());
+    }
+
+    let known = env.present_name_frontier();
+    let names = |keys: &[&str]| {
+        RepositoryEnvironmentNameFrontier::from_unsorted(keys.iter().map(|name| (*name).into()))
+    };
+    assert!(swift_frontier(&known));
+    assert!(swift_frontier(&known.union(&names(&["JAVA_HOME"]))));
+    assert!(!swift_frontier(&names(&["PATH"])));
+    assert!(!swift_frontier(&names(&["CC"])));
+    let workspace = NormalizedAbsolutePath::new("/workspace").unwrap();
+    let count = |keys: &[&str]| {
+        let need = SourcePreparationNeeds::environment(
+            NeedRepositoryEnvironmentNames::new(workspace.clone(), names(keys)).unwrap(),
+        );
+        missing_count(SWIFT, &workspace, &known, &need)
+    };
+    let missing = ["Path", "ProgramData"];
+    assert_eq!(count(&missing), Some(2));
+    assert_eq!(count(SWIFT), None);
+    assert_eq!(count(&["CC", "Path", "ProgramData"]), None);
+    for key in missing {
+        assert_eq!(count(&[key]), None);
+        assert!(!swift_frontier(&known.union(&names(&[key]))));
+    }
+    assert!(complete(SWIFT, &known.union(&names(&missing))));
 }
 
 #[test]

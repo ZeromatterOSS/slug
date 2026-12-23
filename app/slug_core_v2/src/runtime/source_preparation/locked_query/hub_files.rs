@@ -58,6 +58,12 @@ mod remote_jdk;
 pub(in crate::runtime::dice) use remote_jdk::REMOTE_JDKS;
 pub(in crate::runtime::dice) use remote_jdk::RemoteJdk;
 
+#[path = "swift_files.rs"]
+mod swift_files;
+pub(in crate::runtime::dice) use swift_files::SWIFT_REPO;
+pub(in crate::runtime::dice) use swift_files::verify_swift_build;
+pub(in crate::runtime::dice) use swift_files::verify_swift_spec;
+
 #[path = "uv.rs"]
 mod uv;
 pub(in crate::runtime::dice) use uv::UV_BUILD;
@@ -260,6 +266,7 @@ enum Files<'a> {
     JavaProxy,
     PythonHub,
     Kotlin,
+    Swift,
     RemoteJdk {
         repo: &'static str,
         build: &'a str,
@@ -277,6 +284,7 @@ impl Files<'_> {
             | Self::Toolchains
             | Self::Cc
             | Self::Shell
+            | Self::Swift
             | Self::Apple
             | Self::JavaProxy
             | Self::RemoteJdk { .. } => 0o755,
@@ -343,6 +351,10 @@ fn files(transcript: &RepositoryWorkspaceTranscript) -> Check<Files<'_>> {
             verify_kotlin_spec(spec)?;
             Ok(Files::Kotlin)
         }
+        SWIFT_REPO if reservation.ordinal() == 14 => {
+            verify_swift_spec(spec)?;
+            Ok(Files::Swift)
+        }
         super::TOOLCHAINS_REPO if reservation.ordinal() == super::TOOLCHAINS_ORDINAL => {
             super::verify_toolchains_spec(spec)?;
             Ok(Files::Toolchains)
@@ -391,7 +403,12 @@ fn verify_file<'a>(
         Files::AutomaticBoundary { writes, .. } => {
             *writes.get(index).ok_or("unexpected_generated_file_index")?
         }
-        Files::Toolchains | Files::Shell | Files::Apple | Files::JavaProxy | Files::PythonHub => {
+        Files::Toolchains
+        | Files::Shell
+        | Files::Swift
+        | Files::Apple
+        | Files::JavaProxy
+        | Files::PythonHub => {
             let (path, body) = file()?;
             let digest = || {
                 let mut hash = Sha256::new();
@@ -400,6 +417,8 @@ fn verify_file<'a>(
             };
             if matches!(files, Files::Shell) {
                 verify_shell_file(index, path, body.len(), digest)?;
+            } else if matches!(files, Files::Swift) {
+                swift_files::verify_file(index, path, body.len(), digest)?;
             } else if matches!(files, Files::Apple) {
                 apple_files::verify_file(index, path, body.len(), digest)?;
             } else if matches!(files, Files::JavaProxy) {
@@ -504,7 +523,7 @@ pub(in crate::runtime::dice) fn verify_realization(
         Files::Toolchains => (TOOLCHAIN_FILES.len(), false),
         Files::RemoteJdk { .. } => (2, false),
         Files::AutomaticBoundary { writes, .. } => (writes.len(), true),
-        Files::Cc | Files::Shell | Files::Apple => (1, true),
+        Files::Cc | Files::Shell | Files::Swift | Files::Apple => (1, true),
         Files::JavaProxy => (2, true),
         Files::PythonHub => (3, true),
         Files::Kotlin => (4, false),

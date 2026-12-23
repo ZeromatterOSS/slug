@@ -1,18 +1,18 @@
 //! rules_swift 3.1.2 registers only the local configuration. The other
 //! fourteen calls witness the owner and never authorize archive acquisition.
+use slug_bzlmod_v2::HostSelectedRegistrationPatterns;
 use slug_bzlmod_v2::HostSelectedRegistrationPatternsObservationKey;
 use slug_bzlmod_v2::RepoRuleId;
 use slug_loading_v2::HostSelectedExtensionOwnerCertificate;
 
 use super::super::registry_read::BaseFile;
 use super::*;
+pub(super) use crate::runtime::dice::source_preparation::locked_query::SWIFT_REPO as REPO;
+use crate::runtime::dice::source_preparation::locked_query::verify_swift_spec;
 
 pub(super) const OWNER: &str = "rules_swift++non_module_deps";
 pub(super) const NAME: &str = "build_bazel_rules_swift_local_config";
-pub(super) const REPO: &str = "rules_swift++non_module_deps+build_bazel_rules_swift_local_config";
 const EXTENSION: &str = "@@rules_swift+//swift:extensions.bzl";
-const CONFIG: &str = "@@rules_swift+//swift/internal:swift_autoconfiguration.bzl";
-const RULE: &str = "swift_autoconfiguration";
 const HTTP: &str = "@@bazel_tools//tools/build_defs/repo:http.bzl";
 const PATTERN: &str = "@build_bazel_rules_swift_local_config//:all";
 
@@ -82,6 +82,12 @@ pub(super) async fn verify_registration(
         .as_ref()
         .as_ref()
         .map_err(|_| "registration")?;
+    registration(selected)
+}
+
+pub(in super::super) fn registration(
+    selected: &HostSelectedRegistrationPatterns,
+) -> Result<(), &'static str> {
     let alias = ApparentRepoName::new(NAME).unwrap();
     if !registered(selected.toolchains().map(|row| {
         (
@@ -156,9 +162,7 @@ fn extension<'a>(
 }
 
 pub(super) fn local_config(spec: &RepoSpec) -> bool {
-    spec.rule_id.bzl_file == CanonicalLabel::parse(CONFIG).unwrap()
-        && spec.rule_id.rule_name == RULE
-        && spec.attributes.is_empty()
+    verify_swift_spec(spec).is_ok()
 }
 
 pub(super) fn verify_calls(
@@ -241,6 +245,8 @@ fn locked_swift_reservation_requires_fourteen_archives_then_empty_local_config()
 
     use slug_bzlmod_v2::OverrideAttributeValue;
 
+    const CONFIG: &str = "@@rules_swift+//swift/internal:swift_autoconfiguration.bzl";
+    const RULE: &str = "swift_autoconfiguration";
     let spec = |source, symbol: &str| RepoSpec {
         rule_id: RepoRuleId {
             bzl_file: CanonicalLabel::parse(source).unwrap(),

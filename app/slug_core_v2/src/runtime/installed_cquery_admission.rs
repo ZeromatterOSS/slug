@@ -60,6 +60,7 @@ pub(super) enum ConfiguredGoal {
     ConsumeKotlin,
     ConsumeKotlinCapabilities,
     ConsumeSwift,
+    ConsumeSwiftLocal,
 }
 
 pub(super) struct InstalledCqueryAdmission {
@@ -343,6 +344,10 @@ impl InstalledCqueryAdmission {
                 "slug-locked-swift-v1\n",
                 "missing locked swift authorization",
             ),
+            ConsumeSwiftLocal => (
+                "slug-locked-swift-local-v1\n",
+                "missing locked swift local authorization",
+            ),
         };
         let body = bytes.strip_prefix(prefix.as_bytes()).context(reason)?;
         Self::parse_locked_pair(body, expected)
@@ -576,6 +581,7 @@ fn locked_pair_launch_requires_its_own_envelope_and_both_pins() {
             "slug-locked-kotlin-capabilities-v1\n",
         ),
         (ConsumeSwift, "slug-locked-swift-v1\n"),
+        (ConsumeSwiftLocal, "slug-locked-swift-local-v1\n"),
     ];
     for (goal, header) in goals {
         let parse =
