@@ -216,6 +216,12 @@ the same two toolchain histories. Verify the second request against
 that successor and stop before dispatch. The two calls come from
 `unix_cc_configure.bzl` lines 333 and 377 of `rules_cc` 0.2.17.
 
+The compiler tools permit adds a fresh result at index 4. Preserve
+both probes and their distinct predecessors. Check the 12 tool searches
+in order against the original Host observations. Verify executable
+targets through symlinks and require actual misses before fallback.
+Stop at the first anchored stat of `validate_static_library.sh.tpl`.
+
 Locked archive acquisition checks the live offline command scope before
 and after I/O. The daemon retains its separate lifetime checks.
 

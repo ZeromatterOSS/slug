@@ -26,6 +26,10 @@ mod compiler_frontier;
 mod compiler_inputs;
 #[path = "compiler_lookup.rs"]
 mod compiler_lookup;
+#[path = "compiler_search.rs"]
+mod compiler_search;
+#[path = "compiler_template.rs"]
+mod compiler_template;
 #[path = "file_writer.rs"]
 mod file_writer;
 #[path = "host_load.rs"]
@@ -134,6 +138,8 @@ enum Grant {
     PythonReservation(Arc<RepositoryMaterializationRequest>),
     PythonArchive,
     PythonComplete,
+    CompilerTool(PathObservationDemand),
+    CompilerTemplate,
 }
 
 impl Grant {
@@ -475,9 +481,10 @@ impl Stage {
                 }
             }
             Self::ToolchainPair(run, pair) => {
-                pair.observe(tx, command, need).await?;
+                let grant = pair.observe(tx, command, need).await?;
                 toolchain_frontier::verify_missing(tx, command).await?;
                 run.recheck(tx, command, Some(need)).await?;
+                return Ok(grant);
             }
             Self::SwiftLocal(_, _) if !need.workspace_operations().is_empty() => {
                 compiler_lookup::verify_swift(tx, command).await?;
@@ -541,6 +548,7 @@ pub(super) fn resume(
         rust_generation: false,
         rust_package_paths: 0,
         compiler_inputs: None,
+        compiler_paths: 0,
     };
     loop {
         check(guard.command())?;
@@ -642,12 +650,31 @@ pub(super) fn resume(
                 continue;
             }
         }
-        // The very next root result belongs to the pair. Never route it
-        // through ordinary path progress, including a path-only successor.
+        // Only the resolver's exact next Host metadata fact can advance the
+        // tool search. As for PythonPaths, refresh the full certificate at
+        // the boundary, before accepting the stop or any subsequent effect.
         if let Stage::ToolchainPair(run, pair) = stage {
+            if let Grant::CompilerTool(demand) = grant {
+                pair.verify_search(guard.command(), goal)?;
+                compiler_frontier::progress(guard, &need, &demand, scope, receipt.compiler_paths)?;
+                pair.verify_search(guard.command(), goal)?;
+                check(guard.command())?;
+                receipt.compiler_paths += 1;
+                receipt.path_retries += 1;
+                stage = Stage::ToolchainPair(run, pair);
+                continue;
+            }
             let command = guard.command.as_mut().expect("live configured command");
             refresh(command, scope.work_deadline())?;
             check(command)?;
+            if matches!(grant, Grant::CompilerTemplate) {
+                pair.verify_search(command, goal)?;
+                eprintln!(
+                    "SLUG_LOCKED_COMPILER_TOOLS_STOP tools=12 paths={} records=5 template_read=false",
+                    receipt.compiler_paths
+                );
+                return Ok(receipt);
+            }
             let next = pair.advance(command, &need, goal, scope)?;
             check(command)?;
             let Some(next) = next else { return Ok(receipt) };

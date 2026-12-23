@@ -79,6 +79,7 @@ pub(super) enum ConfiguredGoal {
     ConsumeRustToolsTargets,
     ConsumeCompilerInputs,
     ConsumeCompilerProbe,
+    ConsumeCompilerTools,
 }
 
 pub(super) struct InstalledCqueryAdmission {
@@ -427,9 +428,13 @@ impl InstalledCqueryAdmission {
                 "slug-locked-compiler-probe-v1\n",
                 "missing locked compiler probe authorization",
             ),
+            ConsumeCompilerTools => (
+                "slug-locked-compiler-tools-v1\n",
+                "missing locked compiler tools authorization",
+            ),
         };
         let body = bytes.strip_prefix(prefix.as_bytes()).context(reason)?;
-        let body = if goal == ConsumeCompilerProbe {
+        let body = if matches!(goal, ConsumeCompilerProbe | ConsumeCompilerTools) {
             compiler_probe::authorize(body, environment)?
         } else {
             body
@@ -641,6 +646,7 @@ fn locked_pair_launch_requires_its_own_envelope_and_both_pins() {
     let launch = bytes(LAUNCH, &rows);
     let owner = bytes("slug-locked-owner-v1\n", &rows);
     let (environment, probe) = compiler_probe::fixture();
+    let tools = probe.replace("compiler-probe-v1", "compiler-tools-v1");
     use ConfiguredGoal::*;
     let goals = [
         (ObserveReservation, "slug-locked-configured-v1\n"),
@@ -703,6 +709,7 @@ fn locked_pair_launch_requires_its_own_envelope_and_both_pins() {
         ),
         (ConsumeCompilerInputs, "slug-locked-compiler-inputs-v1\n"),
         (ConsumeCompilerProbe, probe.as_str()),
+        (ConsumeCompilerTools, tools.as_str()),
     ];
     // The parser borrows static bytes. Allocate each positive input once
     // even though every other admission must reject it.

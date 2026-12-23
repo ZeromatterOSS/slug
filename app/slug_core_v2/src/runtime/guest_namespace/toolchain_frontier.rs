@@ -118,7 +118,8 @@ fn path_limit(goal: ConfiguredGoal) -> Option<usize> {
         ConfiguredGoal::ConsumeRustToolsLibraries => Some(rust_package::LIBRARIES_END),
         ConfiguredGoal::ConsumeRustToolsTargets
         | ConfiguredGoal::ConsumeCompilerInputs
-        | ConfiguredGoal::ConsumeCompilerProbe => Some(rust_package::TARGETS_END),
+        | ConfiguredGoal::ConsumeCompilerProbe
+        | ConfiguredGoal::ConsumeCompilerTools => Some(rust_package::TARGETS_END),
         _ => None,
     }
 }
@@ -180,12 +181,12 @@ impl Run {
         tx: &mut dice::DiceTransaction,
         command: &NativeDemandCommand<'_>,
         need: &SourcePreparationNeeds,
-    ) -> Result<(), NativeDemandSessionError> {
+    ) -> Result<Grant, NativeDemandSessionError> {
         let segments = match self.package_paths {
             rust_package::GLOB_END => &rust_glob::SEGMENTS[..1],
             rust_package::LIBRARIES_END => &rust_glob::SEGMENTS[..rust_glob::LIBRARY_SEGMENTS],
             rust_package::TARGETS_END => &rust_glob::SEGMENTS[..],
-            _ => return self.verify(command),
+            _ => return self.verify(command).map(|()| Grant::None),
         };
         self.verify_environment(command)?;
         let request = self
@@ -202,7 +203,28 @@ impl Run {
             return compiler.observe(tx, command, &self.rust, need).await;
         }
         compiler_environment::verify(command, need)?;
-        verify_package_request(live, &command.path_observations, self.package_paths, need)
+        verify_package_request(live, &command.path_observations, self.package_paths, need)?;
+        Ok(Grant::None)
+    }
+
+    pub(super) fn verify_search(
+        &self,
+        command: &NativeDemandCommand<'_>,
+        goal: ConfiguredGoal,
+    ) -> Result<(), NativeDemandSessionError> {
+        if goal != ConfiguredGoal::ConsumeCompilerTools
+            || self.package_paths != rust_package::TARGETS_END
+            || self.compiler_inputs() != Some((29, 5))
+            || !self.rust.compiler_probes_complete(command)
+        {
+            return Err(refused("unexpected_compiler_search"));
+        }
+        self.verify(command)?;
+        let request = self
+            .issued
+            .as_ref()
+            .ok_or_else(|| refused("unissued_rust_tools"))?;
+        verify_native_owner(command, request, self.rust.generation(command, request)?)
     }
 
     pub(super) fn compiler_inputs(&self) -> Option<(usize, usize)> {
@@ -292,7 +314,9 @@ impl Run {
             if Some(self.package_paths) == paths {
                 if !matches!(
                     goal,
-                    ConfiguredGoal::ConsumeCompilerInputs | ConfiguredGoal::ConsumeCompilerProbe
+                    ConfiguredGoal::ConsumeCompilerInputs
+                        | ConfiguredGoal::ConsumeCompilerProbe
+                        | ConfiguredGoal::ConsumeCompilerTools
                 ) {
                     return Ok(None);
                 }

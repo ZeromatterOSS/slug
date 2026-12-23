@@ -857,6 +857,7 @@ platform_checks! {
     installed_ordinary_consumes_locked_rust_tools_targets_and_discards => ConsumeRustToolsTargets, "rust_tools_targets";
     installed_ordinary_consumes_locked_compiler_inputs_and_discards => ConsumeCompilerInputs, "compiler_inputs";
     installed_ordinary_consumes_locked_compiler_probe_and_discards => ConsumeCompilerProbe, "compiler_probe";
+    installed_ordinary_consumes_locked_compiler_tools_and_discards => ConsumeCompilerTools, "compiler_tools";
 }
 
 fn check_ordinary_platform(goal: ConfiguredGoal, suffix: &str) {
@@ -1087,7 +1088,8 @@ fn check_ordinary_platform(goal: ConfiguredGoal, suffix: &str) {
         | ConfiguredGoal::ConsumeRustToolsLibraries
         | ConfiguredGoal::ConsumeRustToolsTargets
         | ConfiguredGoal::ConsumeCompilerInputs
-        | ConfiguredGoal::ConsumeCompilerProbe => (6, 3),
+        | ConfiguredGoal::ConsumeCompilerProbe
+        | ConfiguredGoal::ConsumeCompilerTools => (6, 3),
         ConfiguredGoal::ConsumeRustToolsArchives => (6, 0),
         ConfiguredGoal::ConsumeRustcArchive => (1, 0),
         _ => (0, 0),
@@ -1113,6 +1115,7 @@ fn check_ordinary_platform(goal: ConfiguredGoal, suffix: &str) {
                 | ConfiguredGoal::ConsumeRustToolsTargets
                 | ConfiguredGoal::ConsumeCompilerInputs
                 | ConfiguredGoal::ConsumeCompilerProbe
+                | ConfiguredGoal::ConsumeCompilerTools
         )
     );
     if graph.rust_generation {
@@ -1124,14 +1127,21 @@ fn check_ordinary_platform(goal: ConfiguredGoal, suffix: &str) {
         ConfiguredGoal::ConsumeRustToolsLibraries => 24,
         ConfiguredGoal::ConsumeRustToolsTargets
         | ConfiguredGoal::ConsumeCompilerInputs
-        | ConfiguredGoal::ConsumeCompilerProbe => 37,
+        | ConfiguredGoal::ConsumeCompilerProbe
+        | ConfiguredGoal::ConsumeCompilerTools => 37,
         _ => 0,
     };
     assert_eq!(graph.rust_package_paths, paths);
     if paths > 0 {
         detail.push_str(&format!(" rust_package_paths={paths}"));
     }
-    if goal == ConfiguredGoal::ConsumeCompilerProbe {
+    if goal == ConfiguredGoal::ConsumeCompilerTools {
+        assert_eq!(graph.compiler_inputs, Some((29, 5)));
+        detail.push_str(&format!(
+            " compiler_env_names=29 compiler_records=5 compiler_probes=2 compiler_paths={}",
+            graph.compiler_paths
+        ));
+    } else if goal == ConfiguredGoal::ConsumeCompilerProbe {
         assert_eq!(graph.compiler_inputs, Some((29, 4)));
         detail.push_str(" compiler_env_names=29 compiler_records=4 compiler_probes=1");
     } else if goal == ConfiguredGoal::ConsumeCompilerInputs {
@@ -1140,6 +1150,10 @@ fn check_ordinary_platform(goal: ConfiguredGoal, suffix: &str) {
     } else {
         assert_eq!(graph.compiler_inputs, None);
     }
+    assert_eq!(
+        graph.compiler_paths != 0,
+        goal == ConfiguredGoal::ConsumeCompilerTools
+    );
     println!(
         "SLUG_CONSUMED_{name} ordinals=0,1 entries={} repositories=455 watches={} events={} path_retries={} hub_ordinal={} files={} batches={} load=defs.bzl registry_reads={} host_files={} host_batches={} constraints=x86_64,linux{detail} discarded=true elapsed_ms={}",
         generated.entries,

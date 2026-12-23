@@ -6,17 +6,13 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 
 ## Next check
 
-Use a separate permit for the second `/usr/bin/gcc -v`. Require a fresh
-Process result at index 4, unchanged entries and source bindings,
-and two successful probes. Recheck the environment, both transcripts
-and the loaded Rust package. Preserve both earlier compiler stops.
-
-Follow the 12 Unix tool searches from `gcov` through `c++filt`
-(`unix_cc_configure.bzl` lines 62–87 and 380–438). Match each original
-Host metadata request to the resolver's next missing fact. Distinguish
-executable hits from fallback spellings. Recheck `c++filt` then `nm`.
-Stop at the first authenticated request for `validate_static_library.sh.tpl`
-on the existing `rules_cc` snapshot, before reading its contents.
+Use a separate test permit for the three Unix scripts. On the same
+`rules_cc` snapshot, verify the ordered stat and byte reads for
+`validate_static_library.sh`, `cc_wrapper.sh` and `deps_scanner_wrapper.sh`.
+Check the selected tool spellings, exact source and output digests,
+substitutions and executable modes before each write. Preserve both
+probes, bindings, prior files and the Rust package. Check the complete
+eight-argument LLD request at index 8 and stop before execution.
 
 Keep the diagnostic test-only. Slug reads Java toolchain declarations
 in Rust. Never fetch a JDK or run Java to implement Slug.
@@ -66,8 +62,8 @@ identity before comparing the old rows. Coverage can vary between runs.
 
 ## Current result and next checks
 
-Clean `156b1a949` plus tree `321646f8c` resumed `cquery //app/slug_cli_v2:slug`
-in 24.925 s (Linux O3, 565 local objects). The [original root](../../../../app/slug_core_v2/src/runtime/guest_namespace/configured.rs)
+Clean `bda18134f` plus tree `ebbb38970` resumed `cquery //app/slug_cli_v2:slug`
+in 25.002 s (Linux O3, 565 local objects). The [original root](../../../../app/slug_core_v2/src/runtime/guest_namespace/configured.rs)
 requested `@@rules_rust++crate+slug_crates` at ordinal zero.
 The [writer](../../../../app/slug_core_v2/src/runtime/guest_namespace/file_writer.rs)
 completed 223 files in 30 batches. Each [batch](../../../../app/slug_core_v2/src/runtime/source_preparation/locked_query/hub_files.rs)
@@ -325,9 +321,17 @@ runner reaped the first `gcc -v` at index 3. It exited zero with
 empty stdout, a GCC version line and no `clang` in stderr.
 The [transcript](../../../../app/slug_core_v2/src/runtime/guest_namespace/toolchain_pair.rs)
 entered Process mode with identical entries and source bindings.
-The second `gcc -v` at index 4 had the new predecessor. It did not
-run. This checks observed Host behavior and makes no claim about
-the compiler binary's identity.
+The first probe permit stopped at the second `gcc -v`. The tools permit
+ran it at index 4 with the exact new predecessor. Both results passed
+independently. No file or source binding changed. GCC came from the
+live Host, so this does not establish compiler binary identity.
+
+The [12 tool searches](../../../../app/slug_core_v2/src/runtime/guest_namespace/compiler_search.rs)
+needed 18 fresh Host metadata observations. Each retry matched the
+original resolver request and added just that fact. Both template
+paths were rechecked. At 426 retries, the [next request](../../../../app/slug_core_v2/src/runtime/guest_namespace/compiler_template.rs)
+was a fresh stat of `validate_static_library.sh.tpl` on the original
+snapshot. The tools permit stopped before serving it.
 
 The same offline writer ran Query and Generate once each. The 903
 captured entries and `Cargo.Bazel.lock` (`b5283ccd…`) matched the hub,
@@ -335,7 +339,7 @@ captured entries and `Cargo.Bazel.lock` (`b5283ccd…`) matched the hub,
 verified nine root imports and the hub, Linux x86-64 protoc and Git
 routes. Selection covered their observations, four watched inputs and
 two ordered warnings. Discard restored DICE and accepted state. A fresh
-request refused, as did the ordinary launcher (`c7ff145d…`, 8.00 s).
+request refused, as did the ordinary launcher (`52c05555…`, 8.00 s).
 
 Use the fixture above with the ordinary daemon constructor. These tests
 use `admission` (`1c2c7961…`) only for comparison. For each separate
@@ -385,6 +389,7 @@ policy file also pin its `<field>_sha256` in the manifest.
 | `installed_ordinary_consumes_locked_rust_tools_targets_and_discards` | `installed_locked_rust_tools_targets` | `rust_tools_targets_admission` `a85c6b9d…` | 16 Rust tools declarations and all five glob calls verified |
 | `installed_ordinary_consumes_locked_compiler_inputs_and_discards` | `installed_locked_compiler_inputs` | `compiler_inputs_admission` `c153c817…` | 29 absences, two links and one file, stopped before GCC |
 | `installed_ordinary_consumes_locked_compiler_probe_and_discards` | `installed_locked_compiler_probe` | `compiler_probe_admission` `3edb77b7…` | One confined GCC probe, stopped before the second |
+| `installed_ordinary_consumes_locked_compiler_tools_and_discards` | `installed_locked_compiler_tools` | `compiler_tools_admission` `85584c5c…` | Two GCC probes, 12 tracked tool searches, first template pending |
 
 Use the [reviewed policy](../../../../app/slug_core_v2/src/runtime/installed_cquery_admission.rs)
 with runtime rows and just the Query row for preparation. Prefix those
@@ -393,11 +398,11 @@ bytes with `slug-locked-query-launch-v1` and LF for Query alone.
 From handoff onward, prefix the full reviewed body with the exact
 header and LF. For these `installed_locked_<suffix>` modes, replace
 underscores in the suffix with hyphens and use `slug-locked-<suffix>-v1`
-(e.g. `slug-locked-proto-java-v1`). For `compiler_probe`, insert a line
-after the header with `git-config-path-sha256`, a tab, the lowercase
+(e.g. `slug-locked-proto-java-v1`). For `compiler_probe` and `compiler_tools`,
+insert a line after the header with `git-config-path-sha256`, a tab, the lowercase
 SHA-256 of the exact `GIT_CONFIG_GLOBAL` path bytes and LF. Slug never
 opens the file for this check. Check dispatch order and the receipt
-after discard and fresh refusal. All 1,103 altered policies stopped before
+after discard and fresh refusal. All 1,155 altered policies stopped before
 dispatch.
 
 Both calls from `@@rules_rust++crate` reached
@@ -408,11 +413,11 @@ matched 24 words with the workspace root from `MODULE.bazel` at 11 and
 Cargo and Rustc at 21 and 23. Both used the same config and splicing
 manifest at 5 and 7.
 
-Protected Cquery passed in 980.25 s (`25abf047…`). Both lanes covered 182
-SourceTargets. The 13 committed tag 26 pairs preserved the baseline's
-first 6 pairs (`9e5ccc0c…`) and the unbatched run's first 8 (`5f62da5c…`).
-Tag 24 and all seven sections agreed. Through pair 8, visits fell from
-37,485 to 23,158.
+Protected Cquery passed in 980.99 s (`28106453…`). Both lanes covered 182
+SourceTargets. The 13 committed tag 26 pairs preserved the first
+11 pairs of both the baseline and unbatched runs (`4a35049b…`).
+Tag 24 and all seven sections agreed. Through pair 11, visits fell from
+37,302 to 31,673.
 
 Clean `359edc589` plus tree `a04da2b2c` passed the
 [installed launcher qualification](../../../../tests/v2_fixture_support/installed_repository_qualification/README.md)
@@ -678,7 +683,7 @@ loads 18 Xcode registrations. The root reads the generated Python
 configuration and all nine platform metadata and license modules. The
 Rust tools repository is provisional with six archives and three files.
 The root loaded all 16 declarations, including the nightly toolchain.
-The C++ writer ran one probe and stopped before the second. Full
+The C++ writer ran both probes and reached the first script. Full
 graph and publication remain open.
 
 The Stage 10 action graph comparison and isolated REAPI fixed point follow

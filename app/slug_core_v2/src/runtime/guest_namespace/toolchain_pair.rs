@@ -360,6 +360,8 @@ impl RustTranscript {
         self.len() == rust_archive::COUNT + rust_files::COUNT
             && self.pair.cc.unpublished(command)
             && demand.file_tail().is_empty()
+            && (self.compiler_len() != 4
+                || self.compiler[3].request().operation() == demand.request().operation())
             && self
                 .current_pair(command.current_workspace_epoch())
                 .is_some_and(|(_, cc)| cc.is_exact_next_request(demand.request()))
@@ -427,23 +429,27 @@ impl RustTranscript {
         epoch: &RepositoryWorkspaceEpoch,
         demand: &RepositoryWorkspaceOperationDemand,
     ) -> Option<Self> {
-        if self.compiler_len() != 3
-            || !matches!(
-                demand.request().operation(),
-                RepositoryWorkspaceOperation::Execute(_)
-            )
-        {
+        let operation = demand.request().operation();
+        if !matches!(operation, RepositoryWorkspaceOperation::Execute(_)) {
             return None;
         }
+        let (mode, executes) = match self.compiler_len() {
+            3 => (RepositoryWorkspaceMode::Archive, 1),
+            4 if self.compiler[3].request().operation() == operation => {
+                (RepositoryWorkspaceMode::Process, 2)
+            }
+            _ => return None,
+        };
         let (cc, record) = self.accepted_compiler(epoch, demand)?;
         let RepositoryWorkspaceResult::Execute(result) = record.result() else {
             return None;
         };
-        // Execute may mutate its workspace. Only the mode may change here.
+        // Each probe has its own capture. Only the first changes the mode,
+        // and neither may change the tree or the declared source bindings.
         let before = record.request().predecessor();
         let after = record.next();
-        if cc.retention().executes() != 1
-            || before.mode() != RepositoryWorkspaceMode::Archive
+        if cc.retention().executes() != executes
+            || before.mode() != mode
             || after.mode() != RepositoryWorkspaceMode::Process
             || before.entries() != after.entries()
             || before.source_bindings() != after.source_bindings()
@@ -465,6 +471,21 @@ impl RustTranscript {
         }
         self.completed_probe(command.current_workspace_epoch(), demand)
             .ok_or_else(|| refused("wrong_compiler_probe_record"))
+    }
+
+    // Both outcomes have already been checked on admission. Recheck their
+    // exact immutable records and both writer identities on every path retry.
+    fn probes_complete(&self, epoch: &RepositoryWorkspaceEpoch) -> bool {
+        self.len() == rust_archive::COUNT + rust_files::COUNT
+            && self.compiler_len() == 5
+            && self.current_pair(epoch).is_some_and(|(_, cc)| {
+                cc.retention().executes() == 2
+                    && cc.current().mode() == RepositoryWorkspaceMode::Process
+            })
+    }
+
+    pub(super) fn compiler_probes_complete(&self, command: &NativeDemandCommand<'_>) -> bool {
+        self.pair.cc.unpublished(command) && self.probes_complete(command.current_workspace_epoch())
     }
 
     pub(super) fn verify(
@@ -947,90 +968,7 @@ mod tests {
         assert!(receipt.completed_compiler(&four, &next).is_none());
     }
 
-    #[test]
-    fn locked_compiler_probe_requires_successful_gcc_stderr_without_clang() {
-        let valid = |code, out: &[u8], err: &[u8]| {
-            gcc_result(&RepositoryExecuteResult::new(code, out.into(), err.into()))
-        };
-        let gcc = b"Using built-in specs.\ngcc version 14.2.0 (test)\n";
-        assert!(valid(0, b"", gcc));
-        assert!(!valid(1, b"", gcc));
-        assert!(!valid(0, b"output", gcc));
-        assert!(!valid(0, b"", b""));
-        assert!(!valid(0, b"", b"not gcc version 14"));
-        assert!(!valid(0, b"", b"gcc version x"));
-        assert!(!valid(0, b"", b"gcc version 14\nclang"));
-    }
-
-    #[test]
-    fn locked_compiler_probe_pins_one_process_transition_without_writes() {
-        use slug_bzlmod_v2::HostRepositoryLabelPathValue;
-        use slug_bzlmod_v2::RepositoryWorkspaceArgument::String;
-        use slug_bzlmod_v2::RepositoryWorkspaceEntry;
-        use slug_bzlmod_v2::RepositoryWorkspaceExecute;
-        use slug_bzlmod_v2::RepositoryWorkspaceNode;
-        use slug_bzlmod_v2::RepositoryWorkspaceReadViewManifest;
-        let start = write(&six_archives(&epochs()()), &files());
-        let (one, a) = compiler_step(&start, "a");
-        let (two, b) = compiler_step(&one, "b");
-        let (three, c) = compiler_step(&two, "empty.cc");
-        let inputs = || {
-            let first = pinned(&start).completed_compiler(&one, &a).unwrap();
-            let second = first.completed_compiler(&two, &b).unwrap();
-            second.completed_compiler(&three, &c).unwrap()
-        };
-        let step = |epoch: &RepositoryWorkspaceEpoch, changed: bool| {
-            let cc = &epoch.transcripts().unwrap()[0];
-            let slot = cc.reservation();
-            let call = RepositoryWorkspaceExecute::new(
-                Arc::from([String("/usr/bin/gcc".into()), String("-v".into())]),
-                slug_bzlmod_v2::RepositoryEnvironmentSnapshot::empty(),
-                Default::default(),
-                600,
-                true,
-                HostRepositoryLabelPathValue::new(
-                    slot.display_root().clone(),
-                    PathObservationNamespace::Materialization(slot.instance()),
-                )
-                .unwrap(),
-                RepositoryWorkspaceReadViewManifest::empty(slot),
-            )
-            .unwrap();
-            let request = cc
-                .request(RepositoryWorkspaceOperation::Execute(call))
-                .unwrap();
-            let mut entries = cc.current().entries().to_vec();
-            if changed {
-                let file = RepositoryWorkspaceNode::File(vec![1].into());
-                entries[cc.current().entry_index("empty.cc").unwrap()] =
-                    RepositoryWorkspaceEntry::new("empty.cc".into(), 0o755, file).unwrap();
-            }
-            let stderr = b"gcc version 14\n".as_slice();
-            let captured = RepositoryExecuteResult::new(0, Arc::from([]), stderr.into());
-            let after = epoch
-                .complete(
-                    request.clone(),
-                    RepositoryWorkspaceResult::Execute(captured),
-                    RepositoryWorkspaceMode::Process,
-                    entries,
-                )
-                .unwrap();
-            (
-                after,
-                RepositoryWorkspaceOperationDemand::new(Arc::new(request), Arc::from([])).unwrap(),
-            )
-        };
-        let (four, first) = step(&three, false);
-        let (modified, _) = step(&three, true);
-        assert!(inputs().completed_compiler(&four, &first).is_none());
-        assert!(inputs().completed_probe(&modified, &first).is_none());
-        let receipt = inputs().completed_probe(&four, &first).unwrap();
-        let (five, second) = step(&four, false);
-        assert_eq!(first.request().operation(), second.request().operation());
-        let (_, cc) = receipt.current_pair(&four).unwrap();
-        assert!(cc.is_exact_next_request(second.request()));
-        assert!(receipt.completed_probe(&five, &second).is_none());
-    }
+    include!("toolchain_pair/probe_tests.rs");
 
     #[test]
     fn locked_rust_tools_files_require_all_three_writes_on_the_exact_archive_prefix() {

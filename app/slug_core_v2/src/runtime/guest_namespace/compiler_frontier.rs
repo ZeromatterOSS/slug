@@ -1,5 +1,5 @@
 //! rules_cc 0.2.17, cc/private/toolchain/unix_cc_configure.bzl:272–273,
-//! 332–340, 350–377. Only the probe permit can serve the first _is_clang.
+//! 332–340, 350–438. The two _is_clang calls require distinct permissions.
 use slug_bzlmod_v2::RepositorySourceSnapshotState;
 use slug_bzlmod_v2::RepositoryWorkspaceArgument as Argument;
 use slug_bzlmod_v2::RepositoryWorkspaceOperation as Operation;
@@ -46,13 +46,26 @@ impl Run {
         command: &NativeDemandCommand<'_>,
         rust: &toolchain_pair::RustTranscript,
         need: &SourcePreparationNeeds,
-    ) -> Result<(), NativeDemandSessionError> {
-        self.pending(command, rust, need)?;
+    ) -> Result<Grant, NativeDemandSessionError> {
+        let lookup = self.goal == ConfiguredGoal::ConsumeCompilerTools && rust.compiler_len() == 5;
+        if !lookup {
+            self.pending(command, rust, need)?;
+        }
         let current = compiler_inputs::source(tx, command).await?;
         if !current.same_allocation(&self.source) {
             return Err(refused("changed_compiler_source"));
         }
-        Ok(())
+        if !lookup {
+            return Ok(Grant::None);
+        }
+        if !rust.compiler_probes_complete(command) {
+            return Err(refused("missing_compiler_probes"));
+        }
+        if let Some(demand) = compiler_search::verify(tx, command, need).await? {
+            return Ok(Grant::CompilerTool(demand));
+        }
+        compiler_template::verify(tx, command, need, &self.source).await?;
+        Ok(Grant::CompilerTemplate)
     }
 
     fn pending<'a>(
@@ -118,17 +131,12 @@ impl Run {
         if command.progress_admitted_needs(need, false)? != NativeDemandProgress::Workspaces {
             return Err(refused("wrong_compiler_progress"));
         }
-        let after = scope.snapshot();
-        if after.source_attempts != prior.source_attempts
-            || after.transferred_bytes != prior.transferred_bytes
-            || after.decoded_bytes != prior.decoded_bytes
-            || after.written_bytes != prior.written_bytes
-        {
+        if !same_source_usage(prior, scope.snapshot()) {
             return Err(refused("unexpected_compiler_source_charge"));
         }
         let next = if probe {
             let next = rust.after_probe(command, demand)?;
-            eprintln!("SLUG_LOCKED_COMPILER_PROBE index=3 exit=0 unchanged=true");
+            eprintln!("SLUG_LOCKED_COMPILER_PROBE index={index} exit=0 unchanged=true");
             next
         } else {
             let next = rust.after_compiler(command, demand)?;
@@ -144,10 +152,72 @@ impl Run {
 fn serve_probe(goal: ConfiguredGoal, index: usize) -> Option<bool> {
     use ConfiguredGoal::*;
     match (goal, index) {
-        (ConsumeCompilerProbe, 3) => Some(true),
+        (ConsumeCompilerProbe, 3) | (ConsumeCompilerTools, 3 | 4) => Some(true),
         (ConsumeCompilerInputs, 3) | (ConsumeCompilerProbe, 4) => Some(false),
         _ => None,
     }
+}
+
+fn same_source_usage(
+    before: source_service::SourceServiceCounters,
+    after: source_service::SourceServiceCounters,
+) -> bool {
+    after.registry_attempts == before.registry_attempts
+        && after.registry_admitted_bytes == before.registry_admitted_bytes
+        && after.source_attempts == before.source_attempts
+        && after.transferred_bytes == before.transferred_bytes
+        && after.decoded_bytes == before.decoded_bytes
+        && after.written_bytes == before.written_bytes
+}
+
+// The resolver authenticated this singleton in the original transaction.
+// It has since drained. Supply only the requested fact, never a file read.
+pub(super) fn progress(
+    guard: &mut NativeDemandAbortGuard<'_>,
+    need: &SourcePreparationNeeds,
+    demand: &PathObservationDemand,
+    scope: &source_service::SourceServiceScope,
+    completed: usize,
+) -> Result<(), NativeDemandSessionError> {
+    use slug_workspace_v2::NeedPathObservations;
+    let before = guard.command().path_observations.clone();
+    if demand.namespace() != PathObservationNamespace::Host
+        || !matches!(
+            demand.operation(),
+            PathObservationOperation::DirectoryTraversal
+                | PathObservationOperation::Lstat
+                | PathObservationOperation::ReadLink
+        )
+        || *need != SourcePreparationNeeds::path(NeedPathObservations::singleton(demand.clone()))
+        || before.get(demand).is_some()
+    {
+        return Err(refused("unexpected_compiler_path"));
+    }
+    let prior = scope.snapshot();
+    if guard.progress(need)? != NativeDemandProgress::Paths {
+        return Err(refused("wrong_compiler_path_progress"));
+    }
+    if !same_source_usage(prior, scope.snapshot())
+        || !extended(&before, &guard.command().path_observations, demand)
+    {
+        return Err(refused("unexpected_compiler_path_delta"));
+    }
+    eprintln!("SLUG_LOCKED_COMPILER_PATH index={completed}");
+    Ok(())
+}
+
+fn extended(
+    before: &PathObservationEpoch,
+    after: &PathObservationEpoch,
+    demand: &PathObservationDemand,
+) -> bool {
+    before.get(demand).is_none()
+        && after.get(demand).is_some()
+        && before.observations().len() + 1 == after.observations().len()
+        && before
+            .observations()
+            .iter()
+            .all(|(key, value)| after.get(key) == Some(value))
 }
 
 fn matches_operation(
@@ -223,6 +293,48 @@ const LINKS: [(&str, &str); 2] = [
 
 fn compiler_argv(argv: &[Argument]) -> bool {
     matches!(argv, [Argument::String(bin), Argument::String(flag)] if bin == "/usr/bin/gcc" && flag == "-v")
+}
+
+#[test]
+fn locked_compiler_tools_stop_after_two_probes_and_one_fact_per_retry() {
+    use ConfiguredGoal::*;
+    use slug_workspace_v2::PathObservationOperation;
+    use slug_workspace_v2::PathObservationResult;
+    use slug_workspace_v2::PathOperationResult;
+    for index in [3, 4] {
+        assert_eq!(serve_probe(ConsumeCompilerTools, index), Some(true));
+    }
+    for index in [0, 2, 5, usize::MAX] {
+        assert_eq!(serve_probe(ConsumeCompilerTools, index), None);
+    }
+    let key = |path: &str| {
+        PathObservationDemand::new(
+            PathObservationNamespace::Host,
+            NormalizedAbsolutePath::new(path).unwrap(),
+            PathObservationOperation::Lstat,
+        )
+    };
+    let paths = [
+        key("/usr/bin/gcov"),
+        key("/usr/bin/llvm-cov"),
+        key("/bin/llvm-cov"),
+    ];
+    let epoch = |keys: &[usize]| {
+        PathObservationEpoch::new(keys.iter().map(|&i| {
+            (
+                paths[i].clone(),
+                PathObservationResult::Lstat(PathOperationResult::Missing),
+            )
+        }))
+        .unwrap()
+    };
+    let start = epoch(&[0]);
+    let next = epoch(&[0, 1]);
+    assert!(extended(&start, &next, &paths[1]));
+    assert!(!extended(&start, &next, &paths[0]));
+    assert!(!extended(&start, &next, &paths[2]));
+    assert!(!extended(&start, &epoch(&[1, 2]), &paths[1]));
+    assert!(!extended(&start, &epoch(&[0, 1, 2]), &paths[1]));
 }
 
 #[test]
