@@ -847,6 +847,7 @@ platform_checks! {
     installed_ordinary_consumes_locked_python_config_and_discards => ConsumePythonConfig, "python_config";
     installed_ordinary_consumes_locked_python_paths_and_discards => ConsumePythonPaths, "python_paths";
     installed_ordinary_consumes_locked_toolchain_pair_and_discards => ConsumeToolchainPair, "toolchain_pair";
+    installed_ordinary_consumes_locked_rustc_archive_and_discards => ConsumeRustcArchive, "rustc_archive";
 }
 
 fn check_ordinary_platform(goal: ConfiguredGoal, suffix: &str) {
@@ -1068,6 +1069,13 @@ fn check_ordinary_platform(goal: ConfiguredGoal, suffix: &str) {
         detail.push_str(&format!(" toolchain_slots={}", graph.toolchain_slots));
     } else {
         assert_eq!(graph.toolchain_slots, 0);
+    }
+    assert_eq!(
+        graph.rustc_archive,
+        goal >= ConfiguredGoal::ConsumeRustcArchive
+    );
+    if graph.rustc_archive {
+        detail.push_str(" rustc_archive=true");
     }
     println!(
         "SLUG_CONSUMED_{name} ordinals=0,1 entries={} repositories=455 watches={} events={} path_retries={} hub_ordinal={} files={} batches={} load=defs.bzl registry_reads={} host_files={} host_batches={} constraints=x86_64,linux{detail} discarded=true elapsed_ms={}",

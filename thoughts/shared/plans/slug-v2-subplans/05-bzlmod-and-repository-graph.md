@@ -147,6 +147,12 @@ below that parent. Match the complete request for archive operation zero
 on the original Rust transcript and all 29 missing compiler names.
 Stop before either advances.
 
+The Rustc permit advances only operation zero on that mixed request.
+Verify the full compressed input even on reuse. Match the initial state
+structurally when the writer binds its physical root, then pin the new
+record and its exact predecessor. Check the Clippy request against that
+record. Keep the C++ transcript empty and the environment unchanged.
+
 Locked archive acquisition checks the live offline command scope before
 and after I/O. The daemon retains its separate lifetime checks.
 

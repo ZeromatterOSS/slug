@@ -1,7 +1,9 @@
 //! rules_rust 0.73.0 repository_utils.bzl:1022–1035 and Bazel 9.2
 //! tools/build_defs/repo/utils.bzl:491–511 consult HOME before downloading.
 //! Only a previously observed missing Host parent can rule out that file.
+use slug_bzlmod_v2::RepositoryEnvironmentNameFrontier;
 use slug_bzlmod_v2::RepositoryEnvironmentSnapshot;
+use slug_bzlmod_v2::RepositoryWorkspaceOperationDemand;
 use slug_workspace_v2::ResolvedPathObservationKey;
 use slug_workspace_v2::ResolvedPathState;
 
@@ -37,7 +39,7 @@ fn verify_home(
     missing.then_some(()).ok_or("missing_guest_home_traversal")
 }
 
-pub(super) fn before(command: &NativeDemandCommand<'_>) -> Result<(), NativeDemandSessionError> {
+fn before(command: &NativeDemandCommand<'_>) -> Result<(), NativeDemandSessionError> {
     verify_home(
         &command.inputs.request.repository_environment,
         &command.path_observations,
@@ -84,18 +86,130 @@ pub(super) async fn verify_missing(
     .map_err(refused)
 }
 
-pub(super) fn stop(
+enum Progress {
+    Reserved(toolchain_pair::Pair),
+    Rustc(toolchain_pair::Rustc),
+}
+
+pub(super) struct Run {
+    progress: Progress,
+    environment: RepositoryEnvironmentSnapshot,
+    known: RepositoryEnvironmentNameFrontier,
+}
+
+impl Run {
+    pub(super) fn reserve(
+        command: &mut NativeDemandCommand<'_>,
+        need: &SourcePreparationNeeds,
+        goal: ConfiguredGoal,
+    ) -> Result<Self, NativeDemandSessionError> {
+        if !matches!(
+            goal,
+            ConfiguredGoal::ConsumeToolchainPair | ConfiguredGoal::ConsumeRustcArchive
+        ) {
+            return Err(refused("unexpected_toolchain_permit"));
+        }
+        before(command)?;
+        let run = Self {
+            environment: command.inputs.request.repository_environment.clone(),
+            known: command.repository_environment_frontier.clone(),
+            progress: Progress::Reserved(toolchain_pair::Pair::reserve(command, need)?),
+        };
+        run.verify(command)?;
+        Ok(run)
+    }
+
+    pub(super) fn verify(
+        &self,
+        command: &NativeDemandCommand<'_>,
+    ) -> Result<(), NativeDemandSessionError> {
+        if self.environment != command.inputs.request.repository_environment
+            || self.known != command.repository_environment_frontier
+        {
+            return Err(refused("changed_toolchain_environment"));
+        }
+        match &self.progress {
+            Progress::Reserved(pair) => pair.verify(command),
+            Progress::Rustc(rustc) => rustc.verify(command),
+        }
+    }
+
+    // Only the drained original request can reach the writer. The compiler
+    // names stay pending through both the archive write and the next attempt.
+    pub(super) fn advance(
+        self,
+        command: &mut NativeDemandCommand<'_>,
+        need: &SourcePreparationNeeds,
+        goal: ConfiguredGoal,
+        scope: &source_service::SourceServiceScope,
+    ) -> Result<Option<Self>, NativeDemandSessionError> {
+        self.verify(command)?;
+        match self.progress {
+            Progress::Reserved(pair) => {
+                let demand = mixed_request(command, need, "TOOLCHAIN_PAIR")?;
+                if !pair.rust_request(command, demand) {
+                    return Err(refused("unexpected_toolchain_successor"));
+                }
+                rust_archive::verify(demand)?;
+                if goal == ConfiguredGoal::ConsumeToolchainPair {
+                    return Ok(None);
+                }
+                let prior = scope.snapshot();
+                if goal != ConfiguredGoal::ConsumeRustcArchive
+                    || command.progress_admitted_needs(need, false)?
+                        != NativeDemandProgress::Workspaces
+                {
+                    return Err(refused("unexpected_rustc_progress"));
+                }
+                let after = scope.snapshot();
+                // The same-command archive cache can avoid a second extraction.
+                // Even a hit must verify the complete compressed source again.
+                // rules-rust-073-toolchain-owner/native-inputs.json:207–212.
+                if after.source_attempts <= prior.source_attempts
+                    || after.transferred_bytes.checked_sub(prior.transferred_bytes)
+                        != Some(83_872_880)
+                {
+                    return Err(refused("unexpected_rustc_source_cost"));
+                }
+                eprintln!(
+                    "SLUG_LOCKED_RUSTC_SOURCE attempts={} transferred={} decoded={} written={}",
+                    after.source_attempts - prior.source_attempts,
+                    after.transferred_bytes - prior.transferred_bytes,
+                    after.decoded_bytes - prior.decoded_bytes,
+                    after.written_bytes - prior.written_bytes,
+                );
+                let rustc = pair.after_rustc(command, demand)?;
+                let next = Self {
+                    progress: Progress::Rustc(rustc),
+                    ..self
+                };
+                next.verify(command)?;
+                Ok(Some(next))
+            }
+            Progress::Rustc(rustc) => {
+                let demand = mixed_request(command, need, "RUSTC_ARCHIVE")?;
+                if !rustc.rust_request(command, demand) {
+                    return Err(refused("unexpected_rustc_successor"));
+                }
+                rust_archive::verify_successor(demand)?;
+                Ok(None)
+            }
+        }
+    }
+}
+
+fn mixed_request<'a>(
     command: &NativeDemandCommand<'_>,
-    pair: &toolchain_pair::Pair,
-    need: &SourcePreparationNeeds,
-) -> Result<(), NativeDemandSessionError> {
+    need: &'a SourcePreparationNeeds,
+    after: &'static str,
+) -> Result<&'a RepositoryWorkspaceOperationDemand, NativeDemandSessionError> {
     before(command)?;
     let names = need
         .repository_environment()
         .map_or(0, |env| env.names().len());
     let paths = need.path_observations().map_or(0, |p| p.demands().len());
     eprintln!(
-        "SLUG_LOCKED_TOOLCHAIN_PAIR_STOP environment={names} paths={paths} operations={} reservations={} materializations={}",
+        "SLUG_LOCKED_{after}_STOP environment={names} paths={paths} operations={} reservations={} materializations={}",
         need.workspace_operations().len(),
         need.workspace_reservations().len(),
         need.repository_materializations().len()
@@ -114,10 +228,10 @@ pub(super) fn stop(
             demand.clone(),
         ))
         .map_err(|_| refused("toolchain_request_conflict"))?;
-    if expected != *need || !pair.rust_request(command, demand) {
+    if expected != *need {
         return Err(refused("unexpected_toolchain_successor"));
     }
-    rust_archive::verify(demand)
+    Ok(demand)
 }
 
 #[test]

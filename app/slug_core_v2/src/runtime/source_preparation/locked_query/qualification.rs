@@ -71,6 +71,7 @@ pub(in crate::runtime::dice) struct ConfiguredReceipt {
     pub(in crate::runtime::dice) python_config: Option<FileReceipt>,
     pub(in crate::runtime::dice) python_paths: usize,
     pub(in crate::runtime::dice) toolchain_slots: usize,
+    pub(in crate::runtime::dice) rustc_archive: bool,
 }
 
 pub(in crate::runtime::dice) struct FileReceipt {

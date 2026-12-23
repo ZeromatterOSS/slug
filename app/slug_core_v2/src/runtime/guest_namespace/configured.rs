@@ -84,7 +84,7 @@ enum Stage {
     MetadataProviders(registry_read::Issued, platform_load::Providers),
     PythonConfig(Box<python_config::Run>),
     PythonPaths(Box<python_config::Run>),
-    ToolchainPair(Box<python_config::Run>, toolchain_pair::Pair),
+    ToolchainPair(Box<python_config::Run>, toolchain_frontier::Run),
     Host(Writer),
     Toolchains(Writer),
     WinSdk(Writer),
@@ -460,7 +460,7 @@ impl Stage {
                 run.recheck(tx, command, Some(need)).await?;
                 next_repository::report_frontier(need, "PYTHON_PATHS")?;
                 host_reservation::verify_toolchain_pair(tx, command, need).await?;
-                if goal == ConfiguredGoal::ConsumeToolchainPair {
+                if goal >= ConfiguredGoal::ConsumeToolchainPair {
                     toolchain_frontier::verify_missing(tx, command).await?;
                 }
             }
@@ -526,6 +526,7 @@ pub(super) fn resume(
         python_config: None,
         python_paths: 0,
         toolchain_slots: 0,
+        rustc_archive: false,
     };
     loop {
         check(guard.command())?;
@@ -551,6 +552,11 @@ pub(super) fn resume(
                         }
                         SourcePreparationOutcome::Complete(_) => {
                             if let Stage::PythonPaths(run) | Stage::ToolchainPair(run, _) = &stage {
+                                if let Stage::ToolchainPair(_, pair) = &stage {
+                                    pair.verify(guard.command())?;
+                                    toolchain_frontier::verify_missing(&mut tx, guard.command())
+                                        .await?;
+                                }
                                 run.recheck(&mut tx, guard.command(), None).await?;
                             }
                             Grant::None
@@ -624,14 +630,16 @@ pub(super) fn resume(
         }
         // The very next root result belongs to the pair. Never route it
         // through ordinary path progress, including a path-only successor.
-        if let Stage::ToolchainPair(_, pair) = &stage {
-            let command = guard.command();
+        if let Stage::ToolchainPair(run, pair) = stage {
+            let command = guard.command.as_mut().expect("live configured command");
             refresh(command, scope.work_deadline())?;
             check(command)?;
-            pair.verify(command)?;
-            toolchain_frontier::stop(command, pair, &need)?;
+            let next = pair.advance(command, &need, goal, scope)?;
             check(command)?;
-            return Ok(receipt);
+            let Some(next) = next else { return Ok(receipt) };
+            receipt.rustc_archive = true;
+            stage = Stage::ToolchainPair(run, next);
+            continue;
         }
         if let Stage::PythonPaths(run) = stage {
             if receipt.python_paths != 0 && need.only_path_observations().is_none() {
@@ -640,12 +648,8 @@ pub(super) fn resume(
                 if goal == ConfiguredGoal::ConsumePythonPaths {
                     return Ok(receipt);
                 }
-                if goal != ConfiguredGoal::ConsumeToolchainPair {
-                    return Err(refused("unexpected_toolchain_permit"));
-                }
                 let command = guard.command.as_mut().expect("live configured command");
-                toolchain_frontier::before(command)?;
-                let pair = toolchain_pair::Pair::reserve(command, &need)?;
+                let pair = toolchain_frontier::Run::reserve(command, &need, goal)?;
                 check(command)?;
                 receipt.toolchain_slots = need.workspace_reservations().len();
                 stage = Stage::ToolchainPair(run, pair);
