@@ -36,6 +36,7 @@ pub(super) enum Profile {
     RulesJava,
     RulesPython,
     RulesKotlin,
+    RulesSwift,
 }
 
 struct Pins {
@@ -152,6 +153,19 @@ impl Profile {
                 module_sha: "d269a01a18ee74d0335450b10f62c9ed81f2321d7958a2934e44272fe82dcef3",
                 version_patch_sha: Some(
                     "0f3709e770aa0ea0fe0226e8025f13ab6fdf2894579f48393b68385107cbadb1",
+                ),
+            },
+            Self::RulesSwift => Pins {
+                repo: "rules_swift+",
+                module: ("rules_swift", "3.1.2"),
+                strip_prefix: "",
+                mirrored: true,
+                overlays: &[],
+                archive: "https://github.com/bazelbuild/rules_swift/releases/download/3.1.2/rules_swift.3.1.2.tar.gz",
+                archive_sha: "5eff717c18bb513285b499add68f2331509cd4e411ff085e96a86b3342c1e5aa",
+                module_sha: "72c8f5cf9d26427cee6c76c8e3853eb46ce6b0412a081b2b6db6e8ad56267400",
+                version_patch_sha: Some(
+                    "4386831f878dc47f89103c2359aa36b880391cdcf05b7d0758d01a807b70198c",
                 ),
             },
         }
@@ -371,6 +385,7 @@ mod tests {
             Profile::RulesJava,
             Profile::RulesPython,
             Profile::RulesKotlin,
+            Profile::RulesSwift,
         ] {
             check_mirror(row);
         }
@@ -541,6 +556,40 @@ mod tests {
             Pins {
                 // A redirect would change the original mirror key.
                 archive: "https://github.com/bazel-contrib/rules_kotlin/releases/download/v1.9.6/rules_kotlin-v1.9.6.tar.gz",
+                ..row.pins()
+            },
+        ] {
+            req.repo_spec = profile(pins, REGISTRY).unwrap();
+            assert!(parse_archive_plan(&req.repo_spec).is_ok());
+            assert!(row.check(&pair, &req).is_err());
+        }
+    }
+
+    #[test]
+    fn locked_swift_profile_requires_the_patched_root_module_without_overlays() {
+        let row = Profile::RulesSwift;
+        check_patch(
+            row,
+            "",
+            "sha256-Q4aDH4eNxH+JEDwjWao2uIA5HNzwW30HWNAagHtwGYw=",
+        );
+        let pair = RegistryUrls::new([BASE, REGISTRY]);
+        let mut req = expected(row, REGISTRY);
+        row.check(&pair, &req).unwrap();
+        assert_eq!(
+            req.repo_spec.attributes.get("integrity"),
+            Some(&Value::String(
+                "sha256-Xv9xfBi7UTKFtJmt1o8jMVCc1OQR/whelqhrM0LB5ao=".into()
+            ))
+        );
+        for pins in [
+            Pins {
+                // The root MODULE.bazel in the tarball still declares version 0.
+                module_sha: "5e412fafa1373df80c72bc9de891dd0281b174d693cedad5987c85d59aab572a",
+                ..row.pins()
+            },
+            Pins {
+                overlays: &OVERLAYS,
                 ..row.pins()
             },
         ] {

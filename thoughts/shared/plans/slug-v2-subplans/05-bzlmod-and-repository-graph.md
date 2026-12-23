@@ -110,6 +110,11 @@ and three ordered templates. Require fresh reads of the issued module
 and its importers. Verify the default toolchain without acquiring the
 compiler or any sibling repository.
 
+Verify the patched Swift 3.1.2 archive and its five extension sources.
+Check the mapped local wildcard, all 11 imports and 15 calls. Keep
+the selected and generated `rules_shell` aliases distinct. Stop at the
+empty local configuration request before granting a writer.
+
 Locked archive acquisition checks the live offline command scope before
 and after I/O. The daemon retains its separate lifetime checks.
 

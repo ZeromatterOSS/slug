@@ -61,6 +61,10 @@ mod jdk;
 mod kotlin;
 #[path = "python_registration.rs"]
 pub(super) mod python;
+#[path = "swift_reservation.rs"]
+mod swift;
+
+pub(super) const SWIFT_FILES: &[super::registry_read::BaseFile] = swift::DECLARATIONS;
 
 const NAME: &str = "host_platform";
 const TOOLCHAINS: &str = "rust_toolchains";
@@ -87,6 +91,7 @@ enum Selection {
     LocalJdk,
     RemoteJdk(RemoteJdk),
     Kotlin,
+    Swift,
 }
 
 fn reservation(need: &SourcePreparationNeeds) -> Option<&RepositoryWorkspaceReservationDemand> {
@@ -196,6 +201,14 @@ pub(super) async fn verify_kotlin(
     verify_selected(tx, command, need, Selection::Kotlin).await
 }
 
+pub(super) async fn verify_swift(
+    tx: &mut dice::DiceTransaction,
+    command: &NativeDemandCommand<'_>,
+    need: &SourcePreparationNeeds,
+) -> Result<(), NativeDemandSessionError> {
+    verify_selected(tx, command, need, Selection::Swift).await
+}
+
 async fn verify_selected(
     tx: &mut dice::DiceTransaction,
     command: &NativeDemandCommand<'_>,
@@ -216,6 +229,7 @@ async fn verify_selected(
                 Selection::LocalJdk => "locked_local_jdk_reservation",
                 Selection::RemoteJdk(_) => "locked_remote_jdk_reservation",
                 Selection::Kotlin => "locked_kotlin_reservation",
+                Selection::Swift => "locked_swift_reservation",
             },
             reason: reason.into(),
         };
@@ -244,6 +258,7 @@ async fn verify_selected(
         ),
         Selection::LocalJdk => (JDK_REPO, jdk::NAME, "rules_java++toolchains", jdk::ORDINAL),
         Selection::Kotlin => (kotlin::REPO, kotlin::NAME, kotlin::OWNER, 1),
+        Selection::Swift => (swift::REPO, swift::NAME, swift::OWNER, 14),
         Selection::RemoteJdk(config) => (
             config.repo,
             config.name,
@@ -260,7 +275,8 @@ async fn verify_selected(
         | Selection::JavaProxy
         | Selection::LocalJdk
         | Selection::RemoteJdk(_)
-        | Selection::Kotlin => HostSelectedExtensionOwnerKind::ModuleExtension,
+        | Selection::Kotlin
+        | Selection::Swift => HostSelectedExtensionOwnerKind::ModuleExtension,
         Selection::Winsdk => HostSelectedExtensionOwnerKind::InnateRepositoryRule,
     };
     let demand = reservation(need).ok_or_else(|| refused("expected_single_reservation"))?;
@@ -285,6 +301,8 @@ async fn verify_selected(
         Selection::LocalJdk => verify_jdk_spec(demand.repo_spec()),
         Selection::Kotlin if kotlin::capabilities(demand.repo_spec()) => Ok(()),
         Selection::Kotlin => Err("unexpected_capabilities_request"),
+        Selection::Swift if swift::local_config(demand.repo_spec()) => Ok(()),
+        Selection::Swift => Err("unexpected_swift_local_config_request"),
         Selection::RemoteJdk(config) => {
             if !jdk::registered_config(config) {
                 return Err(refused("unexpected_jdk_config"));
@@ -449,6 +467,18 @@ async fn verify_selected(
             .await
             .map_err(refused)?;
         (metadata, kotlin::owner_matches(owner, route))
+    } else if matches!(selection, Selection::Swift) {
+        let metadata = Profile::RulesSwift.module();
+        if !matches!(module.identity(), HostCanonicalSelectedModuleIdentity::Module {
+            name, normalized_version
+        } if (name, normalized_version) == metadata)
+        {
+            return Err(refused("swift_owner_module"));
+        }
+        swift::verify_registration(tx, key.workspace())
+            .await
+            .map_err(refused)?;
+        (metadata, swift::owner_matches(owner, route))
     } else if matches!(selection, Selection::JavaProxy) {
         let profile = Profile::RulesJava;
         let metadata = profile.module();
@@ -522,15 +552,18 @@ async fn verify_selected(
     {
         return Err(refused("foreign_owner_archive"));
     }
-    let check_file = |path: &str, len: usize, sha: &str| {
+    let observed_file = |path: &str| {
         let file = PathObservationDemand::new(
             PathObservationNamespace::Materialization(*observation_instance),
             NormalizedAbsolutePath::new(generation_root.join(path))
                 .map_err(|_| refused("invalid_owner_root"))?,
             PathObservationOperation::FileBytes,
         );
-        let bytes = declaration(&file, &command.path_observations, observed.observations())
-            .ok_or_else(|| refused("missing_declaration"))?;
+        declaration(&file, &command.path_observations, observed.observations())
+            .ok_or_else(|| refused("missing_declaration"))
+    };
+    let check_file = |path: &str, len: usize, sha: &str| {
+        let bytes = observed_file(path)?;
         if bytes.len() != len || hex::encode(Sha256::digest(bytes)) != sha {
             return Err(refused("changed_declaration"));
         }
@@ -572,6 +605,19 @@ async fn verify_selected(
             .map_err(refused)?;
         for file in kotlin::DECLARATIONS {
             check_file(file.path, file.len, file.sha256)?;
+        }
+        return verify_certificate(tx, route, demand, name)
+            .await
+            .map_err(refused);
+    }
+    if matches!(selection, Selection::Swift) {
+        Profile::RulesSwift
+            .verify(command, &entry.request)
+            .map_err(refused)?;
+        // Stage::observe already verified the fresh SWIFT_FILES hashes.
+        // Require this route to carry the same issued generation and bytes.
+        for file in SWIFT_FILES {
+            observed_file(file.path)?;
         }
         return verify_certificate(tx, route, demand, name)
             .await
@@ -697,6 +743,9 @@ async fn verify_certificate(
     }
     if key.owner().unique_name().as_str() == kotlin::OWNER {
         return kotlin::verify_calls(certificate);
+    }
+    if key.owner().unique_name().as_str() == swift::OWNER {
+        return swift::verify_calls(certificate);
     }
     if rows.len() != usize::from(matches!(name, CC | APPLE)) {
         return Err("changed_owner_certificate");
@@ -951,6 +1000,19 @@ fn check_reservation_route(canonical: &str, name: &str, slot: usize, bzl: &str, 
     let mut changed = spec;
     changed.rule_id.rule_name = "other".into();
     assert!(!matches(slot, name, changed));
+}
+
+#[test]
+fn locked_swift_reservation_binds_the_local_configuration_slot() {
+    // swift/repositories.bzl:255–266. The preceding rules_shell archive
+    // is a sibling of the configuration and has no writer grant here.
+    check_reservation_route(
+        swift::REPO,
+        swift::NAME,
+        14,
+        "@@rules_swift+//swift/internal:swift_autoconfiguration.bzl",
+        "swift_autoconfiguration",
+    );
 }
 
 #[test]

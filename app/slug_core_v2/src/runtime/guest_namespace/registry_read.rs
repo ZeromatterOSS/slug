@@ -21,6 +21,7 @@ use slug_workspace_v2::PathOperationResult;
 
 use super::NativeDemandCommand;
 use super::NativeDemandSessionError;
+use super::host_reservation::SWIFT_FILES;
 
 fn refused(reason: &'static str) -> NativeDemandSessionError {
     NativeDemandSessionError::SelectedExtensionCheckpointRefused {
@@ -91,6 +92,7 @@ impl Issued {
                     "rules_java+" => JAVA_FILES,
                     "rules_python+" => PYTHON_FILES,
                     "rules_kotlin+" => KOTLIN_FILES,
+                    "rules_swift+" => SWIFT_FILES,
                     _ => return Err(refused("unexpected_archive")),
                 },
                 candidates: Vec::new(),
@@ -483,6 +485,23 @@ fn locked_kotlin_read_requires_the_internal_build_and_toolchains_module() {
             ("/repo/kotlin/internal/BUILD.bazel", 1),
             ("/repo/kotlin/internal/opts.bzl", 1),
             ("/repo/kotlin/internal/toolchains.bzl", 2),
+        ],
+    );
+}
+
+#[test]
+fn locked_swift_read_requires_the_extension_and_local_configuration_sources() {
+    check_load_chain(
+        SWIFT_FILES,
+        &[
+            ("/repo/swift/BUILD", 0),
+            ("/repo/swift/extensions.bzl", 1),
+            ("/repo/swift/repositories.bzl", 2),
+            ("/repo/swift/repositories.bzl", 2),
+            ("/repo/swift/internal/swift_autoconfiguration.bzl", 3),
+            ("/repo/swift/toolchains/swift_toolchain.bzl", 3),
+            ("/repo/swift/internal/feature_names.bzl", 4),
+            ("/repo/swift/internal/toolchain_utils.bzl", 5),
         ],
     );
 }

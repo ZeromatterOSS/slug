@@ -387,6 +387,13 @@ impl Stage {
                 writer.check_stop(need)?;
                 next_repository::report_frontier(need, "KOTLIN_CAPABILITIES")?;
                 kotlin_load::verify(tx, command, &writer.reservation, module).await?;
+                if goal >= ConfiguredGoal::ConsumeSwift {
+                    return Grant::archive(tx, command, need, Profile::RulesSwift).await;
+                }
+            }
+            Self::Registry(Profile::RulesSwift, _) => {
+                next_repository::report_frontier(need, "SWIFT")?;
+                host_reservation::verify_swift(tx, command, need).await?;
             }
             _ => {}
         }
@@ -788,8 +795,12 @@ pub(super) fn resume(
             }
             Stage::FromArchive(writer, Rule::Kotlin(_), Some(_)) => {
                 receipt.kotlin_capabilities = Some(writer.receipt());
-                return Ok(receipt);
+                if goal == ConfiguredGoal::ConsumeKotlinCapabilities {
+                    return Ok(receipt);
+                }
+                grant.issue(Profile::RulesSwift, command, &need, &check)?
             }
+            Stage::Registry(Profile::RulesSwift, _) => return Ok(receipt),
             Stage::FromArchive(_, Rule::Kotlin(_), None) => {
                 return Err(refused("missing_kotlin_snapshot"));
             }

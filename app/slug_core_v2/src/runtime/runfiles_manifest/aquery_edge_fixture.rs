@@ -809,205 +809,54 @@ fn installed_ordinary_consumes_locked_registry_and_discards() {
     );
 }
 
-#[test]
-#[ignore = "requires the offline self-workspace and locked host platform policy"]
-fn installed_ordinary_consumes_locked_host_and_discards() {
-    check_ordinary_platform(ConfiguredGoal::ConsumeHost);
-}
-
-#[test]
-#[ignore = "requires the offline self-workspace and locked Rust toolchain hub policy"]
-fn installed_ordinary_consumes_locked_toolchains_and_discards() {
-    check_ordinary_platform(ConfiguredGoal::ConsumeToolchains);
-}
-
-#[test]
-#[ignore = "requires the offline self-workspace and reviewed base registry policy"]
-fn installed_ordinary_consumes_locked_base_registry_and_discards() {
-    check_ordinary_platform(ConfiguredGoal::ConsumeBaseRegistry);
-}
-
-#[test]
-#[ignore = "requires the offline self-workspace and reviewed Linux WinSDK policy"]
-fn installed_ordinary_consumes_locked_winsdk_and_discards() {
-    check_ordinary_platform(ConfiguredGoal::ConsumeWinSdk);
-}
-
-#[test]
-#[ignore = "requires the offline self-workspace and reviewed Linux C++ toolchain policy"]
-fn installed_ordinary_consumes_locked_cc_toolchains_and_discards() {
-    check_ordinary_platform(ConfiguredGoal::ConsumeCcToolchains);
-}
-
-#[test]
-#[ignore = "requires the offline self-workspace and reviewed Linux shell policy"]
-fn installed_ordinary_consumes_locked_shell_and_discards() {
-    check_ordinary_platform(ConfiguredGoal::ConsumeShell);
-}
-
-#[test]
-#[ignore = "requires the offline self-workspace and reviewed Apple registration policy"]
-fn installed_ordinary_consumes_locked_apple_and_discards() {
-    check_ordinary_platform(ConfiguredGoal::ConsumeApple);
-}
-
-#[test]
-#[ignore = "requires the offline self-workspace and reviewed Protobuf and Java policy"]
-fn installed_ordinary_consumes_locked_proto_java_and_discards() {
-    check_ordinary_platform(ConfiguredGoal::ConsumeProtoJava);
-}
-
-#[test]
-#[ignore = "requires the offline self-workspace and reviewed Java compatibility proxy policy"]
-fn installed_ordinary_consumes_locked_java_proxy_and_discards() {
-    check_ordinary_platform(ConfiguredGoal::ConsumeJavaProxy);
-}
-
-#[test]
-#[ignore = "requires the offline self-workspace and reviewed Linux local JDK policy"]
-fn installed_ordinary_consumes_locked_local_jdk_and_discards() {
-    check_ordinary_platform(ConfiguredGoal::ConsumeLocalJdk);
-}
-
-#[test]
-#[ignore = "requires the offline self-workspace and reviewed remote JDK configuration policy"]
-fn installed_ordinary_consumes_locked_remote_jdks_and_discards() {
-    check_ordinary_platform(ConfiguredGoal::ConsumeRemoteJdks);
-}
-
-#[test]
-#[ignore = "requires the offline self-workspace and reviewed Python extension policy"]
-fn installed_ordinary_consumes_locked_python_and_discards() {
-    check_ordinary_platform(ConfiguredGoal::ConsumePython);
-}
-
-#[test]
-#[ignore = "requires the offline self-workspace and reviewed Python hub policy"]
-fn installed_ordinary_consumes_locked_python_hub_and_discards() {
-    check_ordinary_platform(ConfiguredGoal::ConsumePythonHub);
-}
-
-#[test]
-#[ignore = "requires the offline self-workspace and reviewed UV policy"]
-fn installed_ordinary_consumes_locked_uv_and_discards() {
-    check_ordinary_platform(ConfiguredGoal::ConsumeUv);
-}
-
-#[test]
-#[ignore = "requires the offline self-workspace and reviewed Kotlin archive policy"]
-fn installed_ordinary_consumes_locked_kotlin_and_discards() {
-    check_ordinary_platform(ConfiguredGoal::ConsumeKotlin);
-}
-
-#[test]
-#[ignore = "requires the offline self-workspace and reviewed Kotlin capabilities policy"]
-fn installed_ordinary_consumes_locked_kotlin_capabilities_and_discards() {
-    check_ordinary_platform(ConfiguredGoal::ConsumeKotlinCapabilities);
-}
-
-fn check_ordinary_platform(goal: ConfiguredGoal) {
-    let fixture = manifest();
-    let (profile, field, sha, name) = match goal {
-        ConfiguredGoal::ConsumeHost => (
-            "installed_locked_host",
-            "host_admission",
-            "host_admission_sha256",
-            "HOST",
-        ),
-        ConfiguredGoal::ConsumeToolchains => (
-            "installed_locked_toolchains",
-            "toolchains_admission",
-            "toolchains_admission_sha256",
-            "TOOLCHAINS",
-        ),
-        ConfiguredGoal::ConsumeBaseRegistry => (
-            "installed_locked_base_registry",
-            "base_registry_admission",
-            "base_registry_admission_sha256",
-            "BASE_REGISTRY",
-        ),
-        ConfiguredGoal::ConsumeWinSdk => (
-            "installed_locked_winsdk",
-            "winsdk_admission",
-            "winsdk_admission_sha256",
-            "WINSDK",
-        ),
-        ConfiguredGoal::ConsumeCcToolchains => (
-            "installed_locked_cc_toolchains",
-            "cc_toolchains_admission",
-            "cc_toolchains_admission_sha256",
-            "CC_TOOLCHAINS",
-        ),
-        ConfiguredGoal::ConsumeShell => (
-            "installed_locked_shell",
-            "shell_admission",
-            "shell_admission_sha256",
-            "SHELL",
-        ),
-        ConfiguredGoal::ConsumeApple => (
-            "installed_locked_apple",
-            "apple_admission",
-            "apple_admission_sha256",
-            "APPLE",
-        ),
-        ConfiguredGoal::ConsumeProtoJava => (
-            "installed_locked_proto_java",
-            "proto_java_admission",
-            "proto_java_admission_sha256",
-            "PROTO_JAVA",
-        ),
-        ConfiguredGoal::ConsumeJavaProxy => (
-            "installed_locked_java_proxy",
-            "java_proxy_admission",
-            "java_proxy_admission_sha256",
-            "JAVA_PROXY",
-        ),
-        ConfiguredGoal::ConsumeLocalJdk => (
-            "installed_locked_local_jdk",
-            "local_jdk_admission",
-            "local_jdk_admission_sha256",
-            "LOCAL_JDK",
-        ),
-        ConfiguredGoal::ConsumeRemoteJdks => (
-            "installed_locked_remote_jdks",
-            "remote_jdks_admission",
-            "remote_jdks_admission_sha256",
-            "REMOTE_JDKS",
-        ),
-        ConfiguredGoal::ConsumePython => (
-            "installed_locked_python",
-            "python_admission",
-            "python_admission_sha256",
-            "PYTHON",
-        ),
-        ConfiguredGoal::ConsumePythonHub => (
-            "installed_locked_python_hub",
-            "python_hub_admission",
-            "python_hub_admission_sha256",
-            "PYTHON_HUB",
-        ),
-        ConfiguredGoal::ConsumeUv => (
-            "installed_locked_uv",
-            "uv_admission",
-            "uv_admission_sha256",
-            "UV",
-        ),
-        ConfiguredGoal::ConsumeKotlin => (
-            "installed_locked_kotlin",
-            "kotlin_admission",
-            "kotlin_admission_sha256",
-            "KOTLIN",
-        ),
-        ConfiguredGoal::ConsumeKotlinCapabilities => (
-            "installed_locked_kotlin_capabilities",
-            "kotlin_capabilities_admission",
-            "kotlin_capabilities_admission_sha256",
-            "KOTLIN_CAPABILITIES",
-        ),
-        _ => unreachable!(),
+// Each ignored selector fixes its policy before the manifest is opened.
+// The goal also requires an independent, scope-specific header in the pinned file.
+macro_rules! platform_checks {
+    ($($test:ident => $goal:ident, $suffix:literal;)+) => {
+        $(
+            #[test]
+            #[ignore = "requires the offline self-workspace and the reviewed policy for this scope"]
+            fn $test() {
+                check_ordinary_platform(ConfiguredGoal::$goal, $suffix);
+            }
+        )+
     };
-    assert_eq!(fixture["production_edge_profile"], profile);
-    let authorization = read_pinned(&fixture, field, sha, ADMISSION_BYTES);
+}
+
+platform_checks! {
+    installed_ordinary_consumes_locked_host_and_discards => ConsumeHost, "host";
+    installed_ordinary_consumes_locked_toolchains_and_discards => ConsumeToolchains, "toolchains";
+    installed_ordinary_consumes_locked_base_registry_and_discards => ConsumeBaseRegistry, "base_registry";
+    installed_ordinary_consumes_locked_winsdk_and_discards => ConsumeWinSdk, "winsdk";
+    installed_ordinary_consumes_locked_cc_toolchains_and_discards => ConsumeCcToolchains, "cc_toolchains";
+    installed_ordinary_consumes_locked_shell_and_discards => ConsumeShell, "shell";
+    installed_ordinary_consumes_locked_apple_and_discards => ConsumeApple, "apple";
+    installed_ordinary_consumes_locked_proto_java_and_discards => ConsumeProtoJava, "proto_java";
+    installed_ordinary_consumes_locked_java_proxy_and_discards => ConsumeJavaProxy, "java_proxy";
+    installed_ordinary_consumes_locked_local_jdk_and_discards => ConsumeLocalJdk, "local_jdk";
+    installed_ordinary_consumes_locked_remote_jdks_and_discards => ConsumeRemoteJdks, "remote_jdks";
+    installed_ordinary_consumes_locked_python_and_discards => ConsumePython, "python";
+    installed_ordinary_consumes_locked_python_hub_and_discards => ConsumePythonHub, "python_hub";
+    installed_ordinary_consumes_locked_uv_and_discards => ConsumeUv, "uv";
+    installed_ordinary_consumes_locked_kotlin_and_discards => ConsumeKotlin, "kotlin";
+    installed_ordinary_consumes_locked_kotlin_capabilities_and_discards => ConsumeKotlinCapabilities, "kotlin_capabilities";
+    installed_ordinary_consumes_locked_swift_and_discards => ConsumeSwift, "swift";
+}
+
+fn check_ordinary_platform(goal: ConfiguredGoal, suffix: &str) {
+    let fixture = manifest();
+    assert_eq!(
+        fixture["production_edge_profile"],
+        format!("installed_locked_{suffix}")
+    );
+    let field = format!("{suffix}_admission");
+    let authorization = read_pinned(
+        &fixture,
+        &field,
+        &format!("{field}_sha256"),
+        ADMISSION_BYTES,
+    );
+    let name = suffix.to_ascii_uppercase();
     let (elapsed, generated) = check_ordinary_command(
         ordinary_query_inputs(&fixture),
         LockedQueryRequest::Configured(goal, authorization.leak()),
@@ -1017,7 +866,9 @@ fn check_ordinary_platform(goal: ConfiguredGoal) {
     let graph = owner.configured.expect("verified configured request");
     let hub = graph.hub.expect("verified CLI direct load");
     let host = graph.host.expect("verified host constraints");
-    if goal >= ConfiguredGoal::ConsumeKotlin {
+    if goal >= ConfiguredGoal::ConsumeSwift {
+        assert_eq!(graph.registry_reads, 8);
+    } else if goal >= ConfiguredGoal::ConsumeKotlin {
         assert_eq!(graph.registry_reads, 7);
     } else if goal >= ConfiguredGoal::ConsumePython {
         assert_eq!(graph.registry_reads, 6);
