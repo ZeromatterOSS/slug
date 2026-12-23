@@ -74,6 +74,7 @@ pub(super) enum ConfiguredGoal {
     ConsumeRustToolsGlob,
     ConsumeRustToolsLibraries,
     ConsumeRustToolsTargets,
+    ConsumeCompilerInputs,
 }
 
 pub(super) struct InstalledCqueryAdmission {
@@ -413,6 +414,10 @@ impl InstalledCqueryAdmission {
                 "slug-locked-rust-tools-targets-v1\n",
                 "missing locked rust tools targets authorization",
             ),
+            ConsumeCompilerInputs => (
+                "slug-locked-compiler-inputs-v1\n",
+                "missing locked compiler inputs authorization",
+            ),
         };
         let body = bytes.strip_prefix(prefix.as_bytes()).context(reason)?;
         Self::parse_locked_pair(body, expected)
@@ -681,6 +686,7 @@ fn locked_pair_launch_requires_its_own_envelope_and_both_pins() {
             ConsumeRustToolsTargets,
             "slug-locked-rust-tools-targets-v1\n",
         ),
+        (ConsumeCompilerInputs, "slug-locked-compiler-inputs-v1\n"),
     ];
     // The parser borrows static bytes. Allocate each positive input once
     // even though every other admission must reject it.

@@ -20,6 +20,10 @@ mod apple_load;
 mod cc_load;
 #[path = "compiler_environment.rs"]
 mod compiler_environment;
+#[path = "compiler_frontier.rs"]
+mod compiler_frontier;
+#[path = "compiler_inputs.rs"]
+mod compiler_inputs;
 #[path = "compiler_lookup.rs"]
 mod compiler_lookup;
 #[path = "file_writer.rs"]
@@ -536,6 +540,7 @@ pub(super) fn resume(
         rust_files: 0,
         rust_generation: false,
         rust_package_paths: 0,
+        compiler_inputs: None,
     };
     loop {
         check(guard.command())?;
@@ -651,6 +656,7 @@ pub(super) fn resume(
             let paths = next.package_paths();
             receipt.path_retries += paths - receipt.rust_package_paths;
             receipt.rust_package_paths = paths;
+            receipt.compiler_inputs = next.compiler_inputs();
             stage = Stage::ToolchainPair(run, next);
             continue;
         }

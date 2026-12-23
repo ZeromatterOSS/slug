@@ -55,6 +55,28 @@ pub(super) fn verify(
     .ok_or_else(|| refused("unexpected_compiler_environment"))
 }
 
+// The previous request remained mixed throughout Rust discovery. Only
+// the complete, environment-only successor may advance the compiler.
+pub(super) fn consume(
+    command: &mut NativeDemandCommand<'_>,
+    need: &SourcePreparationNeeds,
+) -> Result<usize, NativeDemandSessionError> {
+    verify(command, need)?;
+    let names = need
+        .repository_environment()
+        .ok_or_else(|| refused("missing_compiler_environment"))?
+        .names();
+    let prior = command.repository_environment_frontier.clone();
+    let mut count = 0;
+    if !rule_environment::retry(command, need, &MISSING, false, &mut count)?
+        || count != MISSING.len()
+        || command.repository_environment_frontier != prior.union(names)
+    {
+        return Err(refused("wrong_compiler_environment_progress"));
+    }
+    Ok(count)
+}
+
 fn matches_frontier(
     workspace: &NormalizedAbsolutePath,
     env: &RepositoryEnvironmentSnapshot,

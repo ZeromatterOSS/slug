@@ -46,6 +46,55 @@ impl Pin {
             && Arc::ptr_eq(&self.slot, tx.reservation())
             && Arc::ptr_eq(&self.initial, tx.initial())
     }
+
+    // Physical setup can rebuild only the empty seed. Native symlink
+    // binding may rehome an equal source view, never a different operation.
+    fn accepted<'a>(
+        &mut self,
+        tx: &'a RepositoryWorkspaceTranscript,
+        pins: &[Arc<RepositoryWorkspaceRecord>],
+        offered: &RepositoryWorkspaceRequest,
+    ) -> Option<&'a Arc<RepositoryWorkspaceRecord>> {
+        let (record, prefix) = tx.records().split_last()?;
+        let recorded = record.request();
+        if !same_records(pins, prefix)
+            || offered.index() != pins.len()
+            || recorded.index() != pins.len()
+            || !Arc::ptr_eq(offered.reservation(), &self.slot)
+            || !Arc::ptr_eq(recorded.reservation(), &self.slot)
+            || recorded.operation() != offered.operation()
+        {
+            return None;
+        }
+        if let Some(last) = pins.last() {
+            if !Arc::ptr_eq(tx.initial(), &self.initial)
+                || !Arc::ptr_eq(offered.predecessor(), last.next())
+                || !Arc::ptr_eq(recorded.predecessor(), last.next())
+            {
+                return None;
+            }
+        } else {
+            if !Arc::ptr_eq(offered.predecessor(), &self.initial)
+                || !Arc::ptr_eq(recorded.predecessor(), tx.initial())
+                || tx.initial() != &self.initial
+            {
+                return None;
+            }
+            self.initial = tx.initial().clone();
+        }
+        Some(record)
+    }
+}
+
+fn same_records(
+    pins: &[Arc<RepositoryWorkspaceRecord>],
+    records: &[Arc<RepositoryWorkspaceRecord>],
+) -> bool {
+    records.len() == pins.len()
+        && pins
+            .iter()
+            .zip(records)
+            .all(|(pin, actual)| Arc::ptr_eq(pin, actual))
 }
 
 pub(super) struct Pair {
@@ -94,19 +143,30 @@ impl Pair {
         Ok(pair)
     }
 
+    fn slots<'a>(
+        &self,
+        epoch: &'a RepositoryWorkspaceEpoch,
+    ) -> Option<(
+        &'a RepositoryWorkspaceTranscript,
+        &'a RepositoryWorkspaceTranscript,
+    )> {
+        let rows = epoch.transcripts()?;
+        if rows.len() != self.count || epoch.lease() != Some(self.rust.slot.lease()) {
+            return None;
+        }
+        let find = |pin: &Pin| {
+            rows.iter()
+                .find(|tx| Arc::ptr_eq(tx.reservation(), &pin.slot))
+        };
+        Some((find(&self.rust)?, find(&self.cc)?))
+    }
+
     fn bound<'a>(
         &self,
         epoch: &'a RepositoryWorkspaceEpoch,
     ) -> Option<&'a RepositoryWorkspaceTranscript> {
-        let rows = epoch.transcripts()?;
-        if rows.len() != self.count
-            || epoch.lease() != Some(self.rust.slot.lease())
-            || !rows.iter().any(|tx| self.cc.matches(tx))
-        {
-            return None;
-        }
-        rows.iter()
-            .find(|tx| Arc::ptr_eq(tx.reservation(), &self.rust.slot))
+        let (rust, cc) = self.slots(epoch)?;
+        self.cc.matches(cc).then_some(rust)
     }
 
     fn current<'a>(
@@ -136,6 +196,7 @@ impl Pair {
 pub(super) struct RustTranscript {
     pair: Pair,
     records: Vec<Arc<RepositoryWorkspaceRecord>>,
+    compiler: Vec<Arc<RepositoryWorkspaceRecord>>,
 }
 
 impl RustTranscript {
@@ -143,6 +204,7 @@ impl RustTranscript {
         Self {
             pair,
             records: Vec::with_capacity(rust_archive::COUNT + rust_files::COUNT),
+            compiler: Vec::new(),
         }
     }
 
@@ -150,13 +212,8 @@ impl RustTranscript {
         self.records.len()
     }
 
-    fn same_records(&self, records: &[Arc<RepositoryWorkspaceRecord>]) -> bool {
-        records.len() == self.len()
-            && self
-                .records
-                .iter()
-                .zip(records)
-                .all(|(pin, actual)| Arc::ptr_eq(pin, actual))
+    pub(super) fn compiler_len(&self) -> usize {
+        self.compiler.len()
     }
 
     fn completed_archive(
@@ -165,44 +222,18 @@ impl RustTranscript {
         offered: &RepositoryWorkspaceRequest,
     ) -> Option<Self> {
         let tx = self.pair.bound(epoch)?;
-        let (record, prefix) = tx.records().split_last()?;
         let RepositoryWorkspaceOperation::Archive(effect) = offered.operation() else {
             return None;
         };
+        let record = self.pair.rust.accepted(tx, &self.records, offered)?;
         let RepositoryWorkspaceResult::Archive(digest) = record.result() else {
             return None;
         };
-        let recorded = record.request();
-        let rust = &self.pair.rust;
         if self.len() >= rust_archive::COUNT
-            || !self.same_records(prefix)
-            || offered.index() != self.len()
-            || recorded.index() != self.len()
-            || !Arc::ptr_eq(offered.reservation(), &rust.slot)
-            || !Arc::ptr_eq(recorded.reservation(), &rust.slot)
-            || recorded.operation() != offered.operation()
             || tx.current().mode() != RepositoryWorkspaceMode::Archive
             || effect.expected_sha256() != Some(*digest)
         {
             return None;
-        }
-        // Physical setup can rebuild only the empty seed. All later requests
-        // must use the exact state retained by the preceding record.
-        if let Some(last) = self.records.last() {
-            if !Arc::ptr_eq(tx.initial(), &rust.initial)
-                || !Arc::ptr_eq(offered.predecessor(), last.next())
-                || !Arc::ptr_eq(recorded.predecessor(), last.next())
-            {
-                return None;
-            }
-        } else {
-            if !Arc::ptr_eq(offered.predecessor(), &rust.initial)
-                || !Arc::ptr_eq(recorded.predecessor(), tx.initial())
-                || tx.initial() != &rust.initial
-            {
-                return None;
-            }
-            self.pair.rust.initial = tx.initial().clone();
         }
         self.records.push(record.clone());
         Some(self)
@@ -243,7 +274,7 @@ impl RustTranscript {
             return None;
         }
         let (prefix, writes) = tx.records().split_at_checked(self.len())?;
-        if !self.same_records(prefix) || writes.len() != rust_files::COUNT {
+        if !same_records(&self.records, prefix) || writes.len() != rust_files::COUNT {
             return None;
         }
         let offered = std::iter::once(head.operation()).chain(demand.file_tail());
@@ -296,13 +327,82 @@ impl RustTranscript {
             && Arc::ptr_eq(realization.final_state(), tx.current())
     }
 
+    fn current_pair<'a>(
+        &self,
+        epoch: &'a RepositoryWorkspaceEpoch,
+    ) -> Option<(
+        &'a RepositoryWorkspaceTranscript,
+        &'a RepositoryWorkspaceTranscript,
+    )> {
+        let (rust, cc) = self.pair.slots(epoch)?;
+        (Arc::ptr_eq(rust.initial(), &self.pair.rust.initial)
+            && same_records(&self.records, rust.records())
+            && Arc::ptr_eq(cc.initial(), &self.pair.cc.initial)
+            && same_records(&self.compiler, cc.records()))
+        .then_some((rust, cc))
+    }
+
     fn current<'a>(
         &self,
         epoch: &'a RepositoryWorkspaceEpoch,
     ) -> Option<&'a RepositoryWorkspaceTranscript> {
-        let tx = self.pair.bound(epoch)?;
-        (self.same_records(tx.records()) && Arc::ptr_eq(tx.initial(), &self.pair.rust.initial))
-            .then_some(tx)
+        Some(self.current_pair(epoch)?.0)
+    }
+
+    // The caller authenticates the operands and the sealed Rust generation.
+    // The next request after three inputs may be inspected but never recorded.
+    pub(super) fn compiler_request(
+        &self,
+        command: &NativeDemandCommand<'_>,
+        demand: &RepositoryWorkspaceOperationDemand,
+    ) -> bool {
+        self.len() == rust_archive::COUNT + rust_files::COUNT
+            && self.pair.cc.unpublished(command)
+            && demand.file_tail().is_empty()
+            && self
+                .current_pair(command.current_workspace_epoch())
+                .is_some_and(|(_, cc)| cc.is_exact_next_request(demand.request()))
+    }
+
+    fn completed_compiler(
+        mut self,
+        epoch: &RepositoryWorkspaceEpoch,
+        demand: &RepositoryWorkspaceOperationDemand,
+    ) -> Option<Self> {
+        let offered = demand.request();
+        if self.len() != rust_archive::COUNT + rust_files::COUNT
+            || !demand.file_tail().is_empty()
+            || !matches!(
+                (self.compiler_len(), offered.operation()),
+                (0 | 1, RepositoryWorkspaceOperation::Symlink { .. })
+                    | (2, RepositoryWorkspaceOperation::File { .. })
+            )
+        {
+            return None;
+        }
+        let (rust, cc) = self.pair.slots(epoch)?;
+        let record = self.pair.cc.accepted(cc, &self.compiler, offered)?;
+        if !Arc::ptr_eq(rust.initial(), &self.pair.rust.initial)
+            || !same_records(&self.records, rust.records())
+            || record.result() != &RepositoryWorkspaceResult::Unit
+            || record.next().mode() != RepositoryWorkspaceMode::Archive
+        {
+            return None;
+        }
+        self.compiler.push(record.clone());
+        Some(self)
+    }
+
+    pub(super) fn after_compiler(
+        self,
+        command: &NativeDemandCommand<'_>,
+        demand: &RepositoryWorkspaceOperationDemand,
+    ) -> Result<Self, NativeDemandSessionError> {
+        if !self.pair.cc.unpublished(command) {
+            return Err(refused("published_compiler_inputs"));
+        }
+        self.completed_compiler(command.current_workspace_epoch(), demand)
+            .ok_or_else(|| refused("wrong_compiler_input_record"))
     }
 
     pub(super) fn verify(
@@ -633,6 +733,7 @@ mod tests {
         RustTranscript {
             pair: pins(epoch),
             records: epoch.transcripts().unwrap()[1].records().to_vec(),
+            compiler: Vec::new(),
         }
     }
 
@@ -693,6 +794,82 @@ mod tests {
             file("BUILD.bazel", b"build"),
             file("rust", b""),
         ]
+    }
+
+    // Internal link targets isolate transcript identity from the separate
+    // verification of the real rules_cc source snapshots.
+    fn compiler_step(
+        epoch: &RepositoryWorkspaceEpoch,
+        path: &str,
+    ) -> (RepositoryWorkspaceEpoch, RepositoryWorkspaceOperationDemand) {
+        use slug_bzlmod_v2::RepositoryWorkspaceEntry;
+        use slug_bzlmod_v2::RepositoryWorkspaceNode as Node;
+        let cc = &epoch.transcripts().unwrap()[0];
+        let (op, mode, node) = if path.ends_with(".cc") {
+            (file(path, b""), 0o755, Node::File(Vec::new().into()))
+        } else {
+            let target = "/repo/cc/source";
+            (
+                RepositoryWorkspaceOperation::Symlink {
+                    path: path.into(),
+                    target: NormalizedAbsolutePath::new(target).unwrap(),
+                    source: None,
+                },
+                0o777,
+                Node::Link(target.into()),
+            )
+        };
+        let request = cc.request(op).unwrap();
+        let mut entries = cc.current().entries().to_vec();
+        entries.push(RepositoryWorkspaceEntry::new(path.into(), mode, node).unwrap());
+        entries.sort_unstable_by(|a, b| a.path().cmp(b.path()));
+        let seed = if cc.records().is_empty() {
+            RepositoryWorkspaceTranscript::new(cc.reservation().clone(), 0o755).unwrap()
+        } else {
+            cc.clone()
+        };
+        let next = seed
+            .complete(
+                request.clone(),
+                RepositoryWorkspaceResult::Unit,
+                RepositoryWorkspaceMode::Archive,
+                entries,
+            )
+            .unwrap();
+        (
+            epoch.publish_completed(next).unwrap(),
+            RepositoryWorkspaceOperationDemand::new(Arc::new(request), Arc::from([])).unwrap(),
+        )
+    }
+
+    #[test]
+    fn locked_compiler_inputs_pin_both_writers_and_stop_after_three_unit_records() {
+        let archives = six_archives(&epochs()());
+        let start = write(&archives, &files());
+        let (one, first) = compiler_step(&start, "a");
+        let (other, _) = compiler_step(&start, "a");
+        let (two, second) = compiler_step(&one, "b");
+        let (foreign, alias) = compiler_step(&other, "b");
+        let first_pin = || pinned(&start).completed_compiler(&one, &first).unwrap();
+        assert!(pinned(&start).current(&one).is_none());
+        assert!(pinned(&start).completed_compiler(&two, &first).is_none());
+        assert!(
+            pinned(&write(&archives, &files()))
+                .completed_compiler(&one, &first)
+                .is_none()
+        );
+        assert_eq!(second.request(), alias.request());
+        assert!(first_pin().completed_compiler(&two, &alias).is_none());
+        assert!(first_pin().completed_compiler(&foreign, &second).is_none());
+        let second_pin = || first_pin().completed_compiler(&two, &second).unwrap();
+        let (three, last) = compiler_step(&two, "empty.cc");
+        let extra = last.clone().with_file_tail(vec![file("extra.cc", b"")]);
+        assert!(second_pin().completed_compiler(&three, &extra).is_none());
+        let receipt = second_pin().completed_compiler(&three, &last).unwrap();
+        assert_eq!(receipt.compiler_len(), 3);
+        assert!(receipt.current(&three).is_some());
+        let (four, next) = compiler_step(&three, "extra.cc");
+        assert!(receipt.completed_compiler(&four, &next).is_none());
     }
 
     #[test]

@@ -90,6 +90,7 @@ const FILES_END: usize = rust_archive::COUNT + rust_files::COUNT;
 
 pub(super) struct Run {
     rust: toolchain_pair::RustTranscript,
+    compiler: Option<compiler_frontier::Run>,
     issued: Option<Arc<RepositoryMaterializationRequest>>,
     package_paths: usize,
     environment: RepositoryEnvironmentSnapshot,
@@ -115,7 +116,9 @@ fn path_limit(goal: ConfiguredGoal) -> Option<usize> {
         ConfiguredGoal::ConsumeRustToolsPackage => Some(rust_package::SOURCE_END),
         ConfiguredGoal::ConsumeRustToolsGlob => Some(rust_package::GLOB_END),
         ConfiguredGoal::ConsumeRustToolsLibraries => Some(rust_package::LIBRARIES_END),
-        ConfiguredGoal::ConsumeRustToolsTargets => Some(rust_package::TARGETS_END),
+        ConfiguredGoal::ConsumeRustToolsTargets | ConfiguredGoal::ConsumeCompilerInputs => {
+            Some(rust_package::TARGETS_END)
+        }
         _ => None,
     }
 }
@@ -131,6 +134,7 @@ impl Run {
         }
         before(command)?;
         let run = Self {
+            compiler: None,
             issued: None,
             package_paths: 0,
             environment: command.inputs.request.repository_environment.clone(),
@@ -184,18 +188,27 @@ impl Run {
             _ => return self.verify(command),
         };
         self.verify_environment(command)?;
-        compiler_environment::verify(command, need)?;
         let request = self
             .issued
             .as_ref()
             .ok_or_else(|| refused("unissued_rust_glob"))?;
         let live = self.rust.generation(command, request)?;
-        if self.package_paths == rust_package::TARGETS_END {
+        if self.package_paths == rust_package::TARGETS_END && self.compiler.is_none() {
             next_repository::report_frontier(need, "RUST_PACKAGE")?;
         }
         self.verify(command)?;
         rust_glob::verify(tx, command, request, live, segments).await?;
+        if let Some(compiler) = &self.compiler {
+            return compiler.observe(tx, command, &self.rust, need).await;
+        }
+        compiler_environment::verify(command, need)?;
         verify_package_request(live, &command.path_observations, self.package_paths, need)
+    }
+
+    pub(super) fn compiler_inputs(&self) -> Option<(usize, usize)> {
+        self.compiler
+            .as_ref()
+            .map(|compiler| (compiler.names, self.rust.compiler_len()))
     }
 
     pub(super) fn materialized(&self) -> bool {
@@ -231,6 +244,25 @@ impl Run {
         {
             return Err(refused("excess_rust_toolchain_progress"));
         }
+        if let Some(compiler) = &self.compiler {
+            if goal != ConfiguredGoal::ConsumeCompilerInputs
+                || self.package_paths != rust_package::TARGETS_END
+            {
+                return Err(refused("unexpected_compiler_progress"));
+            }
+            let request = self
+                .issued
+                .as_ref()
+                .ok_or_else(|| refused("unissued_rust_tools"))?;
+            let live = self.rust.generation(command, request)?;
+            verify_native_owner(command, request, live)?;
+            let Some(rust) = compiler.advance(command, self.rust, need, scope)? else {
+                return Ok(None);
+            };
+            let next = Self { rust, ..self };
+            next.verify(command)?;
+            return Ok(Some(next));
+        }
         let after = match index {
             FILES_END if self.package_paths == rust_package::TARGETS_END => "RUST_TOOLS_TARGETS",
             FILES_END if self.package_paths > rust_package::LIBRARIES_END => "RUST_TARGET_READ",
@@ -260,7 +292,17 @@ impl Run {
                 need,
             )?;
             if Some(self.package_paths) == paths {
-                return Ok(None);
+                if goal != ConfiguredGoal::ConsumeCompilerInputs {
+                    return Ok(None);
+                }
+                let compiler = compiler_frontier::Run::start(command, need)?;
+                let next = Self {
+                    compiler: Some(compiler),
+                    known: command.repository_environment_frontier.clone(),
+                    ..self
+                };
+                next.verify(command)?;
+                return Ok(Some(next));
             }
             let prior = scope.snapshot();
             mixed_paths(command, need)?;

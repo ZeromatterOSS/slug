@@ -203,6 +203,12 @@ Require all 37 observations in the original package inventory. Compare
 the five ordered glob calls, expanded paths, toolchain links and 16
 loaded declarations. Stop before serving the next request.
 
+The compiler inputs permit verifies the 29 missing names and resolves
+all nine Unix configuration labels against the original `rules_cc` archive.
+Use the existing source snapshot for both ordered symlinks. Verify the
+executable probe file, both workspace histories and the Rust package.
+Stop at the first complete compiler request without starting a process.
+
 Locked archive acquisition checks the live offline command scope before
 and after I/O. The daemon retains its separate lifetime checks.
 
