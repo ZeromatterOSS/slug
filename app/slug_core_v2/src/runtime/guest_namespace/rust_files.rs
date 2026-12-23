@@ -13,6 +13,7 @@ use super::refused;
 use super::rust_archive;
 
 pub(super) const COUNT: usize = 3;
+pub(super) const BUILD_LEN: usize = 4_405;
 
 // Bazel 9.2, Linux x86_64 nightly 2025-09-14, edition 2024, default link flags.
 const BUILD_SHA256: [u8; 32] = [
@@ -63,7 +64,7 @@ fn build_digest(
     if env.get("BAZEL_RUST_STDLIB_LINKFLAGS").is_some()
         || !file(head, "WORKSPACE.bazel")?
             .equals_slice(format!("workspace(name = \"{repo}\")").as_bytes())
-        || build.len() != 4_405
+        || build.len() != BUILD_LEN
         || !file(marker, repo)?.equals_slice(b"")
     {
         return None;

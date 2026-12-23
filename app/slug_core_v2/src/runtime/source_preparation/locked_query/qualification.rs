@@ -74,6 +74,7 @@ pub(in crate::runtime::dice) struct ConfiguredReceipt {
     pub(in crate::runtime::dice) rust_archives: usize,
     pub(in crate::runtime::dice) rust_files: usize,
     pub(in crate::runtime::dice) rust_generation: bool,
+    pub(in crate::runtime::dice) rust_package_paths: usize,
 }
 
 pub(in crate::runtime::dice) struct FileReceipt {

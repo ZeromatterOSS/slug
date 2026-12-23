@@ -178,6 +178,13 @@ the command's live native root. Require the exact generation path,
 observation instance and source identity. Recompute and stop at the
 first anchored `REPO.bazel` lookup with the same 29 C++ names pending.
 
+The package permit verifies the generation root, the absence of
+`REPO.bazel` and `.bazelignore`, and the generated BUILD mode and bytes.
+Check each fresh singleton and its continuation against the generation.
+Pass the full mixed request to the path observer. Recompute after each
+observation. Stop before the first glob reads `bin`. Keep all 29 C++
+names pending.
+
 Locked archive acquisition checks the live offline command scope before
 and after I/O. The daemon retains its separate lifetime checks.
 

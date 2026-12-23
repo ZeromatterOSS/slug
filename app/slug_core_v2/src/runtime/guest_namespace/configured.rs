@@ -60,6 +60,8 @@ mod rule_source;
 mod rust_archive;
 #[path = "rust_files.rs"]
 mod rust_files;
+#[path = "rust_package.rs"]
+mod rust_package;
 #[path = "shell_load.rs"]
 mod shell_load;
 #[path = "shell_lookup.rs"]
@@ -531,6 +533,7 @@ pub(super) fn resume(
         rust_archives: 0,
         rust_files: 0,
         rust_generation: false,
+        rust_package_paths: 0,
     };
     loop {
         check(guard.command())?;
@@ -643,6 +646,9 @@ pub(super) fn resume(
             let Some(next) = next else { return Ok(receipt) };
             (receipt.rust_archives, receipt.rust_files) = next.counts();
             receipt.rust_generation = next.materialized();
+            let paths = next.package_paths();
+            receipt.path_retries += paths - receipt.rust_package_paths;
+            receipt.rust_package_paths = paths;
             stage = Stage::ToolchainPair(run, next);
             continue;
         }
@@ -1023,7 +1029,7 @@ pub(super) fn resume(
                 let Grant::MetadataProviders(providers) = grant else {
                     return Err(refused("missing_provider_grant"));
                 };
-                provider_paths(command, &need)?;
+                mixed_paths(command, &need)?;
                 providers.verify(command)?;
                 receipt.path_retries += 1;
                 Stage::MetadataProviders(issued, providers)
@@ -1110,7 +1116,7 @@ fn completed_batch(
         && paths.iter().all(|key| epoch.get(key).is_some())
 }
 
-fn provider_paths(
+fn mixed_paths(
     command: &mut NativeDemandCommand<'_>,
     need: &SourcePreparationNeeds,
 ) -> Result<(), NativeDemandSessionError> {
@@ -1120,14 +1126,14 @@ fn provider_paths(
         .ok_or_else(|| refused("missing_mixed_paths"))?
         .demands();
     let prior = command.path_observations.observations().len();
-    // Keep the validated reservation in the request. Passing a pure path
-    // request here would enable anchored reads beyond the five issued keys.
+    // Keep the reservation or environment pending. A paths-only projection
+    // would allow anchored reads beyond the keys the root actually issued.
     if need.only_path_observations().is_some()
         || command.progress_path_observations(need, PathObservationRound::Ordinary)?
             != Some(NativeDemandProgress::Paths)
         || !completed_batch(&command.path_observations, prior, paths)
     {
-        return Err(refused("unexpected_provider_progress"));
+        return Err(refused("unexpected_mixed_path_progress"));
     }
     Ok(())
 }

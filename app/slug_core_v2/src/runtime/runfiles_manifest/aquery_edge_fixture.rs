@@ -851,6 +851,7 @@ platform_checks! {
     installed_ordinary_consumes_locked_rust_tools_archives_and_discards => ConsumeRustToolsArchives, "rust_tools_archives";
     installed_ordinary_consumes_locked_rust_tools_files_and_discards => ConsumeRustToolsFiles, "rust_tools_files";
     installed_ordinary_consumes_locked_rust_tools_generation_and_discards => ConsumeRustToolsGeneration, "rust_tools_generation";
+    installed_ordinary_consumes_locked_rust_tools_package_and_discards => ConsumeRustToolsPackage, "rust_tools_package";
 }
 
 fn check_ordinary_platform(goal: ConfiguredGoal, suffix: &str) {
@@ -1074,9 +1075,9 @@ fn check_ordinary_platform(goal: ConfiguredGoal, suffix: &str) {
         assert_eq!(graph.toolchain_slots, 0);
     }
     let expected = match goal {
-        ConfiguredGoal::ConsumeRustToolsFiles | ConfiguredGoal::ConsumeRustToolsGeneration => {
-            (6, 3)
-        }
+        ConfiguredGoal::ConsumeRustToolsFiles
+        | ConfiguredGoal::ConsumeRustToolsGeneration
+        | ConfiguredGoal::ConsumeRustToolsPackage => (6, 3),
         ConfiguredGoal::ConsumeRustToolsArchives => (6, 0),
         ConfiguredGoal::ConsumeRustcArchive => (1, 0),
         _ => (0, 0),
@@ -1093,10 +1094,19 @@ fn check_ordinary_platform(goal: ConfiguredGoal, suffix: &str) {
     }
     assert_eq!(
         graph.rust_generation,
-        goal == ConfiguredGoal::ConsumeRustToolsGeneration
+        matches!(
+            goal,
+            ConfiguredGoal::ConsumeRustToolsGeneration | ConfiguredGoal::ConsumeRustToolsPackage
+        )
     );
     if graph.rust_generation {
         detail.push_str(" rust_generation=true");
+    }
+    if goal == ConfiguredGoal::ConsumeRustToolsPackage {
+        assert_eq!(graph.rust_package_paths, 5);
+        detail.push_str(" rust_package_paths=5");
+    } else {
+        assert_eq!(graph.rust_package_paths, 0);
     }
     println!(
         "SLUG_CONSUMED_{name} ordinals=0,1 entries={} repositories=455 watches={} events={} path_retries={} hub_ordinal={} files={} batches={} load=defs.bzl registry_reads={} host_files={} host_batches={} constraints=x86_64,linux{detail} discarded=true elapsed_ms={}",

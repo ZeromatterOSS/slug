@@ -4,8 +4,6 @@
 use slug_bzlmod_v2::RepositoryEnvironmentNameFrontier;
 use slug_bzlmod_v2::RepositoryEnvironmentSnapshot;
 use slug_bzlmod_v2::RepositoryWorkspaceRealization;
-use slug_workspace_v2::AnchoredResolvedPathObservationKey;
-use slug_workspace_v2::NeedPathObservations;
 use slug_workspace_v2::ResolvedPathObservationKey;
 use slug_workspace_v2::ResolvedPathState;
 
@@ -93,6 +91,7 @@ const FILES_END: usize = rust_archive::COUNT + rust_files::COUNT;
 pub(super) struct Run {
     rust: toolchain_pair::RustTranscript,
     issued: Option<Arc<RepositoryMaterializationRequest>>,
+    package_paths: usize,
     environment: RepositoryEnvironmentSnapshot,
     known: RepositoryEnvironmentNameFrontier,
 }
@@ -103,9 +102,9 @@ fn record_limit(goal: ConfiguredGoal) -> Option<usize> {
         ConfiguredGoal::ConsumeToolchainPair => Some(0),
         ConfiguredGoal::ConsumeRustcArchive => Some(1),
         ConfiguredGoal::ConsumeRustToolsArchives => Some(rust_archive::COUNT),
-        ConfiguredGoal::ConsumeRustToolsFiles | ConfiguredGoal::ConsumeRustToolsGeneration => {
-            Some(FILES_END)
-        }
+        ConfiguredGoal::ConsumeRustToolsFiles
+        | ConfiguredGoal::ConsumeRustToolsGeneration
+        | ConfiguredGoal::ConsumeRustToolsPackage => Some(FILES_END),
         _ => None,
     }
 }
@@ -122,6 +121,7 @@ impl Run {
         before(command)?;
         let run = Self {
             issued: None,
+            package_paths: 0,
             environment: command.inputs.request.repository_environment.clone(),
             known: command.repository_environment_frontier.clone(),
             rust: toolchain_pair::RustTranscript::start(toolchain_pair::Pair::reserve(
@@ -150,7 +150,8 @@ impl Run {
     ) -> Result<(), NativeDemandSessionError> {
         self.verify_environment(command)?;
         if let Some(request) = &self.issued {
-            self.rust.generation(command, request)?;
+            let live = self.rust.generation(command, request)?;
+            rust_package::next(live, &command.path_observations, self.package_paths)?;
             Ok(())
         } else {
             self.rust.verify(command)
@@ -161,6 +162,10 @@ impl Run {
         self.issued.is_some()
     }
 
+    pub(super) fn package_paths(&self) -> usize {
+        self.package_paths
+    }
+
     pub(super) fn counts(&self) -> (usize, usize) {
         let records = self.rust.len();
         let archives = records.min(rust_archive::COUNT);
@@ -168,7 +173,7 @@ impl Run {
     }
 
     // Each dispatch takes the complete original request. Recompute the
-    // root after each archive, the complete file batch and finalization.
+    // root after each archive, file batch, finalization and path observation.
     pub(super) fn advance(
         self,
         command: &mut NativeDemandCommand<'_>,
@@ -179,12 +184,20 @@ impl Run {
         self.verify_environment(command)?;
         let index = self.rust.len();
         let stop = record_limit(goal).ok_or_else(|| refused("unexpected_toolchain_permit"))?;
+        let generation = matches!(
+            goal,
+            ConfiguredGoal::ConsumeRustToolsGeneration | ConfiguredGoal::ConsumeRustToolsPackage
+        );
+        let package = goal == ConfiguredGoal::ConsumeRustToolsPackage;
         if index > stop
-            || (self.materialized() && goal != ConfiguredGoal::ConsumeRustToolsGeneration)
+            || (self.materialized() && !generation)
+            || (self.package_paths > 0 && !package)
         {
             return Err(refused("excess_rust_toolchain_progress"));
         }
         let after = match index {
+            FILES_END if self.package_paths == rust_package::COUNT => "RUST_TOOLS_PACKAGE",
+            FILES_END if self.package_paths > 0 => "RUST_PACKAGE_READ",
             FILES_END if self.materialized() => "RUST_TOOLS_GENERATION",
             0 => "TOOLCHAIN_PAIR",
             1 => "RUSTC_ARCHIVE",
@@ -196,8 +209,41 @@ impl Run {
         if let Some(request) = &self.issued {
             let realization = self.rust.generation(command, request)?;
             verify_native_owner(command, request, realization)?;
-            verify_first_read(realization, &command.path_observations, need)?;
-            return Ok(None);
+            verify_package_request(
+                realization,
+                &command.path_observations,
+                self.package_paths,
+                need,
+            )?;
+            if !package || self.package_paths == rust_package::COUNT {
+                return Ok(None);
+            }
+            let prior = scope.snapshot();
+            mixed_paths(command, need)?;
+            let after = scope.snapshot();
+            let decoded = after.decoded_bytes - prior.decoded_bytes;
+            eprintln!(
+                "SLUG_LOCKED_RUST_PACKAGE_READ index={} decoded={decoded}",
+                self.package_paths
+            );
+            let expected = if self.package_paths + 1 == rust_package::COUNT {
+                rust_files::BUILD_LEN as u64
+            } else {
+                0
+            };
+            if prior.source_attempts != after.source_attempts
+                || prior.transferred_bytes != after.transferred_bytes
+                || prior.written_bytes != after.written_bytes
+                || decoded != expected
+            {
+                return Err(refused("unexpected_rust_package_source"));
+            }
+            let next = Self {
+                package_paths: self.package_paths + 1,
+                ..self
+            };
+            next.verify(command)?;
+            return Ok(Some(next));
         }
         self.rust.verify(command)?;
         if index == FILES_END {
@@ -214,7 +260,7 @@ impl Run {
                 need,
                 SourcePreparationNeeds::repository(request.as_ref().clone()),
             )?;
-            if goal != ConfiguredGoal::ConsumeRustToolsGeneration {
+            if !generation {
                 return Ok(None);
             }
             let prior = scope.snapshot();
@@ -375,32 +421,14 @@ fn verify_native_owner(
     Ok(())
 }
 
-// The repository ignore check resolves REPO.bazel before package loading.
-// Require its entire continuation, even though the first missing fact is
-// only an Lstat of the generation root. Do not progress that path here.
-pub(super) fn verify_first_read(
+pub(super) fn verify_package_request(
     realization: &RepositoryWorkspaceRealization,
     observed: &PathObservationEpoch,
+    completed: usize,
     need: &SourcePreparationNeeds,
 ) -> Result<(), NativeDemandSessionError> {
-    let anchor = realization
-        .final_state()
-        .resolution_anchor()
-        .map_err(|_| refused("invalid_rust_generation_anchor"))?;
-    let root = anchor.root();
-    let missing = PathObservationDemand::new(
-        anchor.namespace(),
-        root.clone(),
-        PathObservationOperation::Lstat,
-    );
-    if observed.get(&missing).is_some() {
-        return Err(refused("observed_rust_generation_root"));
-    }
-    let path = root.as_path().join("REPO.bazel");
-    let key = AnchoredResolvedPathObservationKey::new(anchor, path)
-        .map_err(|_| refused("invalid_rust_generation_path"))?;
-    let expected = key.prepare_file_read(NeedPathObservations::singleton(missing));
-    verify_mixed(need, SourcePreparationNeeds::path(expected))
+    let next = rust_package::next(realization, observed, completed)?;
+    verify_mixed(need, SourcePreparationNeeds::path(next))
 }
 
 #[test]
@@ -415,6 +443,10 @@ fn locked_rust_tools_archives_preserve_the_earlier_stops() {
     assert_eq!(record_limit(ConfiguredGoal::ConsumeRustToolsFiles), Some(9));
     assert_eq!(
         record_limit(ConfiguredGoal::ConsumeRustToolsGeneration),
+        Some(9)
+    );
+    assert_eq!(
+        record_limit(ConfiguredGoal::ConsumeRustToolsPackage),
         Some(9)
     );
 }

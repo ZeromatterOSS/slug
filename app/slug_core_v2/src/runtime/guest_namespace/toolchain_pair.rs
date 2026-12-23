@@ -848,7 +848,7 @@ mod tests {
         let mixed = |p| env.try_union(&SourcePreparationNeeds::path(p)).unwrap();
         let empty = PathObservationEpoch::empty();
         let check = |need: &SourcePreparationNeeds| {
-            toolchain_frontier::verify_first_read(&live, &empty, need).is_ok()
+            toolchain_frontier::verify_package_request(&live, &empty, 0, need).is_ok()
         };
         let need = mixed(read.clone());
         assert!(check(&need));
@@ -870,6 +870,134 @@ mod tests {
             PathObservationResult::Lstat(PathOperationResult::Missing),
         )])
         .unwrap();
-        assert!(toolchain_frontier::verify_first_read(&live, &prior, &need).is_err());
+        assert!(toolchain_frontier::verify_package_request(&live, &prior, 0, &need).is_err());
+    }
+
+    fn package_facts(
+        live: &RepositoryWorkspaceRealization,
+    ) -> [(PathObservationDemand, PathObservationResult); 6] {
+        use PathObservationOperation::FileBytes;
+        use PathObservationOperation::Lstat;
+        use PathOperationResult::Missing;
+        use PathOperationResult::Present;
+        use slug_workspace_v2::PathLstat;
+        use slug_workspace_v2::PathNodeKind::Directory;
+        use slug_workspace_v2::PathNodeKind::RegularFile;
+        let anchor = live.final_state().resolution_anchor().unwrap();
+        let key = |name: &str, op| {
+            PathObservationDemand::new(
+                anchor.namespace(),
+                if name.is_empty() {
+                    anchor.root().clone()
+                } else {
+                    NormalizedAbsolutePath::new(anchor.root().as_path().join(name)).unwrap()
+                },
+                op,
+            )
+        };
+        let stat = |kind, size, mode| {
+            PathObservationResult::Lstat(Present(PathLstat::new(kind, size, 1, 2, 3, mode)))
+        };
+        let mode = i32::from(live.final_state().entry("").unwrap().mode());
+        [
+            (key("", Lstat), stat(Directory, 4096, mode)),
+            (
+                key("REPO.bazel", Lstat),
+                PathObservationResult::Lstat(Missing),
+            ),
+            (
+                key(".bazelignore", Lstat),
+                PathObservationResult::Lstat(Missing),
+            ),
+            (key("BUILD.bazel", Lstat), stat(RegularFile, 5, 0o755)),
+            (
+                key("BUILD.bazel", FileBytes),
+                PathObservationResult::FileBytes(Present(Arc::from(&b"build"[..]))),
+            ),
+            (key("bin", Lstat), stat(Directory, 4096, mode)),
+        ]
+    }
+
+    #[test]
+    fn locked_rust_tools_package_requires_each_fresh_anchored_read_then_glob_metadata() {
+        use slug_workspace_v2::AnchoredResolvedPathObservationKey;
+        use slug_workspace_v2::NeedPathObservations;
+        let live = realization();
+        let anchor = live.final_state().resolution_anchor().unwrap();
+        let facts = package_facts(&live);
+        for (index, (key, _)) in facts.iter().enumerate() {
+            let epoch = PathObservationEpoch::new(facts[..index].iter().cloned()).unwrap();
+            let missing = NeedPathObservations::singleton(key.clone());
+            let name = [
+                "REPO.bazel",
+                "REPO.bazel",
+                ".bazelignore",
+                "BUILD.bazel",
+                "BUILD.bazel",
+                "bin",
+            ][index];
+            let route = AnchoredResolvedPathObservationKey::new(
+                anchor.clone(),
+                anchor.root().as_path().join(name),
+            )
+            .unwrap();
+            let expected = match index {
+                4 => missing,
+                5 => route.prepare_metadata_read(missing),
+                _ => route.prepare_file_read(missing),
+            };
+            assert_eq!(rust_package::next(&live, &epoch, index).unwrap(), expected);
+            assert!(rust_package::next(&live, &epoch, index + 1).is_err());
+            for future in &facts[index..] {
+                let ahead =
+                    PathObservationEpoch::new(facts[..index].iter().chain([future]).cloned())
+                        .unwrap();
+                assert!(rust_package::next(&live, &ahead, index).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn locked_rust_tools_package_rejects_wrong_generation_absence_mode_size_and_body() {
+        use PathOperationResult::Present;
+        use slug_workspace_v2::PathLstat;
+        use slug_workspace_v2::PathNodeKind::Directory;
+        use slug_workspace_v2::PathNodeKind::RegularFile;
+        use slug_workspace_v2::PathNodeKind::Symlink;
+        let live = realization();
+        let facts = package_facts(&live);
+        let check = |rows: &[(PathObservationDemand, PathObservationResult)]| {
+            let epoch = PathObservationEpoch::new(rows.iter().cloned()).unwrap();
+            rust_package::next(&live, &epoch, 5).is_ok()
+        };
+        assert!(check(&facts[..5]));
+        let stat = |kind, size, mode| {
+            PathObservationResult::Lstat(Present(PathLstat::new(kind, size, 1, 2, 3, mode)))
+        };
+        for (index, changed) in [
+            (0, stat(Symlink, 0, 0o755)),
+            (1, stat(RegularFile, 0, 0o755)),
+            (2, stat(Directory, 0, 0o755)),
+            (3, stat(RegularFile, 5, 0o644)),
+            (3, stat(RegularFile, 4, 0o755)),
+            (3, stat(Symlink, 5, 0o755)),
+            (
+                4,
+                PathObservationResult::FileBytes(Present(Arc::from(&b"Build"[..]))),
+            ),
+        ] {
+            let mut rows = facts.clone();
+            rows[index].1 = changed;
+            assert!(!check(&rows[..5]));
+        }
+        for (index, (key, _)) in facts[..5].iter().enumerate() {
+            let mut rows = facts.clone();
+            rows[index].0 = PathObservationDemand::new(
+                PathObservationNamespace::Materialization(PathObservationInstanceId::new(2)),
+                key.path().clone(),
+                key.operation(),
+            );
+            assert!(!check(&rows[..5]));
+        }
     }
 }
