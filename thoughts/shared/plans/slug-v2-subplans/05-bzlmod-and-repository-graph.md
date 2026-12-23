@@ -209,6 +209,13 @@ Use the existing source snapshot for both ordered symlinks. Verify the
 executable probe file, both workspace histories and the Rust package.
 Stop at the first complete compiler request without starting a process.
 
+The first compiler probe permit pins the full environment before
+discovery. Only index 3 may run. Require one successful GCC result,
+unchanged entries and source bindings on the Process successor, and
+the same two toolchain histories. Verify the second request against
+that successor and stop before dispatch. The two calls come from
+`unix_cc_configure.bzl` lines 333 and 377 of `rules_cc` 0.2.17.
+
 Locked archive acquisition checks the live offline command scope before
 and after I/O. The daemon retains its separate lifetime checks.
 

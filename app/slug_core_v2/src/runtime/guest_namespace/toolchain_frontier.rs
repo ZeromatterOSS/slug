@@ -116,9 +116,9 @@ fn path_limit(goal: ConfiguredGoal) -> Option<usize> {
         ConfiguredGoal::ConsumeRustToolsPackage => Some(rust_package::SOURCE_END),
         ConfiguredGoal::ConsumeRustToolsGlob => Some(rust_package::GLOB_END),
         ConfiguredGoal::ConsumeRustToolsLibraries => Some(rust_package::LIBRARIES_END),
-        ConfiguredGoal::ConsumeRustToolsTargets | ConfiguredGoal::ConsumeCompilerInputs => {
-            Some(rust_package::TARGETS_END)
-        }
+        ConfiguredGoal::ConsumeRustToolsTargets
+        | ConfiguredGoal::ConsumeCompilerInputs
+        | ConfiguredGoal::ConsumeCompilerProbe => Some(rust_package::TARGETS_END),
         _ => None,
     }
 }
@@ -245,9 +245,7 @@ impl Run {
             return Err(refused("excess_rust_toolchain_progress"));
         }
         if let Some(compiler) = &self.compiler {
-            if goal != ConfiguredGoal::ConsumeCompilerInputs
-                || self.package_paths != rust_package::TARGETS_END
-            {
+            if self.package_paths != rust_package::TARGETS_END {
                 return Err(refused("unexpected_compiler_progress"));
             }
             let request = self
@@ -256,7 +254,7 @@ impl Run {
                 .ok_or_else(|| refused("unissued_rust_tools"))?;
             let live = self.rust.generation(command, request)?;
             verify_native_owner(command, request, live)?;
-            let Some(rust) = compiler.advance(command, self.rust, need, scope)? else {
+            let Some(rust) = compiler.advance(command, self.rust, need, scope, goal)? else {
                 return Ok(None);
             };
             let next = Self { rust, ..self };
@@ -292,10 +290,13 @@ impl Run {
                 need,
             )?;
             if Some(self.package_paths) == paths {
-                if goal != ConfiguredGoal::ConsumeCompilerInputs {
+                if !matches!(
+                    goal,
+                    ConfiguredGoal::ConsumeCompilerInputs | ConfiguredGoal::ConsumeCompilerProbe
+                ) {
                     return Ok(None);
                 }
-                let compiler = compiler_frontier::Run::start(command, need)?;
+                let compiler = compiler_frontier::Run::start(command, need, goal)?;
                 let next = Self {
                     compiler: Some(compiler),
                     known: command.repository_environment_frontier.clone(),

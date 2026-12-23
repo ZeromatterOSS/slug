@@ -1,5 +1,6 @@
 //! One dispatch of the authenticated Rust and C++ reservations. Keep the
 //! original writer identities and each accepted record through every retry.
+use slug_bzlmod_v2::RepositoryExecuteResult;
 use slug_bzlmod_v2::RepositoryMaterializationKind;
 use slug_bzlmod_v2::RepositoryMaterializationRequest;
 use slug_bzlmod_v2::RepositoryWorkspaceEpoch;
@@ -350,7 +351,7 @@ impl RustTranscript {
     }
 
     // The caller authenticates the operands and the sealed Rust generation.
-    // The next request after three inputs may be inspected but never recorded.
+    // The two gcc -v calls have identical argv but distinct predecessors.
     pub(super) fn compiler_request(
         &self,
         command: &NativeDemandCommand<'_>,
@@ -364,27 +365,43 @@ impl RustTranscript {
                 .is_some_and(|(_, cc)| cc.is_exact_next_request(demand.request()))
     }
 
+    fn accepted_compiler<'a>(
+        &mut self,
+        epoch: &'a RepositoryWorkspaceEpoch,
+        demand: &RepositoryWorkspaceOperationDemand,
+    ) -> Option<(
+        &'a RepositoryWorkspaceTranscript,
+        &'a Arc<RepositoryWorkspaceRecord>,
+    )> {
+        let (rust, cc) = self.pair.slots(epoch)?;
+        if self.len() != rust_archive::COUNT + rust_files::COUNT
+            || !demand.file_tail().is_empty()
+            || !Arc::ptr_eq(rust.initial(), &self.pair.rust.initial)
+            || !same_records(&self.records, rust.records())
+        {
+            return None;
+        }
+        let record = self
+            .pair
+            .cc
+            .accepted(cc, &self.compiler, demand.request())?;
+        Some((cc, record))
+    }
+
     fn completed_compiler(
         mut self,
         epoch: &RepositoryWorkspaceEpoch,
         demand: &RepositoryWorkspaceOperationDemand,
     ) -> Option<Self> {
-        let offered = demand.request();
-        if self.len() != rust_archive::COUNT + rust_files::COUNT
-            || !demand.file_tail().is_empty()
-            || !matches!(
-                (self.compiler_len(), offered.operation()),
-                (0 | 1, RepositoryWorkspaceOperation::Symlink { .. })
-                    | (2, RepositoryWorkspaceOperation::File { .. })
-            )
-        {
+        if !matches!(
+            (self.compiler_len(), demand.request().operation()),
+            (0 | 1, RepositoryWorkspaceOperation::Symlink { .. })
+                | (2, RepositoryWorkspaceOperation::File { .. })
+        ) {
             return None;
         }
-        let (rust, cc) = self.pair.slots(epoch)?;
-        let record = self.pair.cc.accepted(cc, &self.compiler, offered)?;
-        if !Arc::ptr_eq(rust.initial(), &self.pair.rust.initial)
-            || !same_records(&self.records, rust.records())
-            || record.result() != &RepositoryWorkspaceResult::Unit
+        let (_, record) = self.accepted_compiler(epoch, demand)?;
+        if record.result() != &RepositoryWorkspaceResult::Unit
             || record.next().mode() != RepositoryWorkspaceMode::Archive
         {
             return None;
@@ -403,6 +420,51 @@ impl RustTranscript {
         }
         self.completed_compiler(command.current_workspace_epoch(), demand)
             .ok_or_else(|| refused("wrong_compiler_input_record"))
+    }
+
+    fn completed_probe(
+        mut self,
+        epoch: &RepositoryWorkspaceEpoch,
+        demand: &RepositoryWorkspaceOperationDemand,
+    ) -> Option<Self> {
+        if self.compiler_len() != 3
+            || !matches!(
+                demand.request().operation(),
+                RepositoryWorkspaceOperation::Execute(_)
+            )
+        {
+            return None;
+        }
+        let (cc, record) = self.accepted_compiler(epoch, demand)?;
+        let RepositoryWorkspaceResult::Execute(result) = record.result() else {
+            return None;
+        };
+        // Execute may mutate its workspace. Only the mode may change here.
+        let before = record.request().predecessor();
+        let after = record.next();
+        if cc.retention().executes() != 1
+            || before.mode() != RepositoryWorkspaceMode::Archive
+            || after.mode() != RepositoryWorkspaceMode::Process
+            || before.entries() != after.entries()
+            || before.source_bindings() != after.source_bindings()
+            || !gcc_result(result)
+        {
+            return None;
+        }
+        self.compiler.push(record.clone());
+        Some(self)
+    }
+
+    pub(super) fn after_probe(
+        self,
+        command: &NativeDemandCommand<'_>,
+        demand: &RepositoryWorkspaceOperationDemand,
+    ) -> Result<Self, NativeDemandSessionError> {
+        if !self.pair.cc.unpublished(command) {
+            return Err(refused("published_compiler_probe"));
+        }
+        self.completed_probe(command.current_workspace_epoch(), demand)
+            .ok_or_else(|| refused("wrong_compiler_probe_record"))
     }
 
     pub(super) fn verify(
@@ -446,6 +508,19 @@ impl RustTranscript {
         self.current(command.current_workspace_epoch())
             .is_some_and(|rust| rust.is_exact_next_request(demand.request()))
     }
+}
+
+// _is_clang tests a case-sensitive substring of Latin-1 stderr. Inspect
+// the bounded captured bytes directly and keep the host output private.
+fn gcc_result(result: &RepositoryExecuteResult) -> bool {
+    result.return_code() == 0
+        && result.stdout().is_empty()
+        && !result.stderr().windows(5).any(|word| word == b"clang")
+        && result.stderr().split(|&b| b == b'\n').any(|line| {
+            line.strip_prefix(b"gcc version ")
+                .and_then(|suffix| suffix.first())
+                .is_some_and(u8::is_ascii_digit)
+        })
 }
 
 fn disjoint(rust: &RepositoryWorkspaceReservation, cc: &RepositoryWorkspaceReservation) -> bool {
@@ -870,6 +945,91 @@ mod tests {
         assert!(receipt.current(&three).is_some());
         let (four, next) = compiler_step(&three, "extra.cc");
         assert!(receipt.completed_compiler(&four, &next).is_none());
+    }
+
+    #[test]
+    fn locked_compiler_probe_requires_successful_gcc_stderr_without_clang() {
+        let valid = |code, out: &[u8], err: &[u8]| {
+            gcc_result(&RepositoryExecuteResult::new(code, out.into(), err.into()))
+        };
+        let gcc = b"Using built-in specs.\ngcc version 14.2.0 (test)\n";
+        assert!(valid(0, b"", gcc));
+        assert!(!valid(1, b"", gcc));
+        assert!(!valid(0, b"output", gcc));
+        assert!(!valid(0, b"", b""));
+        assert!(!valid(0, b"", b"not gcc version 14"));
+        assert!(!valid(0, b"", b"gcc version x"));
+        assert!(!valid(0, b"", b"gcc version 14\nclang"));
+    }
+
+    #[test]
+    fn locked_compiler_probe_pins_one_process_transition_without_writes() {
+        use slug_bzlmod_v2::HostRepositoryLabelPathValue;
+        use slug_bzlmod_v2::RepositoryWorkspaceArgument::String;
+        use slug_bzlmod_v2::RepositoryWorkspaceEntry;
+        use slug_bzlmod_v2::RepositoryWorkspaceExecute;
+        use slug_bzlmod_v2::RepositoryWorkspaceNode;
+        use slug_bzlmod_v2::RepositoryWorkspaceReadViewManifest;
+        let start = write(&six_archives(&epochs()()), &files());
+        let (one, a) = compiler_step(&start, "a");
+        let (two, b) = compiler_step(&one, "b");
+        let (three, c) = compiler_step(&two, "empty.cc");
+        let inputs = || {
+            let first = pinned(&start).completed_compiler(&one, &a).unwrap();
+            let second = first.completed_compiler(&two, &b).unwrap();
+            second.completed_compiler(&three, &c).unwrap()
+        };
+        let step = |epoch: &RepositoryWorkspaceEpoch, changed: bool| {
+            let cc = &epoch.transcripts().unwrap()[0];
+            let slot = cc.reservation();
+            let call = RepositoryWorkspaceExecute::new(
+                Arc::from([String("/usr/bin/gcc".into()), String("-v".into())]),
+                slug_bzlmod_v2::RepositoryEnvironmentSnapshot::empty(),
+                Default::default(),
+                600,
+                true,
+                HostRepositoryLabelPathValue::new(
+                    slot.display_root().clone(),
+                    PathObservationNamespace::Materialization(slot.instance()),
+                )
+                .unwrap(),
+                RepositoryWorkspaceReadViewManifest::empty(slot),
+            )
+            .unwrap();
+            let request = cc
+                .request(RepositoryWorkspaceOperation::Execute(call))
+                .unwrap();
+            let mut entries = cc.current().entries().to_vec();
+            if changed {
+                let file = RepositoryWorkspaceNode::File(vec![1].into());
+                entries[cc.current().entry_index("empty.cc").unwrap()] =
+                    RepositoryWorkspaceEntry::new("empty.cc".into(), 0o755, file).unwrap();
+            }
+            let stderr = b"gcc version 14\n".as_slice();
+            let captured = RepositoryExecuteResult::new(0, Arc::from([]), stderr.into());
+            let after = epoch
+                .complete(
+                    request.clone(),
+                    RepositoryWorkspaceResult::Execute(captured),
+                    RepositoryWorkspaceMode::Process,
+                    entries,
+                )
+                .unwrap();
+            (
+                after,
+                RepositoryWorkspaceOperationDemand::new(Arc::new(request), Arc::from([])).unwrap(),
+            )
+        };
+        let (four, first) = step(&three, false);
+        let (modified, _) = step(&three, true);
+        assert!(inputs().completed_compiler(&four, &first).is_none());
+        assert!(inputs().completed_probe(&modified, &first).is_none());
+        let receipt = inputs().completed_probe(&four, &first).unwrap();
+        let (five, second) = step(&four, false);
+        assert_eq!(first.request().operation(), second.request().operation());
+        let (_, cc) = receipt.current_pair(&four).unwrap();
+        assert!(cc.is_exact_next_request(second.request()));
+        assert!(receipt.completed_probe(&five, &second).is_none());
     }
 
     #[test]

@@ -29,6 +29,7 @@ enum Launch {
 impl Approval {
     pub(super) fn parse(
         request: LockedQueryRequest,
+        environment: &slug_bzlmod_v2::RepositoryEnvironmentSnapshot,
     ) -> Result<(InstalledCqueryAdmission, Option<Self>), NativeDemandSessionError> {
         let expected = || super::super::genuine_root::inputs_tool_policy().map_err(refused);
         let (policy, launch) = match request {
@@ -50,7 +51,12 @@ impl Approval {
                 Some(Launch::Owner(OwnerContinuation::Discard)),
             ),
             LockedQueryRequest::Configured(goal, bytes) => (
-                InstalledCqueryAdmission::parse_locked_configured(bytes, expected()?, goal),
+                InstalledCqueryAdmission::parse_locked_configured(
+                    bytes,
+                    expected()?,
+                    goal,
+                    environment,
+                ),
                 Some(Launch::Owner(OwnerContinuation::Configured(goal))),
             ),
         };

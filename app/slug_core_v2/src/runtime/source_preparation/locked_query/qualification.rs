@@ -114,7 +114,8 @@ impl WorkspaceRuntime {
         }
         // The qualification policy is explicit, command-local and independent
         // of the observed site's comparison data.
-        let (policy, approval) = launch::Approval::parse(authorization)?;
+        let (policy, approval) =
+            launch::Approval::parse(authorization, &request.repository_environment)?;
         let (runtime, guest) = policy
             .policies(&root.workspace, self.image_resources.descriptor_budget())
             .map_err(NativeDemandSessionError::Computation)?;

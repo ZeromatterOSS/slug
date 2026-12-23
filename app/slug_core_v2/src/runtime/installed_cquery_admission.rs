@@ -33,6 +33,9 @@ use super::dice::NativeDemandSessionError;
 
 const MAX_ADMISSION_BYTES: usize = 64 * 1024;
 
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+mod compiler_probe;
+
 // The caller chooses a stopping point before inspecting the configured graph.
 // A different goal always requires a separately pinned policy file.
 // The order is the original root's progression. Each policy includes all
@@ -75,6 +78,7 @@ pub(super) enum ConfiguredGoal {
     ConsumeRustToolsLibraries,
     ConsumeRustToolsTargets,
     ConsumeCompilerInputs,
+    ConsumeCompilerProbe,
 }
 
 pub(super) struct InstalledCqueryAdmission {
@@ -284,6 +288,7 @@ impl InstalledCqueryAdmission {
         bytes: &'static [u8],
         expected: SelectedToolSourcesPolicy,
         goal: ConfiguredGoal,
+        environment: &slug_bzlmod_v2::RepositoryEnvironmentSnapshot,
     ) -> anyhow::Result<Self> {
         use ConfiguredGoal::*;
         let (prefix, reason) = match goal {
@@ -418,8 +423,17 @@ impl InstalledCqueryAdmission {
                 "slug-locked-compiler-inputs-v1\n",
                 "missing locked compiler inputs authorization",
             ),
+            ConsumeCompilerProbe => (
+                "slug-locked-compiler-probe-v1\n",
+                "missing locked compiler probe authorization",
+            ),
         };
         let body = bytes.strip_prefix(prefix.as_bytes()).context(reason)?;
+        let body = if goal == ConsumeCompilerProbe {
+            compiler_probe::authorize(body, environment)?
+        } else {
+            body
+        };
         Self::parse_locked_pair(body, expected)
     }
 
@@ -626,6 +640,7 @@ fn locked_pair_launch_requires_its_own_envelope_and_both_pins() {
         .tools;
     let launch = bytes(LAUNCH, &rows);
     let owner = bytes("slug-locked-owner-v1\n", &rows);
+    let (environment, probe) = compiler_probe::fixture();
     use ConfiguredGoal::*;
     let goals = [
         (ObserveReservation, "slug-locked-configured-v1\n"),
@@ -687,13 +702,15 @@ fn locked_pair_launch_requires_its_own_envelope_and_both_pins() {
             "slug-locked-rust-tools-targets-v1\n",
         ),
         (ConsumeCompilerInputs, "slug-locked-compiler-inputs-v1\n"),
+        (ConsumeCompilerProbe, probe.as_str()),
     ];
     // The parser borrows static bytes. Allocate each positive input once
     // even though every other admission must reject it.
     let inputs = goals.map(|(goal, header)| (goal, header, bytes(header, &rows)));
     for (goal, header, valid) in inputs {
-        let parse =
-            |input| InstalledCqueryAdmission::parse_locked_configured(input, expected, goal);
+        let parse = |input| {
+            InstalledCqueryAdmission::parse_locked_configured(input, expected, goal, &environment)
+        };
         for (other, _, input) in inputs {
             assert_eq!(parse(input).is_ok(), goal == other);
         }

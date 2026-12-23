@@ -1,5 +1,5 @@
-//! rules_cc 0.2.17, cc/private/toolchain/unix_cc_configure.bzl:350–375.
-//! Prepare the two links and probe input. Inspect but never serve _is_clang.
+//! rules_cc 0.2.17, cc/private/toolchain/unix_cc_configure.bzl:272–273,
+//! 332–340, 350–377. Only the probe permit can serve the first _is_clang.
 use slug_bzlmod_v2::RepositorySourceSnapshotState;
 use slug_bzlmod_v2::RepositoryWorkspaceArgument as Argument;
 use slug_bzlmod_v2::RepositoryWorkspaceOperation as Operation;
@@ -9,6 +9,7 @@ use slug_bzlmod_v2::RepositoryWorkspaceRequest;
 use super::*;
 
 pub(super) struct Run {
+    goal: ConfiguredGoal,
     source: RepositorySourceSnapshotState,
     pub(super) names: usize,
 }
@@ -17,6 +18,7 @@ impl Run {
     pub(super) fn start(
         command: &mut NativeDemandCommand<'_>,
         need: &SourcePreparationNeeds,
+        goal: ConfiguredGoal,
     ) -> Result<Self, NativeDemandSessionError> {
         // The toolchain registration already acquired this snapshot on
         // the source lease, before the compiler reservation existed.
@@ -31,7 +33,11 @@ impl Run {
             .ok_or_else(|| refused("missing_compiler_source"))?
             .clone();
         let names = compiler_environment::consume(command, need)?;
-        Ok(Self { source, names })
+        Ok(Self {
+            goal,
+            source,
+            names,
+        })
     }
 
     pub(super) async fn observe(
@@ -90,12 +96,23 @@ impl Run {
         rust: toolchain_pair::RustTranscript,
         need: &SourcePreparationNeeds,
         scope: &source_service::SourceServiceScope,
+        goal: ConfiguredGoal,
     ) -> Result<Option<toolchain_pair::RustTranscript>, NativeDemandSessionError> {
+        if goal != self.goal {
+            return Err(refused("changed_compiler_permit"));
+        }
         let demand = self.pending(command, &rust, need)?;
         let index = rust.compiler_len();
-        if matches!(demand.request().operation(), Operation::Execute(_)) {
-            eprintln!("SLUG_LOCKED_COMPILER_STOP records=3 argv=2 executed=false");
-            return Ok(None);
+        let probe = matches!(demand.request().operation(), Operation::Execute(_));
+        if probe {
+            match serve_probe(self.goal, index) {
+                Some(true) => {}
+                Some(false) => {
+                    eprintln!("SLUG_LOCKED_COMPILER_STOP records={index} argv=2 executed=false");
+                    return Ok(None);
+                }
+                None => return Err(refused("unexpected_compiler_probe")),
+            }
         }
         let prior = scope.snapshot();
         if command.progress_admitted_needs(need, false)? != NativeDemandProgress::Workspaces {
@@ -109,9 +126,27 @@ impl Run {
         {
             return Err(refused("unexpected_compiler_source_charge"));
         }
-        let next = rust.after_compiler(command, demand)?;
-        eprintln!("SLUG_LOCKED_COMPILER_INPUT index={index}");
+        let next = if probe {
+            let next = rust.after_probe(command, demand)?;
+            eprintln!("SLUG_LOCKED_COMPILER_PROBE index=3 exit=0 unchanged=true");
+            next
+        } else {
+            let next = rust.after_compiler(command, demand)?;
+            eprintln!("SLUG_LOCKED_COMPILER_INPUT index={index}");
+            next
+        };
         Ok(Some(next))
+    }
+}
+
+// find_cc and configure_unix_toolchain ask the same question. They are
+// two different observations even though the operands are identical.
+fn serve_probe(goal: ConfiguredGoal, index: usize) -> Option<bool> {
+    use ConfiguredGoal::*;
+    match (goal, index) {
+        (ConsumeCompilerProbe, 3) => Some(true),
+        (ConsumeCompilerInputs, 3) | (ConsumeCompilerProbe, 4) => Some(false),
+        _ => None,
     }
 }
 
@@ -125,7 +160,7 @@ fn matches_operation(
         return matches_input(request.index(), request.operation(), source);
     }
     match (request.index(), request.operation()) {
-        (3, Operation::Execute(call)) => {
+        (3 | 4, Operation::Execute(call)) => {
             compiler_argv(call.argv())
                 && call.environment() == environment
                 && call.overrides().is_empty()
@@ -188,6 +223,19 @@ const LINKS: [(&str, &str); 2] = [
 
 fn compiler_argv(argv: &[Argument]) -> bool {
     matches!(argv, [Argument::String(bin), Argument::String(flag)] if bin == "/usr/bin/gcc" && flag == "-v")
+}
+
+#[test]
+fn locked_compiler_probe_only_serves_the_first_identical_request() {
+    use ConfiguredGoal::*;
+    assert_eq!(serve_probe(ConsumeCompilerInputs, 3), Some(false));
+    assert_eq!(serve_probe(ConsumeCompilerInputs, 4), None);
+    assert_eq!(serve_probe(ConsumeCompilerProbe, 3), Some(true));
+    assert_eq!(serve_probe(ConsumeCompilerProbe, 4), Some(false));
+    for index in [0, 1, 2, 5, usize::MAX] {
+        assert_eq!(serve_probe(ConsumeCompilerProbe, index), None);
+    }
+    assert_eq!(serve_probe(ConsumeRustToolsTargets, 3), None);
 }
 
 #[test]

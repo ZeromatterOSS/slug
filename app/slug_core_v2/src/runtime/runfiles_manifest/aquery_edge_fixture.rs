@@ -856,6 +856,7 @@ platform_checks! {
     installed_ordinary_consumes_locked_rust_tools_libraries_and_discards => ConsumeRustToolsLibraries, "rust_tools_libraries";
     installed_ordinary_consumes_locked_rust_tools_targets_and_discards => ConsumeRustToolsTargets, "rust_tools_targets";
     installed_ordinary_consumes_locked_compiler_inputs_and_discards => ConsumeCompilerInputs, "compiler_inputs";
+    installed_ordinary_consumes_locked_compiler_probe_and_discards => ConsumeCompilerProbe, "compiler_probe";
 }
 
 fn check_ordinary_platform(goal: ConfiguredGoal, suffix: &str) {
@@ -1085,7 +1086,8 @@ fn check_ordinary_platform(goal: ConfiguredGoal, suffix: &str) {
         | ConfiguredGoal::ConsumeRustToolsGlob
         | ConfiguredGoal::ConsumeRustToolsLibraries
         | ConfiguredGoal::ConsumeRustToolsTargets
-        | ConfiguredGoal::ConsumeCompilerInputs => (6, 3),
+        | ConfiguredGoal::ConsumeCompilerInputs
+        | ConfiguredGoal::ConsumeCompilerProbe => (6, 3),
         ConfiguredGoal::ConsumeRustToolsArchives => (6, 0),
         ConfiguredGoal::ConsumeRustcArchive => (1, 0),
         _ => (0, 0),
@@ -1110,6 +1112,7 @@ fn check_ordinary_platform(goal: ConfiguredGoal, suffix: &str) {
                 | ConfiguredGoal::ConsumeRustToolsLibraries
                 | ConfiguredGoal::ConsumeRustToolsTargets
                 | ConfiguredGoal::ConsumeCompilerInputs
+                | ConfiguredGoal::ConsumeCompilerProbe
         )
     );
     if graph.rust_generation {
@@ -1119,14 +1122,19 @@ fn check_ordinary_platform(goal: ConfiguredGoal, suffix: &str) {
         ConfiguredGoal::ConsumeRustToolsPackage => 5,
         ConfiguredGoal::ConsumeRustToolsGlob => 9,
         ConfiguredGoal::ConsumeRustToolsLibraries => 24,
-        ConfiguredGoal::ConsumeRustToolsTargets | ConfiguredGoal::ConsumeCompilerInputs => 37,
+        ConfiguredGoal::ConsumeRustToolsTargets
+        | ConfiguredGoal::ConsumeCompilerInputs
+        | ConfiguredGoal::ConsumeCompilerProbe => 37,
         _ => 0,
     };
     assert_eq!(graph.rust_package_paths, paths);
     if paths > 0 {
         detail.push_str(&format!(" rust_package_paths={paths}"));
     }
-    if goal == ConfiguredGoal::ConsumeCompilerInputs {
+    if goal == ConfiguredGoal::ConsumeCompilerProbe {
+        assert_eq!(graph.compiler_inputs, Some((29, 4)));
+        detail.push_str(" compiler_env_names=29 compiler_records=4 compiler_probes=1");
+    } else if goal == ConfiguredGoal::ConsumeCompilerInputs {
         assert_eq!(graph.compiler_inputs, Some((29, 3)));
         detail.push_str(" compiler_env_names=29 compiler_records=3");
     } else {
