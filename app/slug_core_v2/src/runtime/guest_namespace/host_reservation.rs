@@ -65,6 +65,8 @@ mod kotlin;
 pub(super) mod python;
 #[path = "python_config_reservation.rs"]
 mod python_config;
+#[path = "rust_tools.rs"]
+mod rust_tools;
 #[path = "swift_reservation.rs"]
 pub(super) mod swift;
 
@@ -88,8 +90,10 @@ const PYTHON_INTERNAL: &str = "rules_python_internal";
 enum Selection {
     Host,
     Toolchains,
+    RustTools,
     Winsdk,
     Cc,
+    Compiler,
     Shell,
     Apple,
     JavaProxy,
@@ -106,6 +110,43 @@ fn reservation(need: &SourcePreparationNeeds) -> Option<&RepositoryWorkspaceRese
     (reservations.len() == 1
         && *need == SourcePreparationNeeds::repository_workspace_reservation(one.clone()))
     .then_some(one.as_ref())
+}
+
+// Match the entire frontier, independent of owner iteration order. Do not
+// hand a projection to the ordinary workspace driver.
+fn toolchain_pair(
+    need: &SourcePreparationNeeds,
+) -> Option<(
+    &RepositoryWorkspaceReservationDemand,
+    &RepositoryWorkspaceReservationDemand,
+)> {
+    let mut demands = need.workspace_reservations().values();
+    let (a, b) = (demands.next()?, demands.next()?);
+    let (tools, compiler) = match (a.key().repository().as_str(), b.key().repository().as_str()) {
+        (rust_tools::REPO, COMPILER_REPO) => (a, b),
+        (COMPILER_REPO, rust_tools::REPO) => (b, a),
+        _ => return None,
+    };
+    let one = SourcePreparationNeeds::repository_workspace_reservation;
+    (one(tools.clone()).try_union(&one(compiler.clone())).ok()? == *need)
+        .then_some((tools, compiler))
+}
+
+pub(super) async fn verify_toolchain_pair(
+    tx: &mut dice::DiceTransaction,
+    command: &NativeDemandCommand<'_>,
+    need: &SourcePreparationNeeds,
+) -> Result<(), NativeDemandSessionError> {
+    let (tools, compiler) =
+        toolchain_pair(need).ok_or_else(|| super::refused("unexpected_toolchain_pair"))?;
+    verify_demand(tx, command, Some(tools), Selection::RustTools).await?;
+    verify_demand(tx, command, Some(compiler), Selection::Compiler).await?;
+    eprintln!(
+        "SLUG_LOCKED_TOOLCHAIN_PAIR rust_ordinal={} compiler_ordinal={} unused=true",
+        tools.key().ordinal(),
+        compiler.key().ordinal()
+    );
+    Ok(())
 }
 
 fn matches_route(
@@ -308,8 +349,10 @@ async fn verify_demand(
             stage: match selection {
                 Selection::Host => "locked_host_reservation",
                 Selection::Toolchains => "locked_toolchains_reservation",
+                Selection::RustTools => "locked_rust_tools_reservation",
                 Selection::Winsdk => "locked_winsdk_reservation",
                 Selection::Cc => "locked_cc_reservation",
+                Selection::Compiler => "locked_compiler_reservation",
                 Selection::Shell => "locked_shell_reservation",
                 Selection::Apple => "locked_apple_reservation",
                 Selection::JavaProxy => "locked_java_proxy_reservation",
@@ -329,8 +372,20 @@ async fn verify_demand(
             "rules_rust++rust",
             TOOLCHAINS_ORDINAL,
         ),
+        Selection::RustTools => (
+            rust_tools::REPO,
+            rust_tools::NAME,
+            "rules_rust++rust",
+            rust_tools::ORDINAL,
+        ),
         Selection::Winsdk => (WINSDK_REPO, WINSDK, "bazel_tools+winsdk_configure", 0),
         Selection::Cc => (CC_REPO, CC, "rules_cc++cc_configure_extension", 0),
+        Selection::Compiler => (
+            COMPILER_REPO,
+            COMPILER,
+            "rules_cc++cc_configure_extension",
+            1,
+        ),
         Selection::Shell => (SHELL_REPO, SHELL, "rules_shell++sh_configure", 0),
         Selection::Apple => (
             APPLE_REPO,
@@ -359,6 +414,8 @@ async fn verify_demand(
         Selection::Host
         | Selection::Toolchains
         | Selection::Cc
+        | Selection::Compiler
+        | Selection::RustTools
         | Selection::Shell
         | Selection::Apple
         | Selection::JavaProxy
@@ -382,8 +439,22 @@ async fn verify_demand(
     match selection {
         Selection::Host => verify_host_spec(demand.repo_spec()),
         Selection::Toolchains => verify_toolchains_spec(demand.repo_spec()),
+        Selection::RustTools => rust_tools::verify_spec(demand.repo_spec()),
         Selection::Winsdk => verify_winsdk_spec(demand.repo_spec()),
         Selection::Cc => verify_cc_spec(demand.repo_spec()),
+        Selection::Compiler
+            if cc_sibling(
+                CC,
+                repo,
+                demand.repo_spec(),
+                name,
+                &CanonicalLabel::parse("@@rules_cc+//cc/private/toolchain:cc_configure.bzl")
+                    .unwrap(),
+            ) =>
+        {
+            Ok(())
+        }
+        Selection::Compiler => Err("changed_cc_compiler"),
         Selection::Shell => verify_shell_spec(demand.repo_spec()),
         Selection::Apple => verify_apple_spec(demand.repo_spec()),
         Selection::JavaProxy => verify_java_proxy_spec(demand.repo_spec()),
@@ -408,6 +479,8 @@ async fn verify_demand(
         selection,
         Selection::Winsdk
             | Selection::Cc
+            | Selection::Compiler
+            | Selection::RustTools
             | Selection::Shell
             | Selection::Apple
             | Selection::JavaProxy
@@ -457,7 +530,7 @@ async fn verify_demand(
             ("platforms", "1.1.0"),
             label == &demand.repo_spec().rule_id.bzl_file && symbol == NAME,
         )
-    } else if matches!(selection, Selection::Cc) {
+    } else if matches!(selection, Selection::Cc | Selection::Compiler) {
         if !selected_namespace(
             owner,
             route,
@@ -724,7 +797,7 @@ async fn verify_demand(
             .await
             .map_err(refused);
     }
-    if matches!(selection, Selection::Cc) {
+    if matches!(selection, Selection::Cc | Selection::Compiler) {
         // Members of the configured-cli-authentic rules_cc-0.2.17 archive.
         check_file(
             "cc/extensions.bzl",
@@ -765,6 +838,13 @@ async fn verify_demand(
         41175,
         "1fead25a1ef03f25802d0277addd6857b0abf4115c339b87ee4c5e5c7f476b23",
     )?;
+    if matches!(selection, Selection::RustTools) {
+        check_file(
+            "rust/private/repositories.bzl",
+            49_771,
+            "e8848b1e61ea79b04761bbab843453d6d1aa0e8325cc9727cffbb23f5665250f",
+        )?;
+    }
     // rust/private/repositories.bzl declares a tools/proxy pair per
     // registration, then the hub.
     verify_certificate(tx, route, demand, name)
@@ -807,6 +887,21 @@ async fn verify_certificate(
             .eq(mapping.entries().iter())
     {
         return Err("changed_owner_certificate");
+    }
+    if name == rust_tools::NAME && key.owner().unique_name().as_str() == "rules_rust++rust" {
+        return rust_tools::verify_calls(certificate);
+    }
+    if name == COMPILER {
+        let (first, tools, internal, namespace) =
+            certificate.iter().next().ok_or("missing_cc_toolchains")?;
+        if first.as_str() != CC_REPO
+            || internal != CC
+            || namespace.context_repo() != first
+            || !namespace.entries().iter().eq(mapping.entries().iter())
+        {
+            return Err("changed_cc_toolchains");
+        }
+        verify_cc_spec(tools)?;
     }
     if key.owner().unique_name().as_str() == "rules_java++toolchains" {
         return jdk::verify_calls(certificate, key.ordinal());
@@ -994,6 +1089,60 @@ fn declaration<'a>(
         return None;
     };
     (observed.get(file) == Some(result)).then_some(bytes.as_ref())
+}
+
+#[test]
+fn locked_python_paths_match_only_the_complete_pair() {
+    use std::sync::Arc;
+
+    use slug_bzlmod_v2::source_preparation::RepositoryWorkspaceStableKey;
+    use slug_identity_v2::CanonicalRepoName;
+    use slug_workspace_v2::NeedPathObservations;
+
+    // Structural shape only. verify_demand checks slots, specs and certificates.
+    let workspace = NormalizedAbsolutePath::new("/workspace").unwrap();
+    let one = |name, ordinal| {
+        let key = RepositoryWorkspaceStableKey::new(
+            workspace.clone(),
+            crate::runtime::dice::physical_root_owner_for_test(),
+            CanonicalRepoName::new(name).unwrap(),
+            ordinal,
+        )
+        .unwrap();
+        let spec = RepoSpec {
+            rule_id: slug_bzlmod_v2::RepoRuleId {
+                bzl_file: CanonicalLabel::parse(
+                    "@@rules_cc+//cc/private/toolchain:cc_configure.bzl",
+                )
+                .unwrap(),
+                rule_name: "cc_autoconf".into(),
+            },
+            attributes: Arc::default(),
+        };
+        let demand =
+            RepositoryWorkspaceReservationDemand::new(Arc::new(key), Arc::new(spec)).unwrap();
+        SourcePreparationNeeds::repository_workspace_reservation(Arc::new(demand))
+    };
+    let rust = one(rust_tools::REPO, rust_tools::ORDINAL);
+    let cc = one(COMPILER_REPO, 1);
+    let other = one(CC_REPO, 0);
+    for need in [rust.try_union(&cc).unwrap(), cc.try_union(&rust).unwrap()] {
+        let (tools, compiler) = toolchain_pair(&need).unwrap();
+        assert_eq!(tools.key().repository().as_str(), rust_tools::REPO);
+        assert_eq!(compiler.key().repository().as_str(), COMPILER_REPO);
+        assert!(reservation(&need).is_none());
+        assert!(toolchain_pair(&need.try_union(&other).unwrap()).is_none());
+        let path = SourcePreparationNeeds::path(NeedPathObservations::singleton(
+            PathObservationDemand::new(
+                PathObservationNamespace::Host,
+                workspace.clone(),
+                PathObservationOperation::Lstat,
+            ),
+        ));
+        assert!(toolchain_pair(&need.try_union(&path).unwrap()).is_none());
+    }
+    assert!(toolchain_pair(&rust).is_none());
+    assert!(toolchain_pair(&cc.try_union(&other).unwrap()).is_none());
 }
 
 #[test]

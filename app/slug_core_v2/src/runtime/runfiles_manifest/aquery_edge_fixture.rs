@@ -845,6 +845,7 @@ platform_checks! {
     installed_ordinary_consumes_locked_platform_metadata_and_discards => ConsumePlatformMetadata, "platform_metadata";
     installed_ordinary_consumes_locked_metadata_providers_and_discards => ConsumeMetadataProviders, "metadata_providers";
     installed_ordinary_consumes_locked_python_config_and_discards => ConsumePythonConfig, "python_config";
+    installed_ordinary_consumes_locked_python_paths_and_discards => ConsumePythonPaths, "python_paths";
 }
 
 fn check_ordinary_platform(goal: ConfiguredGoal, suffix: &str) {
@@ -1053,6 +1054,13 @@ fn check_ordinary_platform(goal: ConfiguredGoal, suffix: &str) {
             " python_config_env_names=2 python_config_files=5 python_config_batches={} license_files=4 platform_modules=9",
             config.batches
         ));
+    }
+    assert_eq!(
+        graph.python_paths != 0,
+        goal >= ConfiguredGoal::ConsumePythonPaths
+    );
+    if graph.python_paths != 0 {
+        detail.push_str(&format!(" python_paths={}", graph.python_paths));
     }
     println!(
         "SLUG_CONSUMED_{name} ordinals=0,1 entries={} repositories=455 watches={} events={} path_retries={} hub_ordinal={} files={} batches={} load=defs.bzl registry_reads={} host_files={} host_batches={} constraints=x86_64,linux{detail} discarded=true elapsed_ms={}",

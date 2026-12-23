@@ -200,6 +200,35 @@ impl Run {
             }
             return Ok(Grant::None);
         }
+        self.verify_files(tx, command).await?;
+        next_repository::report_frontier(need, "PYTHON_CONFIG")?;
+        Ok(Grant::PythonComplete)
+    }
+
+    // Recheck the sealed generations in the transaction that reached the
+    // stopping point, including when the root returned a terminal result.
+    pub(super) async fn recheck(
+        &self,
+        tx: &mut dice::DiceTransaction,
+        command: &NativeDemandCommand<'_>,
+        need: Option<&SourcePreparationNeeds>,
+    ) -> ResultOf<()> {
+        defaults(command, NAMES.len())?;
+        let License::Issued(license) = &self.license else {
+            return Err(refused("unissued_python_license"));
+        };
+        if let Some(need) = need {
+            self.writer.check_stop(need)?;
+        }
+        license.verify(command)?;
+        self.verify_files(tx, command).await
+    }
+
+    async fn verify_files(
+        &self,
+        tx: &mut dice::DiceTransaction,
+        command: &NativeDemandCommand<'_>,
+    ) -> ResultOf<()> {
         let file = file_writer::issued_file(command, &self.writer.reservation, CONFIG)?;
         if file != self.file || self.observed != NAMES.len() {
             return Err(refused("changed_python_config_file"));
@@ -210,9 +239,7 @@ impl Run {
             return Err(refused("missing_python_config_file"));
         };
         locked_query::verify_python_config_file(0, CONFIG, bytes).map_err(refused)?;
-        platform_load::verify_license(tx, command).await?;
-        next_repository::report_frontier(need, "PYTHON_CONFIG")?;
-        Ok(Grant::PythonComplete)
+        platform_load::verify_license(tx, command).await
     }
 
     pub(super) fn paths(

@@ -134,6 +134,12 @@ writing. Verify the five files and the automatic marker, then check the
 original reads of the generated config and all nine platform modules.
 Leave all 15 wheel archives untouched.
 
+The path permit resumes with one fresh observation. Only complete,
+fresh path requests may advance. Recheck the Python and platforms
+reads before stopping. Authenticate the two unused implementation
+reservations in the same transaction, including the Rust proxy and
+hub and the C++ toolchain declaration. Grant neither workspace.
+
 Locked archive acquisition checks the live offline command scope before
 and after I/O. The daemon retains its separate lifetime checks.
 

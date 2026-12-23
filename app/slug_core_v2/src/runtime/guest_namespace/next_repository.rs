@@ -197,6 +197,16 @@ pub(super) fn report_frontier(
     {
         return Err(refused("unexpected_registry_successor"));
     }
+    if after == "PYTHON_PATHS" && need.workspace_reservations().len() == 2 {
+        for demand in need.workspace_reservations().values() {
+            eprintln!(
+                "SLUG_LOCKED_PENDING_TOOLCHAIN repo={} ordinal={} rule={}",
+                token(demand.key().repository().as_str()),
+                demand.key().ordinal(),
+                token(demand.repo_spec().rule_id.rule_name.as_str())
+            );
+        }
+    }
     let first = requests.values().next();
     let repo = first.map_or("none", |r| token(r.id.canonical_repo.as_str()));
     let kind = match first.map(|r| &r.kind) {

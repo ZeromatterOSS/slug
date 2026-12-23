@@ -75,6 +75,7 @@ enum Stage {
     Registry(Profile, registry_read::Issued),
     MetadataProviders(registry_read::Issued, platform_load::Providers),
     PythonConfig(Box<python_config::Run>),
+    PythonPaths(Box<python_config::Run>),
     Host(Writer),
     Toolchains(Writer),
     WinSdk(Writer),
@@ -446,6 +447,11 @@ impl Stage {
                 return python_config::prepare(tx, command, need, providers.reservation()).await;
             }
             Self::PythonConfig(run) => return run.observe(tx, command, need).await,
+            Self::PythonPaths(run) => {
+                run.recheck(tx, command, Some(need)).await?;
+                next_repository::report_frontier(need, "PYTHON_PATHS")?;
+                host_reservation::verify_toolchain_pair(tx, command, need).await?;
+            }
             Self::SwiftLocal(_, _) if !need.workspace_operations().is_empty() => {
                 compiler_lookup::verify_swift(tx, command).await?;
                 return Ok(Grant::SwiftWrite);
@@ -501,6 +507,7 @@ pub(super) fn resume(
         swift_env_names: 0,
         swift_local: None,
         python_config: None,
+        python_paths: 0,
     };
     loop {
         check(guard.command())?;
@@ -522,6 +529,12 @@ pub(super) fn resume(
                         {
                             stage.observe(&mut tx, guard.command(), goal, need).await?
                         }
+                        SourcePreparationOutcome::Complete(_) => {
+                            if let Stage::PythonPaths(run) = &stage {
+                                run.recheck(&mut tx, guard.command(), None).await?;
+                            }
+                            Grant::None
+                        }
                         _ => Grant::None,
                     };
                     guard.seal_retry()?;
@@ -534,6 +547,10 @@ pub(super) fn resume(
         let need = match outcome {
             SourcePreparationOutcome::Need(need) => need,
             SourcePreparationOutcome::Complete(terminal) => {
+                if matches!(stage, Stage::PythonPaths(_)) {
+                    refresh(guard.command(), scope.work_deadline())?;
+                    check(guard.command())?;
+                }
                 return Err(
                     NativeDemandSessionError::SelectedExtensionCheckpointRefused {
                         ordinal: 2,
@@ -561,14 +578,19 @@ pub(super) fn resume(
                 return Ok(receipt);
             }
         }
-        if let Stage::PythonConfig(run) = &mut stage {
-            if matches!(grant, Grant::PythonComplete) {
-                refresh(guard.command(), scope.work_deadline())?;
-                check(guard.command())?;
-                receipt.registry_reads += 1;
-                receipt.python_config = Some(run.receipt());
+        if matches!(grant, Grant::PythonComplete) {
+            let Stage::PythonConfig(run) = stage else {
+                return Err(refused("unexpected_python_config_completion"));
+            };
+            refresh(guard.command(), scope.work_deadline())?;
+            check(guard.command())?;
+            receipt.registry_reads += 1;
+            receipt.python_config = Some(run.receipt());
+            if goal == ConfiguredGoal::ConsumePythonConfig {
                 return Ok(receipt);
             }
+            stage = Stage::PythonPaths(run);
+        } else if let Stage::PythonConfig(run) = &mut stage {
             if need.only_path_observations().is_some() {
                 run.paths(guard.command(), &need)?;
             } else {
@@ -579,6 +601,17 @@ pub(super) fn resume(
                 check(command)?;
                 continue;
             }
+        }
+        if matches!(stage, Stage::PythonPaths(_)) {
+            if receipt.python_paths != 0 && need.only_path_observations().is_none() {
+                refresh(guard.command(), scope.work_deadline())?;
+                check(guard.command())?;
+                return Ok(receipt);
+            }
+            python_paths(guard, &need, receipt.python_paths == 0)?;
+            receipt.python_paths += 1;
+            receipt.path_retries += 1;
+            continue;
         }
         if need.only_path_observations().is_some() {
             if let Stage::Registry(_, issued) = &mut stage {
@@ -953,7 +986,9 @@ pub(super) fn resume(
                     license,
                 )?))
             }
-            Stage::PythonConfig(_) | Stage::Registry(Profile::RulesLicense, _) => {
+            Stage::PythonPaths(_)
+            | Stage::PythonConfig(_)
+            | Stage::Registry(Profile::RulesLicense, _) => {
                 return Err(refused("unexpected_python_config_retry"));
             }
             Stage::FromArchive(_, Rule::Kotlin(_), None) => {
@@ -964,6 +999,35 @@ pub(super) fn resume(
             Stage::Registry(Profile::RulesCc, _) => return Err(refused("unexpected_cc_archive")),
         };
     }
+}
+
+fn path_turn<'a>(
+    epoch: &PathObservationEpoch,
+    need: &'a SourcePreparationNeeds,
+    first: bool,
+) -> Option<&'a [PathObservationDemand]> {
+    let paths = need.only_path_observations()?.demands();
+    ((!first || paths.len() == 1) && paths.iter().all(|key| epoch.get(key).is_none()))
+        .then_some(paths)
+}
+
+fn python_paths(
+    guard: &mut NativeDemandAbortGuard<'_>,
+    need: &SourcePreparationNeeds,
+    first: bool,
+) -> Result<(), NativeDemandSessionError> {
+    let paths = path_turn(&guard.command().path_observations, need, first)
+        .ok_or_else(|| refused("unexpected_python_paths"))?;
+    // Ordinary path progress may also complete an anchored file read.
+    // Require the original observations, without assuming an epoch delta.
+    if guard.progress(need)? != NativeDemandProgress::Paths
+        || paths
+            .iter()
+            .any(|key| guard.command().path_observations.get(key).is_none())
+    {
+        return Err(refused("incomplete_python_paths"));
+    }
+    Ok(())
 }
 
 // Independent roots can add unrelated requests. The untouched Python
@@ -1047,6 +1111,46 @@ fn refresh(
         return Err(refused("changed_configured_paths"));
     }
     Ok(())
+}
+
+#[test]
+fn locked_python_paths_require_a_fresh_singleton_then_full_path_only_requests() {
+    use slug_bzlmod_v2::RootModuleBootstrapRequest;
+    use slug_workspace_v2::NeedPathObservations;
+
+    let key = |path| {
+        PathObservationDemand::new(
+            PathObservationNamespace::Host,
+            NormalizedAbsolutePath::new(path).unwrap(),
+            PathObservationOperation::FileBytes,
+        )
+    };
+    let a = key("/repo/a");
+    let b = key("/repo/b");
+    let one = SourcePreparationNeeds::path(NeedPathObservations::singleton(a.clone()));
+    let second = SourcePreparationNeeds::path(NeedPathObservations::singleton(b.clone()));
+    let many = one.try_union(&second).unwrap();
+    let other = SourcePreparationNeeds::root_module_bootstrap(RootModuleBootstrapRequest {
+        workspace: NormalizedAbsolutePath::new("/repo").unwrap(),
+    });
+    let empty = PathObservationEpoch::empty();
+    let prior = PathObservationEpoch::new([(
+        a.clone(),
+        PathObservationResult::FileBytes(PathOperationResult::Present(Arc::from(&b"prior"[..]))),
+    )])
+    .unwrap();
+    assert_eq!(
+        path_turn(&empty, &one, true),
+        Some(std::slice::from_ref(&a))
+    );
+    assert!(path_turn(&empty, &many, true).is_none());
+    assert_eq!(path_turn(&empty, &many, false).unwrap(), [a, b]);
+    for first in [true, false] {
+        assert!(path_turn(&prior, &one, first).is_none());
+        assert!(path_turn(&prior, &many, first).is_none());
+        assert!(path_turn(&empty, &one.try_union(&other).unwrap(), first).is_none());
+        assert!(path_turn(&empty, &other, first).is_none());
+    }
 }
 
 #[test]

@@ -64,6 +64,7 @@ pub(super) enum ConfiguredGoal {
     ConsumePlatformMetadata,
     ConsumeMetadataProviders,
     ConsumePythonConfig,
+    ConsumePythonPaths,
 }
 
 pub(super) struct InstalledCqueryAdmission {
@@ -363,6 +364,10 @@ impl InstalledCqueryAdmission {
                 "slug-locked-python-config-v1\n",
                 "missing locked python config authorization",
             ),
+            ConsumePythonPaths => (
+                "slug-locked-python-paths-v1\n",
+                "missing locked python paths authorization",
+            ),
         };
         let body = bytes.strip_prefix(prefix.as_bytes()).context(reason)?;
         Self::parse_locked_pair(body, expected)
@@ -606,6 +611,7 @@ fn locked_pair_launch_requires_its_own_envelope_and_both_pins() {
             "slug-locked-metadata-providers-v1\n",
         ),
         (ConsumePythonConfig, "slug-locked-python-config-v1\n"),
+        (ConsumePythonPaths, "slug-locked-python-paths-v1\n"),
     ];
     for (goal, header) in goals {
         let parse =
