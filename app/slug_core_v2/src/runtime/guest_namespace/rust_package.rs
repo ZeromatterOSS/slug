@@ -1,5 +1,5 @@
 //! The generated rules_rust 0.73.0 package. Repository ignore checks
-//! precede BUILD.bazel and the ordered rustc_lib patterns.
+//! precede BUILD.bazel and the five ordered glob calls.
 use slug_bzlmod_v2::RepositoryWorkspaceNode;
 use slug_bzlmod_v2::RepositoryWorkspaceRealization;
 use slug_workspace_v2::AnchoredResolvedPathObservationKey;
@@ -14,7 +14,8 @@ enum Read {
     Absent(&'static str),
     BuildStat,
     BuildBytes,
-    Directory(&'static str),
+    Directory(&'static str, &'static str),
+    FileMetadata(&'static str),
     MissingMetadata(&'static str),
     Entries(&'static str, rust_glob::Listing),
 }
@@ -31,16 +32,20 @@ pub(super) const GLOB_END: usize = SOURCE_END + 4;
 // Four directories with two BUILD checks each, one missing literal and
 // two listings. The target library listing also serves the rmeta include.
 pub(super) const LIBRARIES_END: usize = GLOB_END + 4 * 3 + 1 + 2;
+// Three more directory boundaries and listings, plus a literal file stat.
+pub(super) const TARGETS_END: usize = LIBRARIES_END + 3 * 4 + 1;
 
 fn glob_reads(segment: rust_glob::Segment) -> impl Iterator<Item = Read> {
     match segment {
         rust_glob::Segment::Missing(path) => [Some(Read::MissingMetadata(path)), None, None, None],
+        rust_glob::Segment::File(path) => [Some(Read::FileMetadata(path)), None, None, None],
         rust_glob::Segment::Directory {
             path,
             markers: [bazel, build],
             listing,
+            via_marker,
         } => [
-            Some(Read::Directory(path)),
+            Some(Read::Directory(path, if via_marker { bazel } else { path })),
             Some(Read::MissingMetadata(bazel)),
             Some(Read::MissingMetadata(build)),
             listing.map(|profile| Read::Entries(path, profile)),
@@ -55,7 +60,8 @@ impl Read {
         match self {
             Self::Root => "",
             Self::Absent(name)
-            | Self::Directory(name)
+            | Self::Directory(name, _)
+            | Self::FileMetadata(name)
             | Self::MissingMetadata(name)
             | Self::Entries(name, _) => name,
             Self::BuildStat | Self::BuildBytes => "BUILD.bazel",
@@ -76,7 +82,7 @@ impl Read {
 
         let entry = live.final_state().entry(self.path());
         match (self, entry, result) {
-            (Self::Root | Self::Directory(_), Some(dir), Lstat(Present(stat))) => {
+            (Self::Root | Self::Directory(..), Some(dir), Lstat(Present(stat))) => {
                 matches!(dir.node(), RepositoryWorkspaceNode::Directory)
                     && stat.kind() == PathNodeKind::Directory
                     && stat.permissions() == i32::from(dir.mode())
@@ -90,7 +96,7 @@ impl Read {
                 matches!(dir.node(), RepositoryWorkspaceNode::Directory)
                     && profile.matches(live.final_state().entries(), entries)
             }
-            (Self::BuildStat, Some(file), Lstat(Present(stat))) => {
+            (Self::BuildStat | Self::FileMetadata(_), Some(file), Lstat(Present(stat))) => {
                 file.mode() == 0o755
                     && stat.kind() == PathNodeKind::RegularFile
                     && stat.permissions() == i32::from(file.mode())
@@ -108,17 +114,16 @@ impl Read {
 fn reads() -> impl Iterator<Item = Read> {
     READS
         .into_iter()
-        .chain(rust_glob::RUSTC_LIB.into_iter().flat_map(glob_reads))
-        .chain([Read::Directory("lib/rustlib/x86_64-unknown-linux-gnu/bin")])
+        .chain(rust_glob::SEGMENTS.into_iter().flat_map(glob_reads))
 }
 
-// Verify the whole prefix and reject any lookahead. The last request
-// belongs to rust-lld. Leave it pending.
+// None means that every issued read has been verified, including the
+// present, empty directory at the end of the recursive stdlib glob.
 pub(super) fn next(
     live: &RepositoryWorkspaceRealization,
     observed: &PathObservationEpoch,
     completed: usize,
-) -> Result<NeedPathObservations, NativeDemandSessionError> {
+) -> Result<Option<NeedPathObservations>, NativeDemandSessionError> {
     let anchor = live
         .final_state()
         .resolution_anchor()
@@ -147,22 +152,31 @@ pub(super) fn next(
             pending = Some((read, key));
         }
     }
-    let (read, key) = pending.ok_or_else(|| refused("excess_rust_package_progress"))?;
+    let Some((read, key)) = pending else {
+        return if completed == TARGETS_END {
+            Ok(None)
+        } else {
+            Err(refused("excess_rust_package_progress"))
+        };
+    };
     let paths = NeedPathObservations::singleton(key);
     if matches!(read, Read::BuildBytes | Read::Entries(..)) {
-        return Ok(paths);
+        return Ok(Some(paths));
     }
     let logical = match read {
         Read::Root => "REPO.bazel",
+        Read::Directory(_, lookup) => lookup,
         _ => read.path(),
     };
     let path = root.as_path().join(logical);
     let route = AnchoredResolvedPathObservationKey::new(anchor, path)
         .map_err(|_| refused("invalid_rust_generation_path"))?;
-    Ok(match read {
-        Read::Directory(_) | Read::MissingMetadata(_) => route.prepare_metadata_read(paths),
+    Ok(Some(match read {
+        Read::Directory(..) | Read::FileMetadata(_) | Read::MissingMetadata(_) => {
+            route.prepare_metadata_read(paths)
+        }
         _ => route.prepare_file_read(paths),
-    })
+    }))
 }
 
 #[test]
@@ -185,9 +199,9 @@ fn locked_rust_tools_libraries_share_prefixes_and_stop_before_the_linker() {
         (format!("{target}/lib"), "listing"),
         (format!("{target}/bin"), "directory"),
     ]);
-    let actual = reads().skip(GLOB_END).map(|read| {
+    let actual = reads().take(LIBRARIES_END + 1).skip(GLOB_END).map(|read| {
         let operation = match read {
-            Read::Directory(_) => "directory",
+            Read::Directory(..) => "directory",
             Read::MissingMetadata(_) => "missing",
             Read::Entries(..) => "listing",
             _ => panic!("unexpected source read during glob"),
@@ -196,4 +210,36 @@ fn locked_rust_tools_libraries_share_prefixes_and_stop_before_the_linker() {
     });
     assert_eq!(LIBRARIES_END, 24);
     assert!(actual.eq(expected));
+}
+
+#[test]
+fn locked_rust_tools_targets_reuse_the_linker_boundary_and_verify_the_empty_recursion() {
+    let mut reads = reads().skip(LIBRARIES_END);
+    for suffix in ["bin", "bin/gcc-ld", "lib/self-contained"] {
+        let path = format!("lib/rustlib/x86_64-unknown-linux-gnu/{suffix}");
+        let bazel = format!("{path}/BUILD.bazel");
+        let expected = if suffix == "bin/gcc-ld" {
+            &bazel
+        } else {
+            &path
+        };
+        assert!(
+            matches!(reads.next(), Some(Read::Directory(dir, lookup)) if dir == path && lookup == expected)
+        );
+        assert!(matches!(reads.next(), Some(Read::MissingMetadata(name)) if name == bazel));
+        assert!(
+            matches!(reads.next(), Some(Read::MissingMetadata(name)) if name == format!("{path}/BUILD"))
+        );
+        assert!(matches!(reads.next(), Some(Read::Entries(dir, _)) if dir == path));
+        if suffix == "bin/gcc-ld" {
+            assert!(matches!(
+                reads.next(),
+                Some(Read::FileMetadata(
+                    "lib/rustlib/x86_64-unknown-linux-gnu/bin/rust-objcopy"
+                ))
+            ));
+        }
+    }
+    assert!(reads.next().is_none());
+    assert_eq!(TARGETS_END, 37);
 }

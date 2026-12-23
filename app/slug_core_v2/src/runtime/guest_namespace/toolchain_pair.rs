@@ -957,7 +957,10 @@ mod tests {
                 5 => route.prepare_metadata_read(missing),
                 _ => route.prepare_file_read(missing),
             };
-            assert_eq!(rust_package::next(&live, &epoch, index).unwrap(), expected);
+            assert_eq!(
+                rust_package::next(&live, &epoch, index).unwrap(),
+                Some(expected)
+            );
             assert!(rust_package::next(&live, &epoch, index + 1).is_err());
             for future in &facts[index..] {
                 let ahead =
@@ -1092,7 +1095,7 @@ mod tests {
             };
             assert_eq!(
                 rust_package::next(&live, &epoch(&rows[..index]), index).unwrap(),
-                expected
+                Some(expected)
             );
             for future in &rows[index..] {
                 let mut early = rows[..index].to_vec();

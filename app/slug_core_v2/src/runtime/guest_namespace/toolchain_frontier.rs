@@ -115,6 +115,7 @@ fn path_limit(goal: ConfiguredGoal) -> Option<usize> {
         ConfiguredGoal::ConsumeRustToolsPackage => Some(rust_package::SOURCE_END),
         ConfiguredGoal::ConsumeRustToolsGlob => Some(rust_package::GLOB_END),
         ConfiguredGoal::ConsumeRustToolsLibraries => Some(rust_package::LIBRARIES_END),
+        ConfiguredGoal::ConsumeRustToolsTargets => Some(rust_package::TARGETS_END),
         _ => None,
     }
 }
@@ -176,9 +177,10 @@ impl Run {
         command: &NativeDemandCommand<'_>,
         need: &SourcePreparationNeeds,
     ) -> Result<(), NativeDemandSessionError> {
-        let directories = match self.package_paths {
-            rust_package::GLOB_END => &rust_glob::RUSTC_LIB[..1],
-            rust_package::LIBRARIES_END => &rust_glob::RUSTC_LIB[..],
+        let segments = match self.package_paths {
+            rust_package::GLOB_END => &rust_glob::SEGMENTS[..1],
+            rust_package::LIBRARIES_END => &rust_glob::SEGMENTS[..rust_glob::LIBRARY_SEGMENTS],
+            rust_package::TARGETS_END => &rust_glob::SEGMENTS[..],
             _ => return self.verify(command),
         };
         self.verify_environment(command)?;
@@ -188,8 +190,12 @@ impl Run {
             .as_ref()
             .ok_or_else(|| refused("unissued_rust_glob"))?;
         let live = self.rust.generation(command, request)?;
-        verify_package_request(live, &command.path_observations, self.package_paths, need)?;
-        rust_glob::verify(tx, command, request, live, directories).await
+        if self.package_paths == rust_package::TARGETS_END {
+            next_repository::report_frontier(need, "RUST_PACKAGE")?;
+        }
+        self.verify(command)?;
+        rust_glob::verify(tx, command, request, live, segments).await?;
+        verify_package_request(live, &command.path_observations, self.package_paths, need)
     }
 
     pub(super) fn materialized(&self) -> bool {
@@ -226,6 +232,8 @@ impl Run {
             return Err(refused("excess_rust_toolchain_progress"));
         }
         let after = match index {
+            FILES_END if self.package_paths == rust_package::TARGETS_END => "RUST_TOOLS_TARGETS",
+            FILES_END if self.package_paths > rust_package::LIBRARIES_END => "RUST_TARGET_READ",
             FILES_END if self.package_paths == rust_package::LIBRARIES_END => {
                 "RUST_TOOLS_LIBRARIES"
             }
@@ -463,8 +471,15 @@ pub(super) fn verify_package_request(
     completed: usize,
     need: &SourcePreparationNeeds,
 ) -> Result<(), NativeDemandSessionError> {
-    let next = rust_package::next(realization, observed, completed)?;
-    verify_mixed(need, SourcePreparationNeeds::path(next))
+    if let Some(next) = rust_package::next(realization, observed, completed)? {
+        return verify_mixed(need, SourcePreparationNeeds::path(next));
+    }
+    let environment = need
+        .repository_environment()
+        .ok_or_else(|| refused("missing_compiler_environment"))?;
+    (need == &SourcePreparationNeeds::environment(environment.clone()))
+        .then_some(())
+        .ok_or_else(|| refused("unexpected_rust_package_successor"))
 }
 
 #[test]
@@ -500,6 +515,14 @@ fn locked_rust_tools_archives_preserve_the_earlier_stops() {
     assert_eq!(
         path_limit(ConfiguredGoal::ConsumeRustToolsLibraries),
         Some(24)
+    );
+    assert_eq!(
+        record_limit(ConfiguredGoal::ConsumeRustToolsTargets),
+        Some(9)
+    );
+    assert_eq!(
+        path_limit(ConfiguredGoal::ConsumeRustToolsTargets),
+        Some(37)
     );
 }
 

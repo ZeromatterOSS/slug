@@ -854,6 +854,7 @@ platform_checks! {
     installed_ordinary_consumes_locked_rust_tools_package_and_discards => ConsumeRustToolsPackage, "rust_tools_package";
     installed_ordinary_consumes_locked_rust_tools_glob_and_discards => ConsumeRustToolsGlob, "rust_tools_glob";
     installed_ordinary_consumes_locked_rust_tools_libraries_and_discards => ConsumeRustToolsLibraries, "rust_tools_libraries";
+    installed_ordinary_consumes_locked_rust_tools_targets_and_discards => ConsumeRustToolsTargets, "rust_tools_targets";
 }
 
 fn check_ordinary_platform(goal: ConfiguredGoal, suffix: &str) {
@@ -1081,7 +1082,8 @@ fn check_ordinary_platform(goal: ConfiguredGoal, suffix: &str) {
         | ConfiguredGoal::ConsumeRustToolsGeneration
         | ConfiguredGoal::ConsumeRustToolsPackage
         | ConfiguredGoal::ConsumeRustToolsGlob
-        | ConfiguredGoal::ConsumeRustToolsLibraries => (6, 3),
+        | ConfiguredGoal::ConsumeRustToolsLibraries
+        | ConfiguredGoal::ConsumeRustToolsTargets => (6, 3),
         ConfiguredGoal::ConsumeRustToolsArchives => (6, 0),
         ConfiguredGoal::ConsumeRustcArchive => (1, 0),
         _ => (0, 0),
@@ -1104,6 +1106,7 @@ fn check_ordinary_platform(goal: ConfiguredGoal, suffix: &str) {
                 | ConfiguredGoal::ConsumeRustToolsPackage
                 | ConfiguredGoal::ConsumeRustToolsGlob
                 | ConfiguredGoal::ConsumeRustToolsLibraries
+                | ConfiguredGoal::ConsumeRustToolsTargets
         )
     );
     if graph.rust_generation {
@@ -1113,6 +1116,7 @@ fn check_ordinary_platform(goal: ConfiguredGoal, suffix: &str) {
         ConfiguredGoal::ConsumeRustToolsPackage => 5,
         ConfiguredGoal::ConsumeRustToolsGlob => 9,
         ConfiguredGoal::ConsumeRustToolsLibraries => 24,
+        ConfiguredGoal::ConsumeRustToolsTargets => 37,
         _ => 0,
     };
     assert_eq!(graph.rust_package_paths, paths);

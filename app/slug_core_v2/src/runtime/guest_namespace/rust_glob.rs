@@ -1,6 +1,5 @@
-//! Same-transaction checks for the five includes of rustc_lib.
-//! Literal prefixes require a package check only once. The last two
-//! patterns share the same target library directory listing.
+//! Same-transaction checks for the generated Rust tools globs.
+//! Shared literal prefixes and directory listings are observed only once.
 use std::ffi::OsStr;
 
 use compact_str::CompactString;
@@ -24,13 +23,18 @@ use slug_workspace_v2::ResolvedPathState;
 
 use super::*;
 
+#[path = "rust_targets.rs"]
+mod targets;
+
 #[derive(Clone, Copy)]
 pub(super) enum Segment {
     Missing(&'static str),
+    File(&'static str),
     Directory {
         path: &'static str,
         markers: [&'static str; 2],
         listing: Option<Listing>,
+        via_marker: bool,
     },
 }
 
@@ -43,10 +47,14 @@ pub(super) struct Listing {
 
 macro_rules! directory {
     ($path:literal, $listing:expr) => {
+        directory!($path, $listing, false)
+    };
+    ($path:literal, $listing:expr, $via_marker:expr) => {
         Segment::Directory {
             path: $path,
             markers: [concat!($path, "/BUILD.bazel"), concat!($path, "/BUILD")],
             listing: $listing,
+            via_marker: $via_marker,
         }
     };
 }
@@ -67,13 +75,42 @@ const TARGET_LIB: Listing = Listing {
     subdirectory: Some("self-contained"),
 };
 
-pub(super) const RUSTC_LIB: [Segment; 6] = [
+pub(super) const LIBRARY_SEGMENTS: usize = 6;
+pub(super) const SEGMENTS: [Segment; LIBRARY_SEGMENTS + 4] = [
     directory!("bin", Some(BIN)),
     directory!("lib", Some(LIB)),
     directory!("lib/rustlib", None),
     directory!("lib/rustlib/x86_64-unknown-linux-gnu", None),
     Segment::Missing("lib/rustlib/x86_64-unknown-linux-gnu/codegen-backends"),
     directory!("lib/rustlib/x86_64-unknown-linux-gnu/lib", Some(TARGET_LIB)),
+    directory!(
+        "lib/rustlib/x86_64-unknown-linux-gnu/bin",
+        Some(Listing {
+            prefix: "lib/rustlib/x86_64-unknown-linux-gnu/bin/",
+            rows: 18,
+            subdirectory: Some("gcc-ld"),
+        })
+    ),
+    // *-ld sees gcc-ld in the parent listing. Its package boundary
+    // requests BUILD.bazel before gcc-ld/* walks the literal prefix.
+    directory!(
+        "lib/rustlib/x86_64-unknown-linux-gnu/bin/gcc-ld",
+        Some(Listing {
+            prefix: "lib/rustlib/x86_64-unknown-linux-gnu/bin/gcc-ld/",
+            rows: 4,
+            subdirectory: None,
+        }),
+        true
+    ),
+    Segment::File("lib/rustlib/x86_64-unknown-linux-gnu/bin/rust-objcopy"),
+    directory!(
+        "lib/rustlib/x86_64-unknown-linux-gnu/lib/self-contained",
+        Some(Listing {
+            prefix: "lib/rustlib/x86_64-unknown-linux-gnu/lib/self-contained/",
+            rows: 0,
+            subdirectory: None,
+        })
+    ),
 ];
 
 impl Listing {
@@ -190,7 +227,7 @@ pub(super) async fn verify(
             .get(key)
             .is_some_and(|value| command.path_observations.get(key) == Some(value))
     };
-    let complete = segments.len() == RUSTC_LIB.len();
+    let libraries = segments.len() >= LIBRARY_SEGMENTS;
     let mut files = Vec::new();
     for &segment in segments {
         let (path, markers, listing) = match segment {
@@ -198,9 +235,10 @@ pub(super) async fn verify(
                 path,
                 markers,
                 listing,
+                ..
             } => (path, markers, listing),
-            Segment::Missing(path) => {
-                let missing = demand(path, PathObservationOperation::Lstat)?;
+            Segment::Missing(path) | Segment::File(path) => {
+                let leaf = demand(path, PathObservationOperation::Lstat)?;
                 let key = HostRepositoryPathObservationKey::from_source_route(
                     HostRepositorySourceRoute::canonical(input.clone()),
                     path.into(),
@@ -215,15 +253,23 @@ pub(super) async fn verify(
                     .as_ref()
                     .map_err(|_| refused("invalid_rust_glob_path"))?
                     .resolved();
-                if resolved.state() != ResolvedPathState::Missing
+                let matches = match (segment, resolved.state()) {
+                    (Segment::Missing(_), ResolvedPathState::Missing) => true,
+                    (Segment::File(_), ResolvedPathState::Present(stat)) => {
+                        matches!(command.path_observations.get(&leaf).map(Arc::as_ref),
+                            Some(PathObservationResult::Lstat(PathOperationResult::Present(raw))) if *raw == stat)
+                    }
+                    _ => false,
+                };
+                if !matches
                     || resolved.anchor() != Some(&anchor)
                     || resolved.namespace() != anchor.namespace()
-                    || resolved.requested_path() != missing.path()
-                    || resolved.real_path() != missing.path()
+                    || resolved.requested_path() != leaf.path()
+                    || resolved.real_path() != leaf.path()
                     || !resolved.symlinks().is_empty()
-                    || !observed(value.observations(), &missing)
+                    || !observed(value.observations(), &leaf)
                 {
-                    return Err(refused("changed_rust_glob_missing"));
+                    return Err(refused("changed_rust_glob_literal"));
                 }
                 continue;
             }
@@ -270,7 +316,7 @@ pub(super) async fn verify(
         {
             return Err(refused("changed_rust_glob_listing"));
         }
-        if complete {
+        if libraries {
             for row in actual
                 .entries()
                 .iter()
@@ -285,7 +331,9 @@ pub(super) async fn verify(
             }
         }
     }
-    if complete && !verify_expansion(files) {
+    if segments.len() == SEGMENTS.len() {
+        targets::verify(tx, command, issued, live, files).await?;
+    } else if libraries && !verify_expansion(files) {
         return Err(refused("changed_rust_library_matches"));
     }
     Ok(())

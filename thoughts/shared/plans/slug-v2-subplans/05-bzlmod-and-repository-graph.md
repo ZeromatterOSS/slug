@@ -197,6 +197,12 @@ the same transaction to confirm each package boundary, the missing
 listing for `*.so*` and `*.rmeta`. Independently verify all six paths
 with Loading's matcher. Stop before the first `rust-lld` lookup.
 
+The targets permit finishes the Rust tools package. Verify the linker
+boundary and data, literal objcopy metadata and empty recursive listing.
+Require all 37 observations in the original package inventory. Compare
+the five ordered glob calls, expanded paths, toolchain links and 16
+loaded declarations. Stop before serving the next request.
+
 Locked archive acquisition checks the live offline command scope before
 and after I/O. The daemon retains its separate lifetime checks.
 
