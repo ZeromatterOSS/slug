@@ -14,7 +14,9 @@ enum Read {
     Absent(&'static str),
     BuildStat,
     BuildBytes,
-    Bin,
+    Directory(&'static str),
+    Marker(&'static str),
+    BinEntries,
 }
 
 const READS: [Read; 5] = [
@@ -24,15 +26,24 @@ const READS: [Read; 5] = [
     Read::BuildStat,
     Read::BuildBytes,
 ];
-pub(super) const COUNT: usize = READS.len();
+// Bazel checks for a nested package before expanding the wildcard.
+// Both BUILD marker lookups carry metadata continuations.
+const BIN_GLOB: [Read; 4] = [
+    Read::Directory("bin"),
+    Read::Marker("bin/BUILD.bazel"),
+    Read::Marker("bin/BUILD"),
+    Read::BinEntries,
+];
+pub(super) const SOURCE_END: usize = READS.len();
+pub(super) const GLOB_END: usize = SOURCE_END + BIN_GLOB.len();
 
 impl Read {
     fn path(self) -> &'static str {
         match self {
             Self::Root => "",
-            Self::Absent(name) => name,
+            Self::Absent(name) | Self::Directory(name) | Self::Marker(name) => name,
             Self::BuildStat | Self::BuildBytes => "BUILD.bazel",
-            Self::Bin => "bin",
+            Self::BinEntries => "bin",
         }
     }
 
@@ -50,12 +61,20 @@ impl Read {
 
         let entry = live.final_state().entry(self.path());
         match (self, entry, result) {
-            (Self::Root, Some(dir), Lstat(Present(stat))) => {
+            (Self::Root | Self::Directory(_), Some(dir), Lstat(Present(stat))) => {
                 matches!(dir.node(), RepositoryWorkspaceNode::Directory)
                     && stat.kind() == PathNodeKind::Directory
                     && stat.permissions() == i32::from(dir.mode())
             }
-            (Self::Absent(_), None, Lstat(Missing)) => true,
+            (Self::Absent(_) | Self::Marker(_), None, Lstat(Missing)) => true,
+            (
+                Self::BinEntries,
+                Some(dir),
+                PathObservationResult::DirectoryEntries(Present(entries)),
+            ) => {
+                matches!(dir.node(), RepositoryWorkspaceNode::Directory)
+                    && rust_glob::matches_bin(live.final_state().entries(), entries)
+            }
             (Self::BuildStat, Some(file), Lstat(Present(stat))) => {
                 file.mode() == 0o755
                     && stat.kind() == PathNodeKind::RegularFile
@@ -84,7 +103,12 @@ pub(super) fn next(
         .map_err(|_| refused("invalid_rust_generation_anchor"))?;
     let root = anchor.root();
     let mut pending = None;
-    for (index, read) in READS.into_iter().chain([Read::Bin]).enumerate() {
+    for (index, read) in READS
+        .into_iter()
+        .chain(BIN_GLOB)
+        .chain([Read::Directory("lib")])
+        .enumerate()
+    {
         let path = if matches!(read, Read::Root) {
             root.clone()
         } else {
@@ -93,6 +117,7 @@ pub(super) fn next(
         };
         let operation = match read {
             Read::BuildBytes => PathObservationOperation::FileBytes,
+            Read::BinEntries => PathObservationOperation::DirectoryEntries,
             _ => PathObservationOperation::Lstat,
         };
         let key = PathObservationDemand::new(anchor.namespace(), path, operation);
@@ -107,7 +132,7 @@ pub(super) fn next(
     }
     let (read, key) = pending.ok_or_else(|| refused("excess_rust_package_progress"))?;
     let paths = NeedPathObservations::singleton(key);
-    if matches!(read, Read::BuildBytes) {
+    if matches!(read, Read::BuildBytes | Read::BinEntries) {
         return Ok(paths);
     }
     let logical = match read {
@@ -118,7 +143,7 @@ pub(super) fn next(
     let route = AnchoredResolvedPathObservationKey::new(anchor, path)
         .map_err(|_| refused("invalid_rust_generation_path"))?;
     Ok(match read {
-        Read::Bin => route.prepare_metadata_read(paths),
+        Read::Directory(_) | Read::Marker(_) => route.prepare_metadata_read(paths),
         _ => route.prepare_file_read(paths),
     })
 }

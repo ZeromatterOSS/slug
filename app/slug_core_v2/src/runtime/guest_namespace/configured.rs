@@ -60,6 +60,8 @@ mod rule_source;
 mod rust_archive;
 #[path = "rust_files.rs"]
 mod rust_files;
+#[path = "rust_glob.rs"]
+mod rust_glob;
 #[path = "rust_package.rs"]
 mod rust_package;
 #[path = "shell_load.rs"]
@@ -469,7 +471,7 @@ impl Stage {
                 }
             }
             Self::ToolchainPair(run, pair) => {
-                pair.verify(command)?;
+                pair.observe(tx, command, need).await?;
                 toolchain_frontier::verify_missing(tx, command).await?;
                 run.recheck(tx, command, Some(need)).await?;
             }

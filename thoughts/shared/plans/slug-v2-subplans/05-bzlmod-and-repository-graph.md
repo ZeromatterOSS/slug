@@ -185,6 +185,12 @@ Pass the full mixed request to the path observer. Recompute after each
 observation. Stop before the first glob reads `bin`. Keep all 29 C++
 names pending.
 
+The glob permit resolves `bin` and both BUILD markers with metadata
+continuations, then observes the bare directory listing. Compare all
+ten regular files to the sealed state. Require the original transaction
+to confirm `NoPackage` and the same listing without additional input.
+Stop at the fresh `lib` lookup with the C++ environment unchanged.
+
 Locked archive acquisition checks the live offline command scope before
 and after I/O. The daemon retains its separate lifetime checks.
 

@@ -602,16 +602,27 @@ mod tests {
     }
 
     fn six_archives(initial: &RepositoryWorkspaceEpoch) -> RepositoryWorkspaceEpoch {
+        six_archives_with(initial, Vec::new())
+    }
+
+    fn six_archives_with(
+        initial: &RepositoryWorkspaceEpoch,
+        mut files: Vec<slug_bzlmod_v2::RepositoryWorkspaceEntry>,
+    ) -> RepositoryWorkspaceEpoch {
         let mut epoch = initial.clone();
         for index in 0..6 {
             let tx = &epoch.transcripts().unwrap()[1];
             let digest = [index; 32];
+            let mut entries = tx.current().entries().to_vec();
+            if index == 5 {
+                entries.append(&mut files);
+            }
             epoch = epoch
                 .complete(
                     archive(tx, Some(digest), "tool"),
                     RepositoryWorkspaceResult::Archive(digest),
                     RepositoryWorkspaceMode::Archive,
-                    tx.current().entries().to_vec(),
+                    entries,
                 )
                 .unwrap();
         }
@@ -999,5 +1010,139 @@ mod tests {
             );
             assert!(!check(&rows[..5]));
         }
+    }
+
+    fn glob_fixture(
+        last: &str,
+    ) -> (
+        RepositoryWorkspaceRealization,
+        slug_workspace_v2::PathDirectoryEntries,
+    ) {
+        use slug_bzlmod_v2::RepositoryWorkspaceEntry as Entry;
+        use slug_bzlmod_v2::RepositoryWorkspaceNode as Node;
+        use slug_workspace_v2::PathDirectoryEntries;
+        use slug_workspace_v2::PathDirectoryEntry;
+        use slug_workspace_v2::PathDirectoryEntryKind;
+        use slug_workspace_v2::PathDirectoryName;
+        let mut state = vec![Entry::new("bin".into(), 0o755, Node::Directory).unwrap()];
+        let listing = PathDirectoryEntries::new(
+            ["a", "b", "c", "d", "e", "f", "g", "h", "i", last].map(|name| {
+                state.push(
+                    Entry::new(
+                        format!("bin/{name}").into(),
+                        0o755,
+                        Node::File(vec![1].into()),
+                    )
+                    .unwrap(),
+                );
+                PathDirectoryEntry::new(
+                    PathDirectoryName::new(name).unwrap(),
+                    PathDirectoryEntryKind::File,
+                )
+            }),
+        );
+        let epoch = write(&six_archives_with(&epochs()(), state), &files());
+        let live = epoch.transcripts().unwrap()[1]
+            .realize_successful_repository_for_seal(9)
+            .unwrap();
+        (live, listing)
+    }
+
+    #[test]
+    fn locked_rust_tools_glob_requires_both_metadata_markers_and_a_bare_listing() {
+        use PathObservationOperation::DirectoryEntries;
+        use PathObservationOperation::Lstat;
+        use PathOperationResult::Missing;
+        use PathOperationResult::Present;
+        use slug_workspace_v2::AnchoredResolvedPathObservationKey;
+        use slug_workspace_v2::NeedPathObservations;
+        let (live, listing) = glob_fixture("j");
+        let anchor = live.final_state().resolution_anchor().unwrap();
+        let path = |name: &str| anchor.root().as_path().join(name);
+        let key = |name: &str, op| {
+            PathObservationDemand::new(
+                anchor.namespace(),
+                NormalizedAbsolutePath::new(path(name)).unwrap(),
+                op,
+            )
+        };
+        let mut rows = package_facts(&live).to_vec();
+        let missing = PathObservationResult::Lstat(Missing);
+        for marker in ["bin/BUILD.bazel", "bin/BUILD"] {
+            rows.push((key(marker, Lstat), missing.clone()));
+        }
+        rows.push((
+            key("bin", DirectoryEntries),
+            PathObservationResult::DirectoryEntries(Present(listing)),
+        ));
+        rows.push((key("lib", Lstat), missing));
+        for index in 5..=9 {
+            let epoch = |facts: &[(PathObservationDemand, PathObservationResult)]| {
+                PathObservationEpoch::new(facts.iter().cloned()).unwrap()
+            };
+            let (demand, _) = &rows[index];
+            let single = NeedPathObservations::singleton(demand.clone());
+            let route =
+                AnchoredResolvedPathObservationKey::new(anchor.clone(), demand.path().as_path())
+                    .unwrap();
+            let expected = if index == 8 {
+                single
+            } else {
+                route.prepare_metadata_read(single)
+            };
+            assert_eq!(
+                rust_package::next(&live, &epoch(&rows[..index]), index).unwrap(),
+                expected
+            );
+            for future in &rows[index..] {
+                let mut early = rows[..index].to_vec();
+                early.push(future.clone());
+                assert!(rust_package::next(&live, &epoch(&early), index).is_err());
+            }
+            if index < 9 {
+                let mut wrong = rows[..=index].to_vec();
+                wrong[index].1 = if index == 5 {
+                    rows[3].1.clone()
+                } else if index == 8 {
+                    PathObservationResult::DirectoryEntries(Missing)
+                } else {
+                    rows[5].1.clone()
+                };
+                assert!(rust_package::next(&live, &epoch(&wrong), index + 1).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn locked_rust_tools_glob_requires_the_complete_sealed_listing_and_no_matches() {
+        use slug_workspace_v2::PathDirectoryEntries;
+        use slug_workspace_v2::PathDirectoryEntry;
+        use slug_workspace_v2::PathDirectoryEntryKind as Kind;
+        use slug_workspace_v2::PathDirectoryName;
+        let (live, listing) = glob_fixture("j");
+        let state = live.final_state().entries();
+        let check = |entries| rust_glob::matches_bin(state, &PathDirectoryEntries::new(entries));
+        let rows = listing.entries();
+        assert!(check(rows.to_vec()));
+        assert!(!check(rows[1..].to_vec()));
+        let mut extra = rows.to_vec();
+        extra.push(rows[9].clone());
+        assert!(!check(extra));
+        for (name, kind) in [
+            ("b", Kind::File),
+            ("z", Kind::File),
+            ("a", Kind::Symlink),
+            ("a", Kind::Unknown),
+            ("a", Kind::Directory),
+        ] {
+            let mut altered = rows.to_vec();
+            altered[0] = PathDirectoryEntry::new(PathDirectoryName::new(name).unwrap(), kind);
+            assert!(!check(altered));
+        }
+        let (other, listing) = glob_fixture("j.so");
+        assert!(!rust_glob::matches_bin(
+            other.final_state().entries(),
+            &listing
+        ));
     }
 }
