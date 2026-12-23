@@ -1,13 +1,19 @@
-//! The configured root asks for three metadata providers in the same
-//! turn as the Python config reservation. Verify the path turn without
-//! taking ownership of the workspace.
+//! Follow the root platforms BUILD through its two metadata loads, their
+//! three providers and the independently issued rules_license archive.
+use std::path::Path;
+
 use slug_bzlmod_v2::HostSelectedExtensionOwnerKind;
-use slug_bzlmod_v2::OverrideAttributeValue as Value;
 use slug_bzlmod_v2::RepoSpec;
 use slug_bzlmod_v2::RepositoryWorkspaceReservationDemand;
+use slug_loading_v2::BzlModuleIdentity;
+use slug_loading_v2::HostPackageInventoryObservationKey;
+use slug_loading_v2::PackageTargetKind;
+use slug_loading_v2::package::NativeToolchainTarget as Native;
 use slug_workspace_v2::NeedPathObservations;
 
 use super::registry_read::BaseFile;
+use super::registry_read::LICENSE_FILES;
+use super::registry_read::METADATA_FILES;
 use super::registry_read::PLATFORMS_BUILD;
 use super::*;
 
@@ -30,21 +36,161 @@ const PROVIDERS: &[BaseFile; 3] = &[
         sha256: "9837cc4fd540a2a228a5065e9df5aa13089aac4aa744f75b15bbcc8e253fa190",
     },
 ];
-const CONFIG: &str = "@@rules_python+//python/private:internal_config_repo.bzl";
 
-pub(super) fn build(command: &NativeDemandCommand<'_>) -> Result<(), NativeDemandSessionError> {
+const ARCHIVES: [(Profile, &[BaseFile]); 3] = [
+    (Profile::PackageMetadata, METADATA_FILES),
+    (Profile::PackageMetadata, PROVIDERS),
+    (Profile::RulesLicense, LICENSE_FILES),
+];
+const DIRECT: [&str; 3] = [
+    "@@package_metadata+//licenses/rules:license.bzl",
+    "@@package_metadata+//rules:package_metadata.bzl",
+    "@@rules_license+//rules:license.bzl",
+];
+
+pub(super) fn build(
+    command: &NativeDemandCommand<'_>,
+) -> Result<PathObservationDemand, NativeDemandSessionError> {
     let file = host_load::platform_file(command, PLATFORMS_BUILD.path)?;
-    PLATFORMS_BUILD.verify(&command.path_observations, &file)
+    PLATFORMS_BUILD.verify(&command.path_observations, &file)?;
+    Ok(file)
+}
+
+pub(super) async fn verify_license(
+    tx: &mut dice::DiceTransaction,
+    command: &NativeDemandCommand<'_>,
+) -> Result<(), NativeDemandSessionError> {
+    let build = build(command)?;
+    let setting = CanonicalLabel::parse("@@platforms//:incompatible_setting").unwrap();
+    let package = HostPackageInventoryObservationKey::new(
+        command.runtime.repository_materializer.workspace().clone(),
+        setting.package().clone(),
+    );
+    // Issued already checked fresh bytes at each archive boundary. Require
+    // this package to have read precisely those generations.
+    let Ok(SourcePreparationOutcome::Complete(Ok(observed))) = tx.compute(&package).await else {
+        return Err(refused("platform_package_observation"));
+    };
+    let consumed = |key: &PathObservationDemand| {
+        command
+            .path_observations
+            .get(key)
+            .is_some_and(|bytes| observed.observations().get(key) == Some(bytes))
+    };
+    if !consumed(&build) {
+        return Err(refused("foreign_platform_build"));
+    }
+    for (profile, files) in ARCHIVES {
+        for file in files {
+            let key = profile.issued_file(command, file.path).map_err(refused)?;
+            file.verify(&command.path_observations, &key)?;
+            if !consumed(&key) {
+                return Err(refused("foreign_platform_dependency"));
+            }
+        }
+    }
+    let loaded = observed
+        .result()
+        .loaded()
+        .map_err(|_| refused("platform_package_load"))?;
+    if !loads(&loaded.direct_load_roots, &loaded.reachable_loads) {
+        return Err(refused("wrong_platform_loads"));
+    }
+    let native = |name: &str| {
+        let t = loaded.targets.iter().find(|t| t.name == name)?;
+        let PackageTargetKind::NativeToolchain(target) = &t.kind else {
+            return None;
+        };
+        Some(target)
+    };
+    if !matches!(
+        native("incompatible_setting"),
+        Some(Native::ConstraintSetting {
+            default_constraint_value: None
+        })
+    ) || !matches!(native("incompatible"), Some(Native::ConstraintValue { constraint_setting }) if constraint_setting == &setting)
+    {
+        return Err(refused("wrong_platform_constraint"));
+    }
+    Ok(())
+}
+
+fn loads(direct: &[BzlModuleIdentity], reachable: &[BzlModuleIdentity]) -> bool {
+    if direct.len() != DIRECT.len()
+        || !direct.iter().zip(DIRECT).all(|(module, name)| {
+            module.label == CanonicalLabel::parse(name).unwrap() && reachable.contains(module)
+        })
+        || reachable.len() != METADATA_FILES.len() + PROVIDERS.len() + LICENSE_FILES.len()
+    {
+        return false;
+    }
+    ARCHIVES.into_iter().all(|(profile, files)| {
+        files.iter().all(|file| {
+            let Some((pkg, name)) = file.path.rsplit_once('/') else {
+                return false;
+            };
+            reachable.iter().any(|m| {
+                let id = m.label.package();
+                id.repo().as_str() == profile.repo()
+                    && id.package().as_str() == pkg
+                    && m.label.target().as_str() == name
+                    && m.source.archive_coordinate() == Some((id.repo(), Path::new(file.path)))
+            })
+        })
+    })
+}
+
+#[test]
+fn locked_python_config_binds_platform_license_and_metadata_providers() {
+    use slug_build_api_v2::ModuleSourceOrigin;
+
+    let mut modules = Vec::new();
+    for (profile, files) in ARCHIVES {
+        for file in files {
+            let (pkg, name) = file.path.rsplit_once('/').unwrap();
+            let label =
+                CanonicalLabel::parse(&format!("@@{}//{pkg}:{name}", profile.repo())).unwrap();
+            modules.push(BzlModuleIdentity {
+                source: ModuleSourceOrigin::registry_archive(
+                    label.package().repo().clone(),
+                    Arc::new(file.path.into()),
+                )
+                .unwrap(),
+                label,
+                repository_mapping: Arc::from([]),
+            });
+        }
+    }
+    let mut direct = DIRECT.map(|name| {
+        let expected = CanonicalLabel::parse(name).unwrap();
+        modules
+            .iter()
+            .find(|m| m.label == expected)
+            .unwrap()
+            .clone()
+    });
+    assert_eq!(modules.len(), 9);
+    assert!(loads(&direct, &modules));
+    assert!(!loads(&direct, &modules[..8]));
+    direct.swap(0, 2);
+    assert!(!loads(&direct, &modules));
+    direct.swap(0, 2);
+    let provider = modules
+        .iter()
+        .position(|m| m.label.target().as_str() == "gathering_providers.bzl")
+        .unwrap();
+    let mut replaced = modules.clone();
+    replaced[provider] = direct[2].clone();
+    assert!(!loads(&direct, &replaced));
+    modules[provider].source =
+        ModuleSourceOrigin::Workspace("rules_gathering/gathering_providers.bzl".into());
+    assert!(!loads(&direct, &modules));
 }
 
 // MODULE.bazel.lock, @@rules_python+//python/extensions:config.bzl%config.
 // This first call precedes all pypi_deps declarations.
-fn config(spec: &RepoSpec) -> bool {
-    spec.rule_id.bzl_file == CanonicalLabel::parse(CONFIG).unwrap()
-        && spec.rule_id.rule_name == "internal_config_repo"
-        && spec.attributes.len() == 2
-        && matches!(spec.attributes.get("transition_setting_generators"), Some(Value::Map(m)) if m.is_empty())
-        && matches!(spec.attributes.get("transition_settings"), Some(Value::Iterable(l)) if l.is_empty())
+pub(super) fn config(spec: &RepoSpec) -> bool {
+    locked_query::verify_python_config_spec(spec).is_ok()
 }
 
 fn missing(
@@ -75,7 +221,7 @@ pub(super) fn pending<'a>(
         || key.workspace() != command.runtime.repository_materializer.workspace()
         || key.owner().kind() != HostSelectedExtensionOwnerKind::ModuleExtension
         || key.owner().unique_name().as_str() != "rules_python++config"
-        || key.repository().as_str() != "rules_python++config+rules_python_internal"
+        || key.repository().as_str() != locked_query::PYTHON_CONFIG_REPO
         || key.ordinal() != 0
         || !config(request.repo_spec())
     {
@@ -154,8 +300,10 @@ fn fulfilled(
 
 #[test]
 fn locked_platform_metadata_stop_preserves_the_empty_transition_settings() {
+    use slug_bzlmod_v2::OverrideAttributeValue as Value;
     use slug_bzlmod_v2::RepoRuleId;
     use starlark_map::small_map::SmallMap;
+    const CONFIG: &str = "@@rules_python+//python/private:internal_config_repo.bzl";
     let mut spec = RepoSpec {
         rule_id: RepoRuleId {
             bzl_file: CanonicalLabel::parse(CONFIG).unwrap(),

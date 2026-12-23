@@ -38,6 +38,7 @@ pub(super) enum Profile {
     RulesKotlin,
     RulesSwift,
     PackageMetadata,
+    RulesLicense,
 }
 
 struct Pins {
@@ -178,6 +179,18 @@ impl Profile {
                 archive: "https://github.com/bazel-contrib/supply-chain/releases/download/v0.0.3/supply-chain-v0.0.3.tar.gz",
                 archive_sha: "0e89367f1cb6d93a5a1afea4b55b11ea6b28f63f653b47154153677ca7d4afea",
                 module_sha: "77890552ecea9e284b5424c9de827a58099348763a4359e975c359a83d4faa83",
+                version_patch_sha: None,
+            },
+            Self::RulesLicense => Pins {
+                repo: "rules_license+",
+                // platforms requests 0.0.7. The selected graph resolves 1.0.0.
+                module: ("rules_license", "1.0.0"),
+                strip_prefix: "",
+                mirrored: true,
+                overlays: &[],
+                archive: "https://github.com/bazelbuild/rules_license/releases/download/1.0.0/rules_license-1.0.0.tar.gz",
+                archive_sha: "26d4021f6898e23b82ef953078389dd49ac2b5618ac564ade4ef87cced147b38",
+                module_sha: "a7fda60eefdf3d8c827262ba499957e4df06f659330bbe6cdbdb975b768bb65c",
                 version_patch_sha: None,
             },
         }
@@ -399,6 +412,7 @@ mod tests {
             Profile::RulesKotlin,
             Profile::RulesSwift,
             Profile::PackageMetadata,
+            Profile::RulesLicense,
         ] {
             check_mirror(row);
         }
@@ -455,6 +469,12 @@ mod tests {
                 Profile::Protobuf,
                 "supply-chain-0.0.3/metadata",
                 "sha256-Dok2fxy22TpaGv6ktVsR6mso9j9lO0cVQVNnfKfUr+o=",
+            ),
+            (
+                Profile::RulesLicense,
+                Profile::PackageMetadata,
+                "",
+                "sha256-JtQCH2iY4juC75UweDid1JrCtWGKxWSt5O+HzO0Uezg=",
             ),
         ] {
             let req = expected(row, REGISTRY);
@@ -523,6 +543,38 @@ mod tests {
         req.repo_spec = profile(
             Pins {
                 strip_prefix: "supply-chain-0.0.3",
+                ..row.pins()
+            },
+            REGISTRY,
+        )
+        .unwrap();
+        assert!(parse_archive_plan(&req.repo_spec).is_ok());
+        assert!(row.check(&pair, &req).is_err());
+    }
+
+    #[test]
+    fn locked_python_config_requires_the_selected_license_module() {
+        let row = Profile::RulesLicense;
+        let pair = RegistryUrls::new([BASE, REGISTRY]);
+        let mut req = expected(row, REGISTRY);
+        let attrs = &req.repo_spec.attributes;
+        assert_eq!(req.id.canonical_repo.as_str(), "rules_license+");
+        assert_eq!(
+            attrs.get("remote_module_file_urls"),
+            Some(&Value::Iterable(Arc::new([Value::String(
+                format!("{REGISTRY}/modules/rules_license/1.0.0/MODULE.bazel").into(),
+            )])))
+        );
+        assert_eq!(
+            attrs.get("remote_module_file_integrity"),
+            Some(&Value::String(
+                "sha256-p/2mDu/fPYyCcmK6SZlX5N8G9lkzC75s29uXW3aLtlw=".into()
+            ))
+        );
+        req.repo_spec = profile(
+            Pins {
+                module: ("rules_license", "0.0.7"),
+                module_sha: "088fbeb0b6a419005b89cf93fe62d9517c0a2b8bb56af3244af65ecfe37e7d5d",
                 ..row.pins()
             },
             REGISTRY,

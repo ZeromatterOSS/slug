@@ -189,8 +189,18 @@ fn python_prefix(
     known: &RepositoryEnvironmentNameFrontier,
     observed: usize,
 ) -> bool {
-    observed <= PYTHON.len()
-        && PYTHON.iter().enumerate().all(|(index, name)| {
+    absent_prefix(&PYTHON, env, known, observed)
+}
+
+// Both Python extensions advance a frozen set of absent names, one at a time.
+pub(super) fn absent_prefix(
+    names: &[&str],
+    env: &RepositoryEnvironmentSnapshot,
+    known: &RepositoryEnvironmentNameFrontier,
+    observed: usize,
+) -> bool {
+    observed <= names.len()
+        && names.iter().enumerate().all(|(index, name)| {
             env.get(name).is_none() && known.contains(name) == (index < observed)
         })
 }

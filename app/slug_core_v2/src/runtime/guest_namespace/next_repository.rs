@@ -62,18 +62,42 @@ pub(super) async fn admit(
     need: &SourcePreparationNeeds,
     profile: Profile,
 ) -> Result<Arc<RepositoryMaterializationRequest>, NativeDemandSessionError> {
-    let workspace = command.runtime.repository_materializer.workspace();
-    let requests = need.repository_materializations();
-    let refuse = |reason: &'static str| {
-        eprintln!("SLUG_LOCKED_NEXT count={} refused={reason}", requests.len());
-        NativeDemandSessionError::SelectedExtensionCheckpointRefused {
-            ordinal: 2,
-            stage: "locked_next_repository",
-            reason: reason.into(),
-        }
-    };
-    let request = frontier(need, profile).map_err(refuse)?;
-    if &request.id.workspace != workspace {
+    let request = frontier(need, profile)
+        .map_err(|reason| archive_refused(need.repository_materializations().len(), reason))?;
+    admit_request(tx, command, request, profile).await?;
+    report_registry(profile);
+    Ok(request.clone())
+}
+
+// The Python caller authenticates the full mixed frontier and retains its
+// sole archive request. Do not project a synthetic singleton for progress.
+pub(super) async fn admit_license(
+    tx: &mut dice::DiceTransaction,
+    command: &NativeDemandCommand<'_>,
+    request: &Arc<RepositoryMaterializationRequest>,
+) -> Result<(), NativeDemandSessionError> {
+    admit_request(tx, command, request, Profile::RulesLicense).await
+}
+
+fn archive_refused(count: usize, reason: &'static str) -> NativeDemandSessionError {
+    eprintln!("SLUG_LOCKED_NEXT count={count} refused={reason}");
+    NativeDemandSessionError::SelectedExtensionCheckpointRefused {
+        ordinal: 2,
+        stage: "locked_next_repository",
+        reason: reason.into(),
+    }
+}
+
+async fn admit_request(
+    tx: &mut dice::DiceTransaction,
+    command: &NativeDemandCommand<'_>,
+    request: &RepositoryMaterializationRequest,
+    profile: Profile,
+) -> Result<(), NativeDemandSessionError> {
+    let refuse = |reason| archive_refused(1, reason);
+    if &request.id.workspace != command.runtime.repository_materializer.workspace()
+        || request.id.canonical_repo.as_str() != profile.repo()
+    {
         return Err(refuse("unexpected_frontier"));
     }
     if command.issued_requests.contains_key(&request.id)
@@ -88,12 +112,15 @@ pub(super) async fn admit(
     verified_source(tx, command, request, profile)
         .await
         .map_err(refuse)?;
+    Ok(())
+}
+
+pub(super) fn report_registry(profile: Profile) {
     let (module, version) = profile.module();
     let overlays = profile.overlay_count();
     eprintln!(
         "SLUG_LOCKED_REGISTRY repo={module} version={version} route=selected_registry overlays={overlays}"
     );
-    Ok(request.clone())
 }
 
 // Both a new registry request and a snapshot of an issued archive must
@@ -255,6 +282,7 @@ mod tests {
     fn locked_platform_metadata_alone_allows_companion_paths() {
         for (profile, accepts_paths) in [
             (Profile::PackageMetadata, true),
+            (Profile::RulesLicense, false),
             (Profile::Platforms, false),
             (Profile::RulesShell, false),
             (Profile::RulesCc, false),

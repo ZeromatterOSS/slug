@@ -1,5 +1,6 @@
 //! Single-command writer for authenticated generated files. The ordinary
 //! workspace driver owns the transcript, retained records and generation.
+use slug_bzlmod_v2::HostSelectedExtensionOwnerKind;
 use slug_bzlmod_v2::RepositoryMaterializationPathPolicy;
 use slug_bzlmod_v2::RepositoryMaterializationResult;
 use slug_bzlmod_v2::RepositoryMaterializationSuccess;
@@ -21,6 +22,45 @@ pub(super) struct Writer {
     batches: usize,
 }
 
+// The caller authenticated the selected archive, including its route. At
+// reservation it can only accompany the two paths, never another action.
+fn license_and_paths(companions: &SourcePreparationNeeds) -> bool {
+    let Some(paths) = companions.path_observations() else {
+        return false;
+    };
+    let Some(archive) = companions.repository_materializations().values().next() else {
+        return false;
+    };
+    paths.demands().len() == 2
+        && archive.id.canonical_repo.as_str() == "rules_license+"
+        && matches!(archive.kind, RepositoryMaterializationKind::Immutable)
+        && SourcePreparationNeeds::repository(archive.as_ref().clone())
+            .try_union(&SourcePreparationNeeds::path(paths.clone()))
+            .is_ok_and(|expected| &expected == companions)
+}
+
+// Reuse the singleton proofs for the one writer action. Only the complete
+// original frontier is ever handed to progress_admitted_needs.
+fn config_action(
+    need: &SourcePreparationNeeds,
+    companions: &SourcePreparationNeeds,
+) -> Option<SourcePreparationNeeds> {
+    companions.only_path_observations()?;
+    let action = if let Some(demand) = need.workspace_operations().values().next() {
+        SourcePreparationNeeds::repository_workspace_operation(demand.clone())
+    } else {
+        let request = need.repository_materializations().values().next()?;
+        if !matches!(
+            request.kind,
+            RepositoryMaterializationKind::GeneralWorkspace(_)
+        ) {
+            return None;
+        }
+        SourcePreparationNeeds::repository(request.as_ref().clone())
+    };
+    (action.try_union(companions).ok()? == *need).then_some(action)
+}
+
 impl Writer {
     // The caller checks the specific rule against the observed route.
     // Require a fresh, unmixed reservation again at the mutation boundary.
@@ -33,11 +73,44 @@ impl Writer {
             .values()
             .next()
             .ok_or_else(|| refused("missing_generated_reservation"))?;
-        if *need != SourcePreparationNeeds::repository_workspace_reservation(reservation.dupe())
-            || command
-                .repository_results
-                .entry_for_repository(reservation.key().repository())
-                .is_some()
+        if *need != SourcePreparationNeeds::repository_workspace_reservation(reservation.dupe()) {
+            return Err(refused("unexpected_generated_reservation"));
+        }
+        Self::reserve_checked(command, need, reservation)
+    }
+
+    pub(super) fn reserve_python_config(
+        command: &mut NativeDemandCommand<'_>,
+        need: &SourcePreparationNeeds,
+        demand: &Arc<RepositoryWorkspaceReservationDemand>,
+        companions: &SourcePreparationNeeds,
+    ) -> Result<Self, NativeDemandSessionError> {
+        let key = demand.key();
+        if key.repository().as_str() != locked_query::PYTHON_CONFIG_REPO
+            || key.owner().kind() != HostSelectedExtensionOwnerKind::ModuleExtension
+            || key.owner().unique_name().as_str() != "rules_python++config"
+            || key.ordinal() != 0
+            || !host_reservation::unused(command, demand)
+            || !license_and_paths(companions)
+            || !SourcePreparationNeeds::repository_workspace_reservation(demand.dupe())
+                .try_union(companions)
+                .is_ok_and(|expected| &expected == need)
+        {
+            return Err(refused("unexpected_python_config_reservation"));
+        }
+        locked_query::verify_python_config_spec(demand.repo_spec()).map_err(refused)?;
+        Self::reserve_checked(command, need, demand)
+    }
+
+    fn reserve_checked(
+        command: &mut NativeDemandCommand<'_>,
+        need: &SourcePreparationNeeds,
+        reservation: &Arc<RepositoryWorkspaceReservationDemand>,
+    ) -> Result<Self, NativeDemandSessionError> {
+        if command
+            .repository_results
+            .entry_for_repository(reservation.key().repository())
+            .is_some()
             || reservation
                 .find_in(command.current_workspace_epoch())
                 .map_err(|_| refused("foreign_generated_epoch"))?
@@ -112,19 +185,42 @@ impl Writer {
         command: &mut NativeDemandCommand<'_>,
         need: &SourcePreparationNeeds,
     ) -> Result<(), NativeDemandSessionError> {
+        self.advance_checked(command, need, need)
+    }
+
+    pub(super) fn advance_python_config(
+        &mut self,
+        command: &mut NativeDemandCommand<'_>,
+        need: &SourcePreparationNeeds,
+        companions: &SourcePreparationNeeds,
+    ) -> Result<(), NativeDemandSessionError> {
+        if self.reservation.key().repository().as_str() != locked_query::PYTHON_CONFIG_REPO {
+            return Err(refused("foreign_python_config_writer"));
+        }
+        let action =
+            config_action(need, companions).ok_or_else(|| refused("mixed_python_config_action"))?;
+        self.advance_checked(command, need, &action)
+    }
+
+    fn advance_checked(
+        &mut self,
+        command: &mut NativeDemandCommand<'_>,
+        need: &SourcePreparationNeeds,
+        action: &SourcePreparationNeeds,
+    ) -> Result<(), NativeDemandSessionError> {
         let transcript = self.transcript(command)?;
         if self.materialized || transcript.records().len() != self.records {
             return Err(refused("stale_generated_progress"));
         }
         if !need.repository_materializations().is_empty() {
-            locked_query::verify_realization(need, transcript).map_err(refused)?;
+            locked_query::verify_realization(action, transcript).map_err(refused)?;
             if command.progress_admitted_needs(need, false)? != NativeDemandProgress::Repositories {
                 return Err(refused("unexpected_generated_materialization"));
             }
             self.materialized = true;
             return Ok(());
         }
-        let offered = locked_query::verify_batch(need, transcript).map_err(refused)?;
+        let offered = locked_query::verify_batch(action, transcript).map_err(refused)?;
         if command.progress_admitted_needs(need, false)? != NativeDemandProgress::Workspaces {
             return Err(refused("unexpected_generated_progress"));
         }
@@ -273,4 +369,94 @@ pub(super) fn sealed_file(
         return Err(refused("changed_generated_file"));
     }
     Ok(file)
+}
+
+#[test]
+fn locked_python_config_limits_license_and_paths_to_their_own_turn() {
+    use slug_bzlmod_v2::RepoRuleId;
+    use slug_bzlmod_v2::RepoSpec;
+    use slug_bzlmod_v2::RepositoryMaterializationRequestId;
+    use slug_bzlmod_v2::RepositoryWorkspaceOperationDemand;
+    use slug_bzlmod_v2::RepositoryWorkspaceRetentionLimits;
+    use slug_bzlmod_v2::RootModuleBootstrapRequest;
+    use slug_workspace_v2::NeedPathObservations;
+    use slug_workspace_v2::PathObservationInstanceId;
+
+    let workspace = NormalizedAbsolutePath::new("/workspace").unwrap();
+    let path = |name: &str| {
+        SourcePreparationNeeds::path(NeedPathObservations::singleton(PathObservationDemand::new(
+            PathObservationNamespace::Host,
+            NormalizedAbsolutePath::new(name).unwrap(),
+            PathObservationOperation::Lstat,
+        )))
+    };
+    let one = path("/workspace/a");
+    let paths = one.try_union(&path("/workspace/b")).unwrap();
+    let extra = SourcePreparationNeeds::root_module_bootstrap(RootModuleBootstrapRequest {
+        workspace: workspace.clone(),
+    });
+    let spec = RepoSpec {
+        rule_id: RepoRuleId {
+            bzl_file: CanonicalLabel::parse("@@bazel_tools//tools/build_defs/repo:http.bzl")
+                .unwrap(),
+            rule_name: "http_archive".into(),
+        },
+        attributes: Arc::default(),
+    };
+    let archive = SourcePreparationNeeds::repository(RepositoryMaterializationRequest {
+        id: RepositoryMaterializationRequestId {
+            workspace: workspace.clone(),
+            canonical_repo: CanonicalRepoName::new("rules_license+").unwrap(),
+        },
+        repo_spec: spec.clone(),
+        kind: RepositoryMaterializationKind::Immutable,
+    });
+    let companions = archive.try_union(&paths).unwrap();
+    assert!(license_and_paths(&companions));
+    assert!(!license_and_paths(&archive.try_union(&one).unwrap()));
+    assert!(!license_and_paths(&companions.try_union(&extra).unwrap()));
+
+    // Envelope checks precede the independent realization and file proofs.
+    let repo = CanonicalRepoName::new(locked_query::PYTHON_CONFIG_REPO).unwrap();
+    let reservation = RepositoryWorkspaceReservation::new(
+        workspace.clone(),
+        crate::runtime::dice::physical_root_owner_for_test(),
+        repo.clone(),
+        0,
+        Arc::new(spec.clone()),
+        NormalizedAbsolutePath::new("/external/config").unwrap(),
+        PathObservationInstanceId::new(1),
+        7,
+        RepositoryWorkspaceRetentionLimits::new(1, 1024 * 1024, 4096).unwrap(),
+    )
+    .unwrap();
+    let tx = RepositoryWorkspaceTranscript::new(Arc::new(reservation), 0o755).unwrap();
+    let realization = SourcePreparationNeeds::repository(RepositoryMaterializationRequest {
+        id: RepositoryMaterializationRequestId {
+            workspace,
+            canonical_repo: repo,
+        },
+        repo_spec: spec,
+        kind: RepositoryMaterializationKind::GeneralWorkspace(tx.realize_for_seal(0).unwrap()),
+    });
+    let file = tx
+        .request(RepositoryWorkspaceOperation::File {
+            path: "BUILD".into(),
+            body: Vec::<u8>::new().into(),
+            mode: 0o755,
+        })
+        .unwrap();
+    let write = SourcePreparationNeeds::repository_workspace_operation(Arc::new(
+        RepositoryWorkspaceOperationDemand::new(Arc::new(file), Arc::from([])).unwrap(),
+    ));
+    for action in [write, realization] {
+        let mixed = action.try_union(&paths).unwrap();
+        assert_eq!(config_action(&mixed, &paths), Some(action));
+        assert!(config_action(&mixed, &one).is_none());
+        assert!(config_action(&mixed.try_union(&extra).unwrap(), &paths).is_none());
+        let both = mixed.try_union(&archive).unwrap();
+        assert!(config_action(&both, &paths).is_none());
+        assert!(config_action(&both, &companions).is_none());
+        assert!(!license_and_paths(&both));
+    }
 }

@@ -47,6 +47,12 @@ pub(in crate::runtime::dice) use kotlin_files::KOTLIN_TEMPLATES;
 pub(in crate::runtime::dice) use kotlin_files::verify_kotlin_source;
 pub(in crate::runtime::dice) use kotlin_files::verify_kotlin_spec;
 
+#[path = "python_config_files.rs"]
+mod python_config_files;
+pub(in crate::runtime::dice) use python_config_files::PYTHON_CONFIG_REPO;
+pub(in crate::runtime::dice) use python_config_files::verify_python_config_file;
+pub(in crate::runtime::dice) use python_config_files::verify_python_config_spec;
+
 #[path = "python_hub.rs"]
 mod python_hub;
 pub(in crate::runtime::dice) use python_hub::PYTHON_HUB_REPO;
@@ -264,6 +270,7 @@ enum Files<'a> {
     Shell,
     Apple,
     JavaProxy,
+    PythonConfig,
     PythonHub,
     Kotlin,
     Swift,
@@ -287,6 +294,7 @@ impl Files<'_> {
             | Self::Swift
             | Self::Apple
             | Self::JavaProxy
+            | Self::PythonConfig
             | Self::RemoteJdk { .. } => 0o755,
         }
     }
@@ -333,6 +341,10 @@ fn files(transcript: &RepositoryWorkspaceTranscript) -> Check<Files<'_>> {
         JAVA_PROXY_REPO if reservation.ordinal() == 0 => {
             verify_java_proxy_spec(spec)?;
             Ok(Files::JavaProxy)
+        }
+        PYTHON_CONFIG_REPO if reservation.ordinal() == 0 => {
+            verify_python_config_spec(spec)?;
+            Ok(Files::PythonConfig)
         }
         PYTHON_HUB_REPO => {
             // The verified route supplies the ordinal. The writer matches
@@ -408,6 +420,7 @@ fn verify_file<'a>(
         | Files::Swift
         | Files::Apple
         | Files::JavaProxy
+        | Files::PythonConfig
         | Files::PythonHub => {
             let (path, body) = file()?;
             let digest = || {
@@ -423,6 +436,8 @@ fn verify_file<'a>(
                 apple_files::verify_file(index, path, body.len(), digest)?;
             } else if matches!(files, Files::JavaProxy) {
                 verify_java_file(index, path, body.len(), digest)?;
+            } else if matches!(files, Files::PythonConfig) {
+                python_config_files::verify_file(index, path, body.len(), digest)?;
             } else if matches!(files, Files::PythonHub) {
                 python_hub::verify_file(index, path, body.len(), digest)?;
             } else {
@@ -525,6 +540,7 @@ pub(in crate::runtime::dice) fn verify_realization(
         Files::AutomaticBoundary { writes, .. } => (writes.len(), true),
         Files::Cc | Files::Shell | Files::Swift | Files::Apple => (1, true),
         Files::JavaProxy => (2, true),
+        Files::PythonConfig => (python_config_files::FILES.len(), true),
         Files::PythonHub => (3, true),
         Files::Kotlin => (4, false),
     };

@@ -94,6 +94,7 @@ impl Issued {
                     "rules_kotlin+" => KOTLIN_FILES,
                     "rules_swift+" => SWIFT_FILES,
                     "package_metadata+" => METADATA_FILES,
+                    "rules_license+" => LICENSE_FILES,
                     _ => return Err(refused("unexpected_archive")),
                 },
                 candidates: Vec::new(),
@@ -112,7 +113,7 @@ impl Issued {
         self.reads.record(paths, &command.path_observations)
     }
 
-    pub(super) fn verify(
+    fn verify_generation(
         &self,
         command: &NativeDemandCommand<'_>,
     ) -> Result<(), NativeDemandSessionError> {
@@ -123,6 +124,27 @@ impl Issued {
         {
             return Err(refused("changed_generation"));
         }
+        Ok(())
+    }
+
+    // The Python writer can advance before all four files have been read.
+    // Only an outstanding observation can wait. Wrong or stale bytes fail.
+    pub(super) fn license_ready(
+        &self,
+        command: &NativeDemandCommand<'_>,
+    ) -> Result<bool, NativeDemandSessionError> {
+        if self.request.id.canonical_repo.as_str() != "rules_license+" {
+            return Err(refused("wrong_license_generation"));
+        }
+        self.verify_generation(command)?;
+        self.reads.ready(&command.path_observations)
+    }
+
+    pub(super) fn verify(
+        &self,
+        command: &NativeDemandCommand<'_>,
+    ) -> Result<(), NativeDemandSessionError> {
+        self.verify_generation(command)?;
         if !self.reads.present(&command.path_observations) {
             return Err(refused("missing_configured_archive_read"));
         }
@@ -252,7 +274,7 @@ pub(super) const PLATFORMS_BUILD: BaseFile = BaseFile {
     len: 1_658,
     sha256: "6615424132fa87d90e3af0a6706ca7cd5d9e0a08986e9a05d7b472f22b164d65",
 };
-const METADATA_FILES: &[BaseFile] = &[
+pub(super) const METADATA_FILES: &[BaseFile] = &[
     BaseFile {
         path: "licenses/rules/license.bzl",
         len: 2_724,
@@ -262,6 +284,31 @@ const METADATA_FILES: &[BaseFile] = &[
         path: "rules/package_metadata.bzl",
         len: 2_172,
         sha256: "b491ee23ccc59d2467dfcad3127857861737ad110c480d41a5c8195cf7ad1b6c",
+    },
+];
+
+// The third load in platforms/BUILD reaches these four rules_license 1.0.0
+// files. Both license.bzl and license_impl.bzl load rules/providers.bzl.
+pub(super) const LICENSE_FILES: &[BaseFile] = &[
+    BaseFile {
+        path: "rules/license.bzl",
+        len: 5_263,
+        sha256: "1cb4a02d91dcdc8cabae47ffdb787a62b309ed720237afcf2f26e21a64023531",
+    },
+    BaseFile {
+        path: "rules/providers.bzl",
+        len: 3_051,
+        sha256: "455a7c5aefcd23b87a997ce595a39201024afce72d14b9e051ef03cb9262826d",
+    },
+    BaseFile {
+        path: "rules_gathering/gathering_providers.bzl",
+        len: 2_250,
+        sha256: "730ebbc1793409a65caf288855112a4dea439ce829cb43e82bfd2016fe00b62f",
+    },
+    BaseFile {
+        path: "rules/license_impl.bzl",
+        len: 1_370,
+        sha256: "7e7d6aa7fd4983db6c5f3889522ff92ce02e28a7e4064b339257d21d5d7d4f7f",
     },
 ];
 
@@ -335,26 +382,36 @@ impl Reads {
         })
     }
 
+    fn ready(&self, epoch: &PathObservationEpoch) -> Result<bool, NativeDemandSessionError> {
+        let mut complete = true;
+        for file in self.required {
+            let demand = PathObservationDemand::new(
+                self.namespace,
+                NormalizedAbsolutePath::new(self.root.as_path().join(file.path))
+                    .map_err(|_| refused("invalid_registry_path"))?,
+                FileBytes,
+            );
+            if epoch.get(&demand).is_none() {
+                complete = false;
+                continue;
+            }
+            if !self.candidates.contains(&demand) {
+                return Err(refused("missing_base_archive_read"));
+            }
+            file.verify(epoch, &demand)?;
+        }
+        Ok(complete)
+    }
+
     fn verify_required(
         &self,
         epoch: &PathObservationEpoch,
     ) -> Result<(), NativeDemandSessionError> {
-        for file in self.required {
-            let demand = self
-                .candidates
-                .iter()
-                .find(|demand| {
-                    demand
-                        .path()
-                        .as_path()
-                        .strip_prefix(self.root.as_path())
-                        .ok()
-                        == Some(std::path::Path::new(file.path))
-                })
-                .ok_or_else(|| refused("missing_base_archive_read"))?;
-            file.verify(epoch, demand)?;
+        if self.ready(epoch)? {
+            Ok(())
+        } else {
+            Err(refused("missing_base_archive_read"))
         }
-        Ok(())
     }
 }
 
@@ -405,9 +462,13 @@ fn locked_base_read_requires_every_fresh_leaf_and_matching_bytes() {
     // An existing observation for the second leaf cannot fill the gap.
     reads.record(&private, &after(b"abc")).unwrap();
     assert!(reads.verify_required(&after(b"abc")).is_err());
+    assert!(reads.ready(&after(b"abc")).is_err());
     reads.record(&private, &before).unwrap();
     assert!(reads.verify_required(&before).is_err());
+    assert!(!reads.ready(&before).unwrap());
     assert!(reads.verify_required(&after(b"abd")).is_err());
+    assert!(reads.ready(&after(b"abd")).is_err());
+    assert!(reads.ready(&after(b"abc")).unwrap());
     reads.verify_required(&after(b"abc")).unwrap();
 }
 
@@ -537,6 +598,21 @@ fn locked_platform_metadata_requires_both_direct_files() {
             ("/repo/licenses/providers/license_kind_info.bzl", 1),
             ("/repo/rules/package_metadata.bzl", 2),
             ("/repo/providers/package_metadata_info.bzl", 2),
+        ],
+    );
+}
+
+#[test]
+fn locked_python_config_requires_all_four_license_sources() {
+    check_load_chain(
+        LICENSE_FILES,
+        &[
+            ("/repo/licenses/rules/license.bzl", 0),
+            ("/repo/rules/license.bzl", 1),
+            ("/repo/rules/providers.bzl", 2),
+            ("/repo/rules_gathering/gathering_providers.bzl", 3),
+            ("/repo/rules/providers.bzl", 3),
+            ("/repo/rules/license_impl.bzl", 4),
         ],
     );
 }

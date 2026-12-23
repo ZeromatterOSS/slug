@@ -38,6 +38,8 @@ mod kotlin_load;
 mod next_repository;
 #[path = "platform_load.rs"]
 mod platform_load;
+#[path = "python_config.rs"]
+mod python_config;
 #[path = "python_hub_load.rs"]
 mod python_hub_load;
 #[path = "python_hub_spec.rs"]
@@ -65,13 +67,14 @@ mod uv_load;
 #[path = "winsdk_load.rs"]
 mod winsdk_load;
 
-// Exactly one repository can own progress. Drop its writer or read witness
-// when moving to the next stage. The command retains the issued generations.
+// Each step grants one kind of progress. Retain the license read witness
+// alongside the Python writer while both requests are in flight.
 enum Stage {
     AwaitHub,
     Hub(Writer),
     Registry(Profile, registry_read::Issued),
     MetadataProviders(registry_read::Issued, platform_load::Providers),
+    PythonConfig(Box<python_config::Run>),
     Host(Writer),
     Toolchains(Writer),
     WinSdk(Writer),
@@ -108,6 +111,9 @@ enum Grant {
     SwiftLocal,
     SwiftWrite,
     MetadataProviders(platform_load::Providers),
+    PythonReservation(Arc<RepositoryMaterializationRequest>),
+    PythonArchive,
+    PythonComplete,
 }
 
 impl Grant {
@@ -432,6 +438,14 @@ impl Stage {
                 }
                 platform_load::pending(command, need)?;
             }
+            Self::MetadataProviders(issued, providers)
+                if goal >= ConfiguredGoal::ConsumePythonConfig =>
+            {
+                issued.verify(command)?;
+                providers.verify(command)?;
+                return python_config::prepare(tx, command, need, providers.reservation()).await;
+            }
+            Self::PythonConfig(run) => return run.observe(tx, command, need).await,
             Self::SwiftLocal(_, _) if !need.workspace_operations().is_empty() => {
                 compiler_lookup::verify_swift(tx, command).await?;
                 return Ok(Grant::SwiftWrite);
@@ -486,6 +500,7 @@ pub(super) fn resume(
         kotlin_capabilities: None,
         swift_env_names: 0,
         swift_local: None,
+        python_config: None,
     };
     loop {
         check(guard.command())?;
@@ -499,7 +514,11 @@ pub(super) fn resume(
                     let outcome = root.compute(&mut tx).await?;
                     let grant = match &outcome {
                         SourcePreparationOutcome::Need(need)
-                            if need.only_path_observations().is_none() =>
+                            if need.only_path_observations().is_none()
+                                || matches!(
+                                    stage,
+                                    Stage::MetadataProviders(..) | Stage::PythonConfig(_)
+                                ) =>
                         {
                             stage.observe(&mut tx, guard.command(), goal, need).await?
                         }
@@ -526,19 +545,40 @@ pub(super) fn resume(
                 );
             }
         };
-        // Inspect the very next root result, even if it only wants paths.
-        // This permit cannot advance a second round or reserve a workspace.
+        // Both permits require the very next root result to retain the
+        // complete reservation. Never take a path-only detour here.
         if let Stage::MetadataProviders(issued, providers) = &stage {
             next_repository::report_frontier(&need, "METADATA_PROVIDERS")?;
-            let command = guard.command();
-            issued.verify(command)?;
-            providers.verify(command)?;
             if !same_reservation(&need, providers.reservation()) {
                 return Err(refused("changed_pending_python_config"));
             }
-            refresh(command, scope.work_deadline())?;
-            check(command)?;
-            return Ok(receipt);
+            if goal == ConfiguredGoal::ConsumeMetadataProviders {
+                let command = guard.command();
+                issued.verify(command)?;
+                providers.verify(command)?;
+                refresh(command, scope.work_deadline())?;
+                check(command)?;
+                return Ok(receipt);
+            }
+        }
+        if let Stage::PythonConfig(run) = &mut stage {
+            if matches!(grant, Grant::PythonComplete) {
+                refresh(guard.command(), scope.work_deadline())?;
+                check(guard.command())?;
+                receipt.registry_reads += 1;
+                receipt.python_config = Some(run.receipt());
+                return Ok(receipt);
+            }
+            if need.only_path_observations().is_some() {
+                run.paths(guard.command(), &need)?;
+            } else {
+                let command = guard.command.as_mut().expect("live configured command");
+                refresh(command, scope.work_deadline())?;
+                check(command)?;
+                run.advance(command, &need, grant)?;
+                check(command)?;
+                continue;
+            }
         }
         if need.only_path_observations().is_some() {
             if let Stage::Registry(_, issued) = &mut stage {
@@ -902,7 +942,20 @@ pub(super) fn resume(
                 receipt.path_retries += 1;
                 Stage::MetadataProviders(issued, providers)
             }
-            Stage::MetadataProviders(..) => return Err(refused("unexpected_provider_retry")),
+            Stage::MetadataProviders(_, providers) => {
+                let Grant::PythonReservation(license) = grant else {
+                    return Err(refused("missing_python_config_grant"));
+                };
+                Stage::PythonConfig(Box::new(python_config::Run::reserve(
+                    command,
+                    &need,
+                    providers.reservation(),
+                    license,
+                )?))
+            }
+            Stage::PythonConfig(_) | Stage::Registry(Profile::RulesLicense, _) => {
+                return Err(refused("unexpected_python_config_retry"));
+            }
             Stage::FromArchive(_, Rule::Kotlin(_), None) => {
                 return Err(refused("missing_kotlin_snapshot"));
             }
@@ -1060,6 +1113,14 @@ fn locked_metadata_providers_recheck_the_original_python_demand_at_the_next_root
         &sibling.try_union(&unchanged).unwrap(),
         &expected
     ));
+    let path_only = SourcePreparationNeeds::path(
+        slug_workspace_v2::NeedPathObservations::singleton(PathObservationDemand::new(
+            PathObservationNamespace::Host,
+            NormalizedAbsolutePath::new("/workspace/pending").unwrap(),
+            PathObservationOperation::Lstat,
+        )),
+    );
+    assert!(!same_reservation(&path_only, &expected));
     assert!(!same_reservation(&sibling, &expected));
     assert!(!same_reservation(
         &one(request("internal", 1, "internal_config_repo")),

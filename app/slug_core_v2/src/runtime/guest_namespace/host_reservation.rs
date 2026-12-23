@@ -1,4 +1,4 @@
-//! Authenticate each singleton reservation before granting its writer.
+//! Authenticate each selected reservation before granting its writer.
 //! All observations must already be complete in the configured attempt.
 use sha2::Digest;
 use sha2::Sha256;
@@ -42,6 +42,7 @@ use crate::runtime::dice::source_preparation::locked_query::CC_REPO;
 use crate::runtime::dice::source_preparation::locked_query::HOST_REPO;
 use crate::runtime::dice::source_preparation::locked_query::JAVA_PROXY_REPO;
 use crate::runtime::dice::source_preparation::locked_query::JDK_REPO;
+use crate::runtime::dice::source_preparation::locked_query::PYTHON_CONFIG_REPO;
 use crate::runtime::dice::source_preparation::locked_query::RemoteJdk;
 use crate::runtime::dice::source_preparation::locked_query::SHELL_REPO;
 use crate::runtime::dice::source_preparation::locked_query::TOOLCHAINS_ORDINAL;
@@ -62,6 +63,8 @@ mod jdk;
 mod kotlin;
 #[path = "python_registration.rs"]
 pub(super) mod python;
+#[path = "python_config_reservation.rs"]
+mod python_config;
 #[path = "swift_reservation.rs"]
 pub(super) mod swift;
 
@@ -94,6 +97,7 @@ enum Selection {
     RemoteJdk(RemoteJdk),
     Kotlin,
     Swift,
+    PythonConfig,
 }
 
 fn reservation(need: &SourcePreparationNeeds) -> Option<&RepositoryWorkspaceReservationDemand> {
@@ -279,6 +283,25 @@ async fn verify_selected(
     need: &SourcePreparationNeeds,
     selection: Selection,
 ) -> Result<(), NativeDemandSessionError> {
+    verify_demand(tx, command, reservation(need), selection).await
+}
+
+// The caller checks the whole mixed frontier and matches this demand to
+// the preceding root's unused reservation before selecting the writer.
+pub(super) async fn verify_python_config(
+    tx: &mut dice::DiceTransaction,
+    command: &NativeDemandCommand<'_>,
+    demand: &RepositoryWorkspaceReservationDemand,
+) -> Result<(), NativeDemandSessionError> {
+    verify_demand(tx, command, Some(demand), Selection::PythonConfig).await
+}
+
+async fn verify_demand(
+    tx: &mut dice::DiceTransaction,
+    command: &NativeDemandCommand<'_>,
+    demand: Option<&RepositoryWorkspaceReservationDemand>,
+    selection: Selection,
+) -> Result<(), NativeDemandSessionError> {
     let refused =
         |reason: &'static str| NativeDemandSessionError::SelectedExtensionCheckpointRefused {
             ordinal: 2,
@@ -294,6 +317,7 @@ async fn verify_selected(
                 Selection::RemoteJdk(_) => "locked_remote_jdk_reservation",
                 Selection::Kotlin => "locked_kotlin_reservation",
                 Selection::Swift => "locked_swift_reservation",
+                Selection::PythonConfig => "locked_python_config_reservation",
             },
             reason: reason.into(),
         };
@@ -323,6 +347,7 @@ async fn verify_selected(
         Selection::LocalJdk => (JDK_REPO, jdk::NAME, "rules_java++toolchains", jdk::ORDINAL),
         Selection::Kotlin => (kotlin::REPO, kotlin::NAME, kotlin::OWNER, 1),
         Selection::Swift => (swift::REPO, swift::NAME, swift::OWNER, 14),
+        Selection::PythonConfig => (PYTHON_CONFIG_REPO, PYTHON_INTERNAL, python_config::OWNER, 0),
         Selection::RemoteJdk(config) => (
             config.repo,
             config.name,
@@ -340,10 +365,11 @@ async fn verify_selected(
         | Selection::LocalJdk
         | Selection::RemoteJdk(_)
         | Selection::Kotlin
+        | Selection::PythonConfig
         | Selection::Swift => HostSelectedExtensionOwnerKind::ModuleExtension,
         Selection::Winsdk => HostSelectedExtensionOwnerKind::InnateRepositoryRule,
     };
-    let demand = reservation(need).ok_or_else(|| refused("expected_single_reservation"))?;
+    let demand = demand.ok_or_else(|| refused("expected_single_reservation"))?;
     let key = demand.key();
     if key.workspace() != command.runtime.repository_materializer.workspace()
         || key.repository().as_str() != repo
@@ -366,6 +392,8 @@ async fn verify_selected(
         Selection::Kotlin => Err("unexpected_capabilities_request"),
         Selection::Swift if swift::local_config(demand.repo_spec()) => Ok(()),
         Selection::Swift => Err("unexpected_swift_local_config_request"),
+        Selection::PythonConfig if super::platform_load::config(demand.repo_spec()) => Ok(()),
+        Selection::PythonConfig => Err("unexpected_python_config_request"),
         Selection::RemoteJdk(config) => {
             if !jdk::registered_config(config) {
                 return Err(refused("unexpected_jdk_config"));
@@ -385,6 +413,7 @@ async fn verify_selected(
             | Selection::JavaProxy
             | Selection::LocalJdk
             | Selection::RemoteJdk(_)
+            | Selection::PythonConfig
             | Selection::Swift
     ) {
         let platform = tx
@@ -494,6 +523,15 @@ async fn verify_selected(
             symbol == "toolchains"
                 && label == &CanonicalLabel::parse("@@rules_java+//java:extensions.bzl").unwrap(),
         )
+    } else if matches!(selection, Selection::PythonConfig) {
+        let metadata = Profile::RulesPython.module();
+        if !matches!(module.identity(), HostCanonicalSelectedModuleIdentity::Module {
+            name, normalized_version
+        } if (name, normalized_version) == metadata)
+        {
+            return Err(refused("python_config_owner_module"));
+        }
+        (metadata, python_config::owner_matches(owner, route))
     } else if matches!(selection, Selection::Kotlin) {
         let metadata = Profile::RulesKotlin.module();
         if !matches!(module.identity(), HostCanonicalSelectedModuleIdentity::Module {
@@ -615,12 +653,16 @@ async fn verify_selected(
             "b7686f14f3dc03f586299247aa30b3eeb85da03ee02d8b7fca0b273c82ae56fb",
         );
     }
-    if matches!(selection, Selection::Apple) {
-        Profile::Apple
-            .verify(command, &entry.request)
-            .map_err(refused)?;
+    let declarations = match selection {
+        Selection::Apple => Some((Profile::Apple, super::registry_read::APPLE_FILES)),
+        Selection::PythonConfig => Some((Profile::RulesPython, python_config::DECLARATIONS)),
+        Selection::Kotlin => Some((Profile::RulesKotlin, kotlin::DECLARATIONS)),
+        _ => None,
+    };
+    if let Some((profile, files)) = declarations {
+        profile.verify(command, &entry.request).map_err(refused)?;
         // Bind the original read witness to this route's observation too.
-        for file in super::registry_read::APPLE_FILES {
+        for file in files {
             check_file(file.path, file.len, file.sha256)?;
         }
         return verify_certificate(tx, route, demand, name)
@@ -633,17 +675,6 @@ async fn verify_selected(
             .map_err(refused)?;
         for &(path, len, sha) in jdk::DECLARATIONS {
             check_file(path, len, sha)?;
-        }
-        return verify_certificate(tx, route, demand, name)
-            .await
-            .map_err(refused);
-    }
-    if matches!(selection, Selection::Kotlin) {
-        Profile::RulesKotlin
-            .verify(command, &entry.request)
-            .map_err(refused)?;
-        for file in kotlin::DECLARATIONS {
-            check_file(file.path, file.len, file.sha256)?;
         }
         return verify_certificate(tx, route, demand, name)
             .await
@@ -785,6 +816,9 @@ async fn verify_certificate(
     }
     if key.owner().unique_name().as_str() == swift::OWNER {
         return swift::verify_calls(certificate);
+    }
+    if key.owner().unique_name().as_str() == python_config::OWNER {
+        return python_config::verify_calls(certificate);
     }
     if rows.len() != usize::from(matches!(name, CC | APPLE)) {
         return Err("changed_owner_certificate");

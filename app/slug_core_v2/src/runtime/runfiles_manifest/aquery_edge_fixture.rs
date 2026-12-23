@@ -844,6 +844,7 @@ platform_checks! {
     installed_ordinary_consumes_locked_swift_local_and_discards => ConsumeSwiftLocal, "swift_local";
     installed_ordinary_consumes_locked_platform_metadata_and_discards => ConsumePlatformMetadata, "platform_metadata";
     installed_ordinary_consumes_locked_metadata_providers_and_discards => ConsumeMetadataProviders, "metadata_providers";
+    installed_ordinary_consumes_locked_python_config_and_discards => ConsumePythonConfig, "python_config";
 }
 
 fn check_ordinary_platform(goal: ConfiguredGoal, suffix: &str) {
@@ -869,7 +870,9 @@ fn check_ordinary_platform(goal: ConfiguredGoal, suffix: &str) {
     let graph = owner.configured.expect("verified configured request");
     let hub = graph.hub.expect("verified CLI direct load");
     let host = graph.host.expect("verified host constraints");
-    if goal >= ConfiguredGoal::ConsumePlatformMetadata {
+    if goal >= ConfiguredGoal::ConsumePythonConfig {
+        assert_eq!(graph.registry_reads, 10);
+    } else if goal >= ConfiguredGoal::ConsumePlatformMetadata {
         assert_eq!(graph.registry_reads, 9);
     } else if goal >= ConfiguredGoal::ConsumeSwift {
         assert_eq!(graph.registry_reads, 8);
@@ -1034,7 +1037,22 @@ fn check_ordinary_platform(goal: ConfiguredGoal, suffix: &str) {
         detail.push_str(" metadata_files=2 pending_providers=3 python_config_ordinal=0");
     }
     if goal >= ConfiguredGoal::ConsumeMetadataProviders {
-        detail.push_str(" mixed_paths=5 provider_reads=3 python_config_unused=true");
+        detail.push_str(" mixed_paths=5 provider_reads=3");
+    }
+    if goal == ConfiguredGoal::ConsumeMetadataProviders {
+        detail.push_str(" python_config_unused=true");
+    }
+    assert_eq!(
+        graph.python_config.is_some(),
+        goal >= ConfiguredGoal::ConsumePythonConfig
+    );
+    if let Some(config) = graph.python_config {
+        assert_eq!((config.files, config.records), (5, 5));
+        assert!((1..=5).contains(&config.batches));
+        detail.push_str(&format!(
+            " python_config_env_names=2 python_config_files=5 python_config_batches={} license_files=4 platform_modules=9",
+            config.batches
+        ));
     }
     println!(
         "SLUG_CONSUMED_{name} ordinals=0,1 entries={} repositories=455 watches={} events={} path_retries={} hub_ordinal={} files={} batches={} load=defs.bzl registry_reads={} host_files={} host_batches={} constraints=x86_64,linux{detail} discarded=true elapsed_ms={}",

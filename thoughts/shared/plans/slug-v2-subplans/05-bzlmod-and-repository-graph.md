@@ -127,6 +127,13 @@ permit checks the unused reservation, advances exactly five fresh paths
 and verifies the three reads against that archive. Require the same
 unissued reservation on recomputation.
 
+The Python config permit authenticates the entire mixed request on
+replay. Reserve only ordinal zero, then issue the selected rules_license
+archive when the root asks again. Require both settings to be absent before
+writing. Verify the five files and the automatic marker, then check the
+original reads of the generated config and all nine platform modules.
+Leave all 15 wheel archives untouched.
+
 Locked archive acquisition checks the live offline command scope before
 and after I/O. The daemon retains its separate lifetime checks.
 
