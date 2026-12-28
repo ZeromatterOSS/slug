@@ -945,6 +945,18 @@ impl<'v> StarlarkValue<'v> for RepositoryOs {
 
 #[starlark_module]
 fn repository_rule_context_methods(builder: &mut MethodsBuilder) {
+    fn report_progress<'v>(
+        this: Value<'v>,
+        #[starlark(require = pos, default = "")] status: &str,
+    ) -> anyhow::Result<Value<'v>> {
+        RepositoryRuleContext::from_value(this)
+            .ok_or_else(|| anyhow::anyhow!("invalid repository_ctx receiver"))?;
+        // Fetch progress is transient UI state. Speculative evaluation and
+        // replay have no live progress sink, as with extension checkpoints.
+        let _ = status;
+        Ok(Value::new_none())
+    }
+
     #[rustfmt::skip]
     fn path<'v>(this: Value<'v>, #[starlark(require = pos)] path: Value<'v>, eval: &mut Evaluator<'v, '_, '_>) -> anyhow::Result<Value<'v>> {
         RepositoryRuleContext::from_value(this).ok_or_else(|| anyhow::anyhow!("invalid repository_ctx receiver"))?;
@@ -1826,7 +1838,7 @@ mod tests {
         let invocation = invoke_input(r#"
 def implementation(ctx):
     if not (ctx.name == "canonical" and ctx.original_name == "canonical" and ctx.attr.name == ctx.name): fail("names")
-    if not (hasattr(ctx, "attr") and getattr(ctx, "name") == "canonical" and dir(ctx) == ["attr", "delete", "download_and_extract", "execute", "file", "getenv", "name", "original_name", "os", "path", "read", "repo_metadata", "symlink", "template", "which"]): fail("context reflection")
+    if not (hasattr(ctx, "attr") and getattr(ctx, "name") == "canonical" and dir(ctx) == ["attr", "delete", "download_and_extract", "execute", "file", "getenv", "name", "original_name", "os", "path", "read", "repo_metadata", "report_progress", "symlink", "template", "which"]): fail("context reflection")
     if not (ctx.attr.s == "value" and ctx.attr.b and ctx.attr.i == 7 and type(ctx.attr.l) == "Label"): fail("scalars")
     if not (type(ctx.attr.ll[0]) == "Label" and type(ctx.attr.o) == "Label" and type(ctx.attr.ol[0]) == "Label"): fail("labels")
     if not (ctx.attr.sd == {"k": "v"} and ctx.attr.sld == {"k": ["v"]} and type(ctx.attr.skld["k"]) == "Label"): fail("maps")

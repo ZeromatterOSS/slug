@@ -303,12 +303,14 @@ def implementation(ctx):
 async fn general_original_replays_nonzero_state_reads_template_delete_and_ordered_output() {
     let source = r#"
 def implementation(ctx):
+    if ctx.report_progress("preparing") != None: fail("progress result")
     print("before")
     root = ctx.path("")
     if str(root) != "/__slug_repositories__/ordinary": fail("reserved root")
     ctx.file(root.get_child("seed"), "seed", False)
     result = ctx.execute(["arbitrary", "literal", ctx.path("seed")], 600, {"EMPTY":"", "DROP":None}, False, "work")
     if type(result) != "exec_result" or result.return_code != 7 or result.stdout != "\xffout": fail("result")
+    if ctx.report_progress("checking result") != None: fail("progress result")
     print("after")
     if not ctx.path("process").exists: fail("process write missing")
     if ctx.read(Label("@@repo//:process")) != "\xffvalue": fail("process read")
@@ -318,6 +320,7 @@ def implementation(ctx):
     if ctx.path("seed").exists: fail("deleted file remains")
     again = ctx.execute(["different",ctx.path("copy")])
     if again.return_code != 0: fail("second result")
+    if ctx.report_progress() != None: fail("progress result")
 "#;
     let (mut epoch, demand) = binding(7).await;
     let mut executes = 0;
