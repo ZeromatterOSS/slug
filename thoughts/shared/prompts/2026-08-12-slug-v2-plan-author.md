@@ -16,8 +16,9 @@ Produce a bounded packet with learned facts, decisions and non-decisions,
 pinned Bazel 9.2 and applicable Buck2 test anchors, exact/Slug-native/deferred
 classification, natural producer/key ownership, request/revision and memory
 lifetime behavior where applicable, fixture provenance, fallback deletion,
-file allowlist, growth caps, validation, residual risk, and REPLAN stops. Keep
-completed chronology out of the active scheduling surface.
+file allowlist, growth estimates, actual resource limits, validation and
+REPLAN stops. Preserve completed decisions in the pinned history index.
+Leave the active packet with one runnable next check and its negative control.
 
 Do not implement while authoring a design-only packet. Do not copy donor
 runtimes, schedulers, identity bytes, or monolithic structure merely because a

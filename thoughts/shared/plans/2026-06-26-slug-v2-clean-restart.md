@@ -8,11 +8,17 @@ milestone is a Linux self-build. The [performance contract](slug-v2-subplans/08-
 defines a win. The [compatibility policy](slug-v2-subplans/08-ruleset-and-command-conformance.md#versioned-compatibility)
 keeps exact behavior pinned while making room for later Bazel versions.
 
-This plan owns priority and acceptance. Start with the [current packet](slug-v2-subplans/current-packet.md#next-check).
-It is the only active contract. The [delivery order](slug-v2-subplans/bootstrap-readiness.md#delivery-order)
-explains what unlocks the next one. Stage plans supply owner decisions,
-the [authoring guide](slug-v2-plan-authoring-guide.md) supplies readiness
-criteria and [history](plan-history.md) preserves the evidence.
+## Start here
+
+1. Run `python3 scripts/v2_plan_status.py` from the repository root. Match
+   the packet below to the [next check](slug-v2-subplans/current-packet.md#next-check).
+2. Implementers read their assignment, the failing case and the relevant
+   section of that packet. Open the [owner reference](#stage-map)
+   for each boundary the task crosses. Use the test and source names there
+   to locate the producer. No stage-by-stage reading is required.
+3. The root checks [delivery dependencies](slug-v2-subplans/bootstrap-readiness.md#delivery-order)
+   when choosing the next result. This plan sets priority. Only the packet
+   assigns work. Earlier "next" instructions in saved evidence have expired.
 
 ## Live Status
 
@@ -45,7 +51,8 @@ confirmed that a protected NativeLink replay and a sequence of test-only
 repository checks have not yielded an ordinary self-build. General production
 remains Disabled. [Next check](slug-v2-subplans/current-packet.md#next-check)
 uses a small configured target to return authenticated extension results to
-the existing guarded command loop. Keep the compiler-script candidate separate.
+the existing guarded command loop. The compiler-template diagnostic is
+already in main. Its measured tree `4e96da7bb` remains a separate control.
 The [Stage 5 resource decision](slug-v2-subplans/05-bzlmod-and-repository-graph.md#ordinary-command-checkpoint)
 must precede a cold full-graph attempt. No milestone changed in this review.
 
@@ -78,10 +85,14 @@ remains M7A, M8, cache-library release, M7B, then M9.
   Preserve exact content, repository, lockfile and REAPI digests. The remote
   action cache uses the REAPI Action digest. JVM restrictions on Slug
   semantics do not restrict user-declared actions that execute Java.
+- Run original Starlark through general APIs. A ruleset, repository name,
+  version, caller, hash or expected result cannot choose substitute semantics.
+  Preserve genuine integrity, provenance and access checks. An adapter-dependent
+  observation cannot close M7A or M8.
 - DICE owns semantic build state. Do not hide semantic discovery inside
   synchronous Starlark-visible APIs.
-- REAPI is the execution boundary. Use managed NativeLink for the working
-  Linux bootstrap and regression checks. Use an existing actiond VM for
+- REAPI is the execution boundary. Use managed NativeLink for Linux
+  bootstrap development and regression checks. Use an existing actiond VM for
   [local conformance](../../../tools/v2_oracle/README.md#local-reapi-smoke)
   where available. BuildBuddy is the hosted developer backend. CI remains
   outside scope. Never silently substitute a backend or run a build action
@@ -109,47 +120,49 @@ remains M7A, M8, cache-library release, M7B, then M9.
 
 ## Current Milestone Overlay
 
-Stages are ownership boundaries, not execution order. Preserve
-**M7A → M8 → cache library release → M7B → M9**. Linux self-hosting is the first
-product milestone. Establish the graph-independent cache core within demanded
-M7A execution work; standalone packaging, direct Bazel disk-cache compatibility,
-C/Python bindings and mixed-language breadth are post-bootstrap work.
-After bootstrap, [opt-in experiments](slug-v2-subplans/08-ruleset-and-command-conformance.md#85-slug-native-explain-and-watch-extensions)
-may reuse accepted observations without changing the default Bazel path.
-Exact Bazel ActionKeys do not gate functional action admission or self-hosting.
-Preserve accepted exact fields, complete semantic identity/invalidation and
-exact REAPI/CAS digests; classify each unadmitted inspection field explicitly.
-The finite bootstrap readiness matrix owns the
-capability-to-target/evidence mapping. Stage 10 comparison uses ordinary graph
-owners; no bootstrap-only path, precomputed runtime graph or hidden Cargo/Bazel
-executor is admitted.
+Keep the ordinary graph owners and structural invalidation intact. Preserve
+exact REAPI/CAS digests and all accepted exact fields. An explicitly deferred
+inspection field cannot excuse a missing semantic input. A protected profile,
+precomputed graph or hidden Cargo/Bazel executor cannot satisfy the production
+[readiness matrix](slug-v2-subplans/bootstrap-readiness.md#readiness-matrix).
+
+### After the fixed point
+
+These are prerequisites for future packets. Dispatch none during R1.
+
+| Milestone | First useful result | Required boundary |
+|---|---|---|
+| Cache release | [Stage 11](slug-v2-subplans/11-bazel-compatible-cache-library.md#implementation-slices) exercises the existing leaf from an independent Rust consumer. | Verify both directions with Bazel remote and disk caches before claiming interoperability. Bindings are separate. |
+| M7B | Select one [public ruleset](slug-v2-subplans/08-ruleset-and-command-conformance.md#public-ruleset-checks) and trace a real missing Run, Test or BEP field to its producer. | Demonstrate a successful command and a genuine failure on the same fixture. Extend to mixed-language work only after the individual edges are proven. |
+| Optional M7B experiment | Explain one recomputation against an independent edit log, then consider [watched requests](slug-v2-subplans/08-ruleset-and-command-conformance.md#85-slug-native-explain-and-watch-extensions). | Prove identical ordinary semantics, bounded retention, cancellation and no measurable disabled-path regression. |
+| M9 | Pick one [configuration or path coordinate](slug-v2-subplans/03-bazel-identity-and-layout.md#when-a-path-claim-needs-more-evidence) or [ActionKey family](slug-v2-subplans/06-analysis-toolchains-and-actions.md#per-family-actionkey-feasibility-checkpoint). | Trace all bytes to real owners. Vary one input at a time and compare against the pinned oracle without changing runtime identity domains. |
 
 ## Stage Map
 
-| Stage | Owner Plan | Parallelism | Checkpoint |
-|-------|------------|-------------|------------|
-| 0 | [00-v1-archive-and-clean-root.md](./slug-v2-subplans/00-v1-archive-and-clean-root.md) | Serial | V1 is tagged/branched, V2 root docs and metadata are active, archive policy is clear. |
-| 1 | [01-compliance-oracle-harness.md](./slug-v2-subplans/01-compliance-oracle-harness.md) | Parallel | A fixture runner compares Java Bazel and Slug V2 for exit status, outputs, events, and selected diagnostics. |
-| 2 | [02-rust-skeleton-and-runtime-substrate.md](./slug-v2-subplans/02-rust-skeleton-and-runtime-substrate.md) | Parallel | Minimal Rust CLI/server skeleton uses actual Buck2 runtime crates without exposing Buck semantics. |
-| 3 | [03-bazel-identity-and-layout.md](./slug-v2-subplans/03-bazel-identity-and-layout.md) | Parallel after Stage 2 starts | Labels, repositories, packages, target ids, execroot, and output paths are Bazel-shaped. |
-| 4 | [04-starlark-loading-and-build-packages.md](./slug-v2-subplans/04-starlark-loading-and-build-packages.md) | Parallel after Stage 3 basics | `BUILD.bazel` and `.bzl` loading work for small packages with Bazel globals. |
-| 5 | [05-bzlmod-and-repository-graph.md](./slug-v2-subplans/05-bzlmod-and-repository-graph.md) | Parallel after Stage 3 basics | Starlark-evaluated `MODULE.bazel`, registry, repo mapping, extensions, repo specs, and lockfile policy are DICE-owned. |
-| 6 | [06-analysis-toolchains-and-actions.md](./slug-v2-subplans/06-analysis-toolchains-and-actions.md) | Parallel after Stages 4/5 | Configured-target analysis, toolchains, providers, depsets, and action declarations pass focused oracle fixtures. |
-| 7 | [07-reapi-native-execution.md](./slug-v2-subplans/07-reapi-native-execution.md) | Parallel with synthetic actions, then after Stage 6 | Shell and ruleset actions execute through REAPI with upload, AC, materialization, and zero direct-local proof. |
-| 8 | [08-ruleset-and-command-conformance.md](./slug-v2-subplans/08-ruleset-and-command-conformance.md) | Query after loading/analysis; execution commands after admitted aquery semantics | `query`, `cquery`, and classified `aquery` comparisons pass before the corresponding ruleset, run, test, and BEP breadth. |
-| 9 | [09-v1-extraction-ledger.md](./slug-v2-subplans/09-v1-extraction-ledger.md) | Continuous | Every V1 or Buck2-derived extraction has an owner, oracle proof, and cleanup decision. |
-| 10 | [10-bazel-build-and-bootstrap.md](./slug-v2-subplans/10-bazel-build-and-bootstrap.md) | Bazel developer graph may start now; self-hosting follows classified aquery comparison and execution | Bazel 9 builds/tests Slug through BuildBuddy, then Slug reaches a stage1/stage2 self-build fixed point. |
-| 11 | [11-bazel-compatible-cache-library.md](./slug-v2-subplans/11-bazel-compatible-cache-library.md) | Core boundary with M7A execution; standalone release after M8 | Slug consumes a graph-independent cache core; external Rust applications share remote and Bazel disk caches. |
+Look up the owner by the first observable that diverges. Stage numbers are
+stable references. Several stages contribute to one milestone.
+
+| When the issue is… | Open only this contract | First distinction |
+|---|---|---|
+| Oracle or fixture | [1 · Compliance](slug-v2-subplans/01-compliance-oracle-harness.md) | Pinned observation, asserted output or missing coverage |
+| Runtime or request reuse | [2 · Runtime](slug-v2-subplans/02-rust-skeleton-and-runtime-substrate.md) and [DICE](../../../docs/developers/dice.md) | Stale dependency, wrong equality cutoff or leaked attempt |
+| Labels, roots or identity | [3 · Identity](slug-v2-subplans/03-bazel-identity-and-layout.md) | Structural identity, display path or exact comparison bytes |
+| Starlark or package loading | [4 · Loading](slug-v2-subplans/04-starlark-loading-and-build-packages.md) | Original evaluation, unobserved input or replay |
+| Repository, extension or source | [5 · Bzlmod](slug-v2-subplans/05-bzlmod-and-repository-graph.md) | Typed request, authority, execution or publication |
+| Configured provider or action | [6 · Analysis](slug-v2-subplans/06-analysis-toolchains-and-actions.md) | Producer missing a field or consumer unable to read it |
+| Transfer, cache or execution | [7 · REAPI](slug-v2-subplans/07-reapi-native-execution.md) | Wrong digest, backend response or materialization |
+| Command output or speed | [8 · Conformance](slug-v2-subplans/08-ruleset-and-command-conformance.md) | Semantic mismatch, missing projection or unmatched workload |
+| Representation or extraction | [9 · Reuse](slug-v2-subplans/09-v1-extraction-ledger.md) and [donor leads](slug-v2-subplans/zabel-adoption-roadmap.md) | Existing owner, measured bottleneck or unsupported reuse |
+| Self-hosting | [10 · Bootstrap](slug-v2-subplans/10-bazel-build-and-bootstrap.md) | Developer build, ordinary substitution or stage1/stage2 proof |
+| Standalone cache | [11 · Cache](slug-v2-subplans/11-bazel-compatible-cache-library.md) | Shared protocol needed now or release work after M8 |
 
 ## Supporting contracts
 
-- [DICE ownership](../../../docs/developers/dice.md) owns runtime invariants.
-- [Stage 9](./slug-v2-subplans/09-v1-extraction-ledger.md) owns retained reuse
-  decisions; V1 is archival reference only.
-- [Adoption roadmap](./slug-v2-subplans/zabel-adoption-roadmap.md) records
-  measured Zabel, Blaze and Buck2 leads. Only the admitted oracle establishes compatibility.
-- [Plan history](./plan-history.md) preserves original acceptance inventories,
-  source audits, and rejected experiments at immutable Git revisions.
+Use the [authoring guide](slug-v2-plan-authoring-guide.md) for a new or
+changed contract. For a historical review only, the [archive index](plan-history.md)
+locates Stage 0, completed work, old limits and prior experiments by revision.
+The machine-readable receipts retain their original paths for pinned checks.
+Read a receipt only when a selected control needs its evidence.
 
 Future branding consideration: Rubin (Red Rubin basil) remains a product
 choice outside implementation milestones.

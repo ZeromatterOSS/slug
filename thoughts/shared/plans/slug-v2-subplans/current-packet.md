@@ -4,6 +4,12 @@ Packet: WP-7-425-m7a-general-repository-process
 
 Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production stays Disabled.
 
+**Active work is R1, the test-only configured handoff.** Read the next
+check and your [assignment](#parallel-assignments). Implementers of the
+transition also need [the three checks](#three-checks-in-the-existing-driver).
+The [activation section](#limits-and-production-activation) lists constraints
+to preserve and subsequent gates. It does not authorize activation in R1.
+
 ## Next check
 
 **Prove that one authenticated owner can hand the original Cquery back to
@@ -16,12 +22,11 @@ absence of publication. If the case already succeeds, trace the actual entry
 point and test the first missing invariant below. Do not implement another
 `ConsumeCompiler*` step or dispatch the pending LLD command.
 
-1. Run `python3 scripts/v2_plan_status.py` and inspect HEAD, staged, working
-   and untracked files separately. The three template scripts are now in
-   `guest_namespace/compiler_scripts.rs`. The [earlier diagnostic](bootstrap-review-2026-12-28.md#existing-candidate-and-independent-checks)
-   used a narrower tree based on `7f1b090b2`. Verify the current fixture
-   and selectors before reusing any evidence. Make the regression runnable
-   from a clean checkout without local artifacts.
+1. Run `python3 scripts/v2_plan_status.py` and compare your checkout with
+   `4797eb00c`, the reviewed integration baseline. Inspect local changes
+   separately. Check the [native prerequisites](#validation-and-stops)
+   before a large build. The fixture and local controls can proceed if
+   the installed environment is unavailable. Keep the native gate open.
 2. Use the [five verified Bazel cases](bootstrap-review-2026-12-28.md#single-owner-oracle)
    and [source bundle](wp1225-owner-resume-oracle-2026-12-28.json).
    Reuse `selected_tool_source/tests.rs::Fixture::new`, `assemble_probe_source`
@@ -36,8 +41,9 @@ point and test the first missing invariant below. Do not implement another
    whose file contains `generated`. Keep `ORDINARY_REPLAY_EXTENSION` as
    a separate two-owner, nonzero-exit control.
 3. Prove both real dispatches, a live two-record input, a verified owner
-   certificate and reset to idle before calling a refusal the handoff regression. An earlier
-   failure in fixture admission or capture is a different problem.
+   certificate and reset to idle before calling a refusal the handoff
+   regression. Diagnose an earlier failure in fixture admission or capture
+   separately.
    Expect `progress_inner` to refuse a non-path Need with
    `unexpected_successor_need`. A terminal reached first currently gets
    `SelectedExtensionProcessRefused`. Record which branch actually runs.
@@ -157,8 +163,8 @@ take these in the order test, review, implementation, validation.
 | Reviewer | Read only, independent design then final diff | Try a foreign or spent handoff, late Host edit, cancellation and empty prior state. Report the first uncovered branch or accept with tests. |
 | Root | `guest_namespace.rs`, `guest_namespace/owner.rs`, `guest_namespace/query_handoff.rs`, new private `guest_namespace/owner_resume.rs`, narrowly scoped guard plumbing in `dice.rs`, fixture-only wiring in `source_preparation/locked_query/{launch,qualification}.rs` if needed | Production-compiled private transition with no new public caller. Test-only setup stays behind its current guards. Keep orchestration out of the large `dice.rs`. |
 
-Do not mix provider, Aquery, archive, SmallMap or compiler-script candidates
-into this change. If a different owner is necessary, record the concrete
+Keep the integrated provider, Aquery, archive, SmallMap and compiler-script
+changes outside this patch. If a different owner is necessary, record the concrete
 missing contract and revise this allowlist first. Drop temporary tracing at
 acceptance. Keep the diagnostic prefix as a control until the ordinary
 replacement proves its mutations and cleanup, then remove redundant
@@ -166,7 +172,15 @@ test-only branches in the [cutover gate](bootstrap-readiness.md#delivery-order).
 
 ## Validation and stops
 
-Use pinned `nightly-2025-09-14` via `rustup which`. Build separately with
+**Check the host first.** For the [installed launcher](../../../../tests/v2_fixture_support/installed_repository_qualification/README.md)
+use an unprivileged Linux x86-64 account, root-owned `/usr/bin/bwrap`
+and `/usr/bin/python3` and a short, protected installation path. Check GNU
+`as` and `ld` for the fixture. A missing helper or a namespace refusal
+blocks the native proof. Record it separately from a Slug failure. Use the
+[offline Bazel recipe](bootstrap-review-2026-12-28.md#single-owner-oracle)
+when checking changed fixture bytes. It needs no installed Slug helper.
+
+**Run the smallest controls first.** Use pinned `nightly-2025-09-14` via `rustup which`. Build separately with
 `cargo test --locked --offline -p slug_core_v2 --lib --features
 installed-cquery-diagnostic --no-run --message-format=json`, then
 `cargo test --locked --offline -p slug_loading_v2 --lib --no-run --message-format=json`.
@@ -210,8 +224,12 @@ review and no default authority change before accepting this slice.
 
 ## Current result and next checks
 
-- Committed `7f1b090b2` reaches the first template stat after 426 retries and
-  two confined GCC probes. A [separate test tree](bootstrap-review-2026-12-28.md#existing-candidate-and-independent-checks)
+- At `4797eb00c` the five [Bazel fixture cases](bootstrap-review-2026-12-28.md#single-owner-oracle)
+  replayed successfully. The new single-owner Slug regression is unproved.
+  The closest passing installed comparator uses two owners. Do not count
+  a successful Bazel replay or a missing-helper skip as a Slug result.
+- `7f1b090b2` reached the first template stat after 426 retries and
+  two confined GCC probes. [The narrower `4e96da7bb` diagnostic](bootstrap-review-2026-12-28.md#existing-candidate-and-independent-checks)
   reached the eight-argument linker request after 432 retries, 63/64 Source
   attempts and three template writes. It stopped before dispatch. Treat
   this as evidence of one path only. General execution is still Disabled.

@@ -42,9 +42,9 @@ systems codebase.
 The canonical roadmap is the V2 clean restart plan:
 [thoughts/shared/plans/2026-06-26-slug-v2-clean-restart.md](thoughts/shared/plans/2026-06-26-slug-v2-clean-restart.md).
 The V1 implementation is preserved by the `slug-v1-archive` tag and
-`v1-archive` branch recorded in [V1_ARCHIVE.md](V1_ARCHIVE.md). New work should
-target the V2 plan and the subplans under
-[thoughts/shared/plans/slug-v2-subplans](thoughts/shared/plans/slug-v2-subplans/).
+`v1-archive` branch recorded in [V1_ARCHIVE.md](V1_ARCHIVE.md). Use the
+[stage map](thoughts/shared/plans/2026-06-26-slug-v2-clean-restart.md#stage-map)
+to find the owner of a specific change.
 To resume work, use the [goal prompt](thoughts/shared/prompts/2026-07-23-slug-v2-root-orchestrator.md)
 and the [current check](thoughts/shared/plans/slug-v2-subplans/current-packet.md#next-check).
 

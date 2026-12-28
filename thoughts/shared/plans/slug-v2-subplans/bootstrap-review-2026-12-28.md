@@ -129,6 +129,9 @@ of the five cases matched on Linux x86-64 with the pinned Bazel binary
 above. Each case used a fresh workspace, output base, repository cache
 and batch process. Only the installation and offline generator were shared
 within a run. No build actions, external network or user RC were needed.
+The full plan pass at `4797eb00c` replayed the same recipe. All five
+cases matched, including both expected failures. The installed Slug launcher
+requires `/usr/bin/bwrap`, which was absent on that host.
 This proves the Bazel fixture. It does not exercise Slug's admission,
 native launcher, DICE closure, publication or rollback.
 

@@ -2,22 +2,47 @@
 
 ## Authority
 
-The September 11, 2026 compaction removes completed chronological instructions
-from active scheduling documents. It changes no historical acceptance result,
-compatibility class, source/test evidence, or deferred runtime admission.
-Original text remains in immutable Git commit `c5e7414d7`, an ancestor of main.
-Historical words such as current, next, stop and authorized refer only to their
-original packet. Canonical Live Status and the current manifest schedule work.
+**Historical review only.** Use [Live Status](2026-06-26-slug-v2-clean-restart.md#live-status)
+and the [current packet](slug-v2-subplans/current-packet.md#next-check) for
+implementation. Archived scheduling, branch names, local paths and permissions
+describe their original run. Acceptance remains scoped to its actual inputs.
 
-Retrieve a specific owner and range without loading the full archive:
+## Consolidated snapshot
 
-```bash
-git show c5e7414d7:thoughts/shared/plans/slug-v2-subplans/06-analysis-toolchains-and-actions.md | sed -n '23695,23876p'
+The [complete pre-pass plans](https://github.com/ZeromatterOSS/slug/tree/4797eb00cf098471f2690825b6cf4707ee71b863/thoughts/shared/plans/slug-v2-subplans)
+are preserved together at `4797eb00cf098471f2690825b6cf4707ee71b863`.
+Recover just the section needed, without switching branches. For example,
+to check the Stage 0 acceptance record from the repository root, run
+
+```sh
+rev=4797eb00cf098471f2690825b6cf4707ee71b863
+dir=thoughts/shared/plans/slug-v2-subplans
+git ls-tree --name-only "$rev:$dir" | grep '\.md$'
+git show "$rev:$dir/00-v1-archive-and-clean-root.md" | sed -n '196,210p'
 ```
 
-The line ranges below refer to the archived version, not current files. Current
-owner docs retain the applicable invariants and point here for detailed source
-anchors/receipts. Do not append new worker chronology to this index.
+| At that revision, under `slug-v2-subplans/` | Where to look |
+|---|---|
+| `00-v1-archive-and-clean-root.md` | M0 setup and remediation, archived in full. Current ref checks stay in [V1_ARCHIVE.md](../../../V1_ARCHIVE.md) and `scripts/v2_archive_status.sh`. |
+| `01-` through `04-` | Original oracle inventory, runtime and daemon bring-up, identity and loading checkpoints. Search by fixture, test or key name. |
+| `05-bzlmod-and-repository-graph.md` | Lines 139–1040 for protected profiles, observed sources, backend and runtime facts. Lines 1041–1751 for original slices, verification and accepted leaves. The three `05-bzlmod-checkpoint-evidence*.md` files pointed to the older ranges below. |
+| `configured-cli-fixture.md` and `wp899-*.md` | Historical F1–F3, request-conflict R1–R4, the stopped callback/census work and seven WP899 diagnostic contracts. Independent of the newer repository gates with similar names. |
+| `06-` through `11-`, `solib-construction-inventory.md` | Configured action family history, execution, command evidence, V1/Buck2 ledger, bootstrap and proposed release. Search the old Stage 9 ledger by crate or original path before repeating an extraction. |
+| `bootstrap-readiness.md` | Lines 95–331 for historical Cargo and feature inventory, 332–612 for per-family claims and open proof boundaries. |
+| `wp1225-general-repository-workspace-design.md` | Lines 12–695 for runtime projection and cold staging, 696–1348 for API, lease and replay, 1349–3083 for retention, observations and hashing, 3084–4090 for archive and body work, 4091–4362 for trusted I/O and runner checks. |
+| `wp1225-repository-api-source-contract.md` and `zabel-adoption-roadmap.md` | Original gap analysis, source pins and donor checklist before reconciliation with the implementation. |
+| `wp*.json`, `memory-*.json`, `solib-*.json` | Original machine receipts at stable paths. Some authenticate other files by path and hash. The October memory trial and 52 additional receipts are in historical commit `1e2dcffff4`. |
+
+## Earlier compactions
+
+Unless a section gives its own revision, the ranges below refer to
+`c5e7414d7`, the September compaction baseline. Search the old document
+by heading before reading a large range. For example, to find the original
+Stage 6 sections, run
+
+```sh
+git show c5e7414d7:thoughts/shared/plans/slug-v2-subplans/06-analysis-toolchains-and-actions.md | rg -n '^#'
+```
 
 ## December 2026 bootstrap checkpoints
 
@@ -61,7 +86,7 @@ The following ranges are pinned to immutable commit
 | `2026-06-26-slug-v2-clean-restart.md` | 1222–1234 | Closed legacy activation audit: sole replay accepted with 2,488 evaluated path callbacks at 220/220/219 cutoff, all immediate shard dependencies; no identity/invalidation causality, necessity, cost or avoidability proof. Aggregate chain closed; historical launch/successor wording is not current authorization |
 
 Use exact commit/path retrieval for historical evidence, never as active launch
-instructions. Durable local-memory receipts are indexed in the current manifest.
+instructions. Use the manifest at the pinned revision for the original local-memory receipts.
 The [global17 terminal](slug-v2-subplans/wp899-lexer-growth-source-terminal-2026-10-05.json)
 retains the latest result; actual source fit remains unproved.
 
@@ -92,8 +117,8 @@ retains the latest result; actual source fit remains unproved.
 | `slug-v2-subplans/06-analysis-toolchains-and-actions.md` | 23633–23694 | Cross-owner conflict discovery |
 | `slug-v2-subplans/06-analysis-toolchains-and-actions.md` | 23695–23876 | Validated requested-root closure and sharing contract |
 | `slug-v2-subplans/06-analysis-toolchains-and-actions.md` | 23877–23981 | Combined R2 stop, candidate and baseline attribution |
-| `slug-v2-subplans/08-ruleset-and-command-conformance.md` | 364–4826 | Query/cquery/aquery and ruleset acceptance chronology; finer index in Stage 8 |
-| `slug-v2-subplans/10-bazel-build-and-bootstrap.md` | 76–2542 | Developer graph, fixture migration, BuildBuddy cache/RBE and no-CI evidence; finer index in Stage 10 |
+| `slug-v2-subplans/08-ruleset-and-command-conformance.md` | 364–4826 | Query/cquery/aquery and ruleset acceptance chronology; finer index in Stage 8 at `4797eb00c` |
+| `slug-v2-subplans/10-bazel-build-and-bootstrap.md` | 76–2542 | Developer graph, fixture migration, BuildBuddy cache/RBE and no-CI evidence; finer index in Stage 10 at `4797eb00c` |
 | `slug-v2-subplans/10-bazel-build-and-bootstrap.md` | 2543–2644 | Original bootstrap and superseded comparison contract |
 
 ## Accepted boundaries retained by the compact status
@@ -104,26 +129,17 @@ compaction drops those accepted source/observed package/loading/query/build
 frontiers. M2/M4 retain the shared configured graph; M3's 16 default functions
 include `attr()` evidence at `4ea8f6c7`, retained descriptors at `83fe6037` and
 activation at `ed38f82a`. M5/M6 retain only the stated FileWrite handoff.
-Stage 8/10 current historical indexes preserve finer source and gate locations.
+For the finer Stage 8 and 10 indexes, use the [consolidated snapshot](#consolidated-snapshot).
 
-## Unaccepted candidate storage
+## Output-conflict candidate and acceptance
 
-The full output-conflict R2 candidate is reachable at `27e9e9c0c`, branch
-`review/output-conflict-r2`, based on `97dffd5d4`. The branch snapshot has the
-19 original code owners plus preservation-only `review-evidence/` files:
-original candidate.patch, validation.txt and README. The patch digest is
+The original review branch `review/output-conflict-r2` at `27e9e9c0c` is
+unavailable in this checkout. Its recorded patch digest was
 `90c725e40a7aa46f5f0e81112bfe5f91a429679d9bd3824ae7dda9417725d94e`.
-
-```bash
-git show 27e9e9c0c:review-evidence/validation.txt
-git show 27e9e9c0c:review-evidence/candidate.patch
-```
-
-The worktree is `/home/wgray/slug-review-worktrees/output-conflict-r2` on this
-host; use the branch/commit, not that path, as durable identity. Nothing is
-pushed or accepted by preservation. Reconcile main's later prerequisites before
-resuming evidence. Production integration omits preservation metadata and
-requires all gates in the current Stage 5/6 fixture ledger.
+Use the [bounded acceptance record](https://github.com/ZeromatterOSS/slug/blob/8b3294404057cfbf4afd280f17e9808833a66eea/thoughts/shared/plans/slug-v2-subplans/configured-cli-fixture.md#L122-L125)
+for the corrected stack through `71d9ce4bf`. Those R1–R4 labels apply to
+request conflicts and sharing. The [configured fixture](slug-v2-subplans/configured-cli-fixture.md#acceptance-dependencies)
+tracks the separate open F3 proof.
 
 ## October 15 WP1222 scoped builtin Apple/version acceptance
 
