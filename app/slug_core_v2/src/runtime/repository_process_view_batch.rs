@@ -209,7 +209,7 @@ impl NativeViewBatch {
         // The whole metadata set is checked before any native descriptor probe.
         for (index, (view, data)) in owner.incoming.iter().enumerate() {
             let expected = data.projection();
-            if !Arc::ptr_eq(view.domain(), &owner.domain)
+            if !view.in_domain(&owner.domain)
                 || !match (
                     view.data_root(),
                     data.root(),

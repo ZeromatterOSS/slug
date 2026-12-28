@@ -122,7 +122,7 @@ impl RepositoryWorkspaceCommand {
                 _ => inventory.complete = false,
             }
         }
-        for (index, slot) in self.source_slots.iter().enumerate() {
+        for (index, slot) in self.source_views.slots.iter().enumerate() {
             let Some(root) = slot
                 .process_view
                 .as_ref()

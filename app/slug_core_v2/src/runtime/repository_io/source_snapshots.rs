@@ -169,6 +169,7 @@ pub(in crate::runtime) struct ReservedSourceSnapshot {
 #[derive(Clone)]
 pub(super) struct SourceSnapshotRow {
     pub(super) root: Arc<crate::runtime::repository_physical_root::source::RepositorySourceRoot>,
+    pub(super) data: Arc<crate::runtime::repository_physical_root::NativeReadViewData>,
     _credit: Arc<ResourceCredit>,
 }
 impl SourceSnapshotRow {
@@ -299,6 +300,7 @@ impl RepositoryMaterializer {
         let snapshot = sealed.state().clone();
         active.source_snapshots.push(SourceSnapshotRow {
             root: sealed.root().clone(),
+            data: sealed.data().clone(),
             _credit: Arc::new(credit),
         });
         Ok(snapshot)

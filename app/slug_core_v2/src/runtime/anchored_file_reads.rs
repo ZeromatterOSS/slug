@@ -1,11 +1,12 @@
 //! Continue an admitted file-source route within one path observation round.
 
 use std::cell::Cell;
+use std::path::Path;
 use std::sync::Arc;
 
+use slug_bzlmod_v2::RepositoryMaterializationKind;
 use slug_bzlmod_v2::SourcePreparationNeeds;
-use slug_workspace_v2::AnchoredFileReadProgress;
-use slug_workspace_v2::AnchoredPathResolutionError;
+use slug_workspace_v2::FileReadProgress;
 use slug_workspace_v2::PathNodeKind;
 use slug_workspace_v2::PathObservationDemand;
 use slug_workspace_v2::PathObservationEpoch;
@@ -49,21 +50,30 @@ pub(super) fn extend(
     else {
         return Ok(observed);
     };
-    let Some(request) = paths.anchored_file_read() else {
+    let Some(request) = paths.file_read() else {
         return Ok(observed);
     };
-    let anchor = request.route().anchor();
-    let PathObservationNamespace::Materialization(instance) = anchor.namespace() else {
+    let PathObservationNamespace::Materialization(instance) = request.namespace() else {
         return Ok(observed);
     };
-    let current = command.repository_results.borrowed_instance_for_namespace(
+    let Ok(Some(current)) = command.repository_results.borrowed_instance_for_namespace(
         scope.workspace(),
         instance,
         128,
-    );
-    if !matches!(current, Ok(Some(current))
-        if current.generation_root() == anchor.root().as_path()
-            && matches!(current.request().kind, slug_bzlmod_v2::RepositoryMaterializationKind::GeneralWorkspace(_)))
+    ) else {
+        return Ok(observed);
+    };
+    let root = current.generation_root();
+    let eligible = match (request.anchor(), &current.request().kind) {
+        (Some(anchor), RepositoryMaterializationKind::GeneralWorkspace(_)) => {
+            root == anchor.root().as_path()
+        }
+        (None, RepositoryMaterializationKind::Immutable) => true,
+        _ => false,
+    };
+    if !eligible
+        || !request.logical_path().as_path().starts_with(root)
+        || !request.first_missing().path().as_path().starts_with(root)
         || observed.get(request.first_missing()).is_none()
     {
         return Ok(observed);
@@ -83,6 +93,7 @@ pub(super) fn extend(
     };
     let extra = continue_read(
         request,
+        root,
         &command.path_observations,
         &observed,
         |demand| {
@@ -104,7 +115,8 @@ pub(super) fn extend(
 }
 
 fn continue_read(
-    request: &AnchoredFileReadProgress,
+    request: &FileReadProgress,
+    root: &Path,
     prior: &PathObservationEpoch,
     observed: &PathObservationEpoch,
     mut observe: impl FnMut(
@@ -132,6 +144,8 @@ fn continue_read(
         if !reached_missing.get()
             || extra.len() == MAX_FACTS
             || demand.path().as_path().as_os_str().len() > MAX_PATH
+            || demand.namespace() != request.namespace()
+            || !demand.path().as_path().starts_with(root)
         {
             return Err(RouteStop::Boundary);
         }
@@ -141,17 +155,23 @@ fn continue_read(
         Ok(result)
     };
 
-    let route = request
-        .route()
-        .resolve_sync_with_work(&mut supply, |bytes| {
+    let route = request.resolve_with_work(
+        &mut supply,
+        |bytes| {
             check_scope().map_err(RouteStop::Refused)?;
             if bytes > MAX_RESOLVER_BYTES {
                 return Err(RouteStop::Boundary);
             }
             Ok(())
-        });
+        },
+        || {
+            RouteStop::Refused(NativeDemandSessionError::SourceService(
+                SourceServiceError::Allocation,
+            ))
+        },
+    );
     match route {
-        Ok(Ok(resolved)) if reached_missing.get() => {
+        Ok(Some(resolved)) if reached_missing.get() => {
             if matches!(resolved.state(), ResolvedPathState::Present(stat)
                 if stat.kind() == PathNodeKind::RegularFile
                     && (0..=MAX_FILE_BYTES).contains(&stat.size()))
@@ -165,11 +185,6 @@ fn continue_read(
                     return Err(error);
                 }
             }
-        }
-        Ok(Err(AnchoredPathResolutionError::WorkingStorageRefused)) => {
-            return Err(NativeDemandSessionError::SourceService(
-                SourceServiceError::Allocation,
-            ));
         }
         Err(RouteStop::Refused(error)) => return Err(error),
         _ => {}

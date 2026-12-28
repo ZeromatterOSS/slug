@@ -294,7 +294,6 @@ impl ResourceCredit {
         self.split_descriptor_credit(self.slots.fds)
     }
 
-    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
     pub(super) fn split_descriptor_credit(
         &mut self,
         count: usize,

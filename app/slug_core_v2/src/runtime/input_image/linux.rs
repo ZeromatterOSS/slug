@@ -32,6 +32,7 @@ use slug_workspace_v2::PathObservationError;
 use slug_workspace_v2::PathObservationResult;
 use slug_workspace_v2::PathOperationResult;
 
+use super::ImageSourcePin;
 use super::InputImageCaptureError;
 use super::ScopedImageSource;
 mod copy;
@@ -161,7 +162,7 @@ pub(super) fn observe(
             fs::lstat(&source.root, relative).map(|stat| stat_value(&stat)),
         )),
         ImageObservationOperation::BoundedDigest { max_bytes } => {
-            digest(&source.root, relative, max_bytes, active)?
+            digest(source, relative, max_bytes, active)?
         }
         ImageObservationOperation::BoundedReadLink { max_target_bytes } => read_link(
             &source.root,
@@ -195,11 +196,12 @@ pub(super) fn observe(
 }
 
 fn digest(
-    root: &File,
+    source: &ScopedImageSource,
     relative: &Path,
     max_bytes: u64,
     active: &dyn Fn() -> bool,
 ) -> Result<ImageObservationData, InputImageCaptureError> {
+    let root = &source.root;
     let before = match fs::lstat(root, relative) {
         Ok(stat) => stat,
         Err(error) => return Ok(ImageObservationData::Digest(observed(Err(error)))),
@@ -225,27 +227,38 @@ fn digest(
             inconsistency(&before, Some(&opened)),
         )));
     }
-    let mut hash = Sha256::new();
-    let mut count = 0u64;
-    let mut buffer = [0u8; 64 * 1024];
-    loop {
-        active_check(active)?;
-        // One extra byte distinguishes an exact bound from a growing file;
-        // no source-controlled allocation occurs.
-        let available = max_bytes.saturating_sub(count).min(buffer.len() as u64) as usize;
-        let read_len = if available == 0 { 1 } else { available };
-        let read = fs::single_call(|| file.read(&mut buffer[..read_len]))?;
-        if read == 0 {
-            break;
+    let sealed = match &source._pin {
+        ImageSourcePin::Physical { root, .. } => root.archive_image_digest(relative, &opened),
+        _ => None,
+    };
+    let (sha256, count) = if let Some(digest) = sealed {
+        (*digest.sha256(), digest.size_bytes())
+    } else {
+        let mut hash = Sha256::new();
+        let mut count = 0u64;
+        let mut buffer = [0u8; 64 * 1024];
+        loop {
+            active_check(active)?;
+            // One extra byte distinguishes an exact bound from a growing file;
+            // no source-controlled allocation occurs.
+            let available = max_bytes.saturating_sub(count).min(buffer.len() as u64) as usize;
+            let read_len = if available == 0 { 1 } else { available };
+            let read = fs::single_call(|| file.read(&mut buffer[..read_len]))?;
+            if read == 0 {
+                break;
+            }
+            count = count
+                .checked_add(read as u64)
+                .ok_or(InputImageCaptureError::LimitExceeded)?;
+            if count > max_bytes {
+                return Ok(ImageObservationData::LimitExceeded);
+            }
+            hash.update(&buffer[..read]);
+            #[cfg(test)]
+            crate::runtime::repository_root_io::read_work_for_test::record_image_digest_sha(read);
         }
-        count = count
-            .checked_add(read as u64)
-            .ok_or(InputImageCaptureError::LimitExceeded)?;
-        if count > max_bytes {
-            return Ok(ImageObservationData::LimitExceeded);
-        }
-        hash.update(&buffer[..read]);
-    }
+        (hash.finalize().into(), count)
+    };
     let after = fd_stat(&file)?;
     let named = fs::lstat(root, relative)?;
     if !unchanged(&before, &after) || !unchanged(&after, &named) || count != after.st_size as u64 {
@@ -254,8 +267,7 @@ fn digest(
         )));
     }
     Ok(ImageObservationData::Digest(PathOperationResult::Present(
-        FileContentDigest::new(hash.finalize().into(), count)
-            .ok_or(InputImageCaptureError::LimitExceeded)?,
+        FileContentDigest::new(sha256, count).ok_or(InputImageCaptureError::LimitExceeded)?,
     )))
 }
 

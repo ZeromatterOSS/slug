@@ -6555,11 +6555,16 @@ async fn finish_host_repository_path_resolution(
     }
     match mode {
         HostRepositoryObservationMode::Legacy => {
+            let route = ResolvedPathKey::new(namespace, requested_path);
             match ctx
-                .compute(&ResolvedPathKey::new(namespace, requested_path))
+                .compute(&route)
                 .await
             {
-                Ok(PathOutcome::Need(need)) => SourcePreparationOutcome::path_need(need),
+                Ok(PathOutcome::Need(need)) => SourcePreparationOutcome::path_need(if file_read {
+                    route.prepare_file_read(need)
+                } else {
+                    need
+                }),
                 Ok(PathOutcome::Complete(result)) => host_repository_complete(
                     project_host_repository_path(result, repo_relative_path),
                     PathObservationEpoch::empty(),
@@ -6574,11 +6579,16 @@ async fn finish_host_repository_path_resolution(
             }
         }
         HostRepositoryObservationMode::Observed => {
+            let route = ResolvedPathObservationKey::new(namespace, requested_path);
             match ctx
-                .compute(&ResolvedPathObservationKey::new(namespace, requested_path))
+                .compute(&route)
                 .await
             {
-                Ok(PathOutcome::Need(need)) => SourcePreparationOutcome::path_need(need),
+                Ok(PathOutcome::Need(need)) => SourcePreparationOutcome::path_need(if file_read {
+                    route.prepare_file_read(need)
+                } else {
+                    need
+                }),
                 Ok(PathOutcome::Complete(Err(error))) => {
                     SourcePreparationOutcome::Complete(Err(error))
                 }
@@ -11710,8 +11720,8 @@ mod tests {
 
     #[tokio::test]
     async fn host_repository_source_requests_native_materialization_without_legacy_snapshot_keys() {
-        let key =
-            HostRepositorySourceFileKey::new(local_route(), PathBuf::from("nested/BUILD.bazel"));
+        let relative = PathBuf::from("nested/BUILD.bazel");
+        let key = HostRepositorySourceFileKey::new(local_route(), relative.clone());
         let scope = DynKey::from_key(key.clone())
             .request_value::<RepositorySourceScope>()
             .expect("host source key must expose its repository scope");
@@ -11768,7 +11778,7 @@ mod tests {
         let dependencies = tracker.source_dependencies.lock().unwrap().clone();
         assert_eq!(
             dependencies,
-            ["host-repository-path:@@dep+:nested/BUILD.bazel".to_owned()]
+            [HostRepositoryPathKey::for_file_read(local_route(), relative).to_string()]
         );
         assert!(dependencies.iter().all(|dependency| {
             !dependency.starts_with("repository-materialization:")

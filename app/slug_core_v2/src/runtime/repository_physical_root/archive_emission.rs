@@ -72,6 +72,19 @@ fn pinned_archive<'a>(
 }
 
 impl ArchiveEmissionOrigins {
+    pub(super) fn member(
+        &self,
+        state: &RepositoryWorkspaceState,
+        input: NonZeroUsize,
+        path: &str,
+    ) -> Option<usize> {
+        let index = state
+            .entries()
+            .binary_search_by(|entry| entry.path().cmp(path))
+            .ok()?;
+        (self.members.get(index) == Some(&Some(input))).then_some(index)
+    }
+
     pub(super) fn input(
         &self,
         archive: &GeneratedRepositoryArchiveEffect,
@@ -226,12 +239,10 @@ impl ArchiveEmissions {
     }
 
     fn member(&self, path: &str) -> Option<usize> {
-        let entries = self.prior.state().entries();
-        let index = entries
-            .binary_search_by(|entry| entry.path().cmp(path))
-            .ok()?;
-        let origins = self.prior.archive_emission_origins.as_ref()?;
-        (origins.members[index] == Some(self.input)).then_some(index)
+        self.prior
+            .archive_emission_origins
+            .as_ref()?
+            .member(self.prior.state(), self.input, path)
     }
 }
 

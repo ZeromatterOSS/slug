@@ -381,7 +381,9 @@ async fn staged_archive_replay_binds_transcript_and_materialization_to_one_reque
     use crate::source_preparation::*;
 
     let first = reservation(1, 7);
-    let second = reservation(2, 8);
+    let mut second = reservation(2, 8).as_ref().clone();
+    second.request_lease = first.request_lease();
+    let second = Arc::new(second);
     let original = append(&epoch(7).reserve(first.clone(), 0o755).unwrap(), &first);
     let first_transcript = &original.transcripts().unwrap()[0];
     let successor = epoch(8).reserve(second.clone(), 0o755).unwrap();
