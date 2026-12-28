@@ -32,6 +32,14 @@ use descriptors::Descriptors;
 use descriptors::Kind as DescriptorKind;
 
 const STAGE: u64 = 21;
+static LAST_SITE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+fn mark(site: u64) {
+    LAST_SITE.store(site, std::sync::atomic::Ordering::Relaxed);
+}
+fn stage_error(context: u64, error: io::Error) -> Failure {
+    let site = LAST_SITE.load(std::sync::atomic::Ordering::Relaxed);
+    failure(STAGE * 1_000_000 + context * 10_000 + site, error)
+}
 use super::setup::MAX_PAYLOAD_FDS as FD_LIMIT;
 use super::setup::MAX_PAYLOAD_TASKS;
 
@@ -97,7 +105,6 @@ pub(super) fn run(
     scratch: selected_scratch::Access<'_>,
     deadline: Instant,
 ) -> Result<i32> {
-    let at = |error| failure(STAGE, error);
     let pointers = |values: &[CString]| -> Vec<_> {
         values
             .iter()
@@ -114,10 +121,10 @@ pub(super) fn run(
         None,
         SockFlag::SOCK_CLOEXEC,
     )
-    .map_err(|error| at(error.into()))?;
-    supervisor::reset_child_status_disposition().map_err(at)?;
+    .map_err(|error| stage_error(1, error.into()))?;
+    supervisor::reset_child_status_disposition().map_err(|error| stage_error(2, error))?;
     let child_status = supervisor::block_child_status();
-    let mut group = match TraceGroup::fork(deadline, proc).map_err(at)? {
+    let mut group = match TraceGroup::fork(deadline, proc).map_err(|error| stage_error(3, error))? {
         ForkedTrace::Child => {
             drop(local);
             drop(broker);
@@ -135,8 +142,8 @@ pub(super) fn run(
         libc::close(2);
     }
     group
-        .bind_listener(listener(local, &handoff, deadline).map_err(at)?)
-        .map_err(at)?;
+        .bind_listener(listener(local, &handoff, deadline).map_err(|error| stage_error(4, error))?)
+        .map_err(|error| stage_error(5, error))?;
     // The blocked signal can already be pending. Reuse a released bootstrap
     // descriptor slot in PID 1 after the fork and listener handoff.
     let wakeup = child_status
@@ -151,10 +158,16 @@ pub(super) fn run(
         wakeup,
         &plan.views,
     )
-    .map_err(at)
+    .map_err(|error| stage_error(6, error))
 }
 
+#[track_caller]
 fn denied() -> io::Error {
+    let location = std::panic::Location::caller();
+    let module = if location.file().ends_with("selected_descendant.rs") { 1000 }
+        else if location.file().ends_with("selected_descriptors.rs") { 2000 }
+        else { 0 };
+    mark(module + u64::from(location.line()));
     io::Error::from_raw_os_error(libc::EPERM)
 }
 
@@ -187,9 +200,11 @@ fn supervise(
     let mut descendant: Option<Descendant> = None;
     let mut ready = VecDeque::with_capacity(MAX_PAYLOAD_TASKS);
     loop {
+        mark(9000);
         match group.poll()? {
             Poll::Pending => {
                 if let Some((task, signal)) = ready.front().copied() {
+                    mark(9001);
                     if group.resume(task, signal)?.is_ready() {
                         ready.pop_front();
                         continue;
@@ -266,9 +281,11 @@ fn supervise(
             }
             Poll::Ready(TraceEvent::SyscallEntry(task)) => {
                 let owner = group.leader(task);
+                mark(9002);
                 let Poll::Ready(mut entry) = group.guarded_entry(task)? else {
                     return Err(denied());
                 };
+                mark(8000 + u64::from(entry.call().number).min(999));
                 if main != Some(task) {
                     descendant
                         .as_mut()
@@ -312,6 +329,7 @@ fn supervise(
             Poll::Ready(TraceEvent::Exec(task))
                 if descendant.as_ref().is_some_and(|child| child.task == task) =>
             {
+                mark(9004);
                 descendant.as_mut().unwrap().exec(&group)?;
                 schedule(&mut ready, main.ok_or_else(denied)?, false)?;
                 schedule(&mut ready, task, false)?;
@@ -320,6 +338,7 @@ fn supervise(
                 task,
                 number: libc::SIGCHLD,
             }) if main == Some(task) => {
+                mark(9005);
                 descendant
                     .as_mut()
                     .ok_or_else(denied)?
