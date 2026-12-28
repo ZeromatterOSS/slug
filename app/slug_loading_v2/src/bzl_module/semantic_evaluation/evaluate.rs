@@ -5,6 +5,7 @@ use super::*;
 pub(super) fn evaluate(
     inputs: Arc<PreparedSemanticBzlEvaluation>,
     direct_presentation: bool,
+    observer: Option<&Arc<ModuleArenaObserver>>,
 ) -> SemanticBzlEvaluationResult {
     let capture = events::SemanticPrintCapture::new(
         inputs.budget.records,
@@ -17,7 +18,7 @@ pub(super) fn evaluate(
             Arc::new(EventBatch::empty()),
         ),
         Ok(capture) => {
-            let result = evaluate_module(&inputs, &capture);
+            let result = evaluate_module(&inputs, &capture, observer);
             match capture.finish() {
                 Ok(events) => (result, events),
                 Err(error) => (
@@ -37,16 +38,33 @@ pub(super) fn evaluate(
 fn evaluate_module(
     inputs: &Arc<PreparedSemanticBzlEvaluation>,
     capture: &events::SemanticPrintCapture,
+    observer: Option<&Arc<ModuleArenaObserver>>,
 ) -> Result<FrozenBzlModule, Error> {
     let root = &inputs.rows[0];
-    let source = std::str::from_utf8(&root.source)
+    let source = SharedSource::new(root.source.clone())
         .map_err(|error| Error::Parse(error.to_string().into()))?;
-    let ast = AstModule::parse_with_string_encoding(
+    // Host had no parse sampler; preserve that attribution instead of
+    // recording its synopsis/evaluation as an external repository parse.
+    let mut parse_ticket = if root.key.identity.label.package().repo().is_root() {
+        None
+    } else {
+        observer.and_then(|observer| {
+            observer.admit_source_parse(
+                crate::SourceParseDomain::ExternalBzlEvaluation,
+                root.source.len(),
+            )
+        })
+    };
+    let ast = AstModule::parse_shared_with_string_encoding(
         &root.key.source_name,
-        source.to_owned(),
+        source,
         &Dialect::Bazel,
         StringEncoding::BazelInternal,
     );
+    if let Some(ticket) = parse_ticket.as_mut() {
+        ticket.after_parse(ast.is_ok());
+    }
+    drop(parse_ticket); // AST storage transfers to the actual evaluator on success.
     let ast = ast.map_err(|error| Error::Parse(error.to_string().into()))?;
     let manifest = BzlLoadManifest::new(
         root.key.identity.clone(),
@@ -111,6 +129,12 @@ fn evaluate_module(
             .map(|child| (child.raw.as_ref(), child.module.module.dupe()))
             .collect(),
     };
+    let domain = if root.key.identity.label.package().repo().is_root() {
+        ModuleArenaDomain::HostBzl
+    } else {
+        ModuleArenaDomain::ExternalBzl
+    };
+    let ticket = observer.and_then(|observer| observer.admit(domain));
     {
         let mut evaluator = Evaluator::new(&module);
         evaluator
@@ -122,13 +146,34 @@ fn evaluate_module(
         evaluator.extra = Some(&evaluation_context);
         evaluator.set_loader(&loader);
         evaluator.set_print_handler(capture);
+        if let Some(ticket) = &ticket {
+            ticket.observe_module(
+                &module,
+                ModuleArenaPhase::BeforeEval,
+                ModuleArenaDisposition::Unknown,
+            );
+        }
         let result = evaluator.eval_module(ast, &globals).map(|_| ());
         drop(evaluator);
+        if let Some(ticket) = &ticket {
+            ticket.observe_module(
+                &module,
+                ModuleArenaPhase::AfterEval,
+                if result.is_ok() {
+                    ModuleArenaDisposition::Success
+                } else {
+                    ModuleArenaDisposition::Error
+                },
+            );
+        }
         result.map_err(|error| Error::Evaluation(error.to_string().into()))?;
     }
     let frozen = module
         .freeze()
         .map_err(|error| Error::Freeze(format!("{error:?}").into()))?;
+    if let Some(ticket) = &ticket {
+        ticket.observe_frozen(&frozen);
+    }
     let retained_bzl_modules = flattened_module_lifetime_closure(
         inputs
             .children

@@ -1,0 +1,83 @@
+{
+  "scope": "SOURCE and compile prerequisite preservation only",
+  "status": "superseded_before_native",
+  "success_credit": false,
+  "baseline": "765d09e3b342b1e45bd2e720ee16285cff5aad25",
+  "last_accepted_native": "target/wp1145",
+  "last_failed_native": "target/wp1156",
+  "current_correction": "target/wp1159",
+  "native_launched": false,
+  "first_launched": false,
+  "memory_fit": false,
+  "wp1157": {
+    "root": "target/wp1157",
+    "status": "superseded_before_native_equality_correction",
+    "equality_review": "REVISE: runtime FromIterator repeated native/custom key equality for already validated frozen pairs; unique insertion correction required",
+    "operations_count": 17,
+    "completed_test_passes": 64,
+    "required_gates_complete": false,
+    "operations": [
+      {"stem":"bzlmod-list","exit_code":0,"stop_reason":null,"elapsed_seconds":0.1380592379719019,"pass_count":0,"selected_count":0,"operation_sha256":"cd0d86a6e074009dd993c995274cf00e39807ff35a89c0401fbc820087acbdd7","joined":true,"owned_group_empty":true,"pins_stable":true,"stdout_sha256":"b7181f58374a207d68e277ea054362802fabd037f196d10d02f6ec277f8c83a8","stderr_sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","config_sha256":"50d33bda2d81703b06d85c7a974938d33091e038e7698d49abf22e8f7543a069"},
+      {"stem":"bzlmod-preflight","exit_code":0,"stop_reason":null,"elapsed_seconds":0.1577777119819075,"pass_count":0,"selected_count":0,"operation_sha256":"986846bc2c3218673d8738b071bceaae904ccdebd1118d7234455eb781f93571","joined":true,"owned_group_empty":true,"pins_stable":true,"stdout_sha256":"10feb9254edac4806a00461ec4a417e9271d68e9fa633fac77d363961d735520","stderr_sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","config_sha256":"13ccc61ec9bfbaf574bea0a12722d0ae439a040fd84b16c8cdc7019d172e8c2a"},
+      {"stem":"bzlmod-tests","exit_code":0,"stop_reason":null,"elapsed_seconds":0.14059008902404457,"pass_count":7,"selected_count":7,"operation_sha256":"0a72085003c9c260c0de0b11855c8bf3f0ce070f0d5a35d5e1c55e523f5073b0","joined":true,"owned_group_empty":true,"pins_stable":true,"stdout_sha256":"7a0f2ca6e118607177304a964166fc2d918fd0fd6b0552671783a8aa67aca488","stderr_sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","config_sha256":"214421dac17b287feec59d56479f088abad727aa3c7a6eb0e6c8ed70eb6b25de"},
+      {"stem":"compile-bzlmod","exit_code":0,"stop_reason":null,"elapsed_seconds":19.132160041946918,"pass_count":0,"selected_count":0,"operation_sha256":"bf792f6868794acf408e9aa0e5ac7f6d0ed7e69a39c468cef2d40c4c1b0a6261","joined":true,"owned_group_empty":true,"pins_stable":true,"stdout_sha256":"a4f0cb828c382b30a3b9dcb5068cbba54da75c512a95f8bda098827d57dcbb7f","stderr_sha256":"34198d35e67485e8dd778798f2a60b64e7518673cecd9e4c587599d49aede864","config_sha256":"d3cd721f064f4300b66546e4264ccbe7d0f50b12ab3e826c47863d882764ea62"},
+      {"stem":"compile-core","exit_code":0,"stop_reason":null,"elapsed_seconds":127.0430906759575,"pass_count":0,"selected_count":0,"operation_sha256":"79aa57322bff8286f19bb96d9da5df3c48b9b258bb54883d5f6295288b611f5d","joined":true,"owned_group_empty":true,"pins_stable":true,"stdout_sha256":"b4758f56248ec1e684295488ca41f6cbecb1002d67e06a6e6edc322e37c6fbaa","stderr_sha256":"67ca9b898745a073a7b348c7c538b9069eec15e6a45eebcae8b36ff2aae2871a","config_sha256":"71bf551a9e1dde50baa6da9378b242e49d7512939fed7a29fd85ac0008fddc11"},
+      {"stem":"compile-loading","exit_code":0,"stop_reason":null,"elapsed_seconds":42.366147457039915,"pass_count":0,"selected_count":0,"operation_sha256":"0f5687239fbd84cfd4e8d1df5972297acd5c3d4e312ba71b6b1449df394b0b68","joined":true,"owned_group_empty":true,"pins_stable":true,"stdout_sha256":"4c8a46ab7d6eaffc506ed0b8dc725079b20cab3b1b959b3e42df314657cc1076","stderr_sha256":"14043b12c7e39fdb9f5a9b61e97d95122e199225d109d3b1adbdfb032eb1f0cb","config_sha256":"42f3374f296043d5c2a55608fd2988c985813fe9cea6551aeb2e3b953fc06c0a"},
+      {"stem":"compile-owner","exit_code":0,"stop_reason":null,"elapsed_seconds":22.03131829900667,"pass_count":0,"selected_count":0,"operation_sha256":"bfbb2ee6f5fced7c2013adf94ac57e2e15b997a3102921f11f39154e5fb6a662","joined":true,"owned_group_empty":true,"pins_stable":true,"stdout_sha256":"009c09f36734d08118dd1df336bcca3f11639f54229540e618705d92af8b67e8","stderr_sha256":"2b9ff3f6eef123c0cd15ccca1b7281aca631957a14eb7c73de91b0b46304bed6","config_sha256":"a9a4d063a5cad3384ad7cf9bad9749968678f1f5bb035ec71eb99b7fdb3e9b9d"},
+      {"stem":"compile-syntax","exit_code":0,"stop_reason":null,"elapsed_seconds":0.13940723496489227,"pass_count":0,"selected_count":0,"operation_sha256":"cfeb8fff520cc8fff5464091db2b75193d1bb40b8c44623e458e4317370143fb","joined":true,"owned_group_empty":true,"pins_stable":true,"stdout_sha256":"970725c870fafa886e6ad983f906b0b7d832c712ea11029e4a5e2d69d4149e63","stderr_sha256":"c23291ce4b092a6d45f16a31e9758336ecd698c5042f61342dd4ba84ec87ea68","config_sha256":"0124a4a6d0a12f4133dfba52ed4699c1a501a0903f3eb73d164507e7c97273b9"},
+      {"stem":"loading-list","exit_code":0,"stop_reason":null,"elapsed_seconds":0.15934121899772435,"pass_count":0,"selected_count":0,"operation_sha256":"c4c39c8f48159c32e273cd3014eb01769189afc7889bc5ab0b1e254b4fb7461e","joined":true,"owned_group_empty":true,"pins_stable":true,"stdout_sha256":"304e31b51f336137b636eb7be722d853e8451d424ac0ac23f1b7ca9cc8a77848","stderr_sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","config_sha256":"0a3ddf0a916396587d6e4193e739b98a89b69f96620e0a173f0f7dacd00d28cc"},
+      {"stem":"loading-preflight","exit_code":0,"stop_reason":null,"elapsed_seconds":0.18143798306118697,"pass_count":0,"selected_count":0,"operation_sha256":"e9afc76287150c863bf21470b582ce780c40ce8fbcf806520c6ebadf332cbc56","joined":true,"owned_group_empty":true,"pins_stable":true,"stdout_sha256":"2a9f479fff7fc9d295e5a4684a0d42a02f6f0bcc8534c0e4ca6392ab291351da","stderr_sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","config_sha256":"78c88cb481aac362fc967ec31f63754a66f49fb3f4d4c47c976f1b697d0151a9"},
+      {"stem":"loading-tests","exit_code":0,"stop_reason":null,"elapsed_seconds":0.34663014707621187,"pass_count":34,"selected_count":34,"operation_sha256":"45c471e6258ae43d92306af7b02490d933b8010500bb54d8d47a3acfe1110bf3","joined":true,"owned_group_empty":true,"pins_stable":true,"stdout_sha256":"47291f99f68ac6dd930a02761bede943e03fa0c4089d577f03de9bddbac76061","stderr_sha256":"c0c00333465dc403609f8a997640812f16a31806de9354ac700f0e27db00ce58","config_sha256":"efd07564bda86bd3aef8216b98c4cd7e844ca4ef90c91ffec936e8855042fc81"},
+      {"stem":"owner-list","exit_code":0,"stop_reason":null,"elapsed_seconds":0.06174818298313767,"pass_count":0,"selected_count":0,"operation_sha256":"c8382e33557a0923360e9db007f4b6b28c6ea2b70843079d4b1461749fe7721d","joined":true,"owned_group_empty":true,"pins_stable":true,"stdout_sha256":"708340ee17e1658fe27fc91f73137b68d0ff44fc9c247fb3f776ee930a23e8e8","stderr_sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","config_sha256":"1e27e9eec4d09d4f493e1d4812a26fd3716bddef7187c495dea7114e919cade7"},
+      {"stem":"owner-preflight","exit_code":0,"stop_reason":null,"elapsed_seconds":0.07180986599996686,"pass_count":0,"selected_count":0,"operation_sha256":"9350035aea7eee87b91b3c9d2635e6fc23cda850d3fe8e4fdf3cc9e8a191bdc1","joined":true,"owned_group_empty":true,"pins_stable":true,"stdout_sha256":"353c553a12381d06fc49273d253cc313c4f9607d5469b7c2f568c22a30bc9aff","stderr_sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","config_sha256":"e84ce433eae3346e9e0dd52def25dc09f93338cf43372dc52974ac327a6e5cf4"},
+      {"stem":"owner-tests","exit_code":0,"stop_reason":null,"elapsed_seconds":0.061593552003614604,"pass_count":11,"selected_count":11,"operation_sha256":"8b6976c46cebb52bbfa2d21723abd8e05204d8280bf4c3aa27d930e1347b9f13","joined":true,"owned_group_empty":true,"pins_stable":true,"stdout_sha256":"4810c0551329fff2efa9826fc22d3cfa7dca8181f733596eca4be9d564c13430","stderr_sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","config_sha256":"c0aa219c21e43c0dbefc14bceb92930117f0b4e25e08025d6ae21a6a4e9b1ff6"},
+      {"stem":"syntax-list","exit_code":0,"stop_reason":null,"elapsed_seconds":0.04570750496350229,"pass_count":0,"selected_count":0,"operation_sha256":"a039323f0a36273e48e989b71726459f7f561617cea2e3e3d211b0b24adf90fe","joined":true,"owned_group_empty":true,"pins_stable":true,"stdout_sha256":"e667621a1ce72f749c5f8b9abf6ffb669eacb24bd910898b03beb1614afdcd4d","stderr_sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","config_sha256":"7aeb24f854f59626b379c17173791a51a0ac33031561d8c92392d7914c282e12"},
+      {"stem":"syntax-preflight","exit_code":0,"stop_reason":null,"elapsed_seconds":0.05713255307637155,"pass_count":0,"selected_count":0,"operation_sha256":"1d38524d62fb1a5869956225bfec3b04656a5d7d6b1ef153b4f79ccaa4e261a0","joined":true,"owned_group_empty":true,"pins_stable":true,"stdout_sha256":"4c2dfdbfac17c80f484507adbce5a73600c2c949ea3a5b0b7f212055029a0c92","stderr_sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","config_sha256":"34fe4f4bca7f8b1bd458f6480f6016d9ee0d59c66b4fdb75c43a6ae51da6827d"},
+      {"stem":"syntax-tests","exit_code":0,"stop_reason":null,"elapsed_seconds":0.04568040498998016,"pass_count":12,"selected_count":12,"operation_sha256":"1025c27484d6241a429560aaf3856ad4f57bcc850c9d21dd81d5060ac2d8e6f7","joined":true,"owned_group_empty":true,"pins_stable":true,"stdout_sha256":"1bbbe255960ebda77969194b8bbb82aed8a87879a43821e30fd49449b26880ab","stderr_sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","config_sha256":"a6ba2136368d71b1840f0547abed7d44a4827d583498ff1e3dff2dfa9542d0b3"}
+    ],
+    "preserved_source": {
+      "instr_impl.rs.before-equality-correction": "702809d0dbe6c9273d552c1c88d2ed80739798cfd3770df0fc74a356c55d6afb",
+      "uncategorized.rs.before-equality-correction": "7eb2fbd8098524a360dc2ef9cd4d5bf2deb2db82decc6e154c1bc85b028d9d13"
+    }
+  },
+  "wp1158": {
+    "root": "target/wp1158",
+    "source_review": "ACCEPT source only",
+    "status": "compiler_invocation_correction_required",
+    "compile": {
+      "stem": "compile-owner",
+      "exit_code": 101,
+      "elapsed_seconds": 3.6597207179293036,
+      "stop_reason": null,
+      "pass_count": 0,
+      "selected_count": 0,
+      "joined": true,
+      "owned_group_empty": true,
+      "pins_stable": true,
+      "error_code": "E0599",
+      "error": "ValueLike trait not imported for test-only downcast_ref call"
+    },
+    "successor_trait_import_production_unchanged": true,
+    "saved_test_before_sha256": "e88d4ee2de2efcbafa49232a4c964ffc63e4d57c1ab5aa35f6ee23a0a6db03a8"
+  },
+  "evidence_sha256": {
+    "target/wp1157/root-source-checkpoint.json": "11319c8c616863868b67d3199559b76e40bf46289996892df1e40f573562bb98",
+    "target/wp1157/source-freeze.json": "eefd0e3407b61016d277e20932a92368bdb4c79e5e3f4eb2ab1ae7627b80c908",
+    "target/wp1157/source-review.md": "9dbe01a4a6de1452e96ef3b03ff6a8866b8230dc28332c764dfde374fddd220d",
+    "target/wp1157/equality-design-review.md": "c0db13d8f90f58b586f79bf7bd17451b22921f9a6f85606b40bc179da6804f07",
+    "target/wp1157/equality-correction-preservation.json": "45c213fe567ed756abb0d6fd458494170267b2a84a854237efb7a72648e5f84e",
+    "target/wp1157/instr_impl.rs.before-equality-correction": "702809d0dbe6c9273d552c1c88d2ed80739798cfd3770df0fc74a356c55d6afb",
+    "target/wp1157/uncategorized.rs.before-equality-correction": "7eb2fbd8098524a360dc2ef9cd4d5bf2deb2db82decc6e154c1bc85b028d9d13",
+    "target/wp1158/root-source-checkpoint.json": "efd8af2a2be6086aad86c72bd207387dbaf102ab7b2a34af189c818721c476d4",
+    "target/wp1158/source-freeze.json": "f40a676ce88d8dbb3447592e867497699a00036f2335dab76d475bdb8bf648a2",
+    "target/wp1158/source-review.md": "7c6e0a996a9fc4f9bd975ab80ac678e5d83bb39c2f267ea02d485c7fe4295ca0",
+    "target/wp1158/compile-correction-preservation.json": "63261f7715d4e92502d8fbdb5bc09aa4dc9d79b6aae8f0c4e60fa0d97007d9d0",
+    "target/wp1158/compile-owner-config.json": "c917d077607eafc7b8904005a57b3e30a908ad1e82abd86f03dbc5ec1bbdc060",
+    "target/wp1158/compile-owner/operation.json": "fd5669e0bb81b0ba997c8a3162f1e02bf2ce16fd2aba79fa7ca1d85fa711157e",
+    "target/wp1158/compile-owner/stdout": "9cad2633f60a3184619f9851b51136948e02044299788b5175bf7a02e2f13527",
+    "target/wp1158/compile-owner/stderr": "8db892b647c96e559d341a34e74066a4441ac5093548a570ffe7cc4a480502d4",
+    "target/wp1158/uncategorized.rs.before-trait-correction": "e88d4ee2de2efcbafa49232a4c964ffc63e4d57c1ab5aa35f6ee23a0a6db03a8"
+  },
+  "limitations": "Saved operation/source maps and historical Rust snapshots retain their original cohort identities; no current WP1159 source or runtime credit. No FINAL acceptance, fit, terminal phase, frontier, savings or causal RSS claim.",
+  "recorded_utc": "2026-10-11T22:07:40.214256+00:00"
+}

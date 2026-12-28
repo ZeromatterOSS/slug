@@ -95,7 +95,7 @@ def validate_config(config_path):
     config = json.loads(config_path.read_text())
     assert set(config) <= {'mode', 'stem', 'command', 'environment', 'pins', 'executable',
                            'executable_sha256', 'expected_count', 'sources', 'preparation_seconds',
-                           'native_output_bytes', 'native_time_policy', 'fixture_output_bytes'}
+                           'native_output_bytes', 'native_time_policy', 'fixture_output_bytes', 'helper_seconds'}
     roles_path = root / 'roles.json'
     roles = json.loads(roles_path.read_text())
     assert roles['root'] == str(root)
@@ -127,9 +127,25 @@ def validate_config(config_path):
     assert mode in ('preparation', 'preflight', 'list', 'ordinary', 'native')
     if 'expected_count' in config:
         assert type(config['expected_count']) is int and config['expected_count'] > 0
-    seconds = config.get('preparation_seconds', 60) if mode == 'preparation' else (32 if mode == 'native' else 10)
-    assert seconds is None or type(seconds) is int
-    assert seconds in (None, 60) if mode == 'preparation' else seconds == (32 if mode == 'native' else 10)
+    helper_groups = {
+        'helper-direct-basic-tests': 'direct-basic',
+        'helper-direct-artifact-profile-tests': 'direct-artifact-profile',
+        'helper-direct-artifact-history-tests': 'direct-artifact-history',
+        'helper-direct-transition-literal-tests': 'direct-transition-literal',
+        'helper-direct-transition-native-policy-tests': 'direct-transition-native-policy',
+        'helper-supervisor-tests': 'supervisor',
+    }
+    if config['stem'] in helper_groups:
+        assert mode == 'preflight'
+        assert type(config['helper_seconds']) is int and config['helper_seconds'] == 30
+        assert config['command'] == ['python3', 'scripts/v2_probe_evidence_tests.py',
+                                     str(root), helper_groups[config['stem']]]
+        seconds = config['helper_seconds']
+    else:
+        assert 'helper_seconds' not in config
+        seconds = config.get('preparation_seconds', 60) if mode == 'preparation' else (32 if mode == 'native' else 10)
+        assert seconds is None or type(seconds) is int
+        assert seconds in (None, 60) if mode == 'preparation' else seconds == (32 if mode == 'native' else 10)
     assert mode == 'preparation' or 'preparation_seconds' not in config
     assert config['environment'].get('RUST_BACKTRACE') == '0'
     if mode not in ('preparation', 'native'):

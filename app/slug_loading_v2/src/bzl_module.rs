@@ -94,6 +94,7 @@ use slug_workspace_v2::ObservedPathFrontierError;
 use slug_workspace_v2::PathObservationEpoch;
 use starlark::PrintHandler;
 use starlark::PrintLocation;
+use starlark::codemap::SharedSource;
 use starlark::environment::FrozenModule;
 use starlark::environment::Module;
 use starlark::eval::Evaluator;
@@ -137,6 +138,10 @@ use crate::keys::WorkspaceDirectoryValue;
 use crate::keys::WorkspaceFileKey;
 use crate::keys::WorkspaceFileValue;
 use crate::load_label::LoadLabel;
+use crate::module_arena_observation::ModuleArenaDisposition;
+use crate::module_arena_observation::ModuleArenaDomain;
+use crate::module_arena_observation::ModuleArenaObserver;
+use crate::module_arena_observation::ModuleArenaPhase;
 use crate::package::FrozenModuleExtensionDefinition;
 use crate::package::HostGlobAttemptControl;
 use crate::package::HostGlobAttemptError;
@@ -575,7 +580,7 @@ pub struct FrozenBzlModule {
 /// Lifetime-only pairing kept structurally aligned with its identity.
 #[derive(Debug, Allocative, Clone)]
 pub(crate) struct FrozenBzlLifetimeEntry {
-    identity: BzlModuleIdentity,
+    identity: Arc<BzlModuleIdentity>,
     #[allocative(skip)]
     module: FrozenModule,
 }
@@ -623,16 +628,6 @@ impl FrozenBzlModule {
         &self,
     ) -> Option<&Arc<semantic_evaluation::PreparedSemanticBzlEvaluation>> {
         self.semantic_inputs.as_ref()
-    }
-}
-
-impl FrozenBzlModule {
-    fn lifetime_modules(&self) -> impl Iterator<Item = (&BzlModuleIdentity, FrozenModule)> {
-        std::iter::once((&self.manifest.root, self.module.dupe())).chain(
-            self.retained_bzl_modules
-                .iter()
-                .map(|entry| (&entry.identity, entry.module.dupe())),
-        )
     }
 }
 
@@ -735,6 +730,11 @@ enum HostPackageLoadMode {
 #[cfg(test)]
 struct ForceRootPackageObservationOuter(ObservedPathFrontierError);
 
+enum HostPackageAttemptSource {
+    Owned(Arc<String>),
+    Shared(SharedSource),
+}
+
 #[allow(dead_code)]
 struct HostPackageAttemptInput<'a> {
     repository_features: Arc<[CompactString]>,
@@ -745,9 +745,9 @@ struct HostPackageAttemptInput<'a> {
     package_identifier: PackageIdentifier,
     package_dir: PathBuf,
     build_file: PathBuf,
-    source: Arc<String>,
+    source: HostPackageAttemptSource,
     package_label: CompactString,
-    loaded_modules: &'a [(String, FrozenBzlModule)],
+    loaded_modules: &'a [(&'a str, &'a FrozenBzlModule)],
     capture_events: bool,
 }
 
@@ -806,13 +806,57 @@ fn evaluate_host_package_attempt_with_call_sources(
     repository_mapping: Arc<RunfilesRepositoryMapping>,
     call_sources: &mut PackageBzlCallSourcesSlot,
 ) -> HostPackageAttemptStep {
+    evaluate_host_package_attempt_with_arena_observer(
+        input,
+        prepared,
+        repository_mapping,
+        call_sources,
+        ModuleArenaDomain::RootBuild,
+        None,
+    )
+}
+
+fn evaluate_host_package_attempt_with_arena_observer(
+    input: &HostPackageAttemptInput<'_>,
+    prepared: Arc<SmallMap<HostGlobLoadingRequest, HostGlobPrepared>>,
+    repository_mapping: Arc<RunfilesRepositoryMapping>,
+    call_sources: &mut PackageBzlCallSourcesSlot,
+    arena_domain: ModuleArenaDomain,
+    arena_observer: Option<&Arc<ModuleArenaObserver>>,
+) -> HostPackageAttemptStep {
     let source_name = host_package_attempt_source_name(input);
-    let ast = match AstModule::parse_with_string_encoding(
-        &source_name,
-        input.source.as_ref().clone(),
-        &Dialect::Bazel,
-        StringEncoding::BazelInternal,
-    ) {
+    let mut parse_ticket = arena_observer.and_then(|observer| {
+        let domain = match arena_domain {
+            ModuleArenaDomain::RootBuild => crate::SourceParseDomain::RootBuildEvaluation,
+            ModuleArenaDomain::RepositoryBuild => {
+                crate::SourceParseDomain::RepositoryBuildEvaluation
+            }
+            _ => return None,
+        };
+        let source_bytes = match &input.source {
+            HostPackageAttemptSource::Owned(source) => source.len(),
+            HostPackageAttemptSource::Shared(source) => source.as_str().len(),
+        };
+        observer.admit_source_parse(domain, source_bytes)
+    });
+    let parsed = match &input.source {
+        HostPackageAttemptSource::Owned(source) => AstModule::parse_with_string_encoding(
+            &source_name,
+            source.as_ref().clone(),
+            &Dialect::Bazel,
+            StringEncoding::BazelInternal,
+        ),
+        HostPackageAttemptSource::Shared(source) => AstModule::parse_shared_with_string_encoding(
+            &source_name,
+            source.dupe(),
+            &Dialect::Bazel,
+            StringEncoding::BazelInternal,
+        ),
+    };
+    if let Some(ticket) = parse_ticket.as_mut() {
+        ticket.after_parse(parsed.is_ok());
+    }
+    let ast = match parsed {
         Ok(ast) => ast,
         Err(error) => {
             return host_package_terminal(
@@ -823,9 +867,10 @@ fn evaluate_host_package_attempt_with_call_sources(
             );
         }
     };
-    if let Err(error) =
-        validate_direct_bzl_load_visibilities(&input.package_identifier, input.loaded_modules)
-    {
+    if let Err(error) = validate_module_bzl_load_visibilities(
+        &input.package_identifier,
+        input.loaded_modules.iter().map(|(_, module)| *module),
+    ) {
         return host_package_terminal(
             Err(HostPackageAttemptError::Loading(LoadingError::new(
                 error.to_string(),
@@ -845,7 +890,9 @@ fn evaluate_host_package_attempt_with_call_sources(
     .with_repository_features(input.repository_features.dupe())
     .with_bzl_call_sources(
         call_sources
-            .get_or_insert_with(|| package_bzl_call_sources(input.loaded_modules))
+            .get_or_insert_with(|| {
+                package_module_call_sources(input.loaded_modules.iter().map(|(_, module)| *module))
+            })
             .dupe(),
     )
     .with_print_capture(print_capture.clone());
@@ -854,10 +901,11 @@ fn evaluate_host_package_attempt_with_call_sources(
         modules: input
             .loaded_modules
             .iter()
-            .map(|(load, module)| (load.as_str(), module.module.dupe()))
+            .map(|(load, module)| (*load, module.module.dupe()))
             .collect(),
     };
     let globals = build_file_loading_globals();
+    let arena_ticket = arena_observer.and_then(|observer| observer.admit(arena_domain));
     let evaluation = {
         let mut evaluator = Evaluator::new(&module);
         evaluator.extra = Some(&recorder);
@@ -865,7 +913,27 @@ fn evaluate_host_package_attempt_with_call_sources(
         if let Some(print_capture) = print_capture.as_deref() {
             evaluator.set_print_handler(print_capture);
         }
-        evaluator.eval_module(ast, &globals).map(|_| ())
+        if let Some(ticket) = &arena_ticket {
+            ticket.observe_module(
+                &module,
+                ModuleArenaPhase::BeforeEval,
+                ModuleArenaDisposition::Unknown,
+            );
+        }
+        let evaluation = evaluator.eval_module(ast, &globals).map(|_| ());
+        drop(evaluator);
+        if let Some(ticket) = &arena_ticket {
+            ticket.observe_module(
+                &module,
+                ModuleArenaPhase::AfterEval,
+                if evaluation.is_ok() {
+                    ModuleArenaDisposition::Success
+                } else {
+                    ModuleArenaDisposition::Error
+                },
+            );
+        }
+        evaluation
     };
     let event_batch = print_capture
         .as_deref()
@@ -875,13 +943,18 @@ fn evaluate_host_package_attempt_with_call_sources(
 
     match (evaluation, control) {
         (Ok(()), None) => {
-            let direct_load_roots = first_seen_direct_roots(input.loaded_modules);
-            let retained_bzl_modules = flattened_lifetime_closure(input.loaded_modules);
+            let direct_load_roots =
+                first_seen_module_roots(input.loaded_modules.iter().map(|(_, module)| *module));
+            let retained_bzl_modules = flattened_module_lifetime_closure(
+                input.loaded_modules.iter().map(|(_, module)| *module),
+            );
             let reachable_loads = retained_bzl_modules
                 .iter()
-                .map(|entry| entry.identity.clone())
+                .map(|entry| entry.identity.as_ref().clone())
                 .collect::<Vec<_>>();
-            let load_fingerprint = package_load_fingerprint(input.loaded_modules);
+            let load_fingerprint = package_module_load_fingerprint(
+                input.loaded_modules.iter().map(|(_, module)| *module),
+            );
             host_package_terminal(
                 Ok(recorder.finish(
                     input.package_dir.clone(),
@@ -939,7 +1012,9 @@ async fn evaluate_host_package_attempts_driver(
     mode: HostPackageLoadMode,
     repository_mapping: Arc<RunfilesRepositoryMapping>,
     boundary_scope: HostGlobBoundaryScope,
+    arena_domain: ModuleArenaDomain,
 ) -> HostPackageAttemptDriverOutcome {
+    let arena_observer = ModuleArenaObserver::from_context(ctx);
     // One immutable input owns this finite table until its driver invocation drops.
     let mut call_sources = None;
     let mut prepared = Arc::new(SmallMap::new());
@@ -947,11 +1022,13 @@ async fn evaluate_host_package_attempts_driver(
     loop {
         // The synchronous attempt returns only compact terminal state or one
         // request, so no evaluator/module/recorder borrow can cross this await.
-        match evaluate_host_package_attempt_with_call_sources(
+        match evaluate_host_package_attempt_with_arena_observer(
             &input,
             prepared.dupe(),
             repository_mapping.dupe(),
             &mut call_sources,
+            arena_domain,
+            arena_observer.as_ref(),
         ) {
             HostPackageAttemptStep::Terminal(terminal) => {
                 return SourcePreparationOutcome::Complete(Ok((Arc::new(terminal), observations)));
@@ -1017,6 +1094,7 @@ async fn evaluate_host_package_attempts(
         HostPackageLoadMode::Legacy,
         Arc::new(RunfilesRepositoryMapping::empty()),
         HostGlobBoundaryScope::Root,
+        ModuleArenaDomain::RootBuild,
     )
     .await
     {
@@ -3065,10 +3143,17 @@ async fn compute_host_bzl_module(
             return host_bzl_complete(Err(HostBzlModuleError::Source(error)), observations);
         }
     };
-    let source_text = match host_source_text(&source) {
+    let shared_source = match SharedSource::new(source.bytes().dupe()) {
         Ok(source) => source,
-        Err(error) => {
-            return host_bzl_complete(Err(HostBzlModuleError::Input(error)), observations);
+        Err(_) => {
+            return host_bzl_complete(
+                Err(HostBzlModuleError::Input(
+                    HostSourceInputError::UnsupportedSourceEncoding {
+                        logical_path: source.logical_path().dupe(),
+                    },
+                )),
+                observations,
+            );
         }
     };
     let source_name = match host_source_name(&source) {
@@ -3077,9 +3162,9 @@ async fn compute_host_bzl_module(
             return host_bzl_complete(Err(HostBzlModuleError::Input(error)), observations);
         }
     };
-    let ast = match AstModule::parse_with_string_encoding(
+    let ast = match AstModule::parse_shared_with_string_encoding(
         &source_name,
-        source_text.to_owned(),
+        shared_source.dupe(),
         &Dialect::Bazel,
         StringEncoding::BazelInternal,
     ) {
@@ -5768,7 +5853,21 @@ fn merge_root_package_observations(
     }
 }
 
-type RootPackageModuleOutcome = Result<FrozenBzlModule, RootPackageLoadDriverOutcome>;
+enum RootPackageModuleCarrier {
+    Host(HostBzlModuleCarrier),
+    External(ExternalBzlModuleCarrier),
+}
+
+impl RootPackageModuleCarrier {
+    fn module(&self) -> &FrozenBzlModule {
+        match self {
+            Self::Host(carrier) => successful_host_bzl_module(carrier),
+            Self::External(carrier) => successful_external_bzl_module(carrier),
+        }
+    }
+}
+
+type RootPackageModuleOutcome = Result<RootPackageModuleCarrier, RootPackageLoadDriverOutcome>;
 
 fn root_package_load_terminal(
     error: RootPackageLoadErrorInner,
@@ -5794,7 +5893,7 @@ async fn load_root_package_host_bzl(
             ))
             .await,
         )
-        .map(|result| Ok((result.as_ref().clone(), PathObservationEpoch::empty()))),
+        .map(|result| Ok((result, PathObservationEpoch::empty()))),
         HostPackageLoadMode::Observed => host_dice_invariant(
             ctx.compute(&HostBzlModuleObservationKey::new(
                 key.workspace.dupe(),
@@ -5803,7 +5902,7 @@ async fn load_root_package_host_bzl(
             .await,
         )
         .map(|value| {
-            value.map(|observed| (observed.result().clone(), observed.observations().dupe()))
+            value.map(|observed| (observed.result.dupe(), observed.observations().dupe()))
         }),
     };
     let (child, incoming) = match child {
@@ -5817,17 +5916,18 @@ async fn load_root_package_host_bzl(
     };
     *observations = merge_root_package_observations(mode, observations.dupe(), &incoming)
         .map_err(|error| SourcePreparationOutcome::Complete(Err(error)))?;
-    child.map_err(|error| {
-        root_package_load_terminal(
+    if let Err(error) = child.as_ref() {
+        return Err(root_package_load_terminal(
             RootPackageLoadErrorInner::Bzl {
                 origin,
                 load: Arc::from(load),
                 label,
-                error: Arc::new(error),
+                error: Arc::new(error.clone()),
             },
             observations,
-        )
-    })
+        ));
+    }
+    Ok(RootPackageModuleCarrier::Host(child))
 }
 
 async fn load_root_package_external_route(
@@ -5946,7 +6046,7 @@ async fn load_root_package_external_bzl(
             Ok(SourcePreparationOutcome::Need(need)) => {
                 return Err(SourcePreparationOutcome::Need(need));
             }
-            Ok(SourcePreparationOutcome::Complete(result)) => result.as_ref().clone(),
+            Ok(SourcePreparationOutcome::Complete(result)) => result,
             Err(error) => {
                 return Err(root_package_load_terminal(
                     RootPackageLoadErrorInner::ExternalInfrastructure {
@@ -5978,7 +6078,7 @@ async fn load_root_package_external_bzl(
                     observed.observations(),
                 )
                 .map_err(|error| SourcePreparationOutcome::Complete(Err(error)))?;
-                observed.result().as_ref().clone()
+                observed.result().dupe()
             }
             Err(error) => {
                 return Err(root_package_load_terminal(
@@ -5991,17 +6091,18 @@ async fn load_root_package_external_bzl(
             }
         },
     };
-    child.map_err(|error| {
-        root_package_load_terminal(
+    if let Err(error) = child.as_ref() {
+        return Err(root_package_load_terminal(
             RootPackageLoadErrorInner::ExternalBzl {
                 origin,
                 load: Arc::from(load),
                 label: canonical,
-                error: Arc::new(error),
+                error: Arc::new(error.clone()),
             },
             observations,
-        )
-    })
+        ));
+    }
+    Ok(RootPackageModuleCarrier::External(child))
 }
 
 async fn load_root_runfiles_repository_mapping(
@@ -6298,15 +6399,13 @@ async fn compute_root_package(
             Ok(mapping) => mapping,
             Err(outcome) => return outcome,
         };
-    // Independently owned evaluator inputs are needed only after every frontier settles.
-    let loaded_modules: Vec<_> = loaded_modules
-        .into_iter()
-        .map(|(load, module)| (load.to_owned(), module))
+    let loaded_module_view: Vec<_> = loaded_modules
+        .iter()
+        .map(|(load, carrier)| (*load, carrier.module()))
         .collect();
-    let source_text = Arc::new(
-        host_source_text(&source)
-            .expect("source-bound syntax already validated UTF-8")
-            .to_owned(),
+    let source_text = HostPackageAttemptSource::Shared(
+        SharedSource::new(source.bytes().dupe())
+            .expect("source-bound syntax already validated UTF-8"),
     );
     let package_dir = source.package_root().as_path().join(key.package.as_str());
     let attempts = evaluate_host_package_attempts_driver(
@@ -6325,12 +6424,13 @@ async fn compute_root_package(
             build_file: source.logical_path().as_path().to_path_buf(),
             source: source_text,
             package_label: CompactString::new(key.package.as_str()),
-            loaded_modules: &loaded_modules,
+            loaded_modules: &loaded_module_view,
             capture_events,
         },
         mode,
         repository_mapping,
         HostGlobBoundaryScope::Root,
+        ModuleArenaDomain::RootBuild,
     )
     .await;
     let (terminal, incoming) = match attempts {
@@ -7111,6 +7211,10 @@ async fn evaluate_repository_package(
             HostGlobBoundaryScope::BuiltinCatalog(key.route.clone()),
         ),
     };
+    let loaded_module_view: Vec<_> = loaded_modules
+        .iter()
+        .map(|(load, module)| (load.as_str(), module))
+        .collect();
     let input = HostPackageAttemptInput {
         repository_features: prepared.repository_features,
         associated_module_metadata: match &key.route {
@@ -7129,9 +7233,9 @@ async fn evaluate_repository_package(
         ),
         package_dir: prepared.logical_package_dir,
         build_file: prepared.logical_build_file,
-        source: prepared.source_text,
+        source: HostPackageAttemptSource::Owned(prepared.source_text),
         package_label: CompactString::new(key.package.as_str()),
-        loaded_modules,
+        loaded_modules: &loaded_module_view,
         capture_events,
     };
     let host_mode = match mode {
@@ -7144,6 +7248,7 @@ async fn evaluate_repository_package(
         host_mode,
         external_runfiles_repository_mapping(&key.route),
         boundary_scope,
+        ModuleArenaDomain::RepositoryBuild,
     )
     .await;
     let (terminal, incoming) = match attempts {
@@ -7996,7 +8101,7 @@ impl Key for PackageLoadKey {
                 let retained_bzl_modules = flattened_lifetime_closure(&loaded_modules);
                 let reachable_loads = retained_bzl_modules
                     .iter()
-                    .map(|entry| entry.identity.clone())
+                    .map(|entry| entry.identity.as_ref().clone())
                     .collect::<Vec<_>>();
                 let load_fingerprint = package_load_fingerprint(&loaded_modules);
                 Ok(recorder.finish_legacy(
@@ -8221,10 +8326,16 @@ fn manifest_fingerprint(
 }
 
 fn package_load_fingerprint<'a>(direct_loads: &'a [(String, FrozenBzlModule)]) -> [u8; 32] {
+    package_module_load_fingerprint(direct_loads.iter().map(|(_, module)| module))
+}
+
+fn package_module_load_fingerprint<'a>(
+    modules: impl ExactSizeIterator<Item = &'a FrozenBzlModule>,
+) -> [u8; 32] {
     let mut hasher = Sha256::new();
     hasher.update(b"slug-v2-package-load-manifest\0");
-    let mut seen_labels = SmallSet::with_capacity(direct_loads.len());
-    for (_, module) in direct_loads {
+    let mut seen_labels = SmallSet::with_capacity(modules.len());
+    for module in modules {
         if seen_labels.insert(&module.manifest.root.label) {
             fingerprint_identity(&mut hasher, &module.manifest.root);
             hasher.update(module.manifest.fingerprint);
@@ -8294,10 +8405,15 @@ pub(crate) fn fingerprint_complete_identity(hasher: &mut Sha256, identity: &BzlM
 }
 
 fn first_seen_direct_roots(loaded_modules: &[(String, FrozenBzlModule)]) -> Vec<BzlModuleIdentity> {
-    let mut seen_labels = SmallSet::with_capacity(loaded_modules.len());
-    loaded_modules
-        .iter()
-        .filter_map(|(_, module)| {
+    first_seen_module_roots(loaded_modules.iter().map(|(_, module)| module))
+}
+
+fn first_seen_module_roots<'a>(
+    modules: impl ExactSizeIterator<Item = &'a FrozenBzlModule>,
+) -> Vec<BzlModuleIdentity> {
+    let mut seen_labels = SmallSet::with_capacity(modules.len());
+    modules
+        .filter_map(|module| {
             seen_labels
                 .insert(&module.manifest.root.label)
                 .then(|| module.manifest.root.clone())
@@ -8308,10 +8424,16 @@ fn first_seen_direct_roots(loaded_modules: &[(String, FrozenBzlModule)]) -> Vec<
 fn package_bzl_call_sources(
     loaded_modules: &[(String, FrozenBzlModule)],
 ) -> Option<Arc<[(CompactString, BzlModuleSourceProvenance)]>> {
+    package_module_call_sources(loaded_modules.iter().map(|(_, module)| module))
+}
+
+fn package_module_call_sources<'a>(
+    modules: impl IntoIterator<Item = &'a FrozenBzlModule>,
+) -> Option<Arc<[(CompactString, BzlModuleSourceProvenance)]>> {
     let mut seen_labels = SmallSet::new();
-    let sources = loaded_modules
-        .iter()
-        .flat_map(|(_, module)| module.manifest.reachable.iter())
+    let sources = modules
+        .into_iter()
+        .flat_map(|module| module.manifest.reachable.iter())
         .filter(|identity| seen_labels.insert(&identity.identity.label))
         .map(|identity| {
             let source = starlark_source_name(identity.identity.source.diagnostic_path().as_ref())
@@ -8340,11 +8462,17 @@ fn flattened_module_lifetime_closure<'a>(
     let mut seen_labels = SmallSet::new();
     let mut entries = Vec::new();
     for loaded_module in loaded_modules {
-        for (identity, module) in loaded_module.lifetime_modules() {
-            if seen_labels.insert(&identity.label) {
+        if seen_labels.insert(&loaded_module.manifest.root.label) {
+            entries.push(FrozenBzlLifetimeEntry {
+                identity: Arc::new(loaded_module.manifest.root.clone()),
+                module: loaded_module.module.dupe(),
+            });
+        }
+        for entry in loaded_module.retained_bzl_modules.iter() {
+            if seen_labels.insert(&entry.identity.label) {
                 entries.push(FrozenBzlLifetimeEntry {
-                    identity: identity.clone(),
-                    module,
+                    identity: Arc::clone(&entry.identity),
+                    module: entry.module.dupe(),
                 });
             }
         }

@@ -63,23 +63,37 @@ fn assert_same_original(left: &FrozenBzlModule, right: &FrozenBzlModule) {
     );
 }
 
-async fn observing_transaction(dice: &Arc<Dice>) -> DiceTransaction {
-    let data = host_bzl_user_data(crate::cycle_detector::bzl_load_cycle_detector(), None);
+async fn observing_transaction(
+    dice: &Arc<Dice>,
+    observer: &Arc<ModuleArenaObserver>,
+) -> DiceTransaction {
+    let mut data = host_bzl_user_data(crate::cycle_detector::bzl_load_cycle_detector(), None);
+    data.data.set(observer.clone());
     dice.updater_with_data(data).commit().await
 }
 
 #[tokio::test]
 async fn original_module_cohort_survives_observation_refresh_and_source_a_b_a() {
     let dice = cohort_dice();
+    let observer = Arc::new(ModuleArenaObserver::new());
     let source_a = child_source(1);
     let source_b = child_source(2);
     let _initial_inputs =
         case_transaction_with_other(&dice, COHORT_MODULE, PARENT, &source_a, OTHER, true, None)
             .await;
-    let mut initial = observing_transaction(&dice).await;
+    let mut initial = observing_transaction(&dice, &observer).await;
     let initial_outcome = compute_observed_module(&mut initial, "ext.bzl").await;
     let first = observed_module(&initial_outcome).result().as_ref().unwrap();
     assert_coherent(first, 1);
+    let initial_allocations = observer.snapshot();
+    assert_eq!(
+        initial_allocations.admitted[crate::ModuleArenaDomain::HostBzl as usize],
+        3
+    );
+    assert_eq!(
+        initial_allocations.admitted[crate::ModuleArenaDomain::ExternalBzl as usize],
+        6
+    );
     let epoch = initial.compute(&PathObservationEpochKey).await.unwrap();
     let changed_demand = PathObservationDemand::new(
         PathObservationNamespace::Host,
@@ -108,7 +122,7 @@ async fn original_module_cohort_survives_observation_refresh_and_source_a_b_a() 
         false,
     )
     .await;
-    let mut refreshed = observing_transaction(&dice).await;
+    let mut refreshed = observing_transaction(&dice, &observer).await;
     let refreshed_outcome = compute_observed_module(&mut refreshed, "ext.bzl").await;
     let refreshed_carrier = observed_module(&refreshed_outcome);
     assert!(Arc::ptr_eq(
@@ -122,14 +136,24 @@ async fn original_module_cohort_survives_observation_refresh_and_source_a_b_a() 
     let refreshed_module = refreshed_carrier.result().as_ref().unwrap();
     assert_coherent(refreshed_module, 1);
     assert_same_original(first, refreshed_module);
+    assert_eq!(observer.snapshot(), initial_allocations);
 
     let _changed_inputs =
         case_transaction_with_other(&dice, COHORT_MODULE, PARENT, &source_b, OTHER, true, None)
             .await;
-    let mut changed = observing_transaction(&dice).await;
+    let mut changed = observing_transaction(&dice, &observer).await;
     let changed_outcome = compute_observed_module(&mut changed, "ext.bzl").await;
     let changed_module = observed_module(&changed_outcome).result().as_ref().unwrap();
     assert_coherent(changed_module, 2);
+    let changed_allocations = observer.snapshot();
+    assert_eq!(
+        changed_allocations.admitted[crate::ModuleArenaDomain::HostBzl as usize],
+        6
+    );
+    assert_eq!(
+        changed_allocations.admitted[crate::ModuleArenaDomain::ExternalBzl as usize],
+        6
+    );
     assert!(!HostBzlModuleObservationKey::equality(
         &initial_outcome,
         &changed_outcome
@@ -153,7 +177,7 @@ async fn original_module_cohort_survives_observation_refresh_and_source_a_b_a() 
         None,
     )
     .await;
-    let mut restored = observing_transaction(&dice).await;
+    let mut restored = observing_transaction(&dice, &observer).await;
     let restored_outcome = compute_observed_module(&mut restored, "ext.bzl").await;
     let restored_module = observed_module(&restored_outcome)
         .result()
@@ -161,6 +185,7 @@ async fn original_module_cohort_survives_observation_refresh_and_source_a_b_a() 
         .unwrap();
     assert_coherent(restored_module, 1);
     assert_same_original(first, restored_module);
+    assert_eq!(observer.snapshot(), changed_allocations);
     assert!(HostBzlModuleObservationKey::equality(
         &initial_outcome,
         &restored_outcome
@@ -207,9 +232,20 @@ async fn ordinary_bzlmod_children_receive_original_exports_with_distinct_native_
     for observed in [false, true] {
         let dice = cohort_dice();
         let _inputs = case_transaction(&dice, COHORT_MODULE, PARENT, CHILD, true, None).await;
-        let mut tx = observing_transaction(&dice).await;
+        let observer = Arc::new(ModuleArenaObserver::new());
+        let mut tx = observing_transaction(&dice, &observer).await;
         let build = load_ordinary_mode(&mut tx, observed, false).await;
+        let before = observer.snapshot();
+        assert_eq!(
+            before.admitted[crate::ModuleArenaDomain::ExternalBzl as usize],
+            6
+        );
         let bzlmod = load_ordinary_mode(&mut tx, observed, true).await;
+        assert_eq!(
+            observer.snapshot().admitted[crate::ModuleArenaDomain::ExternalBzl as usize],
+            before.admitted[crate::ModuleArenaDomain::ExternalBzl as usize],
+            "ordinary modes reuse actual builtin semantic producers"
+        );
         let consumer = Module::new();
         for (module, mode) in [(&build, false), (&bzlmod, true)] {
             assert_eq!(
@@ -255,6 +291,10 @@ async fn ordinary_bzlmod_children_receive_original_exports_with_distinct_native_
         let restored = load_ordinary_mode(&mut tx, observed, true).await;
         assert_eq!(owner(&bzlmod), owner(&restored));
         assert!(original(&bzlmod, "OWN", &consumer).ptr_eq(original(&restored, "OWN", &consumer)));
+        assert_eq!(
+            observer.snapshot().admitted[crate::ModuleArenaDomain::ExternalBzl as usize],
+            6
+        );
     }
 }
 

@@ -542,6 +542,8 @@ pub struct WorkspaceRuntime {
     request_revision: Arc<super::request_revision::RequestRevisionRuntime>,
     #[cfg(test)]
     activation_audit: Option<Arc<ExternalQueryActivationAudit>>,
+    #[cfg(test)]
+    module_arena_observer: Option<Arc<slug_loading_v2::ModuleArenaObserver>>,
     #[cfg(feature = "native-probe-observer")]
     probe_observer: Option<Arc<super::probe_observer::Observer>>,
 }
@@ -6281,6 +6283,8 @@ impl WorkspaceRuntime {
             request_revision,
             #[cfg(test)]
             activation_audit: None,
+            #[cfg(test)]
+            module_arena_observer: None,
             #[cfg(feature = "native-probe-observer")]
             probe_observer: None,
         })
@@ -6323,6 +6327,10 @@ impl WorkspaceRuntime {
         data.data
             .set(self.image_resources.descriptor_budget().clone());
         data.data.set(self.scratch_resources.clone());
+        #[cfg(test)]
+        if let Some(observer) = &self.module_arena_observer {
+            data.data.set(observer.clone());
+        }
         #[cfg(feature = "native-probe-observer")]
         if let Some(observer) = self.probe_observer.as_ref() {
             data.tracker = observer.clone();
@@ -12142,9 +12150,27 @@ top = rule(implementation = _top, attrs = {"child": attr.label()})
     #[test]
     fn runtime_user_data_factory_installs_one_passive_or_eventful_tracker() {
         let workspace = tempfile::tempdir().unwrap();
-        let runtime = test_runtime(workspace.path()).unwrap();
+        let mut runtime = test_runtime(workspace.path()).unwrap();
+        let absent = runtime.user_computation_data(None).unwrap();
+        assert!(
+            absent
+                .data
+                .get_opt::<Arc<slug_loading_v2::ModuleArenaObserver>>()
+                .is_none()
+        );
+        drop(absent);
+        let observer = Arc::new(slug_loading_v2::ModuleArenaObserver::new());
+        let weak = Arc::downgrade(&observer);
+        runtime.module_arena_observer = Some(observer.clone());
         runtime.runtime.block_on(async {
             let passive = runtime.user_computation_data(None).unwrap();
+            assert!(Arc::ptr_eq(
+                passive
+                    .data
+                    .get_opt::<Arc<slug_loading_v2::ModuleArenaObserver>>()
+                    .unwrap(),
+                &observer,
+            ));
             assert!(passive.activation_tracker.is_some());
             assert!(
                 passive
@@ -12173,6 +12199,10 @@ top = rule(implementation = _top, attrs = {"child": attr.label()})
             assert!(eventful.data.get::<CaptureEvaluationEvents>().is_ok());
             attempt.finish_suppressed().unwrap();
         });
+        drop(runtime);
+        assert_eq!(Arc::strong_count(&observer), 1);
+        drop(observer);
+        assert!(weak.upgrade().is_none());
     }
 
     #[test]

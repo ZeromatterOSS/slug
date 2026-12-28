@@ -545,8 +545,8 @@ pub(crate) struct DefGen<V> {
     /// This is a copy of `DefInfo.parameter_captures`.
     parameter_captures: FrozenRef<'static, [LocalSlotId]>,
     // The types of the parameters.
-    // (Sparse indexed array, (0, argm T) implies parameter 0 named arg must have type T).
-    parameter_types: Vec<(LocalSlotId, String, TypeCompiled<FrozenValue>)>,
+    // Sparse indexed types; parameter names belong to def_info.used at the same slot.
+    parameter_types: Box<[(LocalSlotId, TypeCompiled<FrozenValue>)]>,
     pub(crate) return_type: Option<TypeCompiled<FrozenValue>>, // The return type annotation for the function
     /// Data created during function compilation but before function instantiation.
     /// `DefInfo` can be shared by multiple `def` instances, for example,
@@ -555,7 +555,7 @@ pub(crate) struct DefGen<V> {
     /// Any variables captured from the outer scope (nested def/lambda).
     /// Values are either [`Value`] or [`FrozenValue`] pointing respectively to
     /// [`ValueCaptured`] or [`FrozenValueCaptured`].
-    captured: Vec<V>,
+    captured: Box<[V]>,
     // Important to ignore these field as it probably references DefGen in a cycle
     #[derivative(Debug = "ignore")]
     /// A reference to the module where the function is defined after the module has been frozen.
@@ -575,8 +575,8 @@ impl<V> DefGen<V> {
     pub(crate) fn inspection_parameter_annotation(&self, index: usize) -> Option<FrozenValue> {
         self.parameter_types
             .iter()
-            .find(|(slot, _, _)| slot.0 as usize == index)
-            .map(|(_, _, ty)| ty.to_inner())
+            .find(|(slot, _)| slot.0 as usize == index)
+            .map(|(_, ty)| ty.to_inner())
     }
 }
 
@@ -594,7 +594,7 @@ starlark_complex_values!(Def);
 impl<'v> Def<'v> {
     pub(crate) fn new(
         parameters: ParametersSpec<Value<'v>>,
-        parameter_types: Vec<(LocalSlotId, String, TypeCompiled<FrozenValue>)>,
+        parameter_types: Vec<(LocalSlotId, TypeCompiled<FrozenValue>)>,
         return_type: Option<TypeCompiled<FrozenValue>>,
         stmt: FrozenRef<'static, DefInfo>,
         eval: &mut Evaluator<'v, '_, '_>,
@@ -602,7 +602,8 @@ impl<'v> Def<'v> {
         let captured = stmt
             .parent
             .as_ref()
-            .map(|copy| eval.clone_slot_capture(copy, &stmt));
+            .map(|copy| eval.clone_slot_capture(copy, &stmt))
+            .into_boxed_slice();
         Ok(eval.heap().alloc(Self {
             symbol: eval
                 .function_symbols
@@ -610,7 +611,7 @@ impl<'v> Def<'v> {
                 .map_err(crate::Error::into_anyhow)?,
             parameters,
             parameter_captures: stmt.parameter_captures,
-            parameter_types,
+            parameter_types: parameter_types.into_boxed_slice(),
             return_type,
             captured,
             module: AtomicFrozenRefOption::new(eval.top_frame_def_frozen_module(false)?),
@@ -627,7 +628,7 @@ impl<'v> Freeze for Def<'v> {
         let parameters = self.parameters.freeze(freezer)?;
         let parameter_types = self.parameter_types.freeze(freezer)?;
         let return_type = self.return_type.freeze(freezer)?;
-        let captured = self.captured.try_map(|x| x.freeze(freezer))?;
+        let captured = self.captured.freeze(freezer)?;
         let module = AtomicFrozenRefOption::new(self.module.load_relaxed());
         Ok(FrozenDef {
             symbol: self.symbol,
@@ -693,7 +694,7 @@ where
 
     fn documentation(&self) -> DocItem {
         let mut parameter_types = vec![Ty::any(); self.parameters.len()];
-        for (idx, _, ty) in &self.parameter_types {
+        for (idx, ty) in &self.parameter_types {
             // Local slot number for parameter is the same as parameter index.
             parameter_types[idx.0 as usize] = ty.as_ty().clone();
         }
@@ -739,12 +740,12 @@ where
         } else {
             None
         };
-        for (i, arg_name, ty) in &self.parameter_types {
+        for (i, ty) in &self.parameter_types {
             match eval.current_frame.get_slot(i.to_captured_or_not()) {
                 None => {
                     panic!("Not allowed optional unassigned with type annotations on them")
                 }
-                Some(v) => ty.check_type(v, Some(arg_name))?,
+                Some(v) => ty.check_type(v, Some(self.def_info.used[i.0 as usize].as_str()))?,
             }
         }
         if let Some(start) = start {

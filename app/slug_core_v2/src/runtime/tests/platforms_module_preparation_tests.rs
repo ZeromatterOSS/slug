@@ -26,6 +26,520 @@ use crate::runtime::materialization_diagnostic::MATERIALIZATION_MARKER_BYTES;
 use crate::runtime::materialization_diagnostic::MaterializationDiagnostic;
 use crate::runtime::materialization_diagnostic::MaterializationWriter;
 
+#[cfg(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64"))]
+#[path = "platforms_module_preparation_tests/allocation_callsites.rs"]
+mod allocation_callsites;
+
+#[cfg(target_os = "linux")]
+mod allocation_diagnostics {
+    use std::alloc::GlobalAlloc;
+    use std::alloc::Layout;
+    use std::alloc::System;
+    use std::io::Write;
+    use std::io::{self};
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::Ordering;
+    use std::thread::JoinHandle;
+    use std::thread::{self};
+    use std::time::Duration;
+
+    use slug_loading_v2::ModuleArenaObserver;
+    use slug_loading_v2::ModuleArenaSnapshot;
+    use slug_loading_v2::SourceParseAllocationSample;
+    use slug_loading_v2::SourceParseSnapshot;
+
+    static LIVE: AtomicUsize = AtomicUsize::new(0);
+    static PEAK: AtomicUsize = AtomicUsize::new(0);
+    static ALIGN_ONE: AtomicUsize = AtomicUsize::new(0);
+    static INVALID: AtomicBool = AtomicBool::new(false);
+
+    pub(super) fn source_parse_sample() -> SourceParseAllocationSample {
+        SourceParseAllocationSample {
+            rust_live_bytes: LIVE.load(Ordering::Relaxed),
+            rust_observed_peak_bytes: PEAK.load(Ordering::Relaxed),
+            align1_live_bytes: ALIGN_ONE.load(Ordering::Relaxed),
+            valid: !INVALID.load(Ordering::Relaxed),
+        }
+    }
+
+    pub(super) fn write_parse_layout() {
+        use starlark::syntax::ast::AstArgumentP;
+        use starlark::syntax::ast::AstExprP;
+        use starlark::syntax::ast::AstNoPayload;
+        use starlark::syntax::ast::AstStmtP;
+        println!(
+            "WP1200_PARSE_LAYOUT expr={} argument={} stmt={}",
+            std::mem::size_of::<AstExprP<AstNoPayload>>(),
+            std::mem::size_of::<AstArgumentP<AstNoPayload>>(),
+            std::mem::size_of::<AstStmtP<AstNoPayload>>(),
+        );
+    }
+
+    // Test-only requested Rust bytes, excluding allocator/foreign/stack overhead.
+    // Process-wide counters are never reset; alignment1 includes every such request,
+    // including harness/sampler allocations, not just strings. Separate snapshots
+    // and realloc transitions are not a heap census.
+    struct CountedSystem;
+
+    #[global_allocator]
+    static ALLOCATOR: CountedSystem = CountedSystem;
+
+    fn allocated(size: usize, align: usize) {
+        let (live, overflow) = LIVE
+            .fetch_add(size, Ordering::Relaxed)
+            .overflowing_add(size);
+        if overflow {
+            INVALID.store(true, Ordering::Relaxed);
+        }
+        PEAK.fetch_max(live, Ordering::Relaxed);
+        if align == 1 {
+            let (_, overflow) = ALIGN_ONE
+                .fetch_add(size, Ordering::Relaxed)
+                .overflowing_add(size);
+            if overflow {
+                INVALID.store(true, Ordering::Relaxed);
+            }
+        }
+    }
+
+    fn deallocated(size: usize, align: usize) {
+        if LIVE.fetch_sub(size, Ordering::Relaxed) < size {
+            INVALID.store(true, Ordering::Relaxed);
+        }
+        if align == 1 && ALIGN_ONE.fetch_sub(size, Ordering::Relaxed) < size {
+            INVALID.store(true, Ordering::Relaxed);
+        }
+    }
+
+    // SAFETY: every pointer/layout/result is delegated unchanged to System.
+    // Bookkeeping remains atomic-only. The explicitly enabled GNU test hook uses
+    // warmed bounded C backtrace under its separate no-Rust-unwind/recursion contract.
+    unsafe impl GlobalAlloc for CountedSystem {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            let pointer = unsafe { System.alloc(layout) };
+            if !pointer.is_null() {
+                allocated(layout.size(), layout.align());
+                #[cfg(all(target_env = "gnu", target_arch = "x86_64"))]
+                super::allocation_callsites::record(
+                    0,
+                    0,
+                    layout.size(),
+                    layout.align(),
+                    LIVE.load(Ordering::Relaxed),
+                );
+            }
+            pointer
+        }
+
+        unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+            let pointer = unsafe { System.alloc_zeroed(layout) };
+            if !pointer.is_null() {
+                allocated(layout.size(), layout.align());
+                #[cfg(all(target_env = "gnu", target_arch = "x86_64"))]
+                super::allocation_callsites::record(
+                    1,
+                    0,
+                    layout.size(),
+                    layout.align(),
+                    LIVE.load(Ordering::Relaxed),
+                );
+            }
+            pointer
+        }
+
+        unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
+            unsafe { System.dealloc(pointer, layout) };
+            deallocated(layout.size(), layout.align());
+        }
+
+        unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+            let result = unsafe { System.realloc(pointer, layout, size) };
+            if !result.is_null() {
+                deallocated(layout.size(), layout.align());
+                allocated(size, layout.align());
+                #[cfg(all(target_env = "gnu", target_arch = "x86_64"))]
+                super::allocation_callsites::record(
+                    2,
+                    layout.size(),
+                    size,
+                    layout.align(),
+                    LIVE.load(Ordering::Relaxed),
+                );
+            }
+            result
+        }
+    }
+
+    // Copy the fixed scalar snapshot first; no observer lock is held during IO.
+    fn write_snapshot(
+        output: &mut impl Write,
+        snapshot: &ModuleArenaSnapshot,
+        cursor: &mut usize,
+        sample: usize,
+    ) -> io::Result<()> {
+        for row in &snapshot.records[*cursor..snapshot.len] {
+            writeln!(
+                output,
+                "WP1186_ARENA row={} domain={} attempt={} phase={} disposition={} mutable_present={} mutable_allocated={} mutable_available={} frozen_allocated={} frozen_available={}",
+                row.ordinal,
+                row.domain as u8,
+                row.attempt,
+                row.phase as u8,
+                row.disposition as u8,
+                u8::from(row.mutable_present),
+                row.mutable_allocated,
+                row.mutable_available,
+                row.frozen_allocated,
+                row.frozen_available,
+            )?;
+            *cursor += 1;
+        }
+        writeln!(
+            output,
+            "WP1186_ARENA_QUOTA sample={sample} admitted0={} admitted1={} admitted2={} admitted3={} omitted0={} omitted1={} omitted2={} omitted3={} overflow={}",
+            snapshot.admitted[0],
+            snapshot.admitted[1],
+            snapshot.admitted[2],
+            snapshot.admitted[3],
+            snapshot.omitted[0],
+            snapshot.omitted[1],
+            snapshot.omitted[2],
+            snapshot.omitted[3],
+            u8::from(snapshot.overflow),
+        )
+    }
+
+    fn write_parse_snapshot(
+        output: &mut impl Write,
+        snapshot: &SourceParseSnapshot,
+        cursor: &mut usize,
+        sample: usize,
+    ) -> io::Result<()> {
+        for row in &snapshot.records[*cursor..snapshot.len] {
+            writeln!(
+                output,
+                "WP1200_PARSE row={} domain={} attempt={} source_bytes={} phase={} disposition={} rust_live_bytes={} rust_observed_peak_bytes={} align1_live_bytes={} valid={}",
+                row.ordinal,
+                row.domain as u8,
+                row.attempt,
+                row.source_bytes,
+                row.phase as u8,
+                row.disposition as u8,
+                row.sample.rust_live_bytes,
+                row.sample.rust_observed_peak_bytes,
+                row.sample.align1_live_bytes,
+                u8::from(row.sample.valid),
+            )?;
+            *cursor += 1;
+        }
+        writeln!(
+            output,
+            "WP1200_PARSE_QUOTA sample={sample} admitted0={} admitted1={} admitted2={} admitted3={} admitted4={} small0={} small1={} small2={} small3={} small4={} omitted0={} omitted1={} omitted2={} omitted3={} omitted4={} overflow={}",
+            snapshot.admitted[0],
+            snapshot.admitted[1],
+            snapshot.admitted[2],
+            snapshot.admitted[3],
+            snapshot.admitted[4],
+            snapshot.small_omitted[0],
+            snapshot.small_omitted[1],
+            snapshot.small_omitted[2],
+            snapshot.small_omitted[3],
+            snapshot.small_omitted[4],
+            snapshot.quota_omitted[0],
+            snapshot.quota_omitted[1],
+            snapshot.quota_omitted[2],
+            snapshot.quota_omitted[3],
+            snapshot.quota_omitted[4],
+            u8::from(snapshot.overflow),
+        )
+    }
+
+    fn drain(
+        observer: &ModuleArenaObserver,
+        cursor: &mut usize,
+        parse_cursor: &mut usize,
+        sample: usize,
+    ) -> io::Result<()> {
+        let snapshot = observer.snapshot();
+        write_snapshot(&mut io::stdout().lock(), &snapshot, cursor, sample)?;
+        if let Some(snapshot) = observer.source_parse_snapshot() {
+            write_parse_snapshot(&mut io::stdout().lock(), &snapshot, parse_cursor, sample)?;
+        }
+        Ok(())
+    }
+
+    pub(super) struct Sampler {
+        stop: Arc<AtomicBool>,
+        observer: Arc<ModuleArenaObserver>,
+        thread: Option<JoinHandle<(usize, usize, u8)>>,
+        callsite_cursor: u8,
+        profiled: bool,
+        #[cfg(all(target_env = "gnu", target_arch = "x86_64"))]
+        callsite_guard: Option<super::allocation_callsites::Guard>,
+        cursor: usize,
+        parse_cursor: usize,
+        joined: bool,
+        finalized: bool,
+    }
+
+    impl Sampler {
+        pub(super) fn start(observer: Arc<ModuleArenaObserver>) -> Self {
+            Self::start_inner(observer, false)
+        }
+
+        pub(super) fn start_profiled(observer: Arc<ModuleArenaObserver>) -> Self {
+            #[cfg(all(target_env = "gnu", target_arch = "x86_64"))]
+            {
+                let guard = super::allocation_callsites::Guard::start();
+                let mut sampler = Self::start_inner(observer, true);
+                sampler.callsite_guard = Some(guard);
+                sampler
+            }
+            #[cfg(not(all(target_env = "gnu", target_arch = "x86_64")))]
+            Self::start(observer)
+        }
+
+        fn start_inner(observer: Arc<ModuleArenaObserver>, profiled: bool) -> Self {
+            let stop = Arc::new(AtomicBool::new(false));
+            let worker_stop = stop.clone();
+            let worker_observer = observer.clone();
+            let thread = thread::Builder::new()
+                .stack_size(128 << 10)
+                .spawn(move || {
+                    let mut cursor = 0;
+                    let mut parse_cursor = 0;
+                    #[allow(unused_mut)]
+                    let mut callsite_cursor = 0;
+                    for sample in 0..256 {
+                        if worker_stop.load(Ordering::Acquire) {
+                            break;
+                        }
+                        println!(
+                            "WP1181_ALLOC sample={sample} rust_live_bytes={} rust_observed_peak_bytes={} align1_live_bytes={} valid={}",
+                            LIVE.load(Ordering::Relaxed),
+                            PEAK.load(Ordering::Relaxed),
+                            ALIGN_ONE.load(Ordering::Relaxed),
+                            !INVALID.load(Ordering::Relaxed),
+                        );
+                        drain(&worker_observer, &mut cursor, &mut parse_cursor, sample)
+                            .expect("bounded arena diagnostic output");
+                        #[cfg(all(target_env = "gnu", target_arch = "x86_64"))]
+                        if profiled {
+                            super::allocation_callsites::drain(&mut io::stdout().lock(), &mut callsite_cursor, sample)
+                                .expect("bounded callsite diagnostic output");
+                        }
+                        // Requested delay can wake spuriously; sample is an ordinal, not time.
+                        thread::park_timeout(Duration::from_millis(100));
+                    }
+                    (cursor, parse_cursor, callsite_cursor)
+                })
+                // Spawn/join failures are diagnostic prerequisites, not producer failures.
+                .expect("bounded allocation sampler starts");
+            Self {
+                stop,
+                observer,
+                thread: Some(thread),
+                callsite_cursor: 0,
+                profiled,
+                #[cfg(all(target_env = "gnu", target_arch = "x86_64"))]
+                callsite_guard: None,
+                cursor: 0,
+                parse_cursor: 0,
+                joined: false,
+                finalized: false,
+            }
+        }
+
+        fn stop_and_join(&mut self) -> thread::Result<()> {
+            #[cfg(all(target_env = "gnu", target_arch = "x86_64"))]
+            drop(self.callsite_guard.take());
+            self.stop.store(true, Ordering::Release);
+            if let Some(thread) = self.thread.take() {
+                thread.thread().unpark();
+                (self.cursor, self.parse_cursor, self.callsite_cursor) = thread.join()?;
+                self.joined = true;
+            }
+            Ok(())
+        }
+
+        fn final_drain(&mut self) -> io::Result<()> {
+            if self.joined && !self.finalized {
+                self.finalized = true;
+                // The request runtime already dropped before this joining owner runs.
+                // This also drains records published after the256-tick loop exhausted.
+                drain(
+                    &self.observer,
+                    &mut self.cursor,
+                    &mut self.parse_cursor,
+                    256,
+                )?;
+                #[cfg(all(target_env = "gnu", target_arch = "x86_64"))]
+                if self.profiled {
+                    super::allocation_callsites::drain(
+                        &mut io::stdout().lock(),
+                        &mut self.callsite_cursor,
+                        256,
+                    )?;
+                }
+            }
+            Ok(())
+        }
+
+        pub(super) fn finish(mut self) {
+            self.stop_and_join().expect("allocation sampler joined");
+            self.final_drain().expect("final arena diagnostic output");
+        }
+    }
+
+    impl Drop for Sampler {
+        fn drop(&mut self) {
+            // Do not replace a body panic or fabricate a cursor after a worker panic.
+            if self.stop_and_join().is_ok() {
+                let _ = self.final_drain();
+            }
+        }
+    }
+
+    pub(super) fn verify_drain_and_retirement() {
+        #[cfg(all(target_env = "gnu", target_arch = "x86_64"))]
+        super::allocation_callsites::verify();
+        use slug_loading_v2::ModuleArenaDisposition;
+        use slug_loading_v2::ModuleArenaDomain;
+        use slug_loading_v2::ModuleArenaPhase;
+        use slug_loading_v2::ModuleArenaRecord;
+        let row = ModuleArenaRecord {
+            ordinal: 0,
+            domain: ModuleArenaDomain::ExternalBzl,
+            attempt: 31,
+            phase: ModuleArenaPhase::BeforeEval,
+            disposition: ModuleArenaDisposition::Unknown,
+            mutable_present: true,
+            mutable_allocated: usize::MAX,
+            mutable_available: usize::MAX,
+            frozen_allocated: usize::MAX,
+            frozen_available: usize::MAX,
+        };
+        let mut snapshot = ModuleArenaSnapshot {
+            records: [row; 192],
+            len: 1,
+            admitted: [8, 32, 8, 16],
+            omitted: [usize::MAX; 4],
+            overflow: true,
+        };
+        let mut output = Vec::new();
+        let mut cursor = 0;
+        write_snapshot(&mut output, &snapshot, &mut cursor, 255).unwrap();
+        let text = std::str::from_utf8(&output).unwrap();
+        assert_eq!(cursor, 1);
+        assert!(text.lines().all(|line| line.len() + 1 <= 254));
+        assert!(text.starts_with(
+            "WP1186_ARENA row=0 domain=1 attempt=31 phase=0 disposition=0 mutable_present=1 "
+        ));
+        output.clear();
+        // Dense phases arriving after a previous snapshot must drain exactly once.
+        snapshot.len = 2;
+        snapshot.records[1].ordinal = 1;
+        snapshot.records[1].phase = ModuleArenaPhase::AfterEval;
+        snapshot.records[1].disposition = ModuleArenaDisposition::Error;
+        write_snapshot(&mut output, &snapshot, &mut cursor, 256).unwrap();
+        assert_eq!(cursor, 2);
+        assert_eq!(
+            std::str::from_utf8(&output)
+                .unwrap()
+                .lines()
+                .filter(|line| line.starts_with("WP1186_ARENA "))
+                .count(),
+            1
+        );
+        output.clear();
+        write_snapshot(&mut output, &snapshot, &mut cursor, 256).unwrap();
+        assert!(
+            !std::str::from_utf8(&output)
+                .unwrap()
+                .contains("WP1186_ARENA ")
+        );
+
+        use slug_loading_v2::SourceParseDomain;
+        use slug_loading_v2::SourceParsePhase;
+        use slug_loading_v2::SourceParseRecord;
+        let parse_row = SourceParseRecord {
+            ordinal: 0,
+            domain: SourceParseDomain::RootDiscovery,
+            attempt: 7,
+            source_bytes: usize::MAX,
+            phase: SourceParsePhase::BeforeParse,
+            disposition: ModuleArenaDisposition::Unknown,
+            sample: SourceParseAllocationSample {
+                rust_live_bytes: usize::MAX,
+                rust_observed_peak_bytes: usize::MAX,
+                align1_live_bytes: usize::MAX,
+                valid: true,
+            },
+        };
+        let mut parse_snapshot = SourceParseSnapshot {
+            records: [parse_row; 96],
+            len: 1,
+            admitted: [8, 8, 16, 2, 2],
+            small_omitted: [usize::MAX; 5],
+            quota_omitted: [usize::MAX; 5],
+            overflow: true,
+        };
+        let mut parse_cursor = 0;
+        output.clear();
+        write_parse_snapshot(&mut output, &parse_snapshot, &mut parse_cursor, 255).unwrap();
+        assert_eq!(parse_cursor, 1);
+        assert!(
+            std::str::from_utf8(&output)
+                .unwrap()
+                .lines()
+                .all(|line| line.len() + 1 <= 512)
+        );
+        parse_snapshot.len = 2;
+        parse_snapshot.records[1].ordinal = 1;
+        parse_snapshot.records[1].phase = SourceParsePhase::AfterParse;
+        parse_snapshot.records[1].disposition = ModuleArenaDisposition::Error;
+        parse_snapshot.records[1].sample.valid = false;
+        output.clear();
+        write_parse_snapshot(&mut output, &parse_snapshot, &mut parse_cursor, 256).unwrap();
+        assert_eq!(parse_cursor, 2);
+        assert!(std::str::from_utf8(&output).unwrap().contains("valid=0\n"));
+        output.clear();
+        write_parse_snapshot(&mut output, &parse_snapshot, &mut parse_cursor, 256).unwrap();
+        assert!(
+            !std::str::from_utf8(&output)
+                .unwrap()
+                .contains("WP1200_PARSE ")
+        );
+        let parse_observer = Arc::new(ModuleArenaObserver::with_source_parse_sampler(
+            source_parse_sample,
+        ));
+        let parse_weak = Arc::downgrade(&parse_observer);
+        Sampler::start(parse_observer.clone()).finish();
+        assert_eq!(Arc::strong_count(&parse_observer), 1);
+        drop(parse_observer);
+        assert!(parse_weak.upgrade().is_none());
+
+        let observer = Arc::new(ModuleArenaObserver::new());
+        let weak = Arc::downgrade(&observer);
+        Sampler::start(observer.clone()).finish();
+        assert_eq!(Arc::strong_count(&observer), 1);
+        {
+            let _sampler = Sampler::start(observer.clone());
+        }
+        assert_eq!(Arc::strong_count(&observer), 1);
+        drop(observer);
+        assert!(weak.upgrade().is_none());
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn module_arena_sampler_drains_and_retires() {
+    allocation_diagnostics::verify_drain_and_retirement();
+}
+
 #[cfg(feature = "native-probe-observer")]
 #[path = "platforms_module_preparation_tests/runtime_activity.rs"]
 mod runtime_activity;
@@ -3527,6 +4041,14 @@ fn observe_native_command(
     registry_choice: RegistryChoice,
     command: CommandChoice,
 ) {
+    observe_native_command_inner(mode, registry_choice, command, None);
+}
+fn observe_native_command_inner(
+    mode: ModuleMode,
+    registry_choice: RegistryChoice,
+    command: CommandChoice,
+    module_arena_observer: Option<Arc<slug_loading_v2::ModuleArenaObserver>>,
+) {
     phase("baseline");
     let host_directory_requested = match std::env::var("SLUG_NATIVE_PLATFORMS_HOST_DIRECTORY") {
         Ok(value) if value == "true" => true,
@@ -3880,11 +4402,18 @@ fn observe_native_command(
     } else {
         (None, None)
     };
+    // Declared after runtime: unwind disables capture before runtime destruction.
+    // Earlier scratch locals can still drop first on panic; no cleanup-owner claim.
+    #[cfg(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64"))]
+    let _callsite_teardown = allocation_callsites::teardown_guard();
     #[cfg(feature = "native-probe-observer")]
     construction.finish();
     #[cfg(feature = "native-probe-observer")]
     if let Some(runtime) = &mut runtime {
         activity.attach(runtime);
+    }
+    if let Some(runtime) = &mut runtime {
+        runtime.module_arena_observer = module_arena_observer;
     }
     let budgets = runtime.as_mut().map(|runtime| {
         let descriptor = slug_workspace_v2::ImageDescriptorBudget::new(16 << 20);
@@ -4186,6 +4715,8 @@ fn observe_native_command(
         .copy_counts_for_test()
         .write(&mut std::io::stdout().lock())
         .unwrap();
+    #[cfg(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64"))]
+    allocation_callsites::disable();
     drop(outcome);
     drop(constructor_error);
     drop(milestones);

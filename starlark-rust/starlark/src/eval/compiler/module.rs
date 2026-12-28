@@ -220,15 +220,21 @@ impl<'v> Compiler<'v, '_, '_, '_> {
             ));
         }
 
-        let stmt = self
+        let compiled = self
             .module_top_level_stmt(stmt)
             .map_err(|e| e.into_eval_exception())?;
-        let bc = stmt.as_bc(
+        // Lowered IR owns its values and spans; retire syntax before bytecode
+        // construction. Keep definitions for dynamically enabled final typechecking.
+        if !matches!(stmt.node, StmtP::Def(_)) {
+            stmt.node = StmtP::Pass;
+        }
+        let bc = compiled.as_bc(
             &self.compile_context(false),
             local_names,
             0,
             self.eval.module_env.frozen_heap(),
         );
+        drop(compiled);
         // We don't preserve locals between top level statements.
         // That is OK for now: the only locals used in module evaluation
         // are comprehension bindings.

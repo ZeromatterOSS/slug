@@ -28,6 +28,7 @@ use lalrpop_util as lu;
 use crate::codemap::CodeMap;
 use crate::codemap::FileSpan;
 use crate::codemap::Pos;
+use crate::codemap::SharedSource;
 use crate::codemap::Span;
 use crate::codemap::Spanned;
 use crate::dialect::StringEncoding;
@@ -280,6 +281,31 @@ impl AstModule {
                 LexerStringEncoding::BazelInternal,
             ),
         };
+        Self::parse_with_codemap(codemap, dialect, lexer_string_encoding, typecheck)
+    }
+
+    /// Parse checked shared UTF-8 bytes without copying their complete source body.
+    pub fn parse_shared_with_string_encoding(
+        filename: &str,
+        content: SharedSource,
+        dialect: &Dialect,
+        string_encoding: StringEncoding,
+    ) -> crate::Result<Self> {
+        let typecheck = content.as_str().contains("@starlark-rust: typecheck");
+        let (byte_columns, lexer_string_encoding) = match string_encoding {
+            StringEncoding::Unicode => (false, LexerStringEncoding::Unicode),
+            StringEncoding::BazelInternal => (true, LexerStringEncoding::BazelInternal),
+        };
+        let codemap = CodeMap::new_shared(filename.to_owned(), content, byte_columns);
+        Self::parse_with_codemap(codemap, dialect, lexer_string_encoding, typecheck)
+    }
+
+    fn parse_with_codemap(
+        codemap: CodeMap,
+        dialect: &Dialect,
+        lexer_string_encoding: LexerStringEncoding,
+        typecheck: bool,
+    ) -> crate::Result<Self> {
         let lexer = Lexer::new_with_string_encoding(
             codemap.source(),
             dialect,
@@ -447,6 +473,91 @@ impl AstModule {
 mod tests {
     use crate::slice_vec_ext::SliceExt;
     use crate::syntax::grammar_tests;
+
+    #[test]
+    fn test_shared_source_parse_identity_and_diagnostics() {
+        use std::sync::Arc;
+
+        use super::*;
+
+        let text = "load(':one.bzl', 'ONE')\nvalue = 'é雪'\n";
+        for encoding in [StringEncoding::Unicode, StringEncoding::BazelInternal] {
+            let bytes: Arc<[u8]> = Arc::from(text.as_bytes());
+            let source = SharedSource::new(bytes.dupe()).unwrap();
+            let shared = AstModule::parse_shared_with_string_encoding(
+                "source.star",
+                source.dupe(),
+                &Dialect::Bazel,
+                encoding,
+            )
+            .unwrap();
+            let second = AstModule::parse_shared_with_string_encoding(
+                "source.star",
+                source,
+                &Dialect::Bazel,
+                encoding,
+            )
+            .unwrap();
+            let owned = AstModule::parse_with_string_encoding(
+                "source.star",
+                text.to_owned(),
+                &Dialect::Bazel,
+                encoding,
+            )
+            .unwrap();
+            assert_eq!(shared.codemap.source().as_ptr(), bytes.as_ptr());
+            assert_eq!(second.codemap.source().as_ptr(), bytes.as_ptr());
+            assert_ne!(owned.codemap.source().as_ptr(), bytes.as_ptr());
+            assert_ne!(shared.codemap.id(), second.codemap.id());
+            assert_eq!(shared.codemap.source(), owned.codemap.source());
+            assert_eq!(shared.statement().span, owned.statement().span);
+            assert_eq!(
+                format!("{:?}", shared.statement()),
+                format!("{:?}", owned.statement())
+            );
+            assert_eq!(shared.typecheck, owned.typecheck);
+            assert_eq!(shared.loads()[0].module_id, owned.loads()[0].module_id);
+            for pos in text.char_indices().map(|(i, _)| Pos::new(i as u32)) {
+                let span = Span::new(pos, pos);
+                assert_eq!(
+                    shared.codemap.resolve_span_for_reporting(span),
+                    owned.codemap.resolve_span_for_reporting(span)
+                );
+            }
+            let retained_span = shared.file_span(shared.statement().span);
+            drop(shared);
+            drop(second);
+            drop(owned);
+            drop(bytes);
+            assert_eq!(retained_span.file.source(), text);
+            assert_eq!(retained_span.file.filename(), "source.star");
+
+            let bad = "value = 'é'\n(unmatched";
+            let bytes: Arc<[u8]> = Arc::from(bad.as_bytes());
+            let error = AstModule::parse_shared_with_string_encoding(
+                "bad.star",
+                SharedSource::new(bytes.dupe()).unwrap(),
+                &Dialect::Bazel,
+                encoding,
+            )
+            .unwrap_err();
+            let owned_error = AstModule::parse_with_string_encoding(
+                "bad.star",
+                bad.to_owned(),
+                &Dialect::Bazel,
+                encoding,
+            )
+            .unwrap_err();
+            assert_eq!(error.to_string(), owned_error.to_string());
+            assert_eq!(error.span().unwrap().span, owned_error.span().unwrap().span);
+            assert_eq!(error.span().unwrap().file.source().as_ptr(), bytes.as_ptr());
+            drop(bytes);
+            drop(owned_error);
+            assert_eq!(error.span().unwrap().file.source(), bad);
+            assert_eq!(error.span().unwrap().file.filename(), "bad.star");
+            assert_eq!(error.span().unwrap().file.source_line(1), "(unmatched");
+        }
+    }
 
     #[test]
     fn test_locations() {

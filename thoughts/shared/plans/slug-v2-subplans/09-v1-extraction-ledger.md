@@ -131,6 +131,20 @@ cap change, caller profile, new pool or semantic cache is introduced. Component
 proof remains separate from completed-command memory acceptance.
 
 
+## Builtin source environments and version values
+
+V2-owned typed source origins, immutable Arc source proofs and compact ordered
+bindings extend the existing module/function owners. SmallMap canonical tables
+retain full foreign equality; deterministic reference ordinals separate logical
+event credit from physical allocation history and constructor work. One guarded
+constructor-local actual-Arc memo skips only successful repeated traversals and
+drops before publication. Its complete entry/hash/index peaks and every lookup
+remain prepaid under existing limits. No donor import, global pool or semantic
+side cache is introduced. DottedVersion shares immutable original spelling and
+component ranges; borrowed native audit precedes clones. Component quotas and
+focused workload success do not establish whole-bootstrap memory fit.
+
+
 ## Executable environment retained representation
 
 V2-owned RunEnvironmentInfo reuses SmallMap, CompactString and Arc/Dupe/Allocative
@@ -254,6 +268,12 @@ into V2 so useful work is preserved without importing V1 architectural debt or
 Buck user semantics blindly.
 
 ## Extraction Rule
+
+Apply the current rules-compatibility policy in `AGENTS.md` before any reuse.
+Historical acceptance of a ruleset-specific recipe, caller profile or semantic
+substitute is evidence only; those implementations require replacement, not
+porting or preservation as a bootstrap path. Reuse general primitives and tests
+while evaluating actual rule code through shared APIs.
 
 An extraction is acceptable only when it has:
 
@@ -493,7 +513,6 @@ this baseline implicitly.
 | Proposed | Reject by default | Direct-local executor success, copied-output bridge hits, Buck output-root spelling, and old compiled NativeLink/actiond adapter artifacts | Reject | Does not prove V2 Bazel REAPI parity |
 | Proposed | Reject by default | V1 Buck cell graph and fallback cell machinery | Reject unless Stage 5 proves a Bazel equivalent | Stage 3/5 identity and bzlmod tests |
 | Proposed | Reject by default | V1 BXL user surface | Defer as Slug extension | Not part of Bazel compliance |
-| Proposed | Stages 4 / 6 | Existing Starlark simple-value equality/hash plus V2 `allocative::Allocative`, closed compact enums, `SmallSet`, `SmallMap` and immutable `Arc` provider-schema storage | Add one V2-owned one-byte two-variant declaration-only Apple provider-key kind. Lower it to the existing `ProviderIdentity` only for loading schemas; reject the sibling before configured-target membership/index lookup. Import no Buck2/V1 code and add no string, map, set, interner, cache, second provider identity or graph representation | Compile-time one-byte assertion; variant/name/equality/hash and ordinary-key separation; loading schema order/dedup/freeze; configured membership/index rejection even against coincidentally named retained providers; unchanged normal-provider behavior; authenticated rules_rust replay |
 | Reference only | Stage 0 | Mixed-root `codex/slugv2` V1 source/test paths, old docs/plans, root Bazel/Buck metadata, shims, wrappers, and `remote_execution/` | Reject from active root; inspect through archive refs or prototype branch only | `scripts/v2_archive_status.sh`; clean-root tracked-file grep in Stage 0 |
 | Landed | Stage 1 | `codex/slugv2` Stage 1 oracle harness and fixtures introduced by `5181fabb` | Retain as V2-only scaffold | Owner plan `01-compliance-oracle-harness.md`; `python3 -B -m tools.v2_oracle list`; `python3 -m pytest -q tests/v2_oracle/test_v2_oracle.py` |
 | Landed | Stage 2 | `codex/slugv2` Stage 2 CLI/core V2 crates introduced by `75d8147a` | Retain as V2-only scaffold | Owner plan `02-rust-skeleton-and-runtime-substrate.md`; `cargo check -p slug_cli_v2 -p slug_core_v2`; `cargo test -p slug_cli_v2` |

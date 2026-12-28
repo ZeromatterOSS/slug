@@ -25,7 +25,6 @@ use std::fmt::Write;
 use itertools::Itertools;
 
 use crate::collections::Hashed;
-use crate::collections::SmallMap;
 use crate::collections::symbol::symbol::Symbol;
 use crate::environment::slots::ModuleSlotId;
 use crate::eval::bc::addr::BcAddr;
@@ -642,7 +641,7 @@ impl BcInstrArg for Box<[Hashed<FrozenValue>]> {
     fn visit_jump_addr(_param: &Self, _ip: BcAddr, _consumer: &mut dyn FnMut(BcAddr)) {}
 }
 
-impl BcInstrArg for SmallMap<FrozenValue, FrozenValue> {
+impl BcInstrArg for Box<[(Hashed<FrozenValue>, FrozenValue)]> {
     fn fmt_append(
         param: &Self,
         _ip: BcAddr,
@@ -654,7 +653,12 @@ impl BcInstrArg for SmallMap<FrozenValue, FrozenValue> {
             if i != 0 {
                 write!(f, ", ")?;
             }
-            write!(f, "{}: {}", TruncateValueRepr(*k), TruncateValueRepr(*v))?;
+            write!(
+                f,
+                "{}: {}",
+                TruncateValueRepr(*k.key()),
+                TruncateValueRepr(*v)
+            )?;
         }
         write!(f, "}}")?;
         Ok(())

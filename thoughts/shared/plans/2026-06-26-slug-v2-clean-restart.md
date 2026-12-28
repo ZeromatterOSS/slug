@@ -8,7 +8,8 @@ contract; stage plans own subsystem invariants and future acceptance gates.
 The orchestration skill owns execution/recovery, and the
 [authoring guide](./slug-v2-plan-authoring-guide.md) owns packet readiness.
 Historical evidence is indexed in [plan-history.md](./plan-history.md) and
-never selects work. This compaction changes no accepted compatibility surface.
+never selects work. Historical results remain evidence; the current rules
+compatibility policy supersedes adapter-based architecture without claiming replacement is complete.
 
 ## Live Status
 
@@ -64,12 +65,14 @@ remains M7A, M8, cache-library release, M7B, then M9.
 
 - Bazel 9 only. No pre-Bazel-9 behavior, no WORKSPACE support, and no legacy
   toolchain-resolution compatibility.
+- Apply the rules-compatibility policy in `AGENTS.md`: actual upstream rules
+  execute through general APIs; existing special-case adapters require replacement.
 - Bazel source and Bazel tests are the compliance oracle. A parity claim needs
   a local Bazel source citation or an oracle fixture result.
 - DICE owns semantic build state. Do not hide semantic discovery inside
   synchronous Starlark-visible APIs.
 - REAPI is the execution boundary. BuildBuddy is the primary scaled remote
-  development/CI lane; sibling `../actiond` is the preferred hermetic local
+  development lane; sibling `../actiond` is the preferred hermetic local
   conformance backend; NativeLink remains a useful regression backend. All sit
   behind the same REAPI boundary.
 - Bazel invocations may use ordinary RC discovery and consume the user's
@@ -90,8 +93,8 @@ remains M7A, M8, cache-library release, M7B, then M9.
 - New packets and replans follow
   [slug-v2-plan-authoring-guide.md](./slug-v2-plan-authoring-guide.md): name
   learned facts, decisions and non-decisions, exact/Slug-native/deferred
-  classification, natural producer ownership, request/revision behavior,
-  memory lifetime, upstream tests, fallback deletion, scope, and stops.
+  classification, natural producer ownership, applicable lifecycle invariants,
+  discriminating evidence and genuine decision boundaries.
 
 ## Current Milestone Overlay
 

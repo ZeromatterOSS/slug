@@ -83,9 +83,57 @@ impl DiceData {
         }
     }
 
+    /// Borrow optional request data without constructing a missing-data error.
+    pub fn get_opt<K: Send + Sync + 'static>(&self) -> Option<&K> {
+        self.0.get::<K>()
+    }
+
     pub fn get<K: Send + Sync + 'static>(&self) -> Result<&K, MissingData> {
         self.0
             .get::<K>()
             .ok_or_else(|| MissingData(std::any::type_name::<K>(), self.1.iter().join(", ")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn optional_lookup_borrows_and_preserves_missing_errors() {
+        struct NotClone(u32);
+        let mut data = DiceData::new();
+        assert!(data.get_opt::<String>().is_none());
+        assert_eq!(
+            data.get::<String>().unwrap_err().to_string(),
+            format!(
+                "should store a value first before requesting a value for requested data key of type `{}`. Known types are `{}`",
+                std::any::type_name::<String>(),
+                ""
+            )
+        );
+        data.set(String::from("first"));
+        assert!(std::ptr::eq(
+            data.get_opt::<String>().unwrap(),
+            data.get::<String>().unwrap()
+        ));
+        assert_eq!(data.get_opt::<String>().unwrap(), "first");
+        assert!(data.get_opt::<u32>().is_none());
+        assert_eq!(
+            data.get::<u32>().unwrap_err().to_string(),
+            format!(
+                "should store a value first before requesting a value for requested data key of type `{}`. Known types are `{}`",
+                std::any::type_name::<u32>(),
+                std::any::type_name::<String>()
+            )
+        );
+        data.set(String::from("replacement"));
+        assert_eq!(data.get_opt::<String>().unwrap(), "replacement");
+        assert!(std::ptr::eq(
+            data.get_opt::<String>().unwrap(),
+            data.get::<String>().unwrap()
+        ));
+        data.set(NotClone(7));
+        assert_eq!(data.get_opt::<NotClone>().unwrap().0, 7);
     }
 }

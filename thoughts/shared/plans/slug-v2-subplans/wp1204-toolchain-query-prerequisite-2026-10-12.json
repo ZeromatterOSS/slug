@@ -1,0 +1,18 @@
+{
+  "packet": "WP-7-404-m7a-rust-toolchain-query-memory-baseline",
+  "status": "CLOSED_PREREQUISITE_DISCOVERY",
+  "closed_utc": "2026-10-12T20:06:44.930833+00:00",
+  "result": "target/wp1204/toolchain-query-memory-result.json",
+  "result_sha256": "8c3ae3faa5ac9e2c713446b4bf66c6a644cf6249050b3cc06a5b74d085033c0d",
+  "final_review": "target/wp1204/final-evidence-review.json",
+  "final_review_sha256": "aa50d2a1b58f22778f729a707d84441dcd57dc066f1f4f8fa3a6479244085803",
+  "verified_review_pins": 41,
+  "bazel_completed_labels": 78,
+  "bazel_peak_kib": 366832,
+  "slug_exit_code": 7,
+  "memory_ratio": null,
+  "gap": "external rules-only package wildcard refused",
+  "next": "WP-7-405-m7a-external-rules-only-package-query",
+  "milestone_complete": false,
+  "full_goal_complete": false
+}

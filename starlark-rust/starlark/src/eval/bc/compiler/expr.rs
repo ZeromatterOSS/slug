@@ -237,7 +237,10 @@ impl IrSpanned<ExprCompiled> {
         } else {
             match Self::try_dict_of_consts(xs) {
                 Some(d) => {
-                    bc.write_instr::<InstrDictOfConsts>(span, (d, target));
+                    bc.write_instr::<InstrDictOfConsts>(
+                        span,
+                        (d.into_iter_hashed().collect(), target),
+                    );
                 }
                 _ => {
                     if let Some(keys) = Self::try_dict_const_keys(xs) {

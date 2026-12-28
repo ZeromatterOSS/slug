@@ -1,0 +1,36 @@
+{
+  "status": "CLOSED_DESIGN_ONLY",
+  "packet": "WP-7-385-m7a-module-arena-observation-design",
+  "baseline": "765d09e3b342b1e45bd2e720ee16285cff5aad25",
+  "compatibility": "Slug-native",
+  "prior": "thoughts/shared/plans/slug-v2-subplans/wp1184-cache-only-arena-resource-failure-2026-10-12.json",
+  "prior_sha256": "e9ef533d56284366870fe56106f2be6c9b17fd668dd6d1aa246eed7238bf73f2",
+  "context_pins": {
+    "target/wp1185/packet-contract.md": "b8bcce171d152783638c1d8a9a4e4f00aec583fbf2ebf3e7f119e0a23039a584",
+    "target/wp1185/implementation-proposal.md": "fbc287bc304d391176c38e97d04947aff65d93fee78ab91753adb2bd5fd71bf3",
+    "target/wp1185/api-shape.json": "3f50f53d7045c205c445076885b0166f7a492eb84b1019f60e6dd625f7a51302",
+    "target/wp1185/request-routing-proof.md": "539605a4475228f0f602b0c27e550c7ee5c921b175de72dd0919373d7a3ede99",
+    "target/wp1185/phase-coverage-proof.md": "97d43fd38860bc712abcc5ad052a7f99d9313ecddf1413747ca22681f8b0c791",
+    "target/wp1185/optional-lookup-proof.md": "8b6bd34d6140d60c9504ab0186299cb071f15dc8e38f55e73e522845a162c93c",
+    "target/wp1185/source-membership-design.json": "10261a4f69accd856a4f7037834421f75233ff23975ca0c8a9223fc92f35ba6f",
+    "target/wp1185/successor-baseline-membership.json": "c49dade00f1290cd5464b903477db4aafe769258dabcf9ef2bdebe5a43e21a94",
+    "docs/developers/dice.md": "85ccdb5658acfa95e78166c7bcbdd62f51d6dc28d6f6732ed651ef23cf40ceac",
+    "dice/dice/src/api/data.rs": "6bf26ec65815626269ccd7f1d28385c54f896090a13c231eac9151e8c16467d2",
+    "dice/dice/src/impls/ctx.rs": "60b1924bcfb7554eaf420d6b425505d853e3eddfb479324814ea836a27a0a0c4",
+    "app/slug_core_v2/src/runtime/dice.rs": "d09dd15814e74bd7bc5d08ba0d62e8e918ff66315fda8179a427805927fe17ee",
+    "app/slug_loading_v2/src/bzl_module.rs": "dfa50d88492e6ab5166271fd97ada30fed5da3855c5667bfb4b82a12c4e0d254",
+    "target/wp1185/design-review.md": "c13eeac258f4a83b1aaef797a88839385334762583b6f2607c946dbb6cafb5b8",
+    "target/wp1185/root-design-binding.json": "791f8836ba69c41655cde61558f91fc39c17fd83c3a31f4c26a6b815c82a9332"
+  },
+  "gate_advanced": "Implementable request-owned4domain scalar observer route/public borrowed optional lookup/bounded publication/lifecycle validation contract",
+  "runtime": "not_run",
+  "memory_fit": false,
+  "milestone_advanced": false,
+  "timings": {
+    "request_route_seconds": 317.53005,
+    "phase_proof_seconds": 321.54005,
+    "optional_lookup_seconds": 57.237,
+    "design_seconds": 949.989772
+  },
+  "time_examination": "Source routing/cache/phase/lifecycle decisions required proof. Wrong-constructor lead, output truncation, speculative baseline alternatives and extended prose/assembly were avoidable. Successor root performs small mechanical adapters directly; independent reviewer checks material invariants/delta, reuses source proof. User180s is necessity/refactoring signal, not cap."
+}

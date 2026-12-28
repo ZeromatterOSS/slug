@@ -1,16 +1,21 @@
 use dice::DetectCycles;
 use dice::Dice;
+use dupe::Dupe;
 use slug_bzlmod_v2::RootPackageBzlTarget;
 use slug_bzlmod_v2::RootPackageSourceKey;
 use slug_identity_v2::PackagePath;
+use starlark::codemap::SharedSource;
 use starlark::syntax::AstModule;
 use starlark::syntax::Dialect;
 use starlark::syntax::StringEncoding;
 
+use super::super::HostBzlModuleError;
+use super::super::HostBzlModuleObservationKey;
 use super::super::HostSourceInputError;
 use super::super::digest;
 use super::super::host_source_name;
 use super::super::host_source_text;
+use super::super::resolve_host_load_label;
 use super::EpochBuilder;
 use super::transaction;
 use super::workspace;
@@ -45,17 +50,40 @@ async fn host_source_view_shares_bytes_and_parser_owns_diagnostics() {
         let view: &str = &decoded;
         assert_eq!(view, text);
         assert_eq!(digest(view), digest(text));
-        let ast = AstModule::parse_with_string_encoding(
-            &host_source_name(source).unwrap(),
-            view.to_owned(),
+        let filename = host_source_name(source).unwrap();
+        let shared = SharedSource::new(source.bytes().dupe()).unwrap();
+        for encoding in [StringEncoding::Unicode, StringEncoding::BazelInternal] {
+            let owned = AstModule::parse_with_string_encoding(
+                &filename,
+                view.to_owned(),
+                &Dialect::Bazel,
+                encoding,
+            )
+            .unwrap();
+            let parsed = AstModule::parse_shared_with_string_encoding(
+                &filename,
+                shared.dupe(),
+                &Dialect::Bazel,
+                encoding,
+            )
+            .unwrap();
+            let parsed_span = parsed.file_span(parsed.statement().span);
+            let owned_span = owned.file_span(owned.statement().span);
+            assert_eq!(parsed_span.file.source().as_ptr(), source.bytes().as_ptr());
+            assert_ne!(owned_span.file.source().as_ptr(), source.bytes().as_ptr());
+            assert_eq!(
+                parsed_span.resolve_span_for_reporting(),
+                owned_span.resolve_span_for_reporting()
+            );
+            assert_eq!(parsed.loads()[0].module_id, owned.loads()[0].module_id);
+        }
+        let ast = AstModule::parse_shared_with_string_encoding(
+            &filename,
+            shared,
             &Dialect::Bazel,
             StringEncoding::BazelInternal,
         )
         .unwrap();
-        assert_ne!(
-            ast.file_span(ast.statement().span).file.source().as_ptr(),
-            source.bytes().as_ptr(),
-        );
         ast
     };
     assert_eq!(ast.file_span(ast.statement().span).file.source(), text);
@@ -90,4 +118,22 @@ async fn host_source_encoding_error_retains_the_logical_path() {
         Err(HostSourceInputError::UnsupportedSourceEncoding { logical_path })
             if logical_path.as_path() == std::path::Path::new("/workspace/pkg/defs.bzl")
     ));
+    let label = resolve_host_load_label(&PackagePath::parse("pkg").unwrap(), ":defs.bzl").unwrap();
+    let LoadingPreparationOutcome::Complete(Ok(observed)) = transaction
+        .compute(&HostBzlModuleObservationKey::new(workspace(), label))
+        .await
+        .unwrap()
+    else {
+        panic!("invalid Host source returned Need/outer error")
+    };
+    assert!(matches!(observed.result(),
+        Err(HostBzlModuleError::Input(HostSourceInputError::UnsupportedSourceEncoding { logical_path }))
+            if logical_path.as_path() == std::path::Path::new("/workspace/pkg/defs.bzl")
+    ));
+    let demand = slug_workspace_v2::PathObservationDemand::new(
+        slug_workspace_v2::PathObservationNamespace::Host,
+        slug_workspace_v2::NormalizedAbsolutePath::new("/workspace/pkg/defs.bzl").unwrap(),
+        slug_workspace_v2::PathObservationOperation::FileBytes,
+    );
+    assert!(observed.observations().get(&demand).is_some());
 }

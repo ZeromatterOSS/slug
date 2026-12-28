@@ -87,7 +87,31 @@ mod host_package_inventory;
 mod host_package_inventory_tests;
 pub mod keys;
 pub mod load_label;
+mod source_parse_observation;
 mod source_table;
+#[doc(hidden)]
+pub use source_parse_observation::SourceParseAllocationSample;
+#[doc(hidden)]
+pub use source_parse_observation::SourceParseDomain;
+#[doc(hidden)]
+pub use source_parse_observation::SourceParsePhase;
+#[doc(hidden)]
+pub use source_parse_observation::SourceParseRecord;
+#[doc(hidden)]
+pub use source_parse_observation::SourceParseSnapshot;
+mod module_arena_observation;
+#[doc(hidden)]
+pub use module_arena_observation::ModuleArenaDisposition;
+#[doc(hidden)]
+pub use module_arena_observation::ModuleArenaDomain;
+#[doc(hidden)]
+pub use module_arena_observation::ModuleArenaObserver;
+#[doc(hidden)]
+pub use module_arena_observation::ModuleArenaPhase;
+#[doc(hidden)]
+pub use module_arena_observation::ModuleArenaRecord;
+#[doc(hidden)]
+pub use module_arena_observation::ModuleArenaSnapshot;
 mod module_extension;
 mod module_extension_innate_repository;
 mod module_extension_repository_file_effect;

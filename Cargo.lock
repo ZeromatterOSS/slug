@@ -3769,6 +3769,7 @@ dependencies = [
  "strsim 0.10.0",
  "textwrap",
  "thiserror 1.0.69",
+ "triomphe",
 ]
 
 [[package]]

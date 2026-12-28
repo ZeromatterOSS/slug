@@ -19,6 +19,15 @@ fn populate_fixed_globals(
     bzlmod_native: bool,
     source: Option<&CanonicalLabel>,
 ) {
+    static DIRECT_NAMES: GlobalsStatic = GlobalsStatic::new();
+    DIRECT_NAMES.populate(
+        |seed| {
+            for name in ["native", "attr", "config", "platform_common", "depset"] {
+                seed.set(name, NoneType);
+            }
+        },
+        globals,
+    );
     populate_universe(globals);
     package_globals(globals);
     select_globals(globals);

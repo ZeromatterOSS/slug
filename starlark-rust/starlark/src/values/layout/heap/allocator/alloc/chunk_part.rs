@@ -121,9 +121,8 @@ impl ChunkPart {
         self.allocation.ref_count()
     }
 
-    #[cfg(test)]
     pub(crate) fn chunk_ptr_eq(&self, other: &ChunkPart) -> bool {
-        self.allocation.ptr_eq(&other.allocation)
+        self.allocation == other.allocation
     }
 }
 

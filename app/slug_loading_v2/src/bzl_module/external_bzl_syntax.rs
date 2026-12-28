@@ -1,6 +1,8 @@
 //! Normal-only syntax metadata: the guarded parent has already completed this
 //! exact source in the same transaction. This key has no module detector identity.
 use super::*;
+use crate::source_parse_observation::SourceParseDomain;
+use crate::source_parse_observation::SourceParseTicket;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Allocative)]
 pub(super) struct ExternalBzlSyntaxKey {
@@ -48,13 +50,13 @@ pub(super) fn parse_external_bzl(
     source: &ExternalBzlSourceValue,
     label: &CanonicalLabel,
 ) -> Result<AstModule, ExternalBzlModuleError> {
-    let text =
-        std::str::from_utf8(&source.bytes).map_err(|_| ExternalBzlModuleError::Encoding {
+    let shared =
+        SharedSource::new(source.bytes.dupe()).map_err(|_| ExternalBzlModuleError::Encoding {
             label: label.clone(),
         })?;
-    AstModule::parse_with_string_encoding(
+    AstModule::parse_shared_with_string_encoding(
         &source.source_name,
-        text.to_owned(),
+        shared,
         &Dialect::Bazel,
         StringEncoding::BazelInternal,
     )
@@ -65,14 +67,34 @@ pub(super) fn parse_external_bzl(
 }
 
 impl ExternalBzlSyntax {
+    #[cfg(test)]
     pub(super) fn from_source(source: ExternalBzlSourceValue, label: &CanonicalLabel) -> Self {
-        let result = parse_external_bzl(&source, label).map(|ast| {
-            ast.loads()
+        Self::from_source_observed(source, label, None)
+    }
+
+    fn from_source_observed(
+        source: ExternalBzlSourceValue,
+        label: &CanonicalLabel,
+        mut ticket: Option<SourceParseTicket>,
+    ) -> Self {
+        let parsed = parse_external_bzl(&source, label);
+        if let Some(ticket) = ticket.as_mut() {
+            ticket.after_parse(parsed.is_ok());
+        }
+        let result = parsed.map(|ast| {
+            let loads: Arc<[String]> = ast
+                .loads()
                 .into_iter()
                 .map(|load| load.module_id.to_owned())
                 .collect::<Vec<_>>()
-                .into()
+                .into();
+            drop(ast);
+            loads
         });
+        if let Some(ticket) = ticket.as_mut() {
+            // Errors report scratch completion without a complete AstModule claim.
+            ticket.after_scratch_drop();
+        }
         Self {
             bytes: source.bytes,
             source_name: source.source_name,
@@ -100,7 +122,12 @@ impl Key for ExternalBzlSyntaxKey {
         };
         let label = self.module.canonical_label();
         let source = finish_external_bzl_source(child, label.clone())?;
-        let syntax = Arc::new(ExternalBzlSyntax::from_source(source, &label));
+        let ticket = ModuleArenaObserver::from_context(ctx).and_then(|observer| {
+            observer.admit_source_parse(SourceParseDomain::ExternalBzlDiscovery, source.bytes.len())
+        });
+        let syntax = Arc::new(ExternalBzlSyntax::from_source_observed(
+            source, &label, ticket,
+        ));
         // Existing test event capture exposes only a Weak for ownership assertions;
         // no graph/body owner or production instrumentation is added.
         #[cfg(test)]
@@ -137,6 +164,59 @@ mod tests {
             presentation_path: PathBuf::from(name),
             observations: PathObservationEpoch::empty(),
         };
+        let actual = source(bytes.dupe(), "root.bzl");
+        let ast = parse_external_bzl(&actual, &label).unwrap();
+        let again = parse_external_bzl(&actual, &label).unwrap();
+        let owned = AstModule::parse_with_string_encoding(
+            "root.bzl",
+            std::str::from_utf8(&bytes).unwrap().to_owned(),
+            &Dialect::Bazel,
+            StringEncoding::BazelInternal,
+        )
+        .unwrap();
+        let span = ast.file_span(ast.statement().span);
+        let owned_span = owned.file_span(owned.statement().span);
+        assert_eq!(span.file.source().as_ptr(), bytes.as_ptr());
+        assert_ne!(owned_span.file.source().as_ptr(), bytes.as_ptr());
+        assert_ne!(
+            span.file.id(),
+            again.file_span(again.statement().span).file.id()
+        );
+        assert_eq!(
+            span.resolve_span_for_reporting(),
+            owned_span.resolve_span_for_reporting()
+        );
+        assert_eq!(ast.loads()[0].module_id, owned.loads()[0].module_id);
+        drop(actual);
+        drop(again);
+        drop(owned_span);
+        drop(owned);
+        drop(ast);
+        assert_eq!(span.file.source(), std::str::from_utf8(&bytes).unwrap());
+        assert_eq!(span.file.filename(), "root.bzl");
+        let bad_text = "load(':leaf.bzl', 'X')\nY = (\n";
+        let bad = source(Arc::from(bad_text.as_bytes()), "bad.bzl");
+        let Err(ExternalBzlModuleError::Parse {
+            label: error_label,
+            message,
+        }) = parse_external_bzl(&bad, &label)
+        else {
+            panic!("expected wrapped parser error")
+        };
+        assert_eq!(error_label, label);
+        let original = AstModule::parse_with_string_encoding(
+            "bad.bzl",
+            bad_text.to_owned(),
+            &Dialect::Bazel,
+            StringEncoding::BazelInternal,
+        )
+        .unwrap_err();
+        drop(bad);
+        assert_eq!(message.as_ref(), original.to_string());
+        assert!(message.contains("bad.bzl"));
+        let invalid_source = source(Arc::from(&b"\xff"[..]), "invalid.bzl");
+        assert!(matches!(parse_external_bzl(&invalid_source, &label),
+            Err(ExternalBzlModuleError::Encoding { label: error_label }) if error_label == label));
         let syntax = ExternalBzlSyntax::from_source(source(bytes.dupe(), "root.bzl"), &label);
         assert!(Arc::ptr_eq(&syntax.bytes, &bytes));
         let equal =

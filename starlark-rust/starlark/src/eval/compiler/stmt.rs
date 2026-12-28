@@ -27,10 +27,12 @@ use std::cmp;
 
 use starlark_derive::VisitSpanMut;
 use starlark_syntax::slice_vec_ext::SliceExt;
+use starlark_syntax::slice_vec_ext::VecExt;
 use starlark_syntax::syntax::ast::AssignOp;
 use starlark_syntax::syntax::ast::AssignP;
 use starlark_syntax::syntax::ast::AssignTargetP;
 use starlark_syntax::syntax::ast::DefP;
+use starlark_syntax::syntax::ast::ExprP;
 use starlark_syntax::syntax::ast::ForP;
 use starlark_syntax::syntax::ast::StmtP;
 use thiserror::Error;
@@ -51,6 +53,7 @@ use crate::eval::compiler::scope::Captured;
 use crate::eval::compiler::scope::Slot;
 use crate::eval::compiler::scope::payload::CstAssignTarget;
 use crate::eval::compiler::scope::payload::CstExpr;
+use crate::eval::compiler::scope::payload::CstPayload;
 use crate::eval::compiler::scope::payload::CstStmt;
 use crate::eval::compiler::small_vec_1::SmallVec1;
 use crate::eval::compiler::span::IrSpanned;
@@ -654,8 +657,12 @@ impl Compiler<'_, '_, '_, '_> {
         let span = FrameSpan::new(FrozenFileSpan::new(self.codemap, stmt.span));
         let is_statements = matches!(&stmt.node, StmtP::Statements(_));
         let res = self.stmt_direct(stmt, allow_gc)?;
+        Ok(Self::stmt_with_gc(span, res, allow_gc && !is_statements))
+    }
+
+    fn stmt_with_gc(span: FrameSpan, res: StmtsCompiled, allow_gc: bool) -> StmtsCompiled {
         // No point inserting a GC point around statements, since they will contain inner statements we can do
-        if allow_gc && !is_statements {
+        if allow_gc {
             // We could do this more efficiently by fusing the possible_gc
             // into the inner closure, but no real need - we insert allow_gc fairly rarely
             let mut with_gc = StmtsCompiled::one(IrSpanned {
@@ -663,16 +670,36 @@ impl Compiler<'_, '_, '_, '_> {
                 node: StmtCompiled::PossibleGc,
             });
             with_gc.extend(res);
-            Ok(with_gc)
+            with_gc
         } else {
-            Ok(res)
+            res
         }
     }
 
     pub(crate) fn module_top_level_stmt(
         &mut self,
-        stmt: &CstStmt,
+        stmt: &mut CstStmt,
     ) -> Result<StmtsCompiled, CompilerInternalError> {
+        if let StmtP::Assign(assign) = &mut stmt.node {
+            if let ExprP::Dict(pairs) = &mut assign.rhs.node {
+                if pairs.iter().all(|(k, v)| {
+                    matches!(k.node, ExprP::Literal(_)) && matches!(v.node, ExprP::Literal(_))
+                }) {
+                    let span = FrameSpan::new(FrozenFileSpan::new(self.codemap, stmt.span));
+                    let rhs_span =
+                        FrameSpan::new(FrozenFileSpan::new(self.codemap, assign.rhs.span));
+                    // Consume each pair so its literal buffers drop as lowering advances.
+                    let xs = std::mem::take(pairs)
+                        .into_try_map(|(k, v)| Ok((self.expr(&k)?, self.expr(&v)?)))?;
+                    let rhs = IrSpanned {
+                        span: rhs_span,
+                        node: ExprCompiled::Dict(xs),
+                    };
+                    let res = self.stmt_assign(span, assign, rhs)?;
+                    return Ok(Self::stmt_with_gc(span, res, true));
+                }
+            }
+        }
         match &stmt.node {
             StmtP::Statements(..) => {
                 unreachable!("top level statement lists are handled by outer loop")
@@ -726,6 +753,20 @@ impl Compiler<'_, '_, '_, '_> {
     fn stmt_expr(&mut self, expr: &CstExpr) -> Result<StmtsCompiled, CompilerInternalError> {
         let expr = self.expr(expr)?;
         Ok(StmtsCompiled::expr(expr))
+    }
+
+    fn stmt_assign(
+        &mut self,
+        span: FrameSpan,
+        assign: &AssignP<CstPayload>,
+        rhs: IrSpanned<ExprCompiled>,
+    ) -> Result<StmtsCompiled, CompilerInternalError> {
+        let ty = self.expr_for_type(assign.ty.as_ref());
+        let lhs = self.assign_target(&assign.lhs)?;
+        Ok(StmtsCompiled::one(IrSpanned {
+            span,
+            node: StmtCompiled::Assign(lhs, ty, rhs),
+        }))
     }
 
     fn stmt_direct(
@@ -799,14 +840,9 @@ impl Compiler<'_, '_, '_, '_> {
                 Ok(r)
             }
             StmtP::Expression(e) => self.stmt_expr(e),
-            StmtP::Assign(AssignP { lhs, ty, rhs }) => {
-                let rhs = self.expr(rhs)?;
-                let ty = self.expr_for_type(ty.as_ref());
-                let lhs = self.assign_target(lhs)?;
-                Ok(StmtsCompiled::one(IrSpanned {
-                    span,
-                    node: StmtCompiled::Assign(lhs, ty, rhs),
-                }))
+            StmtP::Assign(assign) => {
+                let rhs = self.expr(&assign.rhs)?;
+                self.stmt_assign(span, assign, rhs)
             }
             StmtP::AssignModify(lhs, op, rhs) => {
                 let rhs = self.expr(rhs)?;

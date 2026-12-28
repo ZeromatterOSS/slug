@@ -4,7 +4,7 @@ Use only the core fields plus applicable conditional sections. Do not emit
 placeholder sections or `none with a reason`.
 
 ```text
-Task: <one bounded observable result>
+Task: <one reusable capability and the public bootstrap command it advances>
 Owner: <milestone, manifest path, packet ID>
 Baseline: <branch, HEAD, dirty ownership>
 Validation tier: <docs | oracle | private/local | public/cross-crate | DICE/daemon/platform>
@@ -26,6 +26,8 @@ Forbidden:
 - Unapproved public API, DICE key/lock, identity, ownership, formatter, regex,
   stage-boundary, dependency, or destructive change
 - Direct filesystem discovery outside the observation owner
+- Ruleset-specific semantic adapters prohibited by AGENTS.md, including
+  extensions to existing source/hash/callsite or expected-effect profiles
 - Unrelated cleanup, function activation, assertion weakening, or broad
   shared-target Cargo work
 
@@ -42,7 +44,9 @@ Recovery:
 - Correct invocation/environment and implementation failures within the accepted
   contract using the orchestration skill; a changed failure class alone is not
   REPLAN. Preserve valid evidence and unfinished source in the review worktree.
-- Report new dependencies/ownership decisions to the root rather than guessing.
+- Keep source preparation, metadata rows and invocation corrections in this
+  packet while outcome/ownership remain unchanged. Report new architectural
+  decisions to the root rather than inventing caller-specific workarounds.
 
 Return:
 - Changed files and behavior

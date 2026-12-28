@@ -210,8 +210,8 @@ impl<'f> BcWriter<'f> {
     pub(crate) fn finish(self) -> Bc {
         let BcWriter {
             instrs,
-            slow_args: spans,
-            stmt_locs,
+            slow_args: mut spans,
+            mut stmt_locs,
             last_opcode: _,
             stack_size,
             local_names,
@@ -225,6 +225,10 @@ impl<'f> BcWriter<'f> {
         let _ = definitely_assigned;
         assert_eq!(stack_size, 0);
         assert!(for_loops.is_empty());
+        // These metadata buffers are complete before they enter retained bytecode.
+        spans.shrink_to_fit();
+        stmt_locs.locs.shrink_to_fit();
+        stmt_locs.stmts.shrink_to_fit();
         // Drop lifetime.
         let local_names = unsafe {
             transmute!(

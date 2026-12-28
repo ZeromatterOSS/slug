@@ -64,7 +64,11 @@ async fn host_load_keys_preserve_raw_alias_order_and_retained_exports() {
             ))),
         ));
     }
-    for path in ["/workspace/REPO.bazel", "/workspace/.bazelignore"] {
+    for path in [
+        "/workspace/REPO.bazel",
+        "/workspace/.bazelignore",
+        "/workspace/MODULE.bazel.lock",
+    ] {
         rows.push((
             demand(path, PathObservationOperation::Lstat),
             PathObservationResult::Lstat(PathOperationResult::Missing),
@@ -74,7 +78,7 @@ async fn host_load_keys_preserve_raw_alias_order_and_retained_exports() {
         ("/workspace/BUILD.bazel", Arc::<[u8]>::from(&b""[..])),
         (
             "/workspace/MODULE.bazel",
-            Arc::from(&b"module(name='bazel_tools')\n"[..]),
+            Arc::from(&b"module(name='root')\n"[..]),
         ),
         ("/workspace/parent.bzl", source),
         ("/workspace/leaf.bzl", Arc::from(leaf_source.as_bytes())),
@@ -108,11 +112,15 @@ async fn host_load_keys_preserve_raw_alias_order_and_retained_exports() {
         &b"fail('child fixture failure')\n"[..],
     )));
     let epoch = PathObservationEpoch::new(rows).unwrap();
-    let dice = Dice::builder().build(DetectCycles::Enabled);
-    let mut updater = dice.updater_with_data(UserComputationData {
+    let success_epoch = epoch.clone();
+    let observer = Arc::new(ModuleArenaObserver::new());
+    let dice = crate::canonical_repository_route_tests::tests::builtin_graph_dice();
+    let mut user_data = UserComputationData {
         cycle_detector: Some(crate::bzl_load_cycle_detector()),
         ..Default::default()
-    });
+    };
+    user_data.data.set(observer.clone());
+    let mut updater = dice.updater_with_data(user_data);
     updater.changed_to(path_observation_shards(&epoch)).unwrap();
     updater
         .changed_to(vec![(PathObservationEpochKey, epoch)])
@@ -126,13 +134,18 @@ async fn host_load_keys_preserve_raw_alias_order_and_retained_exports() {
                 Arc::new(WorkspaceSnapshot {
                     files: Arc::new(SortedMap::from_iter([(
                         workspace.as_path().join("MODULE.bazel"),
-                        WorkspaceFileValue::Present(Arc::new(
-                            "module(name='bazel_tools')\n".into(),
-                        )),
+                        WorkspaceFileValue::Present(Arc::new("module(name='root')\n".into())),
                     )])),
                 }),
             )])
             .unwrap();
+        slug_bzlmod_v2::inject_registry_request_inputs(
+            updater,
+            workspace.as_path(),
+            slug_bzlmod_v2::RegistryUrls::new(["https://registry.invalid"]),
+            slug_bzlmod_v2::RegistryRequestGeneration(1),
+        )
+        .unwrap();
         inject_root_module_request_inputs(
             updater,
             workspace.as_path(),
@@ -161,36 +174,105 @@ async fn host_load_keys_preserve_raw_alias_order_and_retained_exports() {
         .compute(&HostBzlModuleEvalKey::new(workspace.dupe(), label.clone()))
         .await
         .unwrap();
-    let SourcePreparationOutcome::Complete(outcome) = outcome else {
-        panic!("complete Host fixture returned Need")
+    let outcome = match outcome {
+        SourcePreparationOutcome::Complete(outcome) => outcome,
+        SourcePreparationOutcome::Need(need) => panic!(
+            "complete Host fixture needs paths {:?}, root bootstrap {}",
+            need.path_observations()
+                .map(|paths| &paths.demands()[..paths.demands().len().min(4)]),
+            need.root_module_bootstrap_request().is_some(),
+        ),
     };
     let held = outcome.as_ref().as_ref().unwrap().clone();
+    let phases = observer.snapshot();
+    assert_eq!(phases.len, 27);
+    assert_eq!(phases.admitted, [3, 6, 0, 0]);
+    let host_phases = phases.records[..phases.len]
+        .iter()
+        .filter(|row| row.domain == ModuleArenaDomain::HostBzl)
+        .collect::<Vec<_>>();
+    assert_eq!(host_phases.len(), 9);
+    assert_eq!(
+        phases.records[..phases.len]
+            .iter()
+            .filter(|row| row.domain == ModuleArenaDomain::ExternalBzl)
+            .count(),
+        18,
+        "six actual bundled module evaluations add their own three phases"
+    );
+    assert_eq!(phases.omitted, [0; 4]);
+    assert!(!phases.overflow);
+    for group in host_phases.chunks_exact(3) {
+        assert!(
+            group
+                .iter()
+                .all(|row| row.domain == ModuleArenaDomain::HostBzl
+                    && row.attempt == group[0].attempt)
+        );
+        assert_eq!(
+            group.iter().map(|row| row.phase).collect::<Vec<_>>(),
+            [
+                ModuleArenaPhase::BeforeEval,
+                ModuleArenaPhase::AfterEval,
+                ModuleArenaPhase::AfterFreeze
+            ]
+        );
+        assert_eq!(group[0].disposition, ModuleArenaDisposition::Unknown);
+        assert_eq!(group[1].disposition, ModuleArenaDisposition::Success);
+        assert_eq!(group[2].disposition, ModuleArenaDisposition::Success);
+        assert!(group[0].mutable_present && group[1].mutable_present && !group[2].mutable_present);
+    }
+    let cached = transaction
+        .compute(&HostBzlModuleEvalKey::new(workspace.dupe(), label.clone()))
+        .await
+        .unwrap();
+    assert!(HostBzlModuleEvalKey::equality(
+        &cached,
+        &SourcePreparationOutcome::Complete(outcome.clone()),
+    ));
+    assert_eq!(observer.snapshot(), phases);
     assert_eq!(
         held.loads,
         [":leaf.bzl", "//:leaf.bzl", ":leaf.bzl", ":other.bzl"]
     );
     assert_eq!(held.manifest.direct_children.len(), 2);
-    assert_eq!(held.retained_bzl_modules.len(), 2);
+    fn workspace_closure(
+        full: &[FrozenBzlLifetimeEntry],
+        workspace_count: usize,
+    ) -> Vec<&FrozenBzlLifetimeEntry> {
+        assert_eq!(
+            full.len(),
+            workspace_count + 6,
+            "complete original heap closure"
+        );
+        assert_eq!(
+            full.iter()
+                .filter(|entry| entry.identity.source.builtin_catalog().is_some())
+                .count(),
+            6
+        );
+        let workspaces = full
+            .iter()
+            .filter(|entry| entry.identity.source.workspace_path().is_some())
+            .collect::<Vec<_>>();
+        assert_eq!(workspaces.len(), workspace_count);
+        workspaces
+    }
+    let retained_workspace = workspace_closure(&held.retained_bzl_modules, 2);
     assert_eq!(
-        held.retained_bzl_modules[0].identity.label.to_string(),
+        retained_workspace[0].identity.label.to_string(),
         "@@//:leaf.bzl"
     );
     assert_eq!(
-        held.retained_bzl_modules[1].identity.label.to_string(),
+        retained_workspace[1].identity.label.to_string(),
         "@@//:other.bzl"
     );
     // Distinct genuinely evaluated child heaps discriminate first-match order.
     for (first, second, expected) in [(0, 1, "leaf"), (1, 0, "other")] {
         let loader = LocalBzlLoader {
             modules: vec![
-                (
-                    ":duplicate.bzl",
-                    held.retained_bzl_modules[first].module.dupe(),
-                ),
-                (
-                    ":duplicate.bzl",
-                    held.retained_bzl_modules[second].module.dupe(),
-                ),
+                (":duplicate.bzl", retained_workspace[first].module.dupe()),
+                (":duplicate.bzl", retained_workspace[second].module.dupe()),
             ],
         };
         assert_eq!(
@@ -253,19 +335,188 @@ async fn host_load_keys_preserve_raw_alias_order_and_retained_exports() {
         );
         let closure = flattened_module_lifetime_closure([projected]);
         drop(scratch);
-        assert_eq!(closure.len(), 2);
+        let workspace_entries = workspace_closure(&closure, 2);
         assert_eq!(
-            closure[0].module.get("NAME").unwrap().value().unpack_str(),
+            workspace_entries[0]
+                .module
+                .get("NAME")
+                .unwrap()
+                .value()
+                .unpack_str(),
             Some("leaf")
         );
     }
+    let external: ExternalBzlModuleCarrier = Arc::new(Ok(child.as_ref().as_ref().unwrap().clone()));
+    let raw_load = String::from(":leaf.bzl");
+    let scratch = vec![(raw_load.as_str(), Arc::clone(&external))];
+    let original = external.as_ref().as_ref().unwrap();
+    let projected = successful_external_bzl_module(&scratch[0].1);
+    assert!(std::ptr::eq(projected, original));
+    assert_eq!(scratch[0].0.as_ptr(), raw_load.as_ptr());
+    assert_eq!(projected.loads.as_ptr(), original.loads.as_ptr());
+    assert_eq!(projected.loads[0].as_ptr(), original.loads[0].as_ptr());
+    assert_eq!(
+        projected.path.as_os_str().as_encoded_bytes().as_ptr(),
+        original.path.as_os_str().as_encoded_bytes().as_ptr()
+    );
+    let closure = flattened_module_lifetime_closure([projected]);
+    drop(scratch);
+    drop(external);
+    drop(raw_load);
+    let workspace_entries = workspace_closure(&closure, 2);
+    for (entry, expected) in workspace_entries.into_iter().zip(["leaf", "other"]) {
+        let name = entry.module.get("name").unwrap();
+        let caller = Module::new();
+        let mut evaluator = Evaluator::new(&caller);
+        assert_eq!(
+            evaluator
+                .eval_function(name.value(), &[], &[])
+                .unwrap()
+                .unpack_str(),
+            Some(expected)
+        );
+    }
+    let external: ExternalBzlModuleCarrier = Arc::new(Ok(child.as_ref().as_ref().unwrap().clone()));
+    let raw_load = String::from(":leaf.bzl");
+    let carriers = vec![
+        (
+            raw_load.as_str(),
+            RootPackageModuleCarrier::Host(Arc::clone(&child)),
+        ),
+        (
+            raw_load.as_str(),
+            RootPackageModuleCarrier::External(Arc::clone(&external)),
+        ),
+    ];
+    let view: Vec<_> = carriers
+        .iter()
+        .map(|(load, carrier)| (*load, carrier.module()))
+        .collect();
+    for ((load, projected), original) in view.iter().zip([
+        child.as_ref().as_ref().unwrap(),
+        external.as_ref().as_ref().unwrap(),
+    ]) {
+        assert_eq!(load.as_ptr(), raw_load.as_ptr());
+        assert!(std::ptr::eq(*projected, original));
+        assert_eq!(projected.loads.as_ptr(), original.loads.as_ptr());
+        assert_eq!(projected.loads[0].as_ptr(), original.loads[0].as_ptr());
+        assert_eq!(
+            projected.path.as_os_str().as_encoded_bytes().as_ptr(),
+            original.path.as_os_str().as_encoded_bytes().as_ptr()
+        );
+    }
+    let roots = first_seen_module_roots(view.iter().map(|(_, module)| *module));
+    let provenance = package_module_call_sources(view.iter().map(|(_, module)| *module)).unwrap();
+    let closure = flattened_module_lifetime_closure(view.iter().map(|(_, module)| *module));
+    drop(view);
+    drop(carriers);
+    drop(external);
+    drop(raw_load);
+    assert_eq!(roots.len(), 1);
+    assert_eq!(roots[0].label, leaf_label.canonical_label());
+    // This helper projects raw source loads. Environment sources and original
+    // builtin heap guards are separate, fully checked by workspace_closure.
+    assert_eq!(provenance.len(), 2);
+    assert_eq!(
+        provenance
+            .iter()
+            .map(|(_, source)| source.identity.label.to_string())
+            .collect::<Vec<_>>(),
+        ["@@//:leaf.bzl", "@@//:other.bzl"]
+    );
+    let workspace_provenance = provenance
+        .iter()
+        .filter(|(_, source)| source.identity.source.workspace_path().is_some())
+        .collect::<Vec<_>>();
+    assert_eq!(workspace_provenance.len(), 2);
+    assert_eq!(workspace_provenance[0].1.identity.label, roots[0].label);
+    let workspace_entries = workspace_closure(&closure, 2);
+    for (entry, expected) in workspace_entries.into_iter().zip(["leaf", "other"]) {
+        let name = entry.module.get("name").unwrap();
+        let caller = Module::new();
+        let mut evaluator = Evaluator::new(&caller);
+        assert_eq!(
+            evaluator
+                .eval_function(name.value(), &[], &[])
+                .unwrap()
+                .unpack_str(),
+            Some(expected)
+        );
+    }
+    let retained_closures = {
+        let left = successful_host_bzl_module(&child);
+        let mut right = held.clone();
+        // Give the separately evaluated parent heap a duplicate identity to
+        // discriminate first-winner pairing without replacing its actual module.
+        right.manifest.root = left.manifest.root.clone();
+        right.manifest.root.source =
+            slug_build_api_v2::ModuleSourceOrigin::Workspace("/workspace/later-leaf.bzl".into());
+        assert!(right.module.get("answer").is_ok());
+        let first = flattened_module_lifetime_closure([left, &right, left]);
+        let second = flattened_module_lifetime_closure([left, &right]);
+        let first_workspace = workspace_closure(&first, 2);
+        let second_workspace = workspace_closure(&second, 2);
+        let left_retained_workspace = workspace_closure(&left.retained_bzl_modules, 1);
+        assert_eq!(first_workspace[0].identity.as_ref(), &left.manifest.root);
+        assert!(!Arc::ptr_eq(
+            &first_workspace[0].identity,
+            &second_workspace[0].identity
+        ));
+        let path = |identity: &BzlModuleIdentity| {
+            identity
+                .source
+                .workspace_path()
+                .expect("workspace fixture source")
+                .as_os_str()
+                .as_encoded_bytes()
+                .as_ptr()
+        };
+        let target = |identity: &BzlModuleIdentity| identity.label.target().as_str().as_ptr();
+        assert_ne!(
+            path(&first_workspace[0].identity),
+            path(&left.manifest.root)
+        );
+        assert_ne!(
+            target(&first_workspace[0].identity),
+            target(&left.manifest.root)
+        );
+        assert!(Arc::ptr_eq(
+            &first_workspace[1].identity,
+            &left_retained_workspace[0].identity
+        ));
+        assert!(Arc::ptr_eq(
+            &first_workspace[1].identity,
+            &second_workspace[1].identity
+        ));
+        assert_eq!(
+            path(&first_workspace[1].identity),
+            path(&second_workspace[1].identity)
+        );
+        assert_eq!(
+            target(&first_workspace[1].identity),
+            target(&second_workspace[1].identity)
+        );
+        assert_eq!(
+            first_workspace[0]
+                .module
+                .get("NAME")
+                .unwrap()
+                .value()
+                .unpack_str(),
+            Some("leaf")
+        );
+        (first, second)
+    };
     drop(observed);
     drop(child);
     let failure_epoch = PathObservationEpoch::new(failure_rows).unwrap();
-    let mut failed_updater = dice.updater_with_data(UserComputationData {
+    let failure_observer = Arc::new(ModuleArenaObserver::new());
+    let mut failure_data = UserComputationData {
         cycle_detector: Some(crate::bzl_load_cycle_detector()),
         ..Default::default()
-    });
+    };
+    failure_data.data.set(failure_observer.clone());
+    let mut failed_updater = dice.updater_with_data(failure_data);
     failed_updater
         .changed_to(path_observation_shards(&failure_epoch))
         .unwrap();
@@ -282,7 +533,7 @@ async fn host_load_keys_preserve_raw_alias_order_and_retained_exports() {
     };
     let SourcePreparationOutcome::Complete(Ok(failed_child)) = failed_transaction
         .compute(&HostBzlModuleObservationKey::new(
-            workspace,
+            workspace.dupe(),
             leaf_label.clone(),
         ))
         .await
@@ -304,6 +555,99 @@ async fn host_load_keys_preserve_raw_alias_order_and_retained_exports() {
                 .is_some()
         );
     }
+    let failed_phases = failure_observer.snapshot();
+    assert_eq!(failed_phases.len, 2);
+    assert_eq!(failed_phases.admitted, [1, 0, 0, 0]);
+    assert_eq!(failed_phases.records[0].phase, ModuleArenaPhase::BeforeEval);
+    assert_eq!(failed_phases.records[1].phase, ModuleArenaPhase::AfterEval);
+    assert_eq!(
+        failed_phases.records[1].disposition,
+        ModuleArenaDisposition::Error
+    );
+    let freeze_observer = Arc::new(ModuleArenaObserver::new());
+    let freeze_dice = crate::canonical_repository_route_tests::tests::builtin_graph_dice();
+    let mut freeze_data = UserComputationData {
+        cycle_detector: Some(crate::bzl_load_cycle_detector()),
+        ..Default::default()
+    };
+    freeze_data.data.set(freeze_observer.clone());
+    freeze_data.data.set(ForceHostBzlFreezeFailure);
+    let mut freeze_updater = freeze_dice.updater_with_data(freeze_data);
+    seed_module_scope(&mut freeze_updater);
+    freeze_updater
+        .changed_to(path_observation_shards(&success_epoch))
+        .unwrap();
+    freeze_updater
+        .changed_to(vec![(PathObservationEpochKey, success_epoch)])
+        .unwrap();
+    inject_root_package_policy_inputs(
+        &mut freeze_updater,
+        RootPackagePolicyInputs::new(
+            workspace.clone(),
+            [workspace.clone()],
+            std::iter::empty::<&str>(),
+            None,
+            Some("warning"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let mut freeze_transaction = freeze_updater.commit().await;
+    let other_label = resolve_host_load_label(&PackagePath::root(), ":other.bzl").unwrap();
+    let SourcePreparationOutcome::Complete(frozen_failure) = freeze_transaction
+        .compute(&HostBzlModuleEvalKey::new(workspace.dupe(), other_label))
+        .await
+        .unwrap()
+    else {
+        panic!("forced freeze returned Need")
+    };
+    assert!(matches!(
+        frozen_failure.as_ref(),
+        Err(HostBzlModuleError::Freeze { .. })
+    ));
+    let freeze_phases = freeze_observer.snapshot();
+    // The pure semantic computation physically freezes successfully. The
+    // operational test fault wraps that result afterward in the outer driver.
+    assert_eq!(freeze_phases.len, 21);
+    assert_eq!(freeze_phases.admitted, [1, 6, 0, 0]);
+    let freeze_host = freeze_phases.records[..freeze_phases.len]
+        .iter()
+        .filter(|row| row.domain == ModuleArenaDomain::HostBzl)
+        .collect::<Vec<_>>();
+    assert_eq!(freeze_host.len(), 3);
+    assert_eq!(
+        freeze_phases.records[..freeze_phases.len]
+            .iter()
+            .filter(|row| row.domain == ModuleArenaDomain::ExternalBzl)
+            .count(),
+        18
+    );
+    assert_eq!(freeze_phases.omitted, [0; 4]);
+    assert!(!freeze_phases.overflow);
+    assert_eq!(
+        freeze_host.iter().map(|row| row.phase).collect::<Vec<_>>(),
+        [
+            ModuleArenaPhase::BeforeEval,
+            ModuleArenaPhase::AfterEval,
+            ModuleArenaPhase::AfterFreeze
+        ]
+    );
+    assert_eq!(
+        freeze_host
+            .iter()
+            .map(|row| row.disposition)
+            .collect::<Vec<_>>(),
+        [
+            ModuleArenaDisposition::Unknown,
+            ModuleArenaDisposition::Success,
+            ModuleArenaDisposition::Success
+        ]
+    );
+    assert!(freeze_host[0].mutable_present);
+    assert!(freeze_host[1].mutable_present);
+    assert!(!freeze_host[2].mutable_present);
+    drop(freeze_transaction);
+    freeze_dice.wait_for_idle().await;
     drop(failed_child);
     drop(failed_parent);
     drop(failed_transaction);
@@ -324,6 +668,36 @@ async fn host_load_keys_preserve_raw_alias_order_and_retained_exports() {
         Some("leaf:leaf:leaf:other")
     );
     assert_eq!(held.loads[1], "//:leaf.bzl");
+    drop(evaluator);
+    drop(answer);
+    drop(held);
+    for closure in [&retained_closures.0, &retained_closures.1] {
+        let workspace_entries = workspace_closure(closure, 2);
+        for (entry, expected) in workspace_entries.into_iter().zip(["leaf", "other"]) {
+            assert_eq!(
+                entry
+                    .identity
+                    .source
+                    .workspace_path()
+                    .expect("workspace fixture source"),
+                PathBuf::from(format!("/workspace/{expected}.bzl"))
+            );
+            assert_eq!(
+                entry.identity.label.target().as_str(),
+                format!("{expected}.bzl")
+            );
+            let name = entry.module.get("name").unwrap();
+            let caller = Module::new();
+            let mut evaluator = Evaluator::new(&caller);
+            assert_eq!(
+                evaluator
+                    .eval_function(name.value(), &[], &[])
+                    .unwrap()
+                    .unpack_str(),
+                Some(expected)
+            );
+        }
+    }
 }
 
 #[tokio::test]

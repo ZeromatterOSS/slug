@@ -57,8 +57,9 @@ type GlobalValue = MaybeDocHiddenValue<'static, FrozenValue>;
 #[derive(Debug, Allocative)]
 struct GlobalsData {
     heap: FrozenHeapRef,
-    variables: SymbolMap<GlobalValue>,
+    variables: SymbolMap<FrozenValue>,
     variable_names: Vec<FrozenStringValue>,
+    doc_hidden_names: Box<[FrozenStringValue]>,
     docstring: Option<String>,
 }
 
@@ -68,7 +69,9 @@ pub struct GlobalsBuilder {
     // The heap everything is allocated in
     heap: FrozenHeap,
     // Normal top-level variables, e.g. True/hash
-    variables: SymbolMap<GlobalValue>,
+    variables: SymbolMap<FrozenValue>,
+    // Sparse, cold documentation metadata; visible names need no stored flag.
+    doc_hidden_names: Vec<FrozenStringValue>,
     // The list of struct fields, pushed to the end
     namespace_fields: Vec<SmallMap<FrozenStringValue, GlobalValue>>,
     /// The raw docstring for this module
@@ -121,7 +124,7 @@ impl Globals {
     /// This function is only safe if you first call `heap` and keep a reference to it.
     /// Therefore, don't expose it on the public API.
     pub(crate) fn get_frozen(&self, name: &str) -> Option<FrozenValue> {
-        self.0.variables.get_str(name).map(|x| x.value)
+        self.0.variables.get_str(name).copied()
     }
 
     /// Get all the names defined in this environment.
@@ -132,7 +135,7 @@ impl Globals {
     /// Iterate over all the items in this environment.
     /// Note returned values are owned by this globals.
     pub fn iter(&self) -> impl Iterator<Item = (&str, FrozenValue)> {
-        self.0.variables.iter().map(|(n, v)| (n.as_str(), v.value))
+        self.0.variables.iter().map(|(n, v)| (n.as_str(), *v))
     }
 
     pub(crate) fn heap(&self) -> &FrozenHeapRef {
@@ -144,8 +147,12 @@ impl Globals {
         self.0
             .variables
             .iter()
-            .map(|(name, val)| val.value.to_value().describe(name.as_str()))
+            .map(|(name, val)| val.to_value().describe(name.as_str()))
             .join("\n")
+    }
+
+    fn doc_hidden(&self, name: &str) -> bool {
+        self.0.doc_hidden_names.iter().any(|x| x.as_str() == name)
     }
 
     /// Get the documentation for the object itself
@@ -160,8 +167,8 @@ impl Globals {
             self.0
                 .variables
                 .iter()
-                .filter(|(_, v)| !v.doc_hidden)
-                .map(|(n, v)| (n.as_str(), v.value)),
+                .filter(|(n, _)| !self.doc_hidden(n.as_str()))
+                .map(|(n, v)| (n.as_str(), *v)),
         );
         DocModule {
             docs,
@@ -176,6 +183,7 @@ impl GlobalsBuilder {
         Self {
             heap: FrozenHeap::new(),
             variables: SymbolMap::new(),
+            doc_hidden_names: Vec::new(),
             namespace_fields: Vec::new(),
             docstring: None,
         }
@@ -254,6 +262,7 @@ impl GlobalsBuilder {
             heap: self.heap.into_ref(),
             variables: self.variables,
             variable_names,
+            doc_hidden_names: self.doc_hidden_names.into_boxed_slice(),
             docstring: self.docstring,
         }))
     }
@@ -273,13 +282,24 @@ impl GlobalsBuilder {
         match self.namespace_fields.last_mut() {
             None => {
                 // TODO(nga): do not quietly ignore redefinitions.
-                self.variables.insert(name, value)
+                self.set_doc_hidden(name, doc_hidden);
+                self.variables.insert(name, value.value);
             }
             Some(fields) => {
                 let name = self.heap.alloc_str(name);
-                fields.insert(name, value)
+                fields.insert(name, value);
             }
         };
+    }
+
+    fn set_doc_hidden(&mut self, name: &str, hidden: bool) {
+        if hidden {
+            if !self.doc_hidden_names.iter().any(|x| x.as_str() == name) {
+                self.doc_hidden_names.push(self.heap.alloc_str_intern(name));
+            }
+        } else {
+            self.doc_hidden_names.retain(|x| x.as_str() != name);
+        }
     }
 
     /// Set a method. This function is usually called from code
@@ -361,15 +381,23 @@ impl GlobalsStatic {
                 .join(", ")
         );
 
-        globals.0.variables.values().next().unwrap().value
+        *globals.0.variables.values().next().unwrap()
     }
 
     /// Move all the globals in this [`GlobalsBuilder`] into a new one. All variables will
     /// only be allocated once (ensuring things like function comparison works properly).
     pub fn populate(&'static self, x: impl FnOnce(&mut GlobalsBuilder), out: &mut GlobalsBuilder) {
         let globals = self.globals(x);
+        for name in globals.names() {
+            out.heap.intern_frozen_string(name, globals.heap());
+        }
         for (name, value) in globals.0.variables.iter() {
-            out.set_inner(name.as_str(), value.value, value.doc_hidden)
+            if out.namespace_fields.is_empty() {
+                out.set_doc_hidden(name.as_str(), globals.doc_hidden(name.as_str()));
+                out.variables.insert_symbol(name.clone(), *value);
+            } else {
+                out.set_inner(name.as_str(), *value, globals.doc_hidden(name.as_str()))
+            }
         }
         out.docstring = globals.0.docstring.clone();
     }

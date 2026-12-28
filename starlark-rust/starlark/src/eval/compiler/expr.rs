@@ -1268,10 +1268,7 @@ impl<'v, 'a, 'e> Compiler<'v, 'a, 'e, '_> {
                 ExprCompiled::List(xs)
             }
             ExprP::Dict(exprs) => {
-                let xs = exprs
-                    .iter()
-                    .map(|(k, v)| Ok((self.expr(k)?, self.expr(v)?)))
-                    .collect::<Result<_, CompilerInternalError>>()?;
+                let xs = exprs.try_map(|(k, v)| Ok((self.expr(k)?, self.expr(v)?)))?;
                 ExprCompiled::Dict(xs)
             }
             ExprP::If(cond_then_expr_else_expr) => {

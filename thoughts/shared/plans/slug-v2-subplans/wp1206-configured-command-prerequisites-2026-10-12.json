@@ -1,0 +1,25 @@
+{
+  "packet": "WP-7-406-m7a-configured-rust-command-prerequisite",
+  "status": "CLOSED_PREREQUISITE_DISCOVERY",
+  "closed_utc": "2026-10-12T20:38:48.918734+00:00",
+  "base_revision": "05d8ef538",
+  "result": {
+    "path": "target/wp1206/configured-command-memory-result.json",
+    "sha256": "4cf51e01ce9d89ce38dbb16dee9366a608f18a85c1c93c385a4480264278d440"
+  },
+  "review": {
+    "path": "target/wp1206/measurement-review.json",
+    "sha256": "e5aaa3b18d703455097836ae8864b54deb979ac48e402537bc2dfac086de0936",
+    "pins_verified": 137
+  },
+  "completed_equivalent": false,
+  "memory_ratio": null,
+  "failures": {
+    "bazel": "Missing authentic rules_swift/3.1.2 BCR patch in local registry",
+    "slug": "Protobuf BCR archive capture attempts unavailable HTTPS source; public local cached archive input missing"
+  },
+  "next": "Authentic patch input repair plus production readonly distdir/archive-source owner",
+  "full_goal_complete": false,
+  "milestone_complete": false,
+  "memory_failure": false
+}

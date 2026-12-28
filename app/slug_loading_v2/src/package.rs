@@ -38,6 +38,7 @@ use starlark::docs::DocItem;
 use starlark::docs::DocMember;
 use starlark::environment::Globals;
 use starlark::environment::GlobalsBuilder;
+use starlark::environment::GlobalsStatic;
 use starlark::environment::LibraryExtension;
 use starlark::environment::Methods;
 use starlark::environment::MethodsBuilder;
@@ -11000,6 +11001,8 @@ mod environment_globals;
 pub(crate) use environment_globals::build_file_loading_globals;
 pub(crate) use environment_globals::bzlmod_loading_globals;
 pub(crate) use environment_globals::bzlmod_loading_globals_for_source;
+#[cfg(test)]
+use environment_globals::complete_loading_globals;
 pub(crate) use environment_globals::loading_globals;
 pub(crate) use environment_globals::loading_globals_for_source;
 pub(crate) use environment_globals::populate_bzl_environment_globals;
@@ -11466,6 +11469,108 @@ mod module_extension_definition_tests {
                 .is_ok()
         );
         evaluate("captured = Label\n").unwrap();
+        let allowed = CanonicalLabel::parse("@@//tools/build_defs/python:seed.bzl").unwrap();
+        let denied = CanonicalLabel::parse("@@//other:seed.bzl").unwrap();
+        let names = ["native", "attr", "config", "platform_common", "depset"];
+        let lookup =
+            |globals: &Globals, name: &str| globals.iter().find(|(key, _)| *key == name).unwrap().1;
+        let mut pointers = None;
+        for (bool_config, bzlmod_native, source) in [
+            (false, false, None),
+            (true, false, None),
+            (true, true, None),
+            (true, false, Some(&allowed)),
+            (true, false, Some(&denied)),
+            (true, true, Some(&allowed)),
+            (true, true, Some(&denied)),
+        ] {
+            let first = complete_loading_globals(bool_config, bzlmod_native, source);
+            let second = complete_loading_globals(bool_config, bzlmod_native, source);
+            let ordered = first
+                .names()
+                .map(|name| name.as_str().to_owned())
+                .collect::<Vec<_>>();
+            assert!(ordered.windows(2).all(|pair| pair[0] < pair[1]));
+            assert_eq!(
+                ordered,
+                second
+                    .names()
+                    .map(|name| name.as_str().to_owned())
+                    .collect::<Vec<_>>()
+            );
+            let shared = names.map(|name| {
+                let value = lookup(&first, name);
+                assert!(!value.to_value().is_none());
+                let expected_type = match name {
+                    "depset" => "analysis_builtin",
+                    name => name,
+                };
+                assert_eq!(value.to_value().get_type(), expected_type);
+                assert_eq!(
+                    value.to_value().get_type(),
+                    lookup(&second, name).to_value().get_type()
+                );
+                let name_pointer = first
+                    .names()
+                    .find(|value| value.as_str() == name)
+                    .unwrap()
+                    .as_str()
+                    .as_ptr();
+                let key_pointer = first
+                    .iter()
+                    .find(|(key, _)| *key == name)
+                    .unwrap()
+                    .0
+                    .as_ptr();
+                assert_eq!(
+                    name_pointer,
+                    second
+                        .names()
+                        .find(|value| value.as_str() == name)
+                        .unwrap()
+                        .as_str()
+                        .as_ptr()
+                );
+                assert_eq!(
+                    key_pointer,
+                    second
+                        .iter()
+                        .find(|(key, _)| *key == name)
+                        .unwrap()
+                        .0
+                        .as_ptr()
+                );
+                (name_pointer, key_pointer)
+            });
+            if let Some(expected) = pointers {
+                assert_eq!(shared, expected);
+            }
+            pointers = Some(shared);
+            assert_eq!(first.docstring(), second.docstring());
+            assert_eq!(
+                first.documentation().members.keys().collect::<Vec<_>>(),
+                second.documentation().members.keys().collect::<Vec<_>>()
+            );
+            assert_eq!(
+                first.names().any(|name| name.as_str() == "py_internal"),
+                bool_config && source == Some(&allowed)
+            );
+            assert_eq!(
+                second.names().any(|name| name.as_str() == "py_internal"),
+                bool_config && source == Some(&allowed)
+            );
+            let retained = evaluate_with_globals(
+                "def read():\n    return [native, attr, config, platform_common, depset]\n",
+                first,
+            )
+            .unwrap();
+            drop(second);
+            let caller = Module::new();
+            let callable = retained.get("read").unwrap();
+            let mut eval = Evaluator::new(&caller);
+            let result = eval.eval_function(callable.value(), &[], &[]).unwrap();
+            assert_eq!(result.length().unwrap(), 5);
+        }
     }
 
     #[test]

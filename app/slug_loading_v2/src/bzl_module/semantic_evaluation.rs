@@ -75,7 +75,12 @@ impl Key for SemanticBzlEvaluationKey {
             .data
             .get::<CaptureEvaluationEvents>()
             .is_err();
-        let result = Arc::new(evaluate::evaluate(self.0.clone(), direct));
+        let observer = ModuleArenaObserver::from_context(ctx);
+        let result = Arc::new(evaluate::evaluate(
+            self.0.clone(),
+            direct,
+            observer.as_ref(),
+        ));
         // Builtins have no Host/external outer wrapper. Their actual semantic
         // producer activation owns only its own local events; reuse has none.
         if !direct

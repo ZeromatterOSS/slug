@@ -2,192 +2,120 @@
 
 ## Purpose and authority
 
-Use this guide whenever a Slug V2 packet, replan, roadmap, or donor review is
-created or materially revised. The canonical plan owns milestone priority, the
-compact `slug-v2-subplans/current-packet.md` manifest owns the active packet,
-and stage plans own subsystem decisions and reusable evidence. This guide owns
-plan readiness and hygiene; it does not authorize implementation or widen an
-active packet.
+Use when creating or materially revising a packet, roadmap or donor review.
+Keep one owner for each instruction:
 
-Keep worker prompts short. Put durable architecture and evidence requirements
-in plans, then route workers to the accepted packet. Historical chronology is
-evidence, not scheduling authority.
+| Owner | Responsibility |
+|---|---|
+| `AGENTS.md` | Project invariants and rules compatibility policy |
+| Canonical plan | Milestone priority and current/ready/blocked work |
+| Stage plans | Current subsystem contracts and acceptance boundaries |
+| Orchestration skill | Execution, delegation, review, recovery and validation |
+| Current packet | One implementable change and its command-level outcome |
+| Receipts and Git history | Results, provenance and completed chronology |
+
+Link inherited requirements. Do not recopy them into prompts, packets and
+review checklists. Historical instructions cannot select work or authorize a
+ruleset-specific adapter. A fallback ledger cannot exempt one from the ban.
 
 ## Required packet record
 
-Every packet states its observable outcome, compatibility class, semantic
-owner/invariants, scope, evidence, validation, and genuine decision boundaries.
-Use the following conditional guidance only where relevant. Omit inapplicable
-sections without placeholder explanations; link inherited contracts instead of
-recopying them. This is the authoritative authoring checklist; role prompts
-consume the resulting packet, not another copy of this list.
+Keep these five fields; expand only material risks that change the decision.
 
-1. **Learned facts and research basis**
-   - Name the relevant Bazel 9.2 source and tests before implementation.
-   - For DICE behavior, name the relevant Buck2 DICE documentation or tests
-     covering dependency recording, invalidation, equality cutoff,
-     projections, cycles, transactions, duplicate work, cancellation, or
-     publication.
-   - For a donor implementation, classify each candidate as leaf reuse,
-     concept/test only, or avoid.
-2. **Decision and non-decisions**
-   - State what the packet chooses, what it deliberately does not choose, and
-     what observation will prove the decision.
-   - Preserve the canonical `exact`, `Slug-native`, and
-     `unsupported/deferred` compatibility classes.
-3. **Natural semantic owner**
-   - Name the producer, DICE key or tracked dependency, and retained value that
-     own every changed semantic fact.
-   - Prefer a producer-owned fact over a command-side repair, replay cache,
-     global registry, path inference, or fallback scan.
-   - State whether command result sets remain request-local or are reusable
-     semantic facts. Cover structural identity/equality, validity, Need/error
-     behavior, event storage, invalidation/restoration and dependent pruning where applicable. Discovery
-     remains DICE-owned; no direct-filesystem or fresh-graph bypass.
-4. **Request and revision behavior**
-   - For command options, environment, source reads, repositories, lockfiles,
-     watchers, or daemon work, state the immutable request projection,
-     observed inputs/source certificate, final validation/promotion or retry,
-     provisional cleanup and overlapping-request sharing behavior. Cover the
-     applicable create/edit/delete/recreate, environment, lockfile, repository
-     mapping and materialized-output transitions.
-   - Do not assume that a mutable host filesystem supplies historical snapshot
-     reads. Unavailable historical state is unsupported rather than guessed.
-5. **Memory and asynchronous ownership**
-   - Classify new memory as service/container, DICE-retained semantic,
-     service-retained nonsemantic cache, command-retained,
-     phase/action/RPC scratch, or transfer-owned async memory.
-   - State publication, equality-cutoff, invalidation, eviction, cancellation,
-     task-join, and shutdown release boundaries that apply.
-   - A retained value must not borrow command scratch or an evaluator heap.
-6. **Evidence and fixture provenance**
-   - Reuse accepted discriminating evidence before adding a fixture.
-   - Every new fixture follows the Stage 1 `fixture.toml` provenance contract
-     and records exact, message-shape, or structured-semantic comparison. Name
-     fixture growth, affected replays and the applicable hygiene checkpoint.
-   - Name discriminators for success/failure, negatives, diagnostics, ordering,
-     deduplication, formatting and lifecycle where applicable. Changed public
-     interfaces name downstream production-wrapper and compile coverage.
-     Repository/materialization checks use the current writer or manifest.
-   - Record why a relevant upstream test was skipped: unsupported phase,
-     implementation-detail assertion, obsolete Bazel behavior, or stronger
-     existing coverage.
-7. **Fallback ledger**
-   - A temporary bridge or fallback names the violated invariant, exact
-     deletion condition, owning future packet, and regression that prevents it
-     from becoming permanent.
-   - A fallback without those four fields is not plan-ready.
-8. **Scope and stops**
-   - Name an observable result, exact file allowlist, exclusions, production
-     and test growth estimates where useful, validation, residual risk, and
-     explicit `REPLAN` conditions. A size estimate is a review trigger, not an
-     automatic failure or permission request. Distinguish user resource limits
-     from estimates. Invocation/test-selection corrections remain in the packet;
-     the orchestration skill owns failure classification and recovery.
-   - Activate only named surfaces; do not broaden a packet because adjacent
-     work is convenient. Reuse/representation changes link the matching Stage 9
-     disposition and compact-utility, memory and clone decisions. Platform work
-     names the required cross-target or same-daemon evidence.
+1. **Outcome:** the reusable API/behavior and next public bootstrap command it
+   advances; compatibility class (`exact`, `Slug-native`, `unsupported/deferred`).
+2. **Owner and contract:** producer, inputs, retained result and consumer;
+   relevant stage/DICE contracts and pinned Bazel 9.2 source/oracle evidence.
+3. **Scope:** concrete implementation/test files or a bounded owner subtree,
+   exclusions and applicable growth risks. Workers receive disjoint exact files.
+4. **Validation:** discriminating behavior and public integration proof, reused
+   evidence, owner/direct-dependent checks and any measurement needed.
+5. **Decisions:** unresolved ownership/API choices, prerequisites and genuine
+   replan conditions. Ordinary correction stays in this packet.
 
-## Upstream-test and donor policy
+For changed semantic state, identify structural equality/invalidation, Need/error
+behavior and publication. For request/source work, cover immutable inputs,
+observations, validation/retry and overlapping requests. For retained or async
+memory, identify ownership, cancellation/join and release boundaries. Reference
+existing contracts for unchanged behavior; omit inapplicable sections.
 
-Bazel source and tests remain the compatibility oracle. Zabel, Buck2, V1, and
-other implementations may supply design ideas and fixture themes, but cannot
-replace Bazel 9.2 evidence for an exact claim.
+A packet delivers a capability, not one source/metadata admission. Group demanded
+source preparation, implementation and proof under the same outcome. An
+unsupported API case must be defined by its semantics, never a caller identity.
+Use a design checkpoint inside implementation unless an unresolved architectural
+choice prevents an implementable contract.
 
-For an exact byte-algorithm donor, the packet may classify a bounded encoder or
-fingerprint helper as leaf reuse/concept input only after it lists every ordered
-byte input, conditional field, framing rule, and domain separator. Donor output
-vectors are regression candidates, not acceptance authority: replace the exact
-claim with pinned Bazel 9.2 source anchors and fresh discriminating oracle
-evidence. The packet must also state which semantic owner supplies each input
-and which consumers may use the derived projection.
+## Composable architecture
 
-For a migrated test theme:
+Each component owns one fact and exposes a typed result. Repository acquisition
+produces verified inputs; loading evaluates real modules; analysis produces
+providers/actions; execution consumes validated actions; commands project the
+same graph. Keep their composition explicit in producer/consumer contracts.
+Prefer small leaves with clear lifetime and error behavior over central modules
+that dispatch every key family, action, builtin and command.
 
-- identify the upstream Bazel class, method, or shell test that establishes
-  the observable behavior;
-- keep a short adaptation note in the plan and fixture manifest;
-- prefer public BUILD, MODULE, Starlark, command, or REAPI behavior over Java
-  implementation details; and
-- start with a focused workspace before promoting a real-workspace stress
-  case.
+Actual rule compatibility is the architecture required by `AGENTS.md`. Plans
+that touch existing rules-specific dispatch must replace it with the general
+Bazel/Starlark API and name a discriminator using another caller or equivalent
+relocated rule. Upstream ruleset fixtures prove integration, not permission to
+encode their private implementation in Slug. Keep provenance/integrity checks
+without using them as semantic implementation selectors.
 
-A prior-art review should explicitly record:
+## Evidence and reuse
 
-| Classification | Permitted use |
-|----------------|---------------|
-| Leaf reuse | Small isolated utility or protocol code after ownership, license, and compatibility review |
-| Concept/test only | Architecture contract, failure lesson, benchmark method, or fixture theme reimplemented behind Slug owners |
-| Avoid | Donor scheduler/runtime, semantic side store, fallback repair, unverified identity output, or monolithic orchestration |
+Bazel 9.2 source/tests establish exact compatibility. Name relevant DICE tests
+for dependency recording, equality cutoff, cycles, transactions, cancellation or
+publication when changed. Zabel/Buck2/V1 supply ideas or bounded utility reuse,
+not parity authority or replacement runtimes.
+
+Classify donor work as leaf reuse, concept/test only, or avoid. Exact byte
+algorithms additionally need ordered inputs, framing/domain rules, semantic
+input owners and Bazel discriminators; donor vectors alone are insufficient.
+Keep semantic identity, display paths, ActionKey and REAPI/CAS domains separate.
+
+Reuse accepted fixtures. New fixtures follow Stage 1 `fixture.toml` provenance
+and name exact, message-shape or structured-semantic comparison. Select relevant
+success/failure, ordering, invalidation, restoration and lifecycle cases. Record
+why an applicable upstream test was omitted. Include direct consumer/compile
+coverage for changed public interfaces and use current materialization writers.
+
+Any permitted temporary fallback names its violated invariant, deletion
+condition, future owner and regression. This does not permit ruleset-specific
+adapters or hidden Cargo/Bazel execution.
 
 ## Complexity and document hygiene
 
-The packet author inspects physical size and responsibility boundaries before
-adding to a large file. These are review triggers, not automatic rewrite
-orders:
+Review a touched production file over 2,000 lines, function over 150 lines,
+repeated traversal/registration, or combined semantic/presentation/transport
+responsibilities. Split a bounded cohesive leaf or explain why the current owner
+is appropriate. Size estimates trigger review, not automatic permission requests.
 
-- a touched production file above 2,000 lines;
-- a touched function above 150 lines;
-- a file that combines semantic production, command presentation, persistence,
-  and transport;
-- repeated key registration, validation, error translation, or traversal; or
-- an active plan accumulating completed chronological evidence.
+Keep active plans readable and short: current contracts, gaps and evidence links.
+Use normal wrapped prose; giant table cells and compressed abbreviations do not
+make a short plan. Archive completed chronology at an immutable commit/path with
+a small topic index. Preserve referenced contract anchors. Do not replace an
+oversized plan with an endlessly growing evidence companion.
 
-When triggered, the packet records either a bounded split or a concrete reason
-the existing owner remains cohesive. Do not create a central file that owns
-every key family, action kind, builtin, or command. Tests may be colocated when
-that improves ownership, but no policy should force tens of thousands of test
-lines into one physical production module.
+Canonical Live Status has a milestone table, current link and short command
+queue. Canonical and manifest each have exactly one `Packet: WP-...` marker;
+run `python3 scripts/v2_plan_status.py` after edits. Replace the old manifest on
+rollover, retaining at most one compact predecessor summary. Compaction preserves
+evidence and acceptance history; explicit user architecture changes supersede
+incompatible contracts without claiming their implementation is complete.
 
-Keep canonical Live Status to a milestone table, current packet link and short
-ready/blocked queue. Keep exactly one explicit `Packet: WP-...` line in both
-canonical and manifest; run `python3 scripts/v2_plan_status.py` after changes.
-Move completed chronology to Git history with a pinned commit/path and a compact
-topic index. Do not open an endlessly growing "active evidence" companion. A stage owner
-should describe current architecture and reusable decisions; it should not be
-the only archive of every worker turn.
+## Performance and closure
 
-On packet rollover, replace the manifest with the new active contract plus at
-most one compact immediate-predecessor summary; do not prepend another contract
-to an unbounded historical tail. Existing oversized history is cleaned only by
-a bounded docs-only compaction that preserves Git reachability and cannot alter
-milestone state, packet authority, compatibility, evidence, or the selected
-successor. Document compaction never delays an otherwise ready semantic packet
-unless the active contract itself is ambiguous.
+Apply performance work to a demonstrated hot path or retained-memory change.
+Follow the equivalent public-command memory baseline in `AGENTS.md`, separating
+compile/preparation, operational safety caps and workload measurements. Failed
+or incomplete commands do not establish a memory ratio. Optimization claims need
+comparable control/candidate runs (prefer alternating A/B/B/A), a stated threshold,
+correct outputs and wall/RSS plus relevant CPU measurements. Keep rejected
+hypotheses in compact receipts and do not merely move cost between phases.
 
-## Performance decision discipline
-
-Apply performance gates only to a demonstrated hot path or retained-memory
-change. Correctness and exact outputs are prerequisites.
-
-- Compare an exact control and candidate with alternating runs, preferably
-  A/B/B/A or a longer balanced sequence.
-- Record workload, fresh/warm state, exact output and RPC invariants, retired
-  instructions, cycles, wall time, and RSS where available.
-- State an acceptance threshold before measuring.
-- Keep rejected experiments and their measurements in a compact ledger so
-  later work does not repeat them.
-- Reject an optimization that merely moves cost to another phase or regresses
-  the declared primary metric outside noise.
-
-## Readiness and closure
-
-Before marking ready, confirm the required record above, applicable complexity
-and performance gates, and consistency with canonical scheduling. Keep a design
-checkpoint in the implementation packet when outcome and ownership are bounded.
-A separate design packet is useful only when an unresolved choice prevents an
-implementable contract; a boundary category alone does not require a handoff.
-Design review checks decisions, evidence and planned validation; final review
-checks the actual change and executed evidence. Neither substitutes for the
-other when both are required by the orchestration skill.
-
-A ready packet can execute useful work. Name prerequisites separately from
-acceptance: an environment-bound diagnostic may prove a failure cause, but cannot replace a portable acceptance fixture.
-For integration, list required gates with base/candidate attribution and exact
-missing evidence. For M7A use `slug-v2-subplans/bootstrap-readiness.md`; admit
-only capabilities demanded by that finite target closure.
-
-Review branches preserve unfinished code and receipts; their commits do not
-change milestone state. Acceptance requires the applicable invariant-to-test
-mapping, not a source hash or an arbitrary number of review rounds.
+Design review checks the contract; final review checks the diff and executed
+evidence. Use the orchestration skill's risk-based review and validation rules.
+A ready packet can perform useful work; a prerequisite diagnostic cannot replace
+portable acceptance. For M7A, the finite bootstrap readiness matrix maps each
+capability to demanded targets and exit evidence. Close a row only with that
+proof; counts, source hashes and review rounds alone establish no capability.

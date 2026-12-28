@@ -19,6 +19,32 @@ The line ranges below refer to the archived version, not current files. Current
 owner docs retain the applicable invariants and point here for detailed source
 anchors/receipts. Do not append new worker chronology to this index.
 
+## October 12 architecture and workflow update
+
+Current owner plans compact the same-path records at immutable commit
+`ab2f1c1cb83c7498a47bd0060ec2038c3ba10dea`. Each owner retains a topic index
+and the current contracts; historical instructions are not executable policy.
+
+| Path under slug-v2-subplans | Archived material |
+|---|---|
+| `02-rust-skeleton-and-runtime-substrate.md` | Runtime/M1 integration, request and observation history |
+| `04-starlark-loading-and-build-packages.md` | Loading capability and source-owner history |
+| `05-bzlmod-and-repository-graph.md` | Repository/extension source, process and materialization history |
+| `06-analysis-toolchains-and-actions.md` | Configured capability and finite callback recipe evidence |
+| `10-bazel-build-and-bootstrap.md` | Bazel production inventory/build and developer gate history |
+| `bootstrap-readiness.md` | Inventory reconciliation, source prerequisites and action-family observations |
+| `configured-cli-fixture.md` | Portable inputs, R2/F3 and diagnostic receipts |
+
+The user now prohibits ruleset-specific semantic adapters outright. Prior
+source/hash/callsite/profile acceptance remains historical test evidence, not
+an exception to the ban. Replacement with general Bazel/Starlark APIs is required
+before affected bootstrap acceptance. WP1210's nightly-tools profile
+candidate, subsequently preserved at `861647e79`, requires general repository API
+replacement; its source facts and `target/wp1210` design receipts cannot authorize
+profile acceptance. WP1211 continues independent generic selector work.
+This documentation update neither removes production adapters nor accepts their
+replacement. Current receipts and manifest retain unproved implementation gates.
+
 ## October 5 WP899 scheduling compaction
 
 Completed WP899 chronology and source-launch instructions were removed from active

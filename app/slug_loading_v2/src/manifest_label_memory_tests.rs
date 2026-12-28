@@ -145,7 +145,7 @@ fn manifest_helpers_preserve_first_seen_diamonds_and_owned_results() {
     assert_eq!(
         lifetimes
             .iter()
-            .map(|entry| entry.identity.clone())
+            .map(|entry| entry.identity.as_ref().clone())
             .collect::<Vec<_>>(),
         expected_sources
             .iter()

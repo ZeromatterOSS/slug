@@ -973,16 +973,23 @@ impl InstrNoFlowImpl for InstrListOfConstsImpl {
 }
 
 impl InstrNoFlowImpl for InstrDictOfConstsImpl {
-    type Arg = (SmallMap<FrozenValue, FrozenValue>, BcSlotOut);
+    type Arg = (Box<[(Hashed<FrozenValue>, FrozenValue)]>, BcSlotOut);
 
     #[inline(always)]
     fn run_with_args<'v>(
         eval: &mut Evaluator<'v, '_, '_>,
         frame: BcFramePtr<'v>,
         _: BcPtrAddr,
-        (values, target): &(SmallMap<FrozenValue, FrozenValue>, BcSlotOut),
+        (values, target): &(Box<[(Hashed<FrozenValue>, FrozenValue)]>, BcSlotOut),
     ) -> crate::Result<()> {
-        let dict = eval.heap().alloc(Dict::new((*coerce(values)).clone()));
+        let mut dict = SmallMap::with_capacity(values.len());
+        for (k, v) in values.iter() {
+            dict.insert_hashed_unique_unchecked(
+                Hashed::new_unchecked(k.hash(), k.key().to_value()),
+                v.to_value(),
+            );
+        }
+        let dict = eval.heap().alloc(Dict::new(dict));
         frame.set_bc_slot(*target, dict);
         Ok(())
     }
@@ -1419,8 +1426,8 @@ impl InstrNoFlowImpl for InstrDefImpl {
                 parameters.no_more_positional_args();
             }
 
-            if let (name, Some(t)) = x.name_ty() {
-                parameter_types.push((LocalSlotId(i), name.name.clone(), t));
+            if let (_, Some(t)) = x.name_ty() {
+                parameter_types.push((LocalSlotId(i), t));
             }
 
             match &x.node {
@@ -1432,7 +1439,7 @@ impl InstrNoFlowImpl for InstrDefImpl {
 
                     if ty.is_some() {
                         // Check the type of the default
-                        let (_, _, ty_compiled) = parameter_types.last().unwrap();
+                        let (_, ty_compiled) = parameter_types.last().unwrap();
                         expr_throw_starlark_result(
                             ty_compiled.check_type(value, Some(&n.name)),
                             x.span,

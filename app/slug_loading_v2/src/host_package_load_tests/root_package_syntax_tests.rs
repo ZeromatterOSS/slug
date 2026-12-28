@@ -2,6 +2,7 @@
 use std::sync::Weak;
 
 use slug_bzlmod_v2::RootPackageSourceObservationKey;
+use starlark::syntax::StringEncoding;
 
 use super::super::ExternalBzlModuleError;
 use super::super::HostRootBzlLabel;
@@ -13,6 +14,7 @@ use super::super::root_package_load_origin;
 use super::super::root_package_syntax::RootPackageSyntax;
 use super::super::root_package_syntax::RootPackageSyntaxKey;
 use super::super::root_package_syntax::RootPackageSyntaxOutcome;
+use super::super::root_package_syntax::parse_root_package_source;
 use super::*;
 
 const BUILD_A: &str = "load(':one.bzl', 'NAME')\nprint('settled BUILD')\nexports_files([NAME])\n";
@@ -401,6 +403,34 @@ async fn root_package_syntax_preserves_exact_source_identity_and_retirement() {
     else {
         panic!("independent original BUILD source");
     };
+    let source_result = source.result().as_ref();
+    let actual = source_result.as_ref().unwrap();
+    let parsed = parse_root_package_source(actual, &PackagePath::parse("pkg").unwrap()).unwrap();
+    let again = parse_root_package_source(actual, &PackagePath::parse("pkg").unwrap()).unwrap();
+    let owned = AstModule::parse_with_string_encoding(
+        &super::super::host_source_name(actual).unwrap(),
+        super::super::host_source_text(actual).unwrap().to_owned(),
+        &Dialect::Bazel,
+        StringEncoding::BazelInternal,
+    )
+    .unwrap();
+    let held_span = parsed.file_span(parsed.statement().span);
+    let owned_span = owned.file_span(owned.statement().span);
+    assert_eq!(held_span.file.source().as_ptr(), actual.bytes().as_ptr());
+    assert_ne!(owned_span.file.source().as_ptr(), actual.bytes().as_ptr());
+    assert_ne!(
+        held_span.file.id(),
+        again.file_span(again.statement().span).file.id()
+    );
+    assert_eq!(
+        held_span.resolve_span_for_reporting(),
+        owned_span.resolve_span_for_reporting()
+    );
+    assert_eq!(parsed.loads()[0].module_id, owned.loads()[0].module_id);
+    drop(parsed);
+    drop(again);
+    drop(owned_span);
+    drop(owned);
     let equal = RootPackageSyntax::from_source(
         source.result().as_ref().as_ref().unwrap(),
         &PackagePath::parse("pkg").unwrap(),
@@ -412,6 +442,8 @@ async fn root_package_syntax_preserves_exact_source_identity_and_retirement() {
     drop(other);
     other_dice.wait_for_idle().await;
     drop(other_dice);
+    assert_eq!(held_span.file.source(), BUILD_A);
+    assert_eq!(held_span.file.filename(), "/workspace/pkg/BUILD.bazel");
 
     // BUILD selection changes exact filename even when bytes and ordered loads are equal.
     let mut renamed_epoch =
@@ -467,6 +499,34 @@ async fn root_package_syntax_preserves_exact_source_identity_and_retirement() {
             &failed.compute(&key).await.unwrap()
         ));
         assert_eq!(tracker.evaluations(), before);
+        let held_error: RootPackageLoadError = error.clone();
+        let expected = if parse {
+            let error = AstModule::parse_with_string_encoding(
+                "/workspace/pkg/BUILD.bazel",
+                std::str::from_utf8(body).unwrap().to_owned(),
+                &Dialect::Bazel,
+                StringEncoding::BazelInternal,
+            )
+            .unwrap_err();
+            RootPackageLoadError::new(RootPackageLoadErrorInner::Parse {
+                package: PackagePath::parse("pkg").unwrap(),
+                message: Arc::from(error.to_string()),
+            })
+        } else {
+            RootPackageLoadError::new(RootPackageLoadErrorInner::Input(
+                super::super::HostSourceInputError::UnsupportedSourceEncoding {
+                    logical_path: NormalizedAbsolutePath::new("/workspace/pkg/BUILD.bazel")
+                        .unwrap(),
+                },
+            ))
+        };
+        drop(pure);
+        drop(result);
+        drop(failed);
+        assert_eq!(
+            held_error.diagnostic().to_string(),
+            expected.diagnostic().to_string()
+        );
     }
     // A previously usable syntax can never supply absent current BUILD authority.
     let mut absent = EpochBuilder::workspace_sources("", BUILD_A, &[], 981);

@@ -151,6 +151,10 @@ use crate::attrs::AttributeDependencyConfiguration;
 use crate::attrs::AttributeProvenance;
 use crate::bzl_visibility::BzlLoadVisibility;
 use crate::cycle_detector::bzl_load_cycle_detector;
+use crate::module_arena_observation::ModuleArenaDisposition;
+use crate::module_arena_observation::ModuleArenaDomain;
+use crate::module_arena_observation::ModuleArenaObserver;
+use crate::module_arena_observation::ModuleArenaPhase;
 use crate::package::AspectAttributePropagationEdge;
 use crate::package::AspectPropagationEdgesGen;
 use crate::package::AspectToolchainPropagationEdge;
@@ -581,6 +585,30 @@ async fn transaction_with_policy_and_repo(
     force_outer: bool,
     materialized_repo: &str,
 ) -> DiceTransaction {
+    transaction_with_policy_repo_and_arena(
+        dice,
+        epoch,
+        policy,
+        capture_events,
+        tracker,
+        force_outer,
+        materialized_repo,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn transaction_with_policy_repo_and_arena(
+    dice: &Arc<Dice>,
+    epoch: PathObservationEpoch,
+    policy: RootPackagePolicyInputs,
+    capture_events: bool,
+    tracker: Option<Arc<EventTracker>>,
+    force_outer: bool,
+    materialized_repo: &str,
+    arena_observer: Option<Arc<ModuleArenaObserver>>,
+) -> DiceTransaction {
     let module_path = workspace().as_path().join("MODULE.bazel");
     let module_source = epoch
         .get(&EpochBuilder::demand(
@@ -598,6 +626,9 @@ async fn transaction_with_policy_and_repo(
         activation_tracker: tracker.map(|tracker| tracker as Arc<dyn ActivationTracker>),
         ..Default::default()
     };
+    if let Some(observer) = arena_observer {
+        user_data.data.set(observer);
+    }
     if capture_events {
         user_data.data.set(CaptureEvaluationEvents);
     }
@@ -3719,21 +3750,63 @@ async fn external_bzl_module_evaluates_recursive_bazel_keyword_only_structs() {
             "support.bzl",
             b"def _support(*, std = False, host_tools = False):\n    return struct(std = std, host_tools = host_tools)\nRESULT = _support(std = True)\n",
         ),
+        ("BUILD.bazel", b"load(\":root.bzl\", \"CHECKED\")\nfilegroup(name = \"arena\")\n"),
     ];
     let dice = host_fixture_dice();
-    let mut transaction = transaction(
+    let observer = Arc::new(ModuleArenaObserver::new());
+    let mut transaction = transaction_with_policy_repo_and_arena(
         &dice,
         EpochBuilder::external_sources(files, 392).build(),
+        package_policy(),
         false,
         None,
+        false,
+        "dep+",
+        Some(observer.clone()),
     )
     .await;
     let route = external_route(&mut transaction).await;
     let outcome = transaction
-        .compute(&external_bzl_key(route, "", "root.bzl"))
+        .compute(&external_bzl_key(route.clone(), "", "root.bzl"))
         .await
         .unwrap();
     let terminal = external_terminal(&outcome);
+    let external_phases = observer.snapshot();
+    // The six actual builtin producers execute before the two raw external
+    // modules, and each owns the same three physical lifecycle records.
+    const BUILTIN_RECORDS: usize = 6 * 3;
+    assert_eq!(external_phases.len, BUILTIN_RECORDS + 6);
+    assert_eq!(external_phases.admitted, [0, 6 + 2, 0, 0]);
+    assert!(!external_phases.overflow);
+    assert_eq!(external_phases.omitted, [0; 4]);
+    let (builtin_rows, raw_rows) =
+        external_phases.records[..external_phases.len].split_at(BUILTIN_RECORDS);
+    assert_eq!(builtin_rows.chunks_exact(3).len(), 6);
+    assert_eq!(raw_rows.chunks_exact(3).len(), 2);
+    for group in builtin_rows.chunks_exact(3).chain(raw_rows.chunks_exact(3)) {
+        assert!(
+            group
+                .iter()
+                .all(|row| row.domain == ModuleArenaDomain::ExternalBzl
+                    && row.attempt == group[0].attempt)
+        );
+        assert_eq!(
+            group.iter().map(|row| row.phase).collect::<Vec<_>>(),
+            [
+                ModuleArenaPhase::BeforeEval,
+                ModuleArenaPhase::AfterEval,
+                ModuleArenaPhase::AfterFreeze
+            ]
+        );
+        assert_eq!(group[1].disposition, ModuleArenaDisposition::Success);
+        assert!(!group[2].mutable_present);
+    }
+    let cached = transaction
+        .compute(&external_bzl_key(route.clone(), "", "root.bzl"))
+        .await
+        .unwrap();
+    assert!(ExternalBzlModuleEvalKey::equality(&cached, &outcome));
+    assert_eq!(observer.snapshot(), external_phases);
     let sources = super::package_bzl_call_sources(&[
         (":root.bzl".to_owned(), terminal.clone()),
         (":duplicate.bzl".to_owned(), terminal.clone()),
@@ -3762,6 +3835,93 @@ async fn external_bzl_module_evaluates_recursive_bazel_keyword_only_structs() {
             ("host_tools".to_owned(), Some(false))
         ]
     );
+    let inventory_key = RepositoryPackageInventoryKey::new(
+        HostRepositorySourceRoute::root(route),
+        PackagePath::root(),
+    );
+    let inventory = transaction.compute(&inventory_key).await.unwrap();
+    assert_eq!(
+        repository_package_inventory_terminal(&inventory)
+            .targets
+            .iter()
+            .map(|target| target.name.as_str())
+            .collect::<Vec<_>>(),
+        ["arena"]
+    );
+    let phases = observer.snapshot();
+    let build_rows = phases.records[..phases.len]
+        .iter()
+        .filter(|row| row.domain == ModuleArenaDomain::RepositoryBuild)
+        .collect::<Vec<_>>();
+    assert_eq!(build_rows.len(), 2);
+    assert_eq!(build_rows[0].phase, ModuleArenaPhase::BeforeEval);
+    assert_eq!(build_rows[1].phase, ModuleArenaPhase::AfterEval);
+    assert_eq!(build_rows[1].disposition, ModuleArenaDisposition::Success);
+    assert!(build_rows.iter().all(|row| row.mutable_present));
+    let cached_inventory = transaction.compute(&inventory_key).await.unwrap();
+    assert!(RepositoryPackageInventoryKey::equality(
+        &inventory,
+        &cached_inventory
+    ));
+    assert_eq!(observer.snapshot(), phases);
+    let error_observer = Arc::new(ModuleArenaObserver::new());
+    let error_files: &[(&str, &[u8])] = &[
+        ("BUILD.bazel", b"fail(\"arena repository fixture\")\n"),
+        ("broken.bzl", b"fail(\"arena external fixture\")\n"),
+    ];
+    let mut failed = transaction_with_policy_repo_and_arena(
+        &dice,
+        EpochBuilder::external_sources(error_files, 393).build(),
+        package_policy(),
+        false,
+        None,
+        false,
+        "dep+",
+        Some(error_observer.clone()),
+    )
+    .await;
+    let failed_route = external_route(&mut failed).await;
+    let failed_build = failed
+        .compute(&RepositoryPackageInventoryKey::new(
+            HostRepositorySourceRoute::root(failed_route.clone()),
+            PackagePath::root(),
+        ))
+        .await
+        .unwrap();
+    assert!(
+        repository_package_inventory_result(&failed_build)
+            .as_ref()
+            .as_ref()
+            .unwrap_err()
+            .to_string()
+            .contains("arena repository fixture")
+    );
+    let failed_external = failed
+        .compute(&external_bzl_key(failed_route, "", "broken.bzl"))
+        .await
+        .unwrap();
+    let LoadingPreparationOutcome::Complete(failed_external) = failed_external else {
+        panic!("external error returned Need")
+    };
+    assert!(
+        failed_external
+            .as_ref()
+            .as_ref()
+            .unwrap_err()
+            .to_string()
+            .contains("arena external fixture")
+    );
+    let failures = error_observer.snapshot();
+    assert_eq!(failures.len, 4);
+    for (group, domain) in failures.records[..4].chunks_exact(2).zip([
+        ModuleArenaDomain::RepositoryBuild,
+        ModuleArenaDomain::ExternalBzl,
+    ]) {
+        assert!(group.iter().all(|row| row.domain == domain));
+        assert_eq!(group[0].phase, ModuleArenaPhase::BeforeEval);
+        assert_eq!(group[1].phase, ModuleArenaPhase::AfterEval);
+        assert_eq!(group[1].disposition, ModuleArenaDisposition::Error);
+    }
 }
 
 #[tokio::test]
@@ -36924,7 +37084,7 @@ async fn external_bzl_module_retains_canonical_manifest_lifetime_and_local_event
         module
             .retained_bzl_modules
             .iter()
-            .map(|entry| &entry.identity),
+            .map(|entry| entry.identity.as_ref()),
         &[
             "@@dep+//:left.bzl",
             "@@dep+//:helper.bzl",

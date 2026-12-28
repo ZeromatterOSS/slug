@@ -1,25 +1,18 @@
 # Slug V2 Plan Author Prompt
 
-Compatibility launcher for creating or materially revising a bounded packet:
+Compatibility launcher for creating or revising a capability packet:
 
 ```text
-Read AGENTS.md, the canonical plan's Live Status, the compact current-packet
-manifest, and thoughts/shared/plans/slug-v2-plan-authoring-guide.md. Use
-.codex/skills/slug-agent-orchestration/SKILL.md.
+Read AGENTS.md, canonical Live Status and current-packet.md. Use
+.codex/skills/slug-agent-orchestration/SKILL.md and the plan-authoring guide.
 
-If the selected work is tracked by
-thoughts/shared/plans/slug-v2-subplans/zabel-adoption-roadmap.md, read only that
-workstream and its owning stage plans. The roadmap cannot override Live Status
-or widen the active packet.
+Name the next public bootstrap command and reusable API/behavior it needs.
+Produce the guide's compact packet record, linking inherited subsystem contracts
+and evidence. Keep preparation, implementation, corrections and proof together.
+Apply AGENTS rules compatibility: no ruleset-specific adapters, including
+extensions to existing source-authenticated recipes or caller profiles.
 
-Produce a bounded packet with learned facts, decisions and non-decisions,
-pinned Bazel 9.2 and applicable Buck2 test anchors, exact/Slug-native/deferred
-classification, natural producer/key ownership, request/revision and memory
-lifetime behavior where applicable, fixture provenance, fallback deletion,
-file allowlist, growth caps, validation, residual risk, and REPLAN stops. Keep
-completed chronology out of the active scheduling surface.
-
-Do not implement while authoring a design-only packet. Do not copy donor
-runtimes, schedulers, identity bytes, or monolithic structure merely because a
-donor plan cites them.
+Use the adoption roadmap only for a selected workstream. Resolve bounded design
+choices within the implementation packet; do not implement a design-only task.
+Historical chronology is evidence and cannot select work.
 ```

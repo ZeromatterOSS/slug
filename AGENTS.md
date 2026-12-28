@@ -38,6 +38,18 @@ silently widen a Slug-native or unsupported surface into a parity claim.
 - Record an unsupported boundary or `REPLAN` when no bounded Rust-native
   implementation exists within the packet's declared compatibility class.
 - Port `@bazel_tools` content verbatim from upstream; do not invent it.
+- Ruleset-specific semantic adapters are banned, including existing ones.
+  Evaluate real rule, repository-rule, extension and callback Starlark through
+  general Bazel-compatible APIs. Never substitute semantics or admit an API by
+  the external caller's ruleset/repository name, version, source hash, function
+  name, callsite, or a hard-coded expected effect/argument sequence. Source
+  integrity, provenance, ordinary repository mapping and Bazel-defined access
+  checks remain required; they must not select a replacement implementation.
+  Bound support by
+  API semantics and declared platform capabilities, with explicit unsupported
+  cases. Existing adapters are replacement-required implementation gaps, not
+  grandfathered compatibility or an acceptable bootstrap path. Historical
+  oracle results remain evidence; adapter-dependent claims do not close M7A/M8.
 - This prototype has no stability or migration obligation to earlier Slug
   versions. No shims, deprecations, or migration support unless the user asks.
 
@@ -88,6 +100,12 @@ Start from the live checkout, not from memory.
 - Check representative allocation and retention against the workload's memory
   budget before resuming broader work after a memory regression. Small copy
   fixtures do not establish whole-workload fit; preserve explicit resource caps.
+- For initial implementation, Slug memory use must not exceed 1.25 times Bazel
+  memory use for the same command. Establish a measured Bazel baseline with
+  matching inputs, options, cold/warm state and process scope; an inherited
+  supervisor cap or an internal prerequisite probe is not that baseline.
+  Above that ratio, inspect the responsible allocations and retention in a
+  focused way and compare relevant Zabel optimizations before broader work.
 
 ## DICE and incremental state
 

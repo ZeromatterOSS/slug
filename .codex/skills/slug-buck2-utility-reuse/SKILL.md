@@ -36,4 +36,11 @@ Use the live checkout as authority, then compare against `/var/mnt/dev/buck2` or
 - Prefer deterministic containers for output-facing order, but use compact ordered structures before reaching for `BTreeMap` in every internal path.
 - Avoid new global interners unless lifetime and cleanup are clear; prefer evaluation-scoped interners for attrs and parsing, global interners for canonical labels/static identities, and weak interning for shareable directory DAGs.
 - Keep wrappers V2-owned. A clean-root import can copy/adapt the small utility and tests; it should not reintroduce unrelated Buck2 workspace membership.
+- Apply the rules-compatibility policy in `AGENTS.md`; a compact retained
+  representation cannot substitute a ruleset-specific recipe for executing the
+  actual callable. Preserve generic code/capture ownership and invalidation.
+- Use the AGENTS equivalent-command baseline for workload memory claims.
+  Microbenchmarks and operational probe caps diagnose components; they do not
+  establish bootstrap memory fit. Keep related experiments within the capability
+  packet and stop repeating a failure without a changed hypothesis.
 - When performance intent is unproven, add an oracle or microtest that verifies semantic identity first, then leave benchmarking as a named residual instead of claiming parity.

@@ -68,7 +68,21 @@ impl<T> SymbolMap<T> {
     }
 
     pub(crate) fn insert(&mut self, key: &str, value: T) -> Option<T> {
-        let s = Symbol::new(key);
+        let key = Hashed::new(key);
+        if let Some((_, item)) = self
+            .0
+            .find_mut(key.hash().promote(), |x| x.0.as_str() == *key.key())
+        {
+            Some(mem::replace(item, value))
+        } else {
+            let symbol = Symbol::new_hashed(key);
+            self.0
+                .insert_unique(symbol.hash(), (symbol, value), |x| x.0.hash());
+            None
+        }
+    }
+
+    pub(crate) fn insert_symbol(&mut self, s: Symbol, value: T) -> Option<T> {
         if let Some((_, item)) = self.0.find_mut(s.hash(), |x| s == x.0) {
             Some(mem::replace(item, value))
         } else {

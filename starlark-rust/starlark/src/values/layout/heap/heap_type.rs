@@ -304,6 +304,19 @@ impl FrozenHeap {
         }
     }
 
+    /// Import a name owned by `owner`, retaining that heap only on an interner miss.
+    /// The caller must supply the heap owning the name’s nonconstant storage.
+    pub(crate) fn intern_frozen_string(
+        &self,
+        name: FrozenStringValue,
+        owner: &FrozenHeapRef,
+    ) -> FrozenStringValue {
+        self.string_interner().intern(name.get_hashed_str(), || {
+            self.add_reference(owner);
+            name
+        })
+    }
+
     pub(in crate::values::layout) fn string_interner(
         &self,
     ) -> RefMut<'_, FrozenStringValueInterner> {

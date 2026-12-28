@@ -1,5 +1,7 @@
 //! Pure BUILD syntax below the normal parent's fresh source and observation frontier.
 use super::*;
+use crate::source_parse_observation::SourceParseDomain;
+use crate::source_parse_observation::SourceParseTicket;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Allocative)]
 pub(super) struct RootPackageSyntaxKey {
@@ -41,35 +43,63 @@ impl PartialEq for RootPackageSyntax {
 }
 impl Eq for RootPackageSyntax {}
 
+pub(super) fn parse_root_package_source(
+    source: &RootPackageSource,
+    package: &PackagePath,
+) -> Result<AstModule, RootPackageLoadError> {
+    // UTF-8 failure precedes filename conversion and parsing, as in the parent.
+    let shared = SharedSource::new(source.bytes().dupe()).map_err(|_| {
+        RootPackageLoadError::new(RootPackageLoadErrorInner::Input(
+            HostSourceInputError::UnsupportedSourceEncoding {
+                logical_path: source.logical_path().dupe(),
+            },
+        ))
+    })?;
+    let name = host_source_name(source)
+        .map_err(|error| RootPackageLoadError::new(RootPackageLoadErrorInner::Input(error)))?;
+    AstModule::parse_shared_with_string_encoding(
+        &name,
+        shared,
+        &Dialect::Bazel,
+        StringEncoding::BazelInternal,
+    )
+    .map_err(|error| {
+        RootPackageLoadError::new(RootPackageLoadErrorInner::Parse {
+            package: package.clone(),
+            message: Arc::from(error.to_string()),
+        })
+    })
+}
+
 impl RootPackageSyntax {
+    #[cfg(test)]
     pub(super) fn from_source(source: &RootPackageSource, package: &PackagePath) -> Self {
-        let result = (|| {
-            // UTF-8 failure precedes filename conversion and parsing, as in the parent.
-            let text = host_source_text(source).map_err(|error| {
-                RootPackageLoadError::new(RootPackageLoadErrorInner::Input(error))
-            })?;
-            let name = host_source_name(source).map_err(|error| {
-                RootPackageLoadError::new(RootPackageLoadErrorInner::Input(error))
-            })?;
-            let ast = AstModule::parse_with_string_encoding(
-                &name,
-                text.to_owned(),
-                &Dialect::Bazel,
-                StringEncoding::BazelInternal,
-            )
-            .map_err(|error| {
-                RootPackageLoadError::new(RootPackageLoadErrorInner::Parse {
-                    package: package.clone(),
-                    message: Arc::from(error.to_string()),
-                })
-            })?;
-            Ok(ast
+        Self::from_source_observed(source, package, None)
+    }
+
+    fn from_source_observed(
+        source: &RootPackageSource,
+        package: &PackagePath,
+        mut ticket: Option<SourceParseTicket>,
+    ) -> Self {
+        let parsed = parse_root_package_source(source, package);
+        if let Some(ticket) = ticket.as_mut() {
+            ticket.after_parse(parsed.is_ok());
+        }
+        let result = parsed.map(|ast| {
+            let loads: Arc<[String]> = ast
                 .loads()
                 .into_iter()
                 .map(|load| load.module_id.to_owned())
                 .collect::<Vec<_>>()
-                .into())
-        })();
+                .into();
+            drop(ast);
+            loads
+        });
+        if let Some(ticket) = ticket.as_mut() {
+            // On errors no complete AstModule existed; this reports scratch completion only.
+            ticket.after_scratch_drop();
+        }
         Self {
             bytes: source.bytes().dupe(),
             logical_path: source.logical_path().dupe(),
@@ -123,9 +153,13 @@ impl Key for RootPackageSyntaxKey {
                 observations,
             )
         })?;
-        let syntax = Arc::new(RootPackageSyntax::from_source(
+        let parse_ticket = ModuleArenaObserver::from_context(ctx).and_then(|observer| {
+            observer.admit_source_parse(SourceParseDomain::RootDiscovery, source.bytes().len())
+        });
+        let syntax = Arc::new(RootPackageSyntax::from_source_observed(
             &source,
             &self.package.package,
+            parse_ticket,
         ));
         #[cfg(test)]
         if ctx

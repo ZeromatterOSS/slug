@@ -57,6 +57,7 @@ struct HostPackageAttemptTestKey {
     source: Arc<String>,
     macro_load: Arc<str>,
     macro_source: Option<Arc<String>>,
+    shared_source: bool,
 }
 
 impl std::fmt::Display for HostPackageAttemptTestKey {
@@ -79,6 +80,10 @@ impl Key for HostPackageAttemptTestKey {
             .as_ref()
             .map(|source| vec![(self.macro_load.to_string(), frozen_macro(source))])
             .unwrap_or_default();
+        let loaded_module_view: Vec<_> = loaded_modules
+            .iter()
+            .map(|(load, module)| (load.as_str(), module))
+            .collect();
         evaluate_host_package_attempts(
             ctx,
             HostPackageAttemptInput {
@@ -93,9 +98,15 @@ impl Key for HostPackageAttemptTestKey {
                 ),
                 package_dir: package_dir(&self.package),
                 build_file: package_dir(&self.package).join("BUILD.bazel"),
-                source: self.source.clone(),
+                source: if self.shared_source {
+                    HostPackageAttemptSource::Shared(
+                        SharedSource::new(Arc::from(self.source.as_bytes())).unwrap(),
+                    )
+                } else {
+                    HostPackageAttemptSource::Owned(self.source.clone())
+                },
                 package_label: self.package.as_str().into(),
-                loaded_modules: &loaded_modules,
+                loaded_modules: &loaded_module_view,
                 capture_events: true,
             },
         )
@@ -123,9 +134,9 @@ fn build_module_metadata_accepts_empty_root_projection() {
         package_identifier: PackageIdentifier::new(CanonicalRepoName::root(), package.clone()),
         package_dir: package_dir(&package),
         build_file: package_dir(&package).join("BUILD.bazel"),
-        source: Arc::new(
+        source: HostPackageAttemptSource::Owned(Arc::new(
             "filegroup(name='empty_' + module_name() + module_version())\n".to_owned(),
-        ),
+        )),
         package_label: package.as_str().into(),
         loaded_modules: &[],
         capture_events: false,
@@ -168,7 +179,9 @@ fn build_module_metadata_calls_fail_closed_for_generated_and_builtin_repositorie
                 ),
                 package_dir: PathBuf::from("/workspace"),
                 build_file: PathBuf::from("/workspace/BUILD.bazel"),
-                source: Arc::new(format!("filegroup(name={call})\n")),
+                source: HostPackageAttemptSource::Owned(Arc::new(format!(
+                    "filegroup(name={call})\n"
+                ))),
                 package_label: package.as_str().into(),
                 loaded_modules: &[],
                 capture_events: false,
@@ -293,6 +306,7 @@ fn key(package: &str, source: &str) -> HostPackageAttemptTestKey {
         source: Arc::new(source.to_owned()),
         macro_load: Arc::from(":defs.bzl"),
         macro_source: None,
+        shared_source: false,
     }
 }
 
@@ -460,6 +474,32 @@ print("done")
         ]
     );
     assert_eq!(filegroup_srcs(package, "lead"), ["@@//pkg:@lead"]);
+    let mut shared_key = key.clone();
+    shared_key.shared_source = true;
+    assert_ne!(shared_key, key);
+    let shared_outcome = transaction.compute(&shared_key).await.unwrap();
+    let shared_terminal = complete(&shared_outcome);
+    assert_eq!(events(shared_terminal), events(terminal));
+    let shared_package = shared_terminal.result.as_ref().unwrap();
+    assert_eq!(shared_package.used_globs, package.used_globs);
+    assert_eq!(
+        shared_package
+            .targets
+            .iter()
+            .map(|t| t.name.as_str())
+            .collect::<Vec<_>>(),
+        package
+            .targets
+            .iter()
+            .map(|t| t.name.as_str())
+            .collect::<Vec<_>>()
+    );
+    for name in ["macro", "txt", "files", "all", "lead"] {
+        assert_eq!(
+            filegroup_srcs(shared_package, name),
+            filegroup_srcs(package, name)
+        );
+    }
 }
 
 #[tokio::test]
@@ -671,7 +711,10 @@ async fn callable_cycles_fail_only_when_matched_and_recursive_expansion_stays_ty
 #[tokio::test]
 async fn forwards_need_and_restores_outputs_in_one_dice_graph() {
     let dice = Dice::builder().build(DetectCycles::Enabled);
-    let mut updater = dice.updater();
+    let observer = Arc::new(ModuleArenaObserver::new());
+    let mut data = dice::UserComputationData::default();
+    data.data.set(observer.clone());
+    let mut updater = dice.updater_with_data(data);
     inject_root_package_policy_inputs(&mut updater, policy()).unwrap();
     updater
         .changed_to(vec![(
@@ -681,12 +724,36 @@ async fn forwards_need_and_restores_outputs_in_one_dice_graph() {
         .unwrap();
     let source = "package(features=['-repo', 'package'])\nprint(\"final\")\nexports_files(glob([\"entry\"], allow_empty = True))\n";
     let key = key("pkg", source);
+    let mut shared_key = key.clone();
+    shared_key.shared_source = true;
+    assert_ne!(shared_key, key);
     let mut transaction = updater.commit().await;
     let need = transaction.compute(&key).await.unwrap();
     let SourcePreparationOutcome::Need(need) = need else {
         panic!("missing observations must remain Need")
     };
     assert!(need.path_observations().is_some());
+    let SourcePreparationOutcome::Need(shared_need) =
+        transaction.compute(&shared_key).await.unwrap()
+    else {
+        panic!("shared source must preserve missing-observation Need")
+    };
+    assert!(shared_need.path_observations().is_some());
+    let pending_phases = observer.snapshot();
+    assert_eq!(pending_phases.len, 4);
+    assert!(
+        pending_phases.records[..4]
+            .iter()
+            .all(|row| row.domain == ModuleArenaDomain::RootBuild)
+    );
+    assert_eq!(
+        pending_phases.records[1].disposition,
+        ModuleArenaDisposition::Error
+    );
+    assert_eq!(
+        pending_phases.records[3].disposition,
+        ModuleArenaDisposition::Error
+    );
 
     let script = |present_entry| {
         let mut script = prelude();
@@ -728,7 +795,53 @@ async fn forwards_need_and_restores_outputs_in_one_dice_graph() {
                 .collect::<Vec<_>>(),
             expected_targets
         );
+        let shared_outcome = transaction.compute(&shared_key).await.unwrap();
+        let shared_terminal = complete(&shared_outcome);
+        assert_eq!(events(shared_terminal), events(terminal));
+        let shared_package = shared_terminal.result.as_ref().unwrap();
+        assert_eq!(
+            shared_package
+                .targets
+                .iter()
+                .map(|t| t.name.as_str())
+                .collect::<Vec<_>>(),
+            expected_targets
+        );
+        assert_eq!(
+            shared_package.feature_defaults.resolve(&[], &[]).enabled(),
+            features.enabled()
+        );
+        assert_eq!(
+            shared_package.feature_defaults.resolve(&[], &[]).disabled(),
+            features.disabled()
+        );
     }
+    let phases = observer.snapshot();
+    assert!(
+        phases.records[..phases.len]
+            .iter()
+            .all(|row| row.domain == ModuleArenaDomain::RootBuild && row.mutable_present)
+    );
+    assert_eq!(phases.len % 2, 0);
+    for group in phases.records[..phases.len].chunks_exact(2) {
+        assert_eq!(group[0].attempt, group[1].attempt);
+        assert_eq!(group[0].phase, ModuleArenaPhase::BeforeEval);
+        assert_eq!(group[1].phase, ModuleArenaPhase::AfterEval);
+    }
+    assert!(
+        phases.records[..phases.len]
+            .iter()
+            .any(|row| row.disposition == ModuleArenaDisposition::Success)
+    );
+    assert!(
+        phases.records[..phases.len]
+            .iter()
+            .any(|row| row.disposition == ModuleArenaDisposition::Error)
+    );
+    let before_cached = observer.snapshot();
+    let cached = transaction.compute(&key).await.unwrap();
+    assert_eq!(events(complete(&cached)), ["final"]);
+    assert_eq!(observer.snapshot(), before_cached);
 }
 
 #[tokio::test]
@@ -926,12 +1039,44 @@ async fn terminal_failures_retain_typed_payload_and_only_the_print_prefix() {
         .unwrap();
     let package = complete(&outcome).result.as_ref().unwrap();
     assert!(filegroup_srcs(package, "empty").is_empty());
+    let owned_key = key("pkg", "filegroup(name=)\n");
+    let mut shared_key = owned_key.clone();
+    shared_key.shared_source = true;
+    let mut parse_transaction = new_transaction(prelude()).await;
+    let owned_error = parse_transaction.compute(&owned_key).await.unwrap();
+    let shared_error = parse_transaction.compute(&shared_key).await.unwrap();
+    let owned_rendered = match &complete(&owned_error).result {
+        Err(HostPackageAttemptError::Loading(error)) => error.to_string(),
+        other => panic!("expected owned parser diagnostic: {other:?}"),
+    };
+    let owned_events = events(complete(&owned_error))
+        .into_iter()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    drop(owned_key);
+    drop(shared_key);
+    drop(owned_error);
+    drop(parse_transaction);
+    let rendered = match &complete(&shared_error).result {
+        Err(HostPackageAttemptError::Loading(error)) => error.to_string(),
+        other => panic!("expected retained shared parser diagnostic: {other:?}"),
+    };
+    assert_eq!(rendered, owned_rendered);
+    assert_eq!(
+        events(complete(&shared_error))
+            .into_iter()
+            .map(str::to_owned)
+            .collect::<Vec<_>>(),
+        owned_events
+    );
+    assert!(rendered.contains("BUILD.bazel"));
+    assert!(rendered.contains("filegroup"));
 }
 
 #[tokio::test]
 async fn package_attempt_call_sources_share_within_driver_scope() {
     fn attempt_input<'a>(
-        modules: &'a [(String, FrozenBzlModule)],
+        modules: &'a [(&'a str, &'a FrozenBzlModule)],
         source: &str,
         package: &str,
     ) -> HostPackageAttemptInput<'a> {
@@ -945,7 +1090,7 @@ async fn package_attempt_call_sources_share_within_driver_scope() {
             package_identifier: PackageIdentifier::new(CanonicalRepoName::root(), package.clone()),
             package_dir: package_dir(&package),
             build_file: package_dir(&package).join("BUILD.bazel"),
-            source: Arc::new(source.to_owned()),
+            source: HostPackageAttemptSource::Owned(Arc::new(source.to_owned())),
             package_label: package.as_str().into(),
             loaded_modules: modules,
             capture_events: true,
@@ -965,7 +1110,11 @@ async fn package_attempt_call_sources_share_within_driver_scope() {
         (":defs.bzl".to_owned(), macro_module),
         (":alias.bzl".to_owned(), duplicate),
     ];
-    let input = attempt_input(&modules, BUILD, "pkg");
+    let module_view: Vec<_> = modules
+        .iter()
+        .map(|(load, module)| (load.as_str(), module))
+        .collect();
+    let input = attempt_input(&module_view, BUILD, "pkg");
     let mut script = prelude();
     script.extend([
         present("/workspace/pkg", PathNodeKind::Directory),
@@ -1077,7 +1226,11 @@ async fn package_attempt_call_sources_share_within_driver_scope() {
         digest(CHANGED),
     )]);
     let changed_modules = vec![(":defs.bzl".to_owned(), changed)];
-    let changed_input = attempt_input(&changed_modules, BUILD, "pkg");
+    let changed_view: Vec<_> = changed_modules
+        .iter()
+        .map(|(load, module)| (load.as_str(), module))
+        .collect();
+    let changed_input = attempt_input(&changed_view, BUILD, "pkg");
     let mut fresh = None;
     let pending = evaluate_host_package_attempt_with_call_sources(
         &changed_input,
@@ -1134,6 +1287,10 @@ async fn package_attempt_call_sources_share_within_driver_scope() {
         "//pkg:defs.bzl".to_owned(),
         frozen_macro("visibility('private')\nEXPORTED = 1\n"),
     )];
+    let private_view: Vec<_> = private
+        .iter()
+        .map(|(load, module)| (load.as_str(), module))
+        .collect();
     for (source, visibility) in [
         ("[", false),
         (
@@ -1141,7 +1298,7 @@ async fn package_attempt_call_sources_share_within_driver_scope() {
             true,
         ),
     ] {
-        let denied = attempt_input(&private, source, "consumer");
+        let denied = attempt_input(&private_view, source, "consumer");
         let mut untouched = None;
         let HostPackageAttemptStep::Terminal(terminal) =
             evaluate_host_package_attempt_with_call_sources(

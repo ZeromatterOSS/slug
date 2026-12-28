@@ -36,6 +36,10 @@ REPLAN. ACCEPT approves only the stated, evidenced scope.
 Check the packet's applicable invariants and inherited contracts. If a material
 risk is missing, consult the relevant sections of the plan-authoring guide's
 required record, complexity or performance gates; do not repeat its checklist.
+Apply the rules-compatibility policy in AGENTS.md: reject new or retained
+rules-specific semantic dispatch as a way to close the changed capability.
+Require actual API behavior with upstream and independent caller evidence;
+source integrity/provenance is not a semantic implementation selector.
 In particular, reject claims broader than their evidence, weakened assertions,
 unmodeled semantic inputs and owner bypasses. For oracle changes, verify that
 copied content and mutations discriminate the claimed behavior and preserve

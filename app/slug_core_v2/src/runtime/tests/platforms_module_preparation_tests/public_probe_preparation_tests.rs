@@ -14120,9 +14120,23 @@ fn assert_exact_root_file_role(
 #[test]
 #[ignore = "bounded normal public producer observation; frozen supervisor inputs required"]
 fn native_eleven_root_prepared_file_public_probe_prerequisite() {
-    observe_native_command(
+    super::allocation_diagnostics::write_parse_layout();
+    let arena_observer = Arc::new(
+        slug_loading_v2::ModuleArenaObserver::with_source_parse_sampler(
+            super::allocation_diagnostics::source_parse_sample,
+        ),
+    );
+    let arena_weak = Arc::downgrade(&arena_observer);
+    let allocation_samples =
+        super::allocation_diagnostics::Sampler::start_profiled(arena_observer.clone());
+    observe_native_command_inner(
         ModuleMode::Eleven,
         RegistryChoice::PreparedFile,
         CommandChoice::PublicProbe,
+        Some(arena_observer.clone()),
     );
+    allocation_samples.finish();
+    assert_eq!(Arc::strong_count(&arena_observer), 1);
+    drop(arena_observer);
+    assert!(arena_weak.upgrade().is_none());
 }

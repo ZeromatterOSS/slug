@@ -3,6 +3,7 @@ use super::*;
 async fn presentation_transaction(
     dice: &Arc<Dice>,
     tracker: &Arc<BzlEventTracker>,
+    observer: &Arc<ModuleArenaObserver>,
     capture: bool,
 ) -> DiceTransaction {
     // Build userdata explicitly: the existing shared fixture helper always
@@ -15,6 +16,7 @@ async fn presentation_transaction(
     if capture {
         data.data.set(CaptureEvaluationEvents);
     }
+    data.data.set(observer.clone());
     dice.updater_with_data(data).commit().await
 }
 
@@ -61,23 +63,39 @@ async fn capture_transitions_share_semantic_evaluation_and_outer_reuse_stays_eve
             case_transaction_with_other(&dice, COHORT_MODULE, source, "", "", true, None).await;
         drop(seed);
         let tracker = Arc::new(BzlEventTracker::default());
+        let observer = Arc::new(ModuleArenaObserver::new());
         // The two outer families are distinct attempts, while their complete
         // semantic inputs match. This exercises an actual inner cache hit.
-        let mut first_tx = presentation_transaction(&dice, &tracker, first_capture).await;
+        let mut first_tx =
+            presentation_transaction(&dice, &tracker, &observer, first_capture).await;
         let first = lane_module(&mut first_tx, first_capture).await;
         assert_activation(&tracker, first_capture, ActivationKind::Evaluated);
+        let initial = observer.snapshot();
+        assert_eq!(
+            initial.admitted[crate::ModuleArenaDomain::HostBzl as usize],
+            1
+        );
+        assert_eq!(
+            initial.admitted[crate::ModuleArenaDomain::ExternalBzl as usize],
+            6
+        );
+        assert_eq!(initial.len, 21);
 
-        let mut second_tx = presentation_transaction(&dice, &tracker, !first_capture).await;
+        let mut second_tx =
+            presentation_transaction(&dice, &tracker, &observer, !first_capture).await;
         let second = lane_module(&mut second_tx, !first_capture).await;
         assert_activation(&tracker, !first_capture, ActivationKind::Evaluated);
+        assert_eq!(observer.snapshot(), initial);
         let consumer = Module::new();
         assert!(original(&first, "EMPTY", &consumer).ptr_eq(original(&second, "EMPTY", &consumer)));
 
         // A reused outer attempt never executes store_evaluation_data. DICE
         // reports Reused + None; it does not fabricate another print batch.
-        let mut warm_tx = presentation_transaction(&dice, &tracker, !first_capture).await;
+        let mut warm_tx =
+            presentation_transaction(&dice, &tracker, &observer, !first_capture).await;
         let warm = lane_module(&mut warm_tx, !first_capture).await;
         assert_activation(&tracker, !first_capture, ActivationKind::Reused);
+        assert_eq!(observer.snapshot(), initial);
         assert!(original(&second, "EMPTY", &consumer).ptr_eq(original(&warm, "EMPTY", &consumer)));
     }
 }

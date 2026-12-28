@@ -242,13 +242,50 @@ impl CodeMaps {
     }
 }
 
+/// Checked immutable UTF-8 source storage shared with a parser's producer.
+#[derive(Debug, Clone, Dupe, Allocative)]
+pub struct SharedSource {
+    bytes: Arc<[u8]>,
+}
+
+impl SharedSource {
+    /// Validate once before retaining immutable shared bytes.
+    pub fn new(bytes: Arc<[u8]>) -> Result<Self, std::str::Utf8Error> {
+        std::str::from_utf8(&bytes)?;
+        Ok(Self { bytes })
+    }
+
+    /// Borrow the validated source without repeating UTF-8 validation.
+    pub fn as_str(&self) -> &str {
+        // SAFETY: new validates all bytes, and the private strong Arc has no
+        // mutation or unchecked construction API. Safe mutation of another
+        // Arc handle requires unique ownership or a detached COW allocation.
+        unsafe { std::str::from_utf8_unchecked(&self.bytes) }
+    }
+}
+
+#[derive(Allocative)]
+enum CodeMapSource {
+    Owned(String),
+    Shared(SharedSource),
+}
+
+impl CodeMapSource {
+    fn as_str(&self) -> &str {
+        match self {
+            Self::Owned(source) => source,
+            Self::Shared(source) => source.as_str(),
+        }
+    }
+}
+
 /// A `CodeMap`'s record of a source file.
 #[derive(Allocative)]
 struct CodeMapData {
     /// The filename as it would be displayed in an error message.
     filename: Arc<str>,
     /// Contents of the file.
-    source: String,
+    source: CodeMapSource,
     /// Byte positions of line beginnings.
     lines: Vec<Pos>,
     /// Column convention used only by the explicit reporting resolver.
@@ -314,26 +351,42 @@ impl Hash for CodeMap {
 impl CodeMap {
     /// Creates an new `CodeMap`.
     pub fn new(filename: String, source: String) -> CodeMap {
-        let mut lines = vec![Pos(0)];
-        lines.extend(source.match_indices('\n').map(|(p, _)| Pos(p as u32 + 1)));
-
-        CodeMap(CodeMapImpl::Real(Arc::new(CodeMapData {
-            filename: filename.into(),
-            source,
-            lines,
-            byte_column_reporting: false,
-        })))
+        Self::with_source(filename, CodeMapSource::Owned(source), false)
     }
 
     pub(crate) fn new_with_byte_column_reporting(filename: String, source: String) -> CodeMap {
-        let mut lines = vec![Pos(0)];
-        lines.extend(source.match_indices('\n').map(|(p, _)| Pos(p as u32 + 1)));
+        Self::with_source(filename, CodeMapSource::Owned(source), true)
+    }
 
+    pub(crate) fn new_shared(
+        filename: String,
+        source: SharedSource,
+        byte_column_reporting: bool,
+    ) -> CodeMap {
+        Self::with_source(
+            filename,
+            CodeMapSource::Shared(source),
+            byte_column_reporting,
+        )
+    }
+
+    fn with_source(
+        filename: String,
+        source: CodeMapSource,
+        byte_column_reporting: bool,
+    ) -> CodeMap {
+        let mut lines = vec![Pos(0)];
+        lines.extend(
+            source
+                .as_str()
+                .match_indices('\n')
+                .map(|(p, _)| Pos(p as u32 + 1)),
+        );
         CodeMap(CodeMapImpl::Real(Arc::new(CodeMapData {
             filename: filename.into(),
             source,
             lines,
-            byte_column_reporting: true,
+            byte_column_reporting,
         })))
     }
 
@@ -434,7 +487,7 @@ impl CodeMap {
     /// Gets the full source text of the file
     pub fn source(&self) -> &str {
         match &self.0 {
-            CodeMapImpl::Real(data) => &data.source,
+            CodeMapImpl::Real(data) => data.source.as_str(),
             CodeMapImpl::Native(_) => NativeCodeMap::SOURCE,
         }
     }
@@ -794,6 +847,35 @@ impl Display for ResolvedFileSpan {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_shared_source_immutable_utf8_owner() {
+        for text in ["", "ASCII\n", "é雪\n"] {
+            let bytes: Arc<[u8]> = Arc::from(text.as_bytes());
+            let owner = SharedSource::new(bytes.dupe()).unwrap();
+            assert_eq!(owner.as_str().as_ptr(), bytes.as_ptr());
+            let held = owner.dupe();
+            drop(owner);
+            drop(bytes);
+            assert_eq!(held.as_str(), text);
+        }
+        for invalid in [&[0xff][..], &[0xe2, 0x82][..]] {
+            assert!(SharedSource::new(Arc::from(invalid)).is_err());
+        }
+        let mut original: Arc<[u8]> = Arc::from(&b"retained\n"[..]);
+        let shared = SharedSource::new(original.dupe()).unwrap();
+        let map = CodeMap::new_shared("fixture".to_owned(), shared, false);
+        assert_eq!(map.source().as_ptr(), original.as_ptr());
+        Arc::make_mut(&mut original)[0] = 0xff;
+        assert!(std::str::from_utf8(&original).is_err());
+        assert_eq!(map.source(), "retained\n");
+        assert_ne!(map.source().as_ptr(), original.as_ptr());
+        let span = map.file_span(map.full_span());
+        drop(map);
+        drop(original);
+        assert_eq!(span.source_span(), "retained\n");
+        assert_eq!(span.file.filename(), "fixture");
+    }
 
     #[test]
     fn test_codemap() {

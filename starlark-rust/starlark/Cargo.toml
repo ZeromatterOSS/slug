@@ -45,6 +45,7 @@ static_assertions = "1.1.0"
 strsim = "0.10.0"
 textwrap = "0.11"
 thiserror = "1.0.36"
+triomphe.workspace = true
 
 allocative = { workspace = true, features = ["bumpalo", "num-bigint"] }
 cmp_any = { workspace = true }
