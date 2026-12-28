@@ -40,6 +40,9 @@ pub(super) fn extend(
     mut observed: PathObservationEpoch,
 ) -> Result<PathObservationEpoch, NativeDemandSessionError> {
     let Some(scope) = command.command_source_scope() else {
+
+        #[cfg(test)]
+        super::graph_path_diagnostic::count("scope_unavailable", 1);
         return Ok(observed);
     };
     // Mixed frontiers retain their existing progress barrier. Only one
@@ -48,12 +51,21 @@ pub(super) fn extend(
         .only_path_observations()
         .filter(|paths| paths.demands().len() <= MAX_FACTS)
     else {
+
+        #[cfg(test)]
+        super::graph_path_diagnostic::count("mixed_or_oversized", 1);
         return Ok(observed);
     };
     let Some(request) = paths.file_read() else {
+
+        #[cfg(test)]
+        super::graph_path_diagnostic::count("no_file_hint", 1);
         return Ok(observed);
     };
     let PathObservationNamespace::Materialization(instance) = request.namespace() else {
+
+        #[cfg(test)]
+        super::graph_path_diagnostic::count("wrong_namespace", 1);
         return Ok(observed);
     };
     let Ok(Some(current)) = command.repository_results.borrowed_instance_for_namespace(
@@ -61,6 +73,9 @@ pub(super) fn extend(
         instance,
         128,
     ) else {
+
+        #[cfg(test)]
+        super::graph_path_diagnostic::count("no_current_root", 1);
         return Ok(observed);
     };
     let root = current.generation_root();
@@ -76,10 +91,16 @@ pub(super) fn extend(
         || !request.first_missing().path().as_path().starts_with(root)
         || observed.get(request.first_missing()).is_none()
     {
+
+        #[cfg(test)]
+        super::graph_path_diagnostic::count("ineligible_root_or_fact", 1);
         return Ok(observed);
     }
 
     let Some(resources) = scope.command_resources() else {
+
+        #[cfg(test)]
+        super::graph_path_diagnostic::count("no_resource_owner", 1);
         return Ok(observed);
     };
     // Continuation scratch is optional. Avoid evicting an admitted archive or
@@ -89,8 +110,13 @@ pub(super) fn extend(
         0,
         0,
     ) else {
+
+        #[cfg(test)]
+        super::graph_path_diagnostic::count("optional_scratch_refused", 1);
         return Ok(observed);
     };
+    #[cfg(test)]
+    let _span = super::graph_path_diagnostic::span(3);
     let extra = continue_read(
         request,
         root,
@@ -105,6 +131,12 @@ pub(super) fn extend(
         },
         || command.check_source_scope(),
     )?;
+    #[cfg(test)]
+    {
+        super::graph_path_diagnostic::count("eligible", 1);
+        super::graph_path_diagnostic::count("new_rows", extra.len());
+        super::graph_path_diagnostic::count("new_file_bytes", extra.iter().filter(|(key, _)| key.operation() == PathObservationOperation::FileBytes).count());
+    }
     let extra =
         PathObservationEpoch::from_shared(extra).map_err(NativeDemandSessionError::PathEpoch)?;
     observed

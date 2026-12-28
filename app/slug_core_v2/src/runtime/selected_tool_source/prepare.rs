@@ -165,6 +165,15 @@ impl WorkspaceRuntime {
         deadline: Instant,
         #[cfg(test)] hook: Option<&dyn Fn(ToolPhase<'_>) -> Result<(), NativeDemandSessionError>>,
     ) -> Result<PreparedLease, NativeDemandSessionError> {
+        #[cfg(test)]
+        let mut calls = [0u64; 7];
+        #[cfg(test)]
+        let mut micros = [0u64; 7];
+        #[cfg(test)]
+        let mut stamp = |phase| {
+            calls[phase] += 1;
+            std::time::Instant::now()
+        };
         for _ in 0..stages.attempts {
             selected_scratch_source::active(guard.command(), deadline)?;
             if let Some(owner) = owner.as_deref_mut() {
@@ -211,6 +220,8 @@ impl WorkspaceRuntime {
             guard.begin_attempt()?;
             let mut runtime_plan = None;
             let mut data_plan = None;
+            #[cfg(test)]
+            let timer = stamp(0);
             let plan_attempt = self.runtime.block_on(async {
                 tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), async {
                     match &mode {
@@ -244,6 +255,8 @@ impl WorkspaceRuntime {
                 .map_err(|_| refusal("tool preparation cancelled"))?
             });
             self.wait_source_idle()?;
+            #[cfg(test)]
+            { micros[0] += timer.elapsed().as_micros() as u64; }
             let (plan, mut plan_demands) = match plan_attempt? {
                 attempt::Attempt::Need(need) => {
                     #[cfg(test)]
@@ -251,7 +264,11 @@ impl WorkspaceRuntime {
                         hook(ToolPhase::ProgressFrom(ProgressOrigin::Plan))?;
                         hook(ToolPhase::BeforeProgress(&need))?;
                     }
+                    #[cfg(test)]
+                    let timer = stamp(4);
                     progress_baseline(guard, &need, deadline)?;
+                    #[cfg(test)]
+                    { micros[4] += timer.elapsed().as_micros() as u64; }
                     continue;
                 }
                 attempt::Attempt::Complete(plan, selected) => {
@@ -304,6 +321,8 @@ impl WorkspaceRuntime {
                     _ => unreachable!(),
                 };
                 guard.begin_attempt()?;
+                #[cfg(test)]
+                let timer = stamp(1);
                 let next = self.runtime.block_on(async {
                     tokio::time::timeout_at(
                         tokio::time::Instant::from_std(deadline),
@@ -319,6 +338,8 @@ impl WorkspaceRuntime {
                     .map_err(|_| refusal("data preparation cancelled"))?
                 });
                 self.wait_source_idle()?;
+                #[cfg(test)]
+                { micros[1] += timer.elapsed().as_micros() as u64; }
                 match next? {
                     attempt::Attempt::Need(need) => {
                         #[cfg(test)]
@@ -326,7 +347,11 @@ impl WorkspaceRuntime {
                             hook(ToolPhase::ProgressFrom(ProgressOrigin::DataPlan))?;
                             hook(ToolPhase::BeforeProgress(&need))?;
                         }
+                        #[cfg(test)]
+                        let timer = stamp(5);
                         progress_baseline(guard, &need, deadline)?;
+                        #[cfg(test)]
+                        { micros[5] += timer.elapsed().as_micros() as u64; }
                         continue;
                     }
                     attempt::Attempt::Complete(data, selected) => {
@@ -349,6 +374,8 @@ impl WorkspaceRuntime {
                     }
                 }
             }
+            #[cfg(test)]
+            let timer = stamp(2);
             let data_catalog = if let Some(data) = &data_plan {
                 let runtime_key = match &mode {
                     PreparationMode::Namespace { runtime_key, .. } => runtime_key,
@@ -383,9 +410,13 @@ impl WorkspaceRuntime {
             } else {
                 None
             };
+            #[cfg(test)]
+            { micros[2] += timer.elapsed().as_micros() as u64; }
             let mut runtime_profile = None;
             let mut namespace_facts = None;
             guard.begin_attempt()?;
+            #[cfg(test)]
+            let timer = stamp(3);
             let outcome = self.runtime.block_on(async {
                 tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), async {
                     match &mode {
@@ -448,6 +479,8 @@ impl WorkspaceRuntime {
                 .map_err(|_| refusal("tool preparation cancelled"))?
             });
             self.wait_source_idle()?;
+            #[cfg(test)]
+            { micros[3] += timer.elapsed().as_micros() as u64; }
             validate_plan(guard.command(), &key, &plan, &plan_demands, deadline)?;
             match outcome? {
                 attempt::Attempt::Need(need) => {
@@ -456,6 +489,8 @@ impl WorkspaceRuntime {
                         hook(ToolPhase::ProgressFrom(ProgressOrigin::Sources))?;
                         hook(ToolPhase::BeforeProgress(&need))?;
                     }
+                    #[cfg(test)]
+                    let timer = stamp(6);
                     if let PreparationMode::Runtime { key, .. }
                     | PreparationMode::Namespace {
                         runtime_key: key, ..
@@ -483,8 +518,12 @@ impl WorkspaceRuntime {
                             deadline,
                         )?;
                     }
+                    #[cfg(test)]
+                    { micros[6] += timer.elapsed().as_micros() as u64; }
                 }
                 attempt::Attempt::Complete(certificate, selected) => {
+                    #[cfg(test)]
+                    eprintln!("PINNED_PREPARATION_PHASES {:?} {:?}", calls, micros);
                     return capture::Completion {
                         mode: &mode,
                         key: &key,

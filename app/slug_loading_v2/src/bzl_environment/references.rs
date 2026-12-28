@@ -3,6 +3,8 @@ use std::hash::Hash;
 use std::hash::Hasher;
 use std::mem::size_of;
 
+use starlark_map::Hashed;
+use starlark_map::small_map::BoundedMapError;
 use starlark_map::small_map::SmallMap;
 
 use super::*;
@@ -106,12 +108,7 @@ impl Payload {
             Self::Sources(p) => p.retained_shape(),
         }
     }
-    pub(crate) fn shared_count(&self) -> usize {
-        match self {
-            Self::Catalog(_) => 1,
-            Self::Sources(v) => 1usize.saturating_add(v.nested_payloads().len()),
-        }
-    }
+    #[cfg(test)]
     pub(crate) fn append_shared(
         &self,
         out: &mut Vec<slug_build_api_v2::published_value::SharedPublicationInput>,
@@ -307,55 +304,27 @@ impl EnvironmentReferencePlan {
         base: Budget,
         owner: PeakOwner,
     ) -> Result<Self, String> {
+        let table_work = PeakContext::new(owner, PeakPhase::ReferenceTables, FirstLedger::Work);
         let mut count = 0usize;
         for _ in envs.clone() {
-            work.charge_with_context(
-                PeakContext::new(owner, PeakPhase::ReferenceTables, FirstLedger::Work),
-                1,
-                0,
-            )?;
+            work.charge_with_context(table_work, 1, 0)?;
             count = count.checked_add(1).ok_or_else(|| {
-                crate::bzl_module::semantic_evaluation::budget::limit_with_context(
-                    PeakContext::new(owner, PeakPhase::ReferenceTables, FirstLedger::Work),
-                )
+                crate::bzl_module::semantic_evaluation::budget::limit_with_context(table_work)
             })?;
         }
-        // All arrays (old/new/final), maps, candidate buckets and borrowed guards
-        // are prepaid before the first Vec/map can grow. No allocator identity
-        // participates in persistent semantic ordering or equality.
+        // Every occurrence needs its ordinal. Only new descriptor allocations
+        // can extend the distinct-entry tables, so prepay their headers here.
         let mut scratch = Budget::default();
+        scratch.charge_with_context(table_work, count, 0)?;
+        scratch.array_with_context::<Payload>(table_work, 0)?;
+        scratch.array_with_context::<Descriptor>(table_work, 0)?;
+        scratch.array_with_context::<usize>(table_work, count.saturating_mul(10))?;
         scratch.charge_with_context(
-            PeakContext::new(owner, PeakPhase::ReferenceTables, FirstLedger::Work),
-            count,
-            count.saturating_mul(4096),
-        )?;
-        scratch.array_with_context::<Payload>(
-            PeakContext::new(owner, PeakPhase::ReferenceTables, FirstLedger::Work),
-            count.saturating_mul(5),
-        )?;
-        scratch.array_with_context::<Descriptor>(
-            PeakContext::new(owner, PeakPhase::ReferenceTables, FirstLedger::Work),
-            count.saturating_mul(5),
-        )?;
-        scratch.array_with_context::<usize>(
-            PeakContext::new(owner, PeakPhase::ReferenceTables, FirstLedger::Work),
-            count.saturating_mul(10),
-        )?;
-        // This is additional scratch, never repurposed payload/table credit.
-        scratch.charge_with_context(
-            PeakContext::new(owner, PeakPhase::ReferenceTables, FirstLedger::Work),
+            table_work,
             1,
-            descriptor_memo_scratch_bytes(count).map_err(|_| {
-                crate::bzl_module::semantic_evaluation::budget::limit_with_context(
-                    PeakContext::new(owner, PeakPhase::ReferenceTables, FirstLedger::Work),
-                )
-            })?,
+            2 * size_of::<SmallMap<usize, usize>>() + size_of::<Hashed<usize>>(),
         )?;
-        work.charge_with_context(
-            PeakContext::new(owner, PeakPhase::ReferenceTables, FirstLedger::Work),
-            scratch.records,
-            scratch.bytes,
-        )?;
+        work.charge_with_context(table_work, scratch.records, scratch.bytes)?;
         let mut local = table_budget(
             count,
             PeakContext::new(owner, PeakPhase::ReferenceTables, FirstLedger::Local),
@@ -382,20 +351,26 @@ impl EnvironmentReferencePlan {
         // All borrowed &Arc inputs remain alive for this constructor, including
         // foreign-equal noncanonical descriptors: allocation keys cannot ABA.
         // Nothing pointer-based survives in the completed semantic plan.
-        let mut successful_descriptors = SmallMap::<usize, usize>::with_capacity(count);
+        let mut successful_descriptors = SmallMap::<usize, usize>::new();
+        let descriptor_work = PeakContext::new(
+            owner,
+            PeakPhase::ReferenceDescriptorStorage,
+            FirstLedger::Work,
+        );
+        let memo_commit =
+            PeakContext::new(owner, PeakPhase::ReferenceMemoCommit, FirstLedger::Work);
         for env in envs {
-            work.charge_with_context(
-                PeakContext::new(owner, PeakPhase::ReferenceTables, FirstLedger::Work),
-                1,
-                0,
-            )?; // every incoming reference
-            work.charge_with_context(
-                PeakContext::new(owner, PeakPhase::ReferenceTables, FirstLedger::Work),
-                1,
-                0,
-            )?; // every actual descriptor memo lookup
-            let descriptor_pointer = Arc::as_ptr(env) as usize;
-            if let Some(&ordinal) = successful_descriptors.get(&descriptor_pointer) {
+            // Pay for the incoming reference and its physical key before hashing.
+            work.charge_with_context(table_work, 2, 0)?;
+            let memo_key = Hashed::new(Arc::as_ptr(env) as usize);
+            if let Some(&ordinal) = successful_descriptors
+                .get_hashed_bounded(
+                    memo_key.hash(),
+                    |existing| Ok(existing == memo_key.key()),
+                    |visits, bytes| work.charge_with_context(table_work, visits, bytes),
+                )
+                .map_err(|error| descriptor_memo_error(error, table_work))?
+            {
                 aggregate.admit_state(
                     owner,
                     PeakPhase::ReferenceMemoHit,
@@ -410,6 +385,14 @@ impl EnvironmentReferencePlan {
             let own = env.local_budget();
             // A memo miss is exactly a first actual allocation encounter. Equal
             // foreign descriptors still pay/retain their complete own storage.
+            // Each distinct descriptor can add at most one row to each of the
+            // payload, descriptor and index tables. Keep the full allowance
+            // for their growth and final storage.
+            work.charge_with_context(
+                descriptor_work,
+                0,
+                4096 + 5 * size_of::<Payload>() + 5 * size_of::<Descriptor>(),
+            )?;
             physical.charge_with_context(
                 PeakContext::new(
                     owner,
@@ -630,11 +613,6 @@ impl EnvironmentReferencePlan {
             // Full payload and descriptor collision resolution succeeded. No
             // refused/partial result can enter the memo, even for equal foreign
             // allocations that resolved to an already existing canonical slot.
-            work.charge_with_context(
-                PeakContext::new(owner, PeakPhase::ReferenceMemoCommit, FirstLedger::Work),
-                1,
-                0,
-            )?;
             aggregate.admit_state(
                 owner,
                 PeakPhase::ReferenceMemoCommit,
@@ -643,7 +621,23 @@ impl EnvironmentReferencePlan {
                 &physical,
                 &mut work,
             )?;
-            successful_descriptors.insert(descriptor_pointer, ordinal);
+            successful_descriptors
+                .try_insert_unique_hashed_bounded(memo_key, ordinal, |visits, bytes| {
+                    work.charge_with_context(memo_commit, visits, bytes)?;
+                    // The old backing stays charged while the new one allocates
+                    // and receives its already verified entries.
+                    if bytes != 0 {
+                        aggregate.admit_physical(
+                            owner,
+                            PeakPhase::ReferenceMemoCommit,
+                            &base,
+                            &physical,
+                            &mut work,
+                        )?;
+                    }
+                    Ok(())
+                })
+                .map_err(|error| descriptor_memo_error(error, memo_commit))?;
             ordinals.push(ordinal);
         }
         // Full foreign physical memory and constructor work remain independently
@@ -664,6 +658,12 @@ impl EnvironmentReferencePlan {
             &mut work,
         )?;
 
+        if matches!(owner, PeakOwner::FunctionOwner) && count == 476 {
+            let distinct = successful_descriptors.len();
+            let bytes = 4096 + 5 * size_of::<Payload>() + 5 * size_of::<Descriptor>();
+            eprintln!("PINNED_REFERENCE_TABLES {:?}", [count, distinct, 10 * size_of::<usize>() * count,
+                bytes * count, bytes * distinct, work.bytes, work.records]);
+        }
         Ok(Self {
             payloads: payloads.into(),
             descriptors: descriptors.into(),
@@ -675,6 +675,14 @@ impl EnvironmentReferencePlan {
             physical,
             physical_local,
         })
+    }
+}
+
+fn descriptor_memo_error(error: BoundedMapError<String>, context: PeakContext) -> String {
+    match error {
+        BoundedMapError::Operation(error) => error,
+        BoundedMapError::AllocationFailed => "environment descriptor memo allocation failed".into(),
+        _ => crate::bzl_module::semantic_evaluation::budget::limit_with_context(context),
     }
 }
 
@@ -698,9 +706,8 @@ impl BzlEnvironmentInputs {
     }
 }
 
-/// Pinned SmallMap layout: Vec2<(key,value),hash> plus optional boxed Index.
-/// Count bounds every actual descriptor, and preallocation avoids rehash growth;
-/// both old/new allocations are nevertheless included conservatively.
+/// Conservative bound for the pre-sized mapping bank. SmallMap stores
+/// Vec2<(key,value),hash> and an optional boxed Index.
 pub(crate) fn descriptor_memo_scratch_bytes(count: usize) -> Result<usize, String> {
     use std::alloc::Layout;
     let capacity = count.checked_mul(2).ok_or_else(limit)?.max(4);
@@ -1052,7 +1059,7 @@ mod tests {
         assert_eq!(Arc::strong_count(&a.inputs), before);
         hashes.set(0);
         let base = Budget {
-            bytes: BYTE_LIMIT - descriptor_memo_scratch_bytes(1).unwrap() + 1,
+            bytes: BYTE_LIMIT - 4096 + 1,
             ..Budget::default()
         };
         assert!(
@@ -1073,6 +1080,45 @@ mod tests {
             0,
             "memo peak admission precedes hashing/guards/growth"
         );
+        assert_eq!(Arc::strong_count(&a.inputs), before);
+    }
+    #[test]
+    fn repeated_descriptors_admit_the_byte_peak_for_one_memo_entry() {
+        use crate::bzl_module::semantic_evaluation::budget::BYTE_LIMIT;
+
+        let a = env("value = 1\n");
+        let once = EnvironmentReferencePlan::prepare([&a.inputs].into_iter()).unwrap();
+        let inputs = std::iter::repeat_n(&a.inputs, 476);
+        let plan = EnvironmentReferencePlan::prepare(inputs.clone()).unwrap();
+        // Only the occurrence-sized arrays grow with repeated references.
+        let per_reference = 10 * size_of::<usize>();
+        let work_bytes = once.construction.bytes + 475 * per_reference;
+        let base = Budget {
+            bytes: BYTE_LIMIT - plan.physical.bytes - work_bytes,
+            ..Budget::default()
+        };
+        let exact = EnvironmentReferencePlan::prepare_with_budget(
+            inputs.clone(),
+            base,
+            Budget::default(),
+            PeakOwner::EnvironmentReferences,
+        )
+        .unwrap();
+        assert_eq!(exact.construction.bytes, work_bytes);
+        assert_eq!(exact.ordinals.as_ref(), &[0; 476]);
+        assert_eq!(exact, plan);
+        let before = Arc::strong_count(&a.inputs);
+        let error = EnvironmentReferencePlan::prepare_with_budget(
+            inputs,
+            Budget {
+                bytes: base.bytes + 1,
+                ..base
+            },
+            Budget::default(),
+            PeakOwner::EnvironmentReferences,
+        )
+        .unwrap_err();
+        assert!(error.contains("first_ledger=physical-forecast"));
         assert_eq!(Arc::strong_count(&a.inputs), before);
     }
     #[test]

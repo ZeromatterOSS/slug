@@ -20,7 +20,7 @@ fn completed_counter_snapshot_preserves_domain_checked_work_and_total_equations(
         b.owner_payload.visits = 29;
         b.import_visits = 41;
         b.shared_payload.visits = 17;
-        let result = report(b.owner_retained_visit_refusal(domain, 7, 11, 18, 5, 110));
+        let result = report(b.owner_retained_visit_refusal(domain, 7, 11, 18, 5, 0, 110));
         assert_eq!(result.domain(), domain);
         assert_eq!(
             (
@@ -75,7 +75,7 @@ fn completed_counter_snapshot_preserves_domain_checked_work_and_total_equations(
     let mut b = PublishedValueArenaBuilder::new_strict_shared_audit();
     b.owner_payload.visits = 1;
     assert_eq!(
-        report(b.owner_retained_visit_refusal(FunctionOwnerDomain::BzlLoad, 0, 0, 0, 0, 0))
+        report(b.owner_retained_visit_refusal(FunctionOwnerDomain::BzlLoad, 0, 0, 0, 0, 0, 0))
             .producer_work(),
         None
     );
@@ -126,7 +126,7 @@ fn numeric_report_error_and_hot_result_layout_and_display_remain_bounded() {
     let alignment = align_of::<usize>()
         .max(align_of::<Option<usize>>())
         .max(align_of::<FunctionOwnerDomain>());
-    let fields = 11 * size_of::<usize>()
+    let fields = 12 * size_of::<usize>()
         + size_of::<Option<usize>>()
         + size_of::<FunctionOwnerDomain>()
         + size_of::<Option<PublicationClosureCensus>>();
@@ -149,6 +149,7 @@ fn numeric_report_error_and_hot_result_layout_and_display_remain_bounded() {
     ] {
         let error = b.owner_retained_visit_refusal(
             domain,
+            usize::MAX,
             usize::MAX,
             usize::MAX,
             usize::MAX,

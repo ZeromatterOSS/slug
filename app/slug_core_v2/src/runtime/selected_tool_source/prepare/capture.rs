@@ -137,7 +137,18 @@ impl Completion<'_, '_> {
         if let Some(hook) = self.hook {
             hook(ToolPhase::BeforeCapture)?;
         }
+        #[cfg(test)]
+        let mut phases = [0u64; 7];
+        #[cfg(test)]
+        let mut before = std::time::Instant::now();
+        #[cfg(test)]
+        let mut record = |phase| {
+            phases[phase] = before.elapsed().as_micros() as u64;
+            before = std::time::Instant::now();
+        };
         self.verify_current(command)?;
+        #[cfg(test)]
+        record(0);
         let reachable = self.selected.sidecars().demands();
 
         let mut image_for_role = [None; 3];
@@ -183,6 +194,8 @@ impl Completion<'_, '_> {
             stages.image_stages[index].take();
             image_for_role[index] = Some(index);
         }
+        #[cfg(test)]
+        record(1);
         let scratch = stages
             .scratch
             .as_mut()
@@ -195,6 +208,8 @@ impl Completion<'_, '_> {
                 self.deadline,
             )?;
         stages.captured_scratch = Some(scratch);
+        #[cfg(test)]
+        record(2);
         let tools = stages
             .owner_credit
             .take()
@@ -226,6 +241,8 @@ impl Completion<'_, '_> {
                 &tools,
             )?;
         }
+        #[cfg(test)]
+        record(3);
         let data = self
             .namespace_facts
             .as_ref()
@@ -237,6 +254,8 @@ impl Completion<'_, '_> {
                 self.data_catalog.expect("current data catalogue"),
             )?;
         }
+        #[cfg(test)]
+        record(4);
         #[cfg(test)]
         if let Some(hook) = self.hook {
             hook(ToolPhase::AfterCapture)?;
@@ -254,6 +273,8 @@ impl Completion<'_, '_> {
                 error
             }
         })?;
+        #[cfg(test)]
+        record(5);
         let data_lease = data
             .map(|data| stages.data_storage.as_mut().unwrap().finish(data.dupe()))
             .transpose()?;
@@ -262,6 +283,11 @@ impl Completion<'_, '_> {
         terminal
             .reset_to_idle()
             .map_err(NativeDemandSessionError::Effect)?;
+        #[cfg(test)]
+        {
+            record(6);
+            eprintln!("PINNED_CAPTURE_PHASES {:?}", phases);
+        }
         return if let Some(profile) = self.runtime_profile {
             let sources = stages
                 .runtime_storage

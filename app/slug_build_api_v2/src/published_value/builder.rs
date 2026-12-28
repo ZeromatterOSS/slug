@@ -572,21 +572,24 @@ impl PublishedValueArenaBuilder {
                 self.failed_budget = true;
                 PublishedValueError::Limit("complete visits")
             })?;
+        let (shared_mapping_rows, _) = self.measure_shared_source_mappings()?;
+        let work = self.charged_visits();
         let mut intrinsic_shape = self.intrinsic_shape();
         let mut complete_shape = self.complete_shape()?;
-        // Canonical local facts replace producer history. Prior sealed bodies
-        // and opaque owner/shared payloads still contribute their FULL counts.
+        // Canonical local facts replace producer history. Every reference stays
+        // paid. Shared source mapping backings contribute once to the closure.
         let checked_total = retained_fact_refusal::checked_total(
             self.import_visits,
             self.owner_payload.visits,
             self.shared_payload.visits,
             local_facts.total,
-        );
+        )
+        .and_then(|total| total.checked_sub(shared_mapping_rows));
         complete_shape.visits = checked_total
             .filter(|visits| *visits <= RETAINED_FACT_LIMIT)
             .ok_or_else(|| {
                 self.failed_budget = true;
-                self.retained_fact_refusal(local_facts, work, checked_total)
+                self.retained_fact_refusal(local_facts, work, shared_mapping_rows, checked_total)
             })?;
         intrinsic_shape.visits = local_facts.total;
         let rows = self
@@ -648,6 +651,9 @@ mod import_accounting;
 
 #[path = "shared_input_accounting.rs"]
 mod shared_input_accounting;
+
+#[path = "source_mapping_accounting.rs"]
+mod source_mapping_accounting;
 
 #[path = "retained_facts.rs"]
 mod retained_facts;

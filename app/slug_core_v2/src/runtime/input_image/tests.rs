@@ -335,6 +335,16 @@ async fn observe_certificate_shape(
     policy: slug_workspace_v2::InputImagePolicy,
     regular_root: bool,
 ) -> slug_workspace_v2::ObservedInputImage {
+    observe_certificate_from(&source(root), subtree, resources, policy, regular_root).await
+}
+
+pub(in crate::runtime) async fn observe_certificate_from(
+    approved: &ScopedImageSource,
+    subtree: &Path,
+    resources: &WorkspaceImageResources,
+    policy: slug_workspace_v2::InputImagePolicy,
+    regular_root: bool,
+) -> slug_workspace_v2::ObservedInputImage {
     use dice::DetectCycles;
     use dice::Dice;
     use dice::UserComputationData;
@@ -342,11 +352,11 @@ async fn observe_certificate_shape(
     use slug_workspace_v2::PathObservationEpoch;
     use slug_workspace_v2::PathObservationEpochKey;
     use slug_workspace_v2::PathOutcome;
-    let approved = source(root);
+    let root = approved.anchor.as_path();
     let budget = resources.descriptor_budget();
     let key = if regular_root {
         ObservedInputImageKey::regular_file_from_charged(
-            PathObservationNamespace::Host,
+            approved.namespace,
             ImageChargedPath::pin_existing(NormalizedAbsolutePath::new(root).unwrap(), budget)
                 .unwrap(),
             ImageChargedPath::pin_existing(
@@ -359,7 +369,7 @@ async fn observe_certificate_shape(
         .unwrap()
     } else {
         ObservedInputImageKey::new(
-            PathObservationNamespace::Host,
+            approved.namespace,
             NormalizedAbsolutePath::new(root).unwrap(),
             NormalizedAbsolutePath::new(root.join(subtree)).unwrap(),
             policy,
@@ -445,12 +455,14 @@ async fn empty_subtree_root_capture_reobserves_nonempty_anchor_membership() {
         slug_workspace_v2::InputImagePolicy::plain(),
     )
     .await;
+    let work = crate::runtime::repository_root_io::read_work_for_test::begin();
     let image = capture_input_image(
         AuthorizedObservedInputImage::new(source(temporary.path()), certificate),
         &resources,
         &|| true,
     )
     .unwrap();
+    assert_eq!(work.image_copy_sha(), b"owned".len() as u64);
     assert_eq!(
         std::fs::read(image.test_path().join("value")).unwrap(),
         b"owned"
@@ -537,20 +549,15 @@ async fn revoked_during_streaming_copy_returns_no_lease_and_releases_stage_credi
         slug_workspace_v2::InputImagePolicy::plain(),
     )
     .await;
-    let stage_checks = Cell::new(0);
-    let active = || {
-        if resources.logical_bytes_used() == 0 {
-            return true;
-        }
-        stage_checks.set(stage_checks.get() + 1);
-        stage_checks.get() <= 3
-    };
+    let work = crate::runtime::repository_root_io::read_work_for_test::begin();
+    let revoke_after = 2 * 65536;
+    let active = || work.image_copy_sha() < revoke_after;
     let authorized = AuthorizedObservedInputImage::new(source(temporary.path()), certificate);
     assert!(matches!(
         capture_input_image(authorized, &resources, &active),
         Err(InputImageCaptureError::Cancelled)
     ));
-    assert!(stage_checks.get() > 3);
+    assert_eq!(work.image_copy_sha(), revoke_after);
     assert_eq!(resources.logical_bytes_used(), 0);
 }
 

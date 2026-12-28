@@ -11,8 +11,14 @@ pub struct PathObservationAccumulator {
 
 impl Default for PathObservationAccumulator {
     fn default() -> Self {
+        Self::from(PathObservationEpoch::empty())
+    }
+}
+
+impl From<PathObservationEpoch> for PathObservationAccumulator {
+    fn from(base: PathObservationEpoch) -> Self {
         Self {
-            base: PathObservationEpoch::empty(),
+            base,
             additions: SmallMap::new(),
         }
     }

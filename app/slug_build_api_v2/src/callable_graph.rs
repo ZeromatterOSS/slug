@@ -161,6 +161,20 @@ impl CallableSourceAuthority {
     pub(crate) fn fact_count(&self) -> usize {
         self.0.fact_count
     }
+    pub(crate) fn mapping_backings(
+        &self,
+    ) -> impl Iterator<Item = &Arc<[(ApparentRepoName, CanonicalRepoName)]>> {
+        let data = self.data();
+        std::iter::once(&data.root)
+            .chain(data.direct_children.iter())
+            .chain(
+                data.environment_bindings
+                    .iter()
+                    .map(|binding| &binding.module),
+            )
+            .chain(data.reachable.iter().map(|source| &source.identity))
+            .map(|identity| &identity.repository_mapping)
+    }
     fn data_fact_count(data: &CallableSourceAuthorityData) -> usize {
         std::iter::once(&data.root)
             .chain(data.direct_children.iter())

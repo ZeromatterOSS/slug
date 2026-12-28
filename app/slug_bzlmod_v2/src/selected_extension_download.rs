@@ -171,7 +171,8 @@ struct DownloadPayload {
 
 impl PartialEq for DownloadPayload {
     fn eq(&self, rhs: &Self) -> bool {
-        self.request == rhs.request && self.bytes == rhs.bytes
+        // Each frozen payload owns the complete verified request and body.
+        std::ptr::eq(self, rhs) || (self.request == rhs.request && self.bytes == rhs.bytes)
     }
 }
 impl Eq for DownloadPayload {}

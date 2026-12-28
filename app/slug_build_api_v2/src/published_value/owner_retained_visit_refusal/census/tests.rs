@@ -161,8 +161,9 @@ fn real_final_refusal_census_preserves_local_source_bodies_foreign_guards_and_dr
         + imported_only.0.local_shape.visits;
     // Two intrinsic part records; seven explicit arena encounters, two nested
     // diamond encounters and three LOCAL source lookups. No fabricated shape.
-    let work = 14usize + 22; // complete positive constructor-count prepayment
-    let padding = RETAINED_FACT_LIMIT + 1 - 2 - 7 - source_local - (NODE_LIMIT - 1);
+    let work = 14usize + 22 + 6; // completion plus two sources and four mapping reads
+    let shared_rows = 2 * authority.data().root.repository_mapping.len();
+    let padding = RETAINED_FACT_LIMIT + 1 + shared_rows - 2 - 7 - source_local - (NODE_LIMIT - 1);
     let arena_weak = Arc::downgrade(&a.0);
     let key = part(6, 1, vec![], vec![]);
     let validity = part(
@@ -189,6 +190,7 @@ fn real_final_refusal_census_preserves_local_source_bodies_foreign_guards_and_dr
     assert_eq!(report.producer_work(), Some(work));
     assert_eq!(report.declaration_reference_visits(), 7);
     assert_eq!(report.complete_visits(), RETAINED_FACT_LIMIT + 1);
+    assert_eq!(report.shared_mapping_rows, shared_rows);
     let census = report.closure_census().unwrap();
     assert_eq!(census.imported_arenas(), 6);
     assert_eq!(census.imported_local_visits(), report.imported_visits());
@@ -373,6 +375,7 @@ fn complete_fixed_census_formatting_and_layout_remain_bounded() {
     b.visits = usize::MAX;
     let error = b.owner_retained_visit_refusal(
         FunctionOwnerDomain::ConfiguredAspect,
+        usize::MAX,
         usize::MAX,
         usize::MAX,
         usize::MAX,

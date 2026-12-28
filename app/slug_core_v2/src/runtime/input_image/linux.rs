@@ -51,6 +51,17 @@ fn active_check(active: &dyn Fn() -> bool) -> Result<(), InputImageCaptureError>
     }
 }
 
+fn sealed_archive_digest(
+    source: &ScopedImageSource,
+    relative: &Path,
+    opened: &libc::stat,
+) -> Option<FileContentDigest> {
+    match &source._pin {
+        ImageSourcePin::Physical { root, .. } => root.archive_image_digest(relative, opened),
+        _ => None,
+    }
+}
+
 pub(super) fn stat_value(stat: &libc::stat) -> PathLstat {
     let kind = match stat.st_mode & libc::S_IFMT {
         libc::S_IFREG => PathNodeKind::RegularFile,
@@ -227,11 +238,7 @@ fn digest(
             inconsistency(&before, Some(&opened)),
         )));
     }
-    let sealed = match &source._pin {
-        ImageSourcePin::Physical { root, .. } => root.archive_image_digest(relative, &opened),
-        _ => None,
-    };
-    let (sha256, count) = if let Some(digest) = sealed {
+    let (sha256, count) = if let Some(digest) = sealed_archive_digest(source, relative, &opened) {
         (*digest.sha256(), digest.size_bytes())
     } else {
         let mut hash = Sha256::new();

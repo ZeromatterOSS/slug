@@ -38,9 +38,10 @@ fn real_final_refusal_retains_only_scalars_and_complete_format_layout_is_bounded
     let (feature, _) = native_arena(vec![AnalysisValue::cc_toolchain_features(f)]);
     let arena_weak = Arc::downgrade(&feature.0);
     // Intrinsic2 +four explicit arenas +one local source encounter.
-    let work = 7usize + 22; // paid constructor completion
+    let work = 7usize + 22 + 3; // completion plus one source and two mapping reads
     let facts = channel.0.local_shape.visits + feature.0.local_shape.visits;
-    let padding = RETAINED_FACT_LIMIT + 1 - 2 - 4 - facts - (NODE_LIMIT - 1);
+    let shared_rows = channel.sources()[0].data().root.repository_mapping.len();
+    let padding = RETAINED_FACT_LIMIT + 1 + shared_rows - 2 - 4 - facts - (NODE_LIMIT - 1);
     let key = part(40, 1, vec![], vec![]);
     let validity = part(
         41,
@@ -56,6 +57,7 @@ fn real_final_refusal_retains_only_scalars_and_complete_format_layout_is_bounded
         panic!("expected final refusal: {error:?}")
     };
     assert_eq!(report.complete_visits(), RETAINED_FACT_LIMIT + 1);
+    assert_eq!(report.shared_mapping_rows, shared_rows);
     assert_eq!(report.producer_work(), Some(work));
     assert_eq!(report.declaration_reference_visits(), 4);
     let native = report.closure_census().unwrap().native_retention().unwrap();
@@ -84,6 +86,7 @@ fn real_final_refusal_retains_only_scalars_and_complete_format_layout_is_bounded
     report.input_validity_visits = usize::MAX;
     report.intrinsic_visits = usize::MAX;
     report.declaration_reference_visits = usize::MAX;
+    report.shared_mapping_rows = usize::MAX;
     report.legacy_local_visits = usize::MAX;
     report.owner_visits = usize::MAX;
     report.imported_visits = usize::MAX;

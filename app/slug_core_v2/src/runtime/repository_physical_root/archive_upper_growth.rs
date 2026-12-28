@@ -4,6 +4,7 @@ use super::*;
 /// stay with the builder while the no-payload helper owns the upper's token.
 pub(in crate::runtime::repository_physical_root) async fn grow_bound_archive(
     builder: &mut RepositoryPhysicalRootBuilder,
+    growth: quota::ArchiveUpperGrowth,
     domain: &NativeMountDomain,
     retirement: RepositoryWorkspaceRetirementObserver,
     launcher: &RepositoryWorkspaceLauncher,
@@ -13,31 +14,28 @@ pub(in crate::runtime::repository_physical_root) async fn grow_bound_archive(
     let RepositoryMount::ArchiveOverlay(pair) = &builder.mount else {
         return Err(PhysicalRootError::Mode);
     };
-    if pair.upper_quota != PROJECTED_ARCHIVE_UPPER_QUOTA {
-        return Err(PhysicalRootError::Mode);
-    }
     pair.check_archive_write_binding(builder, domain, scope, active)?;
-    let before = quota::facts_for_quota(&pair.upper.file, PROJECTED_ARCHIVE_UPPER_QUOTA)?;
-    let (bytes, inodes) = quota(RepositoryWorkspaceMode::Archive);
-    let after = quota::QuotaFacts {
-        bytes,
-        inodes,
-        ..before
-    };
+    let quota::ArchiveUpperGrowth { before, after } = growth;
+    if quota::facts_for_quota(&pair.upper.file, pair.upper_quota)? != before {
+        return Err(PhysicalRootError::Backing);
+    }
     let platform = launcher.platform()?;
     let credit = builder
         .resources
         .reserve(std::mem::size_of::<Growth>(), 1, 0)?;
-    builder
-        .backing
-        .prepay_projected_upper(builder.identity, &builder.reservation, bytes)?;
+    builder.backing.prepay_archive_growth(
+        builder.identity,
+        &builder.reservation,
+        before.bytes,
+        after.bytes,
+    )?;
     let transitioning = RepositoryMount::TransitioningArchiveOverlay {
         _credit: pair._credit.clone(),
     };
     let RepositoryMount::ArchiveOverlay(pair) =
         std::mem::replace(&mut builder.mount, transitioning)
     else {
-        unreachable!("checked the projected archive pair");
+        unreachable!("checked the archive pair");
     };
     let pair = process_owner::run(
         Growth {
@@ -61,9 +59,12 @@ pub(in crate::runtime::repository_physical_root) async fn grow_bound_archive(
     if pair.writable_identity(&builder.file)? != builder.identity {
         return Err(PhysicalRootError::RootIdentity);
     }
-    builder
-        .backing
-        .commit_archive_growth(builder.identity, &builder.reservation)?;
+    builder.backing.commit_archive_growth(
+        builder.identity,
+        &builder.reservation,
+        before.bytes,
+        after.bytes,
+    )?;
     builder.mount = RepositoryMount::ArchiveOverlay(pair);
     Ok(())
 }
@@ -84,7 +85,7 @@ impl ProcessLaunch for Growth {
     type Output = Box<ArchiveMounts>;
 
     fn mode(&self) -> RunMode {
-        RunMode::GrowProjectedArchiveUpper
+        RunMode::GrowArchiveUpper
     }
     fn workspace(&self) -> &NormalizedAbsolutePath {
         self.scope.workspace()
@@ -126,7 +127,16 @@ impl ProcessLaunch for Growth {
             nonce,
             0,
         )
-        .map_err(PhysicalRootError::mount)
+        .map_err(PhysicalRootError::mount)?;
+        let mut frame = wire::Frame::new(wire::Kind::ArchiveGrowthQuota, *nonce, 0);
+        frame.words[..4].copy_from_slice(&[
+            self.before.bytes,
+            self.before.inodes,
+            self.after.bytes,
+            self.after.inodes,
+        ]);
+        wire::send(socket, &frame, &[])?;
+        Ok(())
     }
     fn verify_successor(
         &mut self,

@@ -348,6 +348,20 @@ fn installed_archive_overlay_hands_off_and_seals_both_backings() {
             lower_debit + 2 * PROJECTED_ARCHIVE_UPPER_QUOTA.0
         );
         let file = entry;
+        let before = quota::facts_for_quota(&first.upper.file, first.upper_quota).unwrap();
+        assert!(before.used_inodes <= FrozenArchiveQuota::MINIMUM.inodes());
+        assert!(
+            quota::ArchiveUpperGrowth::for_operation(
+                before,
+                &RepositoryWorkspaceOperation::File {
+                    path: file.to_str().unwrap().into(),
+                    body: RepositoryWorkspaceBody::from_arc(Arc::from(&b"private"[..])),
+                    mode: 0o640,
+                },
+            )
+            .unwrap()
+            .is_none()
+        );
         RootIo::new(&first.view.file, limits)
             .unwrap()
             .write_file(file, b"private", 0o640, WriteMode::ReplaceRegular, &|| true)
@@ -369,6 +383,7 @@ fn installed_archive_overlay_hands_off_and_seals_both_backings() {
         let id = first.view.mount.attached;
         let SealedArchiveOverlay(sealed) = first.seal(launcher, &|| true).await.unwrap();
         assert!(same_backing(id, sealed.view.mount.attached));
+        assert_eq!(sealed.frozen_upper, Some(FrozenArchiveQuota::MINIMUM));
         assert_eq!(read(&sealed.view.file), b"private");
         for file in [&old_view, &old_upper] {
             readonly::check_readonly(file).unwrap();
@@ -695,10 +710,33 @@ fn installed_archive_projection_publishes_complete_command_successors() {
         assert_eq!(comparisons.snapshot().comparison_bytes, untouched_raw_bytes);
         command
     };
-    assert_eq!(
-        resources.snapshot().backing_bytes,
-        projected_debit + ARCHIVE_BYTES - PROJECTED_ARCHIVE_UPPER_QUOTA.0
-    );
+    assert_eq!(resources.snapshot().backing_bytes, projected_debit);
+    let mut command = command;
+    for (path, len, debit) in [
+        ("upper-page-fill", PROJECTED_ARCHIVE_UPPER_QUOTA.0 - 4096, 0),
+        (
+            "upper-page-growth",
+            1,
+            FrozenArchiveQuota::ONE_MIB.bytes() - PROJECTED_ARCHIVE_UPPER_QUOTA.0,
+        ),
+    ] {
+        let write = command
+            .request(
+                first.reservation(),
+                RepositoryWorkspaceOperation::File {
+                    path: path.into(),
+                    body: RepositoryWorkspaceBody::from_arc(vec![0xb6; len as usize].into()),
+                    mode: 0o644,
+                },
+                &scope,
+                &|| true,
+            )
+            .unwrap();
+        command = command
+            .apply(write, &runtime, &distdirs, &scope, &|| true)
+            .unwrap();
+        assert_eq!(resources.snapshot().backing_bytes, projected_debit + debit);
+    }
     let transcript = command
         .epoch()
         .transcripts()
@@ -706,7 +744,7 @@ fn installed_archive_projection_publishes_complete_command_successors() {
         .iter()
         .find(|item| item.reservation() == first.reservation())
         .unwrap();
-    assert_eq!(transcript.records().len(), 2);
+    assert_eq!(transcript.records().len(), 4);
     assert_eq!(transcript.current().entry(entry).unwrap().mode(), 0o640);
     record(&command, peer.reservation(), 2);
     let terminal = Arc::new(RepositoryMaterializationRequest {
@@ -715,7 +753,7 @@ fn installed_archive_projection_publishes_complete_command_successors() {
             canonical_repo: first.reservation().repository().clone(),
         },
         repo_spec: spec.as_ref().clone(),
-        kind: RepositoryMaterializationKind::GeneralWorkspace(transcript.realize(2).unwrap()),
+        kind: RepositoryMaterializationKind::GeneralWorkspace(transcript.realize(4).unwrap()),
     });
     let (command, sealed) = runtime
         .block_on(command.finalize_workspace(terminal.clone(), &scope, &|| true))
@@ -724,7 +762,7 @@ fn installed_archive_projection_publishes_complete_command_successors() {
     assert_eq!(sealed.root().reservation(), first.reservation());
     assert_eq!(
         sealed.root().frozen_archive_quota(),
-        Some(FrozenArchiveQuota::MINIMUM)
+        Some(FrozenArchiveQuota::ONE_MIB)
     );
     use slug_workspace_v2::FileContentDigest;
     use slug_workspace_v2::ImageChargedPath;
@@ -777,7 +815,8 @@ fn installed_archive_projection_publishes_complete_command_successors() {
             .enumerate()
             .find_map(|(index, member)| match member.node() {
                 slug_bzlmod_v2::RepositoryWorkspaceNode::File(body)
-                    if body.raw_arc().is_none() && body.len() >= 64 * 1024 =>
+                    if body.raw_arc().is_none()
+                        && (64 * 1024..=8 * 1024 * 1024).contains(&body.len()) =>
                 {
                     Some((index, Path::new(member.path()), body))
                 }
@@ -802,6 +841,44 @@ fn installed_archive_projection_publishes_complete_command_successors() {
         let (result, hashed) = observe_digest(member, bytes - 1);
         assert_eq!(hashed, 0);
         assert_eq!(result.data(), &ImageObservationData::LimitExceeded);
+
+        use crate::runtime::input_image::AuthorizedObservedInputImage;
+        use crate::runtime::input_image::WorkspaceImageResources;
+        use crate::runtime::input_image::capture_prepared_input_file;
+        use crate::runtime::input_image::observe_certificate_from;
+        use crate::runtime::input_image::prepare_input_image_stage;
+        let image_resources = WorkspaceImageResources::new(budget.clone(), bytes);
+        let stage = prepare_input_image_stage(&image_resources).unwrap();
+        let source = root.image_source(&scope, &|| true).unwrap();
+        let certificate = runtime.block_on(observe_certificate_from(
+            &source,
+            member,
+            &image_resources,
+            slug_workspace_v2::InputImagePolicy::plain(),
+            true,
+        ));
+        let work = crate::runtime::repository_root_io::read_work_for_test::begin();
+        let copied = capture_prepared_input_file(
+            AuthorizedObservedInputImage::new(source, certificate),
+            &image_resources,
+            &|| true,
+            stage,
+        )
+        .unwrap();
+        assert_eq!(work.image_copy_sha(), 0);
+        assert_eq!(work.image_digest_sha(), 0);
+        let path = copied.test_path();
+        use std::os::unix::fs::PermissionsExt;
+        let metadata = std::fs::metadata(&path).unwrap();
+        assert_eq!(metadata.len(), bytes);
+        assert_eq!(
+            metadata.permissions().mode() & 0o7777,
+            u32::from(root.state().entries()[index].mode())
+        );
+        assert_eq!(
+            sha2::Sha256::digest(std::fs::read(path).unwrap()).as_slice(),
+            expected.sha256()
+        );
     }
     drop(image);
     let foreign_directory = File::open(directory.path()).unwrap();
@@ -850,7 +927,7 @@ fn installed_archive_projection_publishes_complete_command_successors() {
     } else {
         FrozenArchiveQuota::MINIMUM.bytes()
     };
-    let upper_debit = FrozenArchiveQuota::MINIMUM.bytes();
+    let upper_debit = FrozenArchiveQuota::ONE_MIB.bytes();
     assert_eq!(
         resources.snapshot().backing_bytes,
         lower_debit + upper_debit
@@ -865,7 +942,7 @@ fn installed_archive_projection_publishes_complete_command_successors() {
     assert_eq!(after.native_fds, baseline.native_fds);
     assert_eq!(after.retained_bytes, baseline.retained_bytes);
     println!(
-        "ARCHIVE_COMMAND records=3 peer_decoded=0 peer_writes=0 adopted_reader=private lower_debit={lower_debit} upper_debit={upper_debit}"
+        "ARCHIVE_COMMAND peer_decoded=0 peer_writes=0 adopted_reader=private lower_debit={lower_debit} upper_debit={upper_debit}"
     );
 }
 

@@ -6892,3 +6892,6 @@ mod tests {
     #[cfg(target_os = "linux")]
     include!("tests/repository_archive_file_session_tests.rs");
 }
+
+#[cfg(all(test, target_os = "linux"))]
+pub(in crate::runtime) use physical_roots::physical_observation_root_checks_for_diagnostic;

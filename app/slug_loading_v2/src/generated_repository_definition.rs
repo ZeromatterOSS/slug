@@ -189,14 +189,7 @@ fn merge_generated_observations(
     demand: &PathObservationEpoch,
     owner: &PathObservationEpoch,
 ) -> Result<PathObservationEpoch, ObservedPathFrontierError> {
-    PathObservationEpoch::from_shared(
-        demand
-            .observations()
-            .iter()
-            .chain(owner.observations().iter())
-            .map(|(demand, result)| (demand.dupe(), result.dupe())),
-    )
-    .map_err(ObservedPathFrontierError::from)
+    demand.try_union(owner).map_err(Into::into)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -262,8 +262,15 @@ impl BlobInner {
 }
 impl PartialEq for BlobInner {
     fn eq(&self, rhs: &Self) -> bool {
-        self.bytes() == rhs.bytes()
-            && self.download().map(|v| v.request()) == rhs.download().map(|v| v.request())
+        std::ptr::eq(self, rhs)
+            || match (&self.storage, &rhs.storage) {
+                (
+                    BlobStorage::Owned { bytes: left, .. },
+                    BlobStorage::Owned { bytes: right, .. },
+                ) => left == right,
+                (BlobStorage::Download(left), BlobStorage::Download(right)) => left == right,
+                _ => false,
+            }
     }
 }
 impl Eq for BlobInner {}

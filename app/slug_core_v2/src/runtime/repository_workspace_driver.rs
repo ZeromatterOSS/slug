@@ -1273,6 +1273,10 @@ mod native {
             let mut spare_slots = self.max_roots - needs.workspace_operations().len();
             let mut demands = needs.workspace_operations().values();
             let mut first_pending = None;
+            #[cfg(test)]
+            let mut pending_count = 0usize;
+            #[cfg(test)]
+            let mut pending_dispatched = false;
             loop {
                 let demand = match demands.next() {
                     Some(demand) => {
@@ -1283,6 +1287,8 @@ mod native {
                             .root_binding_needed(demand.request().reservation())
                             .map_err(physical)?
                         {
+                            #[cfg(test)]
+                            { pending_count += 1; }
                             first_pending.get_or_insert(demand);
                             continue;
                         }
@@ -1295,6 +1301,8 @@ mod native {
                         let Some(demand) = first_pending.take() else {
                             break;
                         };
+                        #[cfg(test)]
+                        { pending_dispatched = true; }
                         let project_archive = self
                             .command
                             .as_ref()
@@ -1433,6 +1441,8 @@ mod native {
                     }
                 }
             }
+            #[cfg(test)]
+            crate::runtime::dice::graph_deadline_diagnostic::pending_counts(pending_count, pending_dispatched);
             if advanced {
                 return Ok(true);
             }
@@ -1582,6 +1592,11 @@ mod native {
                     "workspace terminal identity or spec differs from ticket",
                 ));
             }
+            #[cfg(test)]
+            let git_state = (
+                realization.reservation().repository().as_str()
+                    == "rules_rust++crate+slug_crates__sorted_vector_map-0.2.1"
+            ).then(|| realization.final_state().clone());
             let key = ticket.claim().key().clone();
             let active = || runtime.repository_materializer.session_is_active(token);
             self.command
@@ -1607,7 +1622,7 @@ mod native {
             runtime
                 .native_demand_sessions
                 .mark_workspace_stage("adoption");
-            runtime
+            let adopted = runtime
                 .repository_materializer
                 .adopt_workspace(
                     token,
@@ -1616,7 +1631,50 @@ mod native {
                     sealed,
                     &self.scope,
                 )
-                .map_err(NativeDemandSessionError::Repository)
+                .map_err(NativeDemandSessionError::Repository)?;
+            #[cfg(test)]
+            crate::runtime::dice::graph_deadline_diagnostic::adopt(key.repository().as_str());
+            #[cfg(test)]
+            if let Some(state) = git_state {
+                use sha2::{Digest, Sha256};
+                use slug_bzlmod_v2::RepositoryWorkspaceNode;
+                let mut manifest = Sha256::new();
+                let mut blobs = 0;
+                let mut git_metadata = false;
+                let mut links = Vec::new();
+                for entry in state.entries() {
+                    let path = entry.path();
+                    if path == ".tmp_git_root/.git" || path.starts_with(".tmp_git_root/.git/") {
+                        git_metadata = true;
+                    }
+                    if let (Some(relative), RepositoryWorkspaceNode::File(body)) =
+                        (path.strip_prefix(".tmp_git_root/"), entry.node())
+                    {
+                        manifest.update((relative.len() as u32).to_le_bytes());
+                        manifest.update(relative.as_bytes());
+                        manifest.update(entry.mode().to_le_bytes());
+                        manifest.update((body.len() as u64).to_le_bytes());
+                        let mut content = Sha256::new();
+                        body.for_each_chunk(&mut |bytes| content.update(bytes));
+                        manifest.update(content.finalize());
+                        blobs += 1;
+                    }
+                    if let RepositoryWorkspaceNode::Link(target) = entry.node() {
+                        if !path.contains('/') {
+                            let local = std::path::Path::new(target.as_str())
+                                .strip_prefix(state.reservation().display_root().as_path())
+                                .ok().and_then(|p| p.to_str());
+                            links.push((path, local));
+                        }
+                    }
+                }
+                eprintln!("PINNED_GIT_ADOPTED {}", serde_json::json!({
+                    "blobs": blobs, "git_metadata": git_metadata,
+                    "file_manifest_sha256": hex::encode(manifest.finalize()),
+                    "links": links,
+                }));
+            }
+            Ok(adopted)
         }
     }
 }

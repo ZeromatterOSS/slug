@@ -362,14 +362,7 @@ fn merge_root_apparent_repository_definition_observations(
     mapping: &PathObservationEpoch,
     definition: &PathObservationEpoch,
 ) -> Result<PathObservationEpoch, ObservedPathFrontierError> {
-    PathObservationEpoch::from_shared(
-        mapping
-            .observations()
-            .iter()
-            .chain(definition.observations().iter())
-            .map(|(demand, result)| (demand.dupe(), result.dupe())),
-    )
-    .map_err(ObservedPathFrontierError::from)
+    mapping.try_union(definition).map_err(Into::into)
 }
 
 fn finish_root_apparent_repository_definition(

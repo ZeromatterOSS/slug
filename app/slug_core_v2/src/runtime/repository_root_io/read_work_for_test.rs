@@ -15,6 +15,7 @@ pub(crate) struct Snapshot {
 struct Work {
     bytes: Snapshot,
     image_digest_sha: u64,
+    image_copy_sha: u64,
     reader_payload_bytes: u64,
     reader_eof_probes: u64,
 }
@@ -43,6 +44,9 @@ impl WorkGuard {
     }
     pub(crate) fn image_digest_sha(&self) -> u64 {
         WORK.with(|work| work.get().expect("live RootIo work scope").image_digest_sha)
+    }
+    pub(crate) fn image_copy_sha(&self) -> u64 {
+        WORK.with(|work| work.get().expect("live RootIo work scope").image_copy_sha)
     }
     pub(crate) fn reader_eof_probes(&self) -> u64 {
         WORK.with(|work| {
@@ -105,6 +109,15 @@ pub(crate) fn record_image_digest_sha(bytes: usize) {
     WORK.with(|work| {
         if let Some(mut counts) = work.get() {
             counts.image_digest_sha += u64::try_from(bytes).expect("test byte count fits u64");
+            work.set(Some(counts));
+        }
+    });
+}
+
+pub(crate) fn record_image_copy_sha(bytes: usize) {
+    WORK.with(|work| {
+        if let Some(mut counts) = work.get() {
+            counts.image_copy_sha += u64::try_from(bytes).expect("test byte count fits u64");
             work.set(Some(counts));
         }
     });

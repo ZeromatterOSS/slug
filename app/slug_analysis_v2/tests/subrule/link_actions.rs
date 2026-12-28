@@ -273,7 +273,7 @@ fn assert_writes(result: &slug_analysis_v2::ConfiguredNodeResult, marker: &str) 
 #[tokio::test]
 async fn wrapped_link_actions_share_filewrite_owners_and_restore_source_configuration() {
     for route in [AnalysisRoute::Legacy, AnalysisRoute::Observed] {
-        let dice = Arc::new(Dice::builder().build(DetectCycles::Enabled));
+        let dice = fixture_dice();
         let tracker = Arc::new(Tracker::default());
         let configuration = coverage_configuration(false, None);
         let first = request(&dice, &tracker, route, "A", configuration.clone()).await;
@@ -327,7 +327,7 @@ async fn wrapped_link_actions_share_filewrite_owners_and_restore_source_configur
 #[tokio::test]
 async fn wrapped_link_actions_preserve_conflicts_locked_outer_and_expired_subrule_scope() {
     for route in [AnalysisRoute::Legacy, AnalysisRoute::Observed] {
-        let dice = Arc::new(Dice::builder().build(DetectCycles::Enabled));
+        let dice = fixture_dice();
         let tracker = Arc::new(Tracker::default());
         for (mode, expected) in [
             ("conflict", "action output declared more than once"),
@@ -350,7 +350,7 @@ async fn wrapped_link_actions_preserve_conflicts_locked_outer_and_expired_subrul
             ("scope", "toolchain may not be supplied in a subrule"),
             (
                 "publication",
-                "unsupported analysis value of type `analysis_actions`",
+                "unsupported value/capability of type `analysis_actions`",
             ),
         ] {
             let error = configured_request(

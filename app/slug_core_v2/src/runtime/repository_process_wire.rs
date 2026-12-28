@@ -20,6 +20,7 @@ pub(super) const SELECTED_RUNTIME_ROOT: &str = "/__slug_runtime";
 pub(super) const SELECTED_RUNTIME_QUOTA: (u64, u64) = (2 * 1024 * 1024 * 1024, 65_536);
 pub(super) const MAX_PLAN: usize = 2 * 1024 * 1024;
 pub(super) const MAX_ITEMS: usize = 8192;
+pub(super) const MAX_TIMEOUT_MILLIS: u64 = 27_000;
 // Includes encoded+decoded overlap, CString/vector headers and cursor scratch.
 // Native callers must reserve this allowance before invoking the codec/worker.
 pub(super) const PLAN_RETAINED_BYTES: usize = 8 * 1024 * 1024;
@@ -57,7 +58,8 @@ pub(super) enum RunMode {
     FirstExecuteLayered = 18,
     ContinueExecuteLayered = 19,
     FinalizeProjectedArchiveLower = 20,
-    GrowProjectedArchiveUpper = 21,
+    // The retired mode 21 grew a fixed quota without receiving a growth frame.
+    GrowArchiveUpper = 22,
 }
 impl RunMode {
     pub fn is_initialize(self) -> bool {
@@ -116,7 +118,7 @@ impl RunMode {
                 | Self::SealArchiveOverlay
                 | Self::PrepareArchiveOverlayProcess
                 | Self::FinalizeProjectedArchiveLower
-                | Self::GrowProjectedArchiveUpper
+                | Self::GrowArchiveUpper
         )
     }
     pub fn expects_quota(self) -> bool {
@@ -129,7 +131,7 @@ impl RunMode {
                 | Self::FirstExecuteLayered
                 | Self::SealArchiveOverlay
                 | Self::FinalizeProjectedArchiveLower
-                | Self::GrowProjectedArchiveUpper
+                | Self::GrowArchiveUpper
         )
     }
     pub fn selected_root(self) -> Option<&'static str> {
@@ -171,7 +173,7 @@ impl TryFrom<u8> for RunMode {
             18 => Ok(Self::FirstExecuteLayered),
             19 => Ok(Self::ContinueExecuteLayered),
             20 => Ok(Self::FinalizeProjectedArchiveLower),
-            21 => Ok(Self::GrowProjectedArchiveUpper),
+            22 => Ok(Self::GrowArchiveUpper),
             _ => Err(invalid()),
         }
     }
@@ -268,7 +270,7 @@ impl RunPlan {
                     display
                 },
             )
-            || !(1..=27000).contains(&self.timeout_millis)
+            || !(1..=MAX_TIMEOUT_MILLIS).contains(&self.timeout_millis)
             || self.argv.len() > MAX_ITEMS
             || self.env.len() > MAX_ITEMS
             || (!self.mode.has_payload()
@@ -670,6 +672,7 @@ pub(super) enum Kind {
     ArchiveProcessBudget = 21,
     ArchiveSealQuota = 22,
     ArchiveLowerQuota = 23,
+    ArchiveGrowthQuota = 24,
 }
 impl TryFrom<u8> for Kind {
     type Error = io::Error;
@@ -698,6 +701,7 @@ impl TryFrom<u8> for Kind {
             21 => Ok(Self::ArchiveProcessBudget),
             22 => Ok(Self::ArchiveSealQuota),
             23 => Ok(Self::ArchiveLowerQuota),
+            24 => Ok(Self::ArchiveGrowthQuota),
             _ => Err(invalid()),
         }
     }

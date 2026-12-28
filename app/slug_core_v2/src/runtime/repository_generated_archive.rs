@@ -7,8 +7,6 @@ use std::collections::HashSet;
 use std::fs::File;
 use std::fs::FileTimes;
 use std::io::Read;
-use std::io::Seek;
-use std::io::SeekFrom;
 use std::io::Write;
 use std::path::Path;
 use std::sync::Arc;
@@ -246,12 +244,8 @@ fn extract_with_destination_and_limits(
 ) -> Result<(), ArchiveMaterializationError> {
     check_extraction(root, strip_prefix, active, *aggregate_decoded, limits)?;
 
-    let mut capture = capture
-        .try_clone()
-        .map_err(|error| materialization(format!("opening verified generated archive: {error}")))?;
-    capture
-        .seek(SeekFrom::Start(0))
-        .map_err(|error| materialization(format!("seeking verified generated archive: {error}")))?;
+    let capture =
+        source_service::archive_reader(capture, "generated archive").map_err(materialization)?;
     match format {
         GeneratedRepositoryArchiveFormat::TarXz => {
             // Bound XZ dictionary allocation and consume every concatenated stream.

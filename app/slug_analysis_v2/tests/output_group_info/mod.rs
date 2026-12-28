@@ -128,8 +128,15 @@ async fn configured_output_groups_preserve_artifacts_sharing_forwarding_and_a_b_
                 .all(|(owner, _)| owner.label() == &CanonicalLabel::parse("@@//:leaf").unwrap())
         );
         assert_eq!(derived[0].1.kind(), ActionOutputKind::File);
-        assert_eq!(derived[0].1.path(), format!("produced_{index}"));
+        assert_eq!(
+            derived[0].1.path(),
+            expected_output_path(key.configuration(), &format!("produced_{index}"))
+        );
         assert_eq!(derived[1].1.kind(), ActionOutputKind::Directory);
+        assert_eq!(
+            derived[1].1.path(),
+            expected_output_path(key.configuration(), "tree")
+        );
         assert_eq!(
             groups.groups().get("default").unwrap(),
             groups.groups().get("same").unwrap()

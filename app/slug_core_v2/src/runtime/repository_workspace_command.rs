@@ -1490,19 +1490,31 @@ impl RepositoryWorkspaceCommand {
             .merge(sources.dependencies().owners(), &self.resources)?;
         let mut progress = self.roots[slot].progress.take().unwrap();
         progress.admit_link_sources(sources)?;
+        let semver_file = request.reservation().repository().as_str() == "rules_rust++i2+rrc__semver-1.0.25"
+            && request.index() == 1
+            && matches!(request.operation(), RepositoryWorkspaceOperation::File { path, .. } if path.as_str() == "BUILD.bazel");
+        let smallvec_file = request.reservation().repository().as_str() == "rules_rust++i2+rrc__smallvec-1.13.2"
+            && request.index() == 1
+            && matches!(request.operation(), RepositoryWorkspaceOperation::File { path, .. } if path.as_str() == "BUILD.bazel");
         #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
-        if writes_filesystem(request.operation()) && progress.builder.needs_archive_growth() {
+        if writes_filesystem(request.operation())
+            && let Some(growth) = progress.builder.archive_growth_for(request.operation())?
+        {
             let domain = self
                 .mount_domain
                 .as_deref()
                 .ok_or(PhysicalRootError::Reservation)?;
             runtime.block_on(grow_bound_archive(
                 &mut progress.builder,
+                growth,
                 domain,
                 self.retirement_observer(),
                 self.launcher(),
                 scope,
                 active,
+            )).inspect_err(|error| eprintln!(
+                "PINNED_UPPER_REFUSAL repo={} index={} error={error:?}",
+                request.reservation().repository().as_str(), request.index(),
             ))?;
         }
         let initial = &self.roots[slot];
@@ -1608,6 +1620,12 @@ impl RepositoryWorkspaceCommand {
         }
         self.roots[slot].progress = Some(progress);
         self.publish(slot, scope, active)?;
+        if smallvec_file {
+            eprintln!("PINNED_SMALLVEC_WRITE adopted workspace index=1 path=BUILD.bazel");
+        }
+        if semver_file {
+            eprintln!("PINNED_SEMVER_WRITE adopted workspace index=1 path=BUILD.bazel");
+        }
         Ok(self)
     }
     /// No externally supplied epoch can mint this capability. Moving the whole

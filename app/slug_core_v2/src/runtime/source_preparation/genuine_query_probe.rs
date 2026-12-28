@@ -1,4 +1,4 @@
-//! Supervised private checkpoint on the unchanged Slug crate-universe source.
+//! Supervised locked Query and Generate on the unchanged Slug crate-universe source.
 use std::path::Path;
 use std::time::Duration;
 use std::time::Instant;
@@ -10,10 +10,13 @@ use slug_bzlmod_v2::RepositoryEnvironmentEntry;
 use slug_bzlmod_v2::RepositoryEnvironmentSnapshot;
 use slug_bzlmod_v2::RepositoryWorkspaceRetentionLimits;
 use slug_bzlmod_v2::RuntimeSourceDeclarationPolicy;
+use slug_bzlmod_v2::SelectedToolOperand;
 use slug_bzlmod_v2::SelectedToolRole;
+use slug_bzlmod_v2::SelectedToolSourcesPolicy;
 use slug_loading_v2::RuntimeSourceProfileKey;
 use slug_loading_v2::SelectedExtensionToolSourceRequestsKey;
 use slug_loading_v2::SelectedGuestNamespaceFactsKey;
+use slug_workspace_v2::ElfMetadataPolicy;
 
 use super::*;
 use crate::runtime::ProcessHostOwner;
@@ -24,17 +27,42 @@ use crate::runtime::repository_physical_root::RepositoryWorkspaceCommand;
 
 #[test]
 #[ignore = "requires the supervised checkout, pinned distdir and installed native helper"]
-fn actual_slug_crates_executes_locked_query() {
-    pinned_first_checkpoint(false);
+fn actual_slug_crates_executes_locked_query_and_generate() {
+    execute_genuine_extension(GenuineTerminal::Capture);
+}
+
+#[test]
+#[ignore = "requires the supervised checkout, pinned distdir and installed native helper"]
+fn actual_slug_crates_publishes_locked_generate() {
+    execute_genuine_extension(GenuineTerminal::HubQuery);
+}
+
+#[test]
+#[ignore = "requires the supervised checkout, pinned distdir and installed native helper"]
+fn actual_slug_cquery_consumes_crate_universe_replay() {
+    execute_genuine_extension(GenuineTerminal::SelfCquery { general: false });
+}
+
+#[test]
+#[ignore = "requires the supervised checkout, pinned distdir and installed native helper"]
+fn actual_slug_cquery_consumes_crate_replay_with_general_runner() {
+    execute_genuine_extension(GenuineTerminal::SelfCquery { general: true });
 }
 
 #[test]
 #[ignore = "requires the supervised checkout, pinned distdir and installed native helper"]
 fn actual_slug_selected_tool_views_renew_without_copying_the_tree() {
-    pinned_first_checkpoint(true);
+    execute_genuine_extension(GenuineTerminal::NativeToolViews);
 }
 
-fn pinned_first_checkpoint(attach_native: bool) {
+enum GenuineTerminal {
+    NativeToolViews,
+    Capture,
+    HubQuery,
+    SelfCquery { general: bool },
+}
+
+fn execute_genuine_extension(terminal: GenuineTerminal) {
     let workspace = std::env::current_dir().unwrap();
     let mut runtime = WorkspaceRuntime::new(&workspace, ProcessHostOwner::native()).unwrap();
     let policy = execute_probe::cargo_policy(
@@ -52,11 +80,15 @@ fn pinned_first_checkpoint(attach_native: bool) {
     let normalized = runtime.repository_materializer.workspace().dupe();
     let mut request = NativeDemandRequestInputBundle::normalized_initial();
     request.registry_urls = RegistryUrls::from_request(&workspace, &[registry]).unwrap();
-    request.archive_distdirs =
-        crate::runtime::ArchiveDistdirPolicy::from_request(&workspace, &distdirs).unwrap();
+    let cache = std::env::var("SLUG_GENUINE_QUERY_CACHE").unwrap();
+    request.archive_distdirs = crate::runtime::ArchiveDistdirPolicy::from_request_with_cache(
+        &workspace, &distdirs, Some(&cache),
+    ).unwrap();
     request.lockfile_mode = LockfileMode::Off;
     request.repository_environment = RepositoryEnvironmentSnapshot::from_canonical(Arc::from([
         RepositoryEnvironmentEntry::new("CC", "/usr/bin/gcc"),
+        RepositoryEnvironmentEntry::new("GIT_CONFIG_GLOBAL", "/var/tmp/slug-pinned-git-source.pAdzv0/mirror.gitconfig"),
+        RepositoryEnvironmentEntry::new("GIT_CONFIG_NOSYSTEM", "1"),
         RepositoryEnvironmentEntry::new(
             "HOME",
             crate::runtime::repository_process_wire::SELECTED_SCRATCH_ROOT,
@@ -86,7 +118,10 @@ fn pinned_first_checkpoint(attach_native: bool) {
         RepositoryRootResourceLimits::new(512 << 20, 512, 8 << 30).unwrap(),
     )
     .unwrap();
-    if attach_native {
+    if matches!(
+        terminal,
+        GenuineTerminal::SelfCquery { general: true } | GenuineTerminal::NativeToolViews
+    ) {
         runtime
             .enable_general_repository_workspaces_for_test(
                 resources.clone(),
@@ -94,41 +129,103 @@ fn pinned_first_checkpoint(attach_native: bool) {
             )
             .unwrap();
     }
+    use std::num::{NonZeroU64, NonZeroUsize};
+    use source_service::SourceCounter::{DecodedBytes, SourceAttempts, WrittenBytes};
+    let work = source_service::SourceWorkBudget::from(source_service::SourceServiceLimits::default())
+        .with_limit(SourceAttempts, NonZeroU64::new(512).unwrap())
+        .with_limit(DecodedBytes, NonZeroU64::new(6 << 30).unwrap())
+        .with_limit(WrittenBytes, NonZeroU64::new(6 << 30).unwrap());
+    runtime.enable_repository_writer_stages_for_test(
+        NonZeroUsize::new(std::env::var("SLUG_COLD_STAGE_TARGET").unwrap().parse().unwrap()).unwrap(),
+        NonZeroUsize::new(512).unwrap(),
+        work,
+    );
     let started = Instant::now();
-    let deadline = started + Duration::from_secs(27);
-    let scope = source_service::SourceServiceScope::new_command(
-        normalized.dupe(),
-        deadline,
-        deadline + Duration::from_secs(3),
-        source_service::SourceServiceLimits {
-            allow_network: false,
-            ..source_service::SourceServiceLimits::default()
-        },
-        resources,
-    )
-    .unwrap();
+    let phase_stamp = |name: &str| {
+        let used = |who| {
+            let mut usage = std::mem::MaybeUninit::<libc::rusage>::uninit();
+            assert_eq!(unsafe { libc::getrusage(who, usage.as_mut_ptr()) }, 0);
+            let usage = unsafe { usage.assume_init() };
+            let to_us = |tv: libc::timeval| tv.tv_sec * 1_000_000 + tv.tv_usec;
+            [to_us(usage.ru_utime), to_us(usage.ru_stime)]
+        };
+        eprintln!("PINNED_CLOCK {name} wall_us={} self_us={:?} reaped_children_us={:?}",
+            started.elapsed().as_micros(), used(libc::RUSAGE_SELF), used(libc::RUSAGE_CHILDREN));
+    };
+    phase_stamp("begin");
+    let mut guard = NativeDemandAbortGuard::new(
+        runtime.begin_native_demand_command_with_inputs(request).unwrap().into_command(),
+    );
+    let scope = guard.command().command_scope.clone().unwrap();
+    assert!(guard.command().owns_command_scope);
+    phase_stamp("begin_command");
+    if std::env::var_os("SLUG_PINNED_KOTLIN_FRONTIER").is_some() {
+        #[derive(Clone)]
+        struct Registration(slug_loading_v2::ModuleRegistrationExpansionObservationKey);
+        #[async_trait]
+        impl NativeCommandRoot for Registration {
+            type Terminal = slug_loading_v2::ObservedModuleRegistrationExpansion;
+            fn observations<'a>(&self, terminal: &'a Self::Terminal) -> Option<&'a PathObservationEpoch> {
+                Some(terminal.observations())
+            }
+            fn allows_unavailable_terminal_roots(&self, terminal: &Self::Terminal) -> bool {
+                terminal.result().labels_with_shared_error().is_err()
+            }
+            fn observed_selection_association(&self) -> ObservedSelectionAssociation {
+                ObservedSelectionAssociation::SelectedDependencySuperset
+            }
+            fn allows_empty_terminal(&self) -> bool {
+                true
+            }
+            async fn compute(
+                &self,
+                transaction: &mut dice::DiceTransaction,
+            ) -> Result<slug_bzlmod_v2::SourcePreparationOutcome<Self::Terminal>, NativeDemandSessionError> {
+                use slug_bzlmod_v2::SourcePreparationOutcome;
+                match transaction.compute(&self.0).await.expect("compute observed toolchains") {
+                    SourcePreparationOutcome::Need(need) => Ok(SourcePreparationOutcome::Need(need)),
+                    SourcePreparationOutcome::Complete(Ok(terminal)) => {
+                        match terminal.result().labels_with_shared_error() {
+                            Ok(labels) => eprintln!("PINNED_REGISTRATION_RESOLVED labels={}", labels.len()),
+                            Err(error) => eprintln!("PINNED_REGISTRATION_REFUSED {error}"),
+                        }
+                        Ok(SourcePreparationOutcome::Complete(terminal))
+                    }
+                    SourcePreparationOutcome::Complete(Err(error)) => panic!("toolchain observed input failed: {error}"),
+                }
+            }
+        }
+        let root = Registration(slug_loading_v2::ModuleRegistrationExpansionObservationKey::toolchains(normalized));
+        let NativeCommandOutcome::Complete(driven) = runtime
+            .drive_guarded_command_attempts(root, guard, None, None, None)
+            .expect("drive original toolchain registration expansion")
+        else {
+            panic!("unexpected selected process preparation");
+        };
+        let labels = driven.accepted.terminal_for_test().result().labels_with_shared_error()
+            .expect("expand original toolchain registrations");
+        println!("PINNED_REGISTRATION_FRONTIER labels={} elapsed_ms={}", labels.len(), started.elapsed().as_millis());
+        assert!(!labels.is_empty());
+        return;
+    }
+    let deadline = scope.work_deadline();
     let owner_key = SelectedPreparationOwnerKey::new(
         normalized.dupe(),
         &ApparentRepoName::new("slug_crates").unwrap(),
         runtime.image_resources.descriptor_budget(),
     )
     .unwrap();
-    let mut guard = NativeDemandAbortGuard::new(
-        runtime
-            .begin_native_demand_command_with_scope(request.clone(), Some(&scope))
-            .unwrap()
-            .into_command(),
-    );
-    let found = runtime.resolve_preparation_owner(&mut guard, &owner_key, 128, deadline, None);
-    let owner = selected_tool_source::prepare::finalize(&runtime, &mut guard, found, deadline)
+    let owner = runtime.resolve_preparation_owner(&mut guard, &owner_key, 128, deadline, None)
         .expect("normal root route selects the pinned extension owner");
     assert_eq!(owner.requested().as_str(), "rules_rust++crate+slug_crates");
+    phase_stamp("resolve_owner");
     println!("PINNED_QUERY owner=rules_rust++crate+slug_crates");
     let checkpoint = slug_loading_v2::HostSelectedExtensionScratchPrefixKey::new(
         normalized.dupe(),
         owner.owner().dupe(),
         SelectedScratchPolicy::plain(),
     );
+    let next_checkpoint = checkpoint.after_process().unwrap();
     let query = RootQueryCommandObservationKey::new(
         normalized,
         "@slug_crates//:all",
@@ -143,10 +240,14 @@ fn pinned_first_checkpoint(attach_native: bool) {
             genuine_root::inputs_tool_policy().unwrap(),
         ),
     ));
-    let mut active = runtime
-        .prepare_selected_extension_first_active(request, query, key, &scope)
-        .expect("prepare the unchanged pinned extension's first process");
-    if attach_native {
+    let copy_work = crate::runtime::repository_root_io::read_work_for_test::begin();
+    let mut active = WorkspaceRuntime::prepare_selected_extension_in_command(
+        guard, query.clone(), key,
+    ).expect("prepare the unchanged pinned extension's first process");
+    phase_stamp("prepare_query");
+    eprintln!("PINNED_COPY_SHA prepare_query {}", copy_work.image_copy_sha());
+    drop(copy_work);
+    if matches!(terminal, GenuineTerminal::NativeToolViews) {
         let facts = active.view().facts();
         let tools = facts.profile().tool_sources();
         let rustc = tools
@@ -271,8 +372,24 @@ fn pinned_first_checkpoint(attach_native: bool) {
     )
     .unwrap();
     let prepared_at = started.elapsed();
-    let mut observation = execute_probe::execute_selected_view(&runtime, &command, view, None)
-        .expect("execute the prepared pinned extension's first process");
+    let native = matches!(terminal, GenuineTerminal::SelfCquery { general: true });
+    let writes_before_query = scope.snapshot().written_bytes;
+    let mut observation = if native {
+        active
+            .execute_native_selected_view(None, true)
+            .map_err(|error| format!("{error:?}"))
+    } else {
+        runtime
+            .runtime
+            .block_on(command.execute_selected_view(view.dupe(), None, true))
+            .map_err(|error| format!("{error:?}"))
+    }
+    .expect("execute the prepared pinned extension's first process");
+    phase_stamp("execute_query");
+    println!(
+        "PINNED_QUERY writes={}",
+        scope.snapshot().written_bytes - writes_before_query
+    );
     let result = observation.result();
     assert_eq!(
         result.return_code(),
@@ -282,7 +399,7 @@ fn pinned_first_checkpoint(attach_native: bool) {
     );
     assert!(result.stdout().is_empty());
     assert!(result.stderr().is_empty());
-    let replay = command
+    let mut replay = command
         .authorize_selected_process_replay(
             &mut observation,
             None,
@@ -297,6 +414,337 @@ fn pinned_first_checkpoint(attach_native: bool) {
         started.elapsed().as_millis(),
         prepared_at.as_millis(),
     );
+    let tools = SelectedToolSourcesPolicy::new(
+        &[
+            SelectedToolOperand {
+                role: SelectedToolRole::Generator,
+                argument_index: 0,
+            },
+            SelectedToolOperand {
+                role: SelectedToolRole::Cargo,
+                argument_index: 21,
+            },
+            SelectedToolOperand {
+                role: SelectedToolRole::Rustc,
+                argument_index: 23,
+            },
+        ],
+        ElfMetadataPolicy::default(),
+    )
+    .unwrap();
+    let next = SelectedGuestNamespaceFactsKey::new(RuntimeSourceProfileKey::new(
+        SelectedExtensionToolSourceRequestsKey::new(next_checkpoint, tools),
+    ));
+    let first_body = active
+        .view()
+        .sources()
+        .tools()
+        .captured_images()
+        .into_iter()
+        .flatten()
+        .next()
+        .expect("first certified tool image")
+        .test_path()
+        .to_owned();
+    let copy_work = crate::runtime::repository_root_io::read_work_for_test::begin();
+    let mut active = active
+        .prepare_next(next, &replay)
+        .expect("prepare genuine Generate");
+    phase_stamp("prepare_generate");
+    eprintln!("PINNED_COPY_SHA prepare_generate {}", copy_work.image_copy_sha());
+    drop(copy_work);
+    let second_body = active
+        .view()
+        .sources()
+        .tools()
+        .captured_images()
+        .into_iter()
+        .flatten()
+        .next()
+        .expect("Generate certified tool image");
+    assert_eq!(second_body.test_path(), first_body);
+    drop(second_body);
+    let generate_view = active.view().dupe();
+    let prefix = generate_view
+        .facts()
+        .profile()
+        .tool_sources()
+        .prefix()
+        .prefix();
+    assert_eq!(prefix.process_index(), 1);
+    assert_eq!(prefix.predecessor(), Some(observation.result()));
+    let argv = prefix.process().arguments();
+    assert_eq!(argv.len(), 24);
+    assert_eq!(argv[1].spelling(), "generate");
+    assert_eq!(argv[8].spelling(), "--repository-dir");
+    assert_eq!(argv[20].spelling(), "--cargo");
+    assert_eq!(argv[22].spelling(), "--rustc");
+    let output_dir = argv[9].scratch_path().unwrap().relative().to_owned();
+    println!("PINNED_GENERATE ready_ms={}", started.elapsed().as_millis());
+
+    let writes_before_generate = scope.snapshot().written_bytes;
+    let mut generated = if native {
+        active
+            .execute_native_selected_view(Some(&mut replay), false)
+            .map_err(|error| format!("{error:?}"))
+    } else {
+        runtime
+            .runtime
+            .block_on(command.execute_selected_view(generate_view.dupe(), Some(&mut replay), false))
+            .map_err(|error| format!("{error:?}"))
+    }
+    .expect("execute genuine Generate");
+    phase_stamp("execute_generate");
+    let generate_writes = scope.snapshot().written_bytes - writes_before_generate;
+    println!("PINNED_GENERATE writes={generate_writes}");
+    let output = generated.result().dupe();
+    assert_eq!(
+        output.return_code(),
+        0,
+        "{}",
+        String::from_utf8_lossy(output.stderr())
+    );
+    assert!(output.stdout().is_empty());
+    assert!(output.stderr().is_empty());
+    let body = |relative: &str| {
+        output
+            .entry(relative)
+            .and_then(|entry| entry.blob())
+            .unwrap_or_else(|| panic!("missing generated file {relative}"))
+            .bytes()
+    };
+    let mut hub_files = ["BUILD.bazel", "alias_rules.bzl", "crates.bzl", "defs.bzl"]
+        .map(String::from)
+        .to_vec();
+    for (flag, pos) in [
+        ("--paths-to-track", 12),
+        ("--warnings-output-path", 14),
+        ("--hub-packages-output-path", 16),
+    ] {
+        assert_eq!(argv[pos].spelling(), flag);
+        let relative = argv[pos + 1].scratch_path().unwrap().relative();
+        let values: Vec<String> =
+            serde_json::from_slice(body(relative)).expect("generated metadata");
+        if flag == "--hub-packages-output-path" {
+            assert!(!values.is_empty());
+            hub_files.extend(
+                values
+                    .into_iter()
+                    .map(|package| format!("{package}/BUILD.bazel")),
+            );
+        }
+    }
+    let captured_hub_file = |file: &str| body(&format!("{output_dir}/slug_crates/{file}"));
+    for file in &hub_files {
+        assert!(!captured_hub_file(file).is_empty());
+    }
+    let entries = output.entries().len();
+    let completed = command
+        .authorize_selected_process_replay(
+            &mut generated,
+            Some(&replay),
+            &runtime.scratch_resources,
+            &|| true,
+        )
+        .expect("authorize the captured Generate result");
+    assert_eq!(completed.records().unwrap().completed(), 2);
+    assert!(started.elapsed() < Duration::from_secs(27));
+    println!(
+        "PINNED_GENERATE exit=0 entries={} elapsed_ms={}",
+        entries,
+        started.elapsed().as_millis()
+    );
+    if matches!(terminal, GenuineTerminal::SelfCquery { .. }) {
+        const LABEL: &str = "@@rules_rust++crate+slug_crates__sorted_vector_map-0.2.1//:sorted_vector_map";
+        let host = runtime.process_host.default_configuration_inputs().unwrap();
+        let root = CqueryCommandRoot {
+            expression: QueryExpression::parse(LABEL).unwrap(),
+            workspace: scope.workspace().dupe(),
+            base_configuration: ConfigurationKey::from_slug(
+                SlugConfiguration::default_target(&host).unwrap(),
+            ),
+            configuration_overlay: CommandConfigurationOverlay::from(vec![
+                slug_configuration_v2::CommandConfigurationOccurrence::starlark(
+                    "@rules_rust//rust/toolchain/channel",
+                    Some("nightly"),
+                    false,
+                ),
+            ]),
+            roots: Arc::from([CqueryRootTarget {
+                requested: Arc::from(LABEL),
+                canonical: CanonicalLabel::parse(LABEL).unwrap(),
+            }]),
+            literal_roots: Arc::from([(Arc::from(LABEL), 0)]),
+            include_implicit: true,
+            include_tool: true,
+        };
+        let before_graph = super::graph_deadline_diagnostic::snapshot();
+        let before_detail = super::graph_deadline_diagnostic::detail_snapshot();
+        let before_root_checks = crate::runtime::repository_io::physical_observation_root_checks_for_diagnostic();
+        let before_files = slug_loading_v2::repository_rule_context::replay_file_bodies_for_diagnostic();
+        super::graph_deadline_diagnostic::enable_remaining_census();
+        phase_stamp("begin_configured_query");
+        #[cfg(feature = "native-probe-observer")]
+        let _ = slug_analysis_v2::dice::take_declared_package_probe();
+        let result = active.finish(root, &completed);
+        phase_stamp("finish_configured_query");
+        #[cfg(feature = "native-probe-observer")]
+        eprintln!("PINNED_DECLARED_PACKAGE_CENSUS {:?}", slug_analysis_v2::dice::take_declared_package_probe());
+        eprintln!("PINNED_SOURCE_PHASES {}", serde_json::json!({
+            "labels": ["bootstrap", "population", "state", "finalize"],
+            "columns": ["calls", "complete", "wall_ns"],
+            "rows": crate::runtime::repository_physical_root::RepositoryWorkspaceCommand::source_phase_report(),
+        }));
+        eprintln!("PINNED_GRAPH_PATH_LEDGER {}", super::graph_path_diagnostic::report());
+        eprintln!("PINNED_REMAINING_CENSUS {}", super::graph_deadline_diagnostic::remaining_census());
+        let after_files = slug_loading_v2::repository_rule_context::replay_file_bodies_for_diagnostic();
+        eprintln!("PINNED_FILE_BODY_REPLAY {}", serde_json::json!({
+            "count": after_files[0] - before_files[0], "bytes": after_files[1] - before_files[1],
+            "command_total_count": after_files[0], "command_total_bytes": after_files[1],
+        }));
+        let after_root_checks = crate::runtime::repository_io::physical_observation_root_checks_for_diagnostic();
+        eprintln!("PINNED_OBSERVATION_ROOT_CHECKS [{},{}]", after_root_checks[0]-before_root_checks[0],
+            after_root_checks[1]-before_root_checks[1]);
+        eprintln!("PINNED_DEMAND_DETAIL {}", super::graph_deadline_diagnostic::detail_report(before_detail));
+        let graph_rows = super::graph_deadline_diagnostic::snapshot();
+        let graph_delta: [[u64; 2]; { super::graph_deadline_diagnostic::LABELS.len() + 1 }] = std::array::from_fn(|index| {
+            std::array::from_fn(|column| graph_rows[index][column] - before_graph[index][column])
+        });
+        eprintln!("PINNED_GRAPH_CENSUS {}", serde_json::json!({
+            "labels": super::graph_deadline_diagnostic::LABELS,
+            "columns": ["count", "wall_ns"],
+            "rows": graph_delta,
+            "last_row": "aborted_or_internal_error",
+        }));
+        eprintln!("PINNED_TERMINAL_ONLY stage={} observer=off", runtime.native_demand_sessions.workspace_stage());
+        eprintln!("PINNED_MIRROR_BANK {:?}", resources.snapshot());
+
+        let accepted = result.expect("accept pinned Git crate through the original command");
+        let output = accepted
+            .accepted
+            .terminal_for_test()
+            .as_ref()
+            .as_ref()
+            .expect("analyze Slug using the published crate-universe repositories");
+        assert_eq!(output.starlark_label_stdout(), format!("{LABEL}\n"));
+        use slug_build_api_v2::{AnalysisValueKind, ProviderId, ProviderOccurrence};
+        fn field<'a>(provider: &'a ProviderOccurrence, name: &str) -> AnalysisValueKind<'a> {
+            provider.field(name).expect("pinned CrateInfo field").kind()
+        }
+        let mut configured = output.analyses();
+        let node = configured.next().expect("the configured Git target");
+        assert!(configured.next().is_none());
+        let provider = ProviderId::new("@@rules_rust+//rust/private:providers.bzl", "CrateInfo").unwrap();
+        let info = node.providers().user(&provider).expect("Bazel reference CrateInfo");
+        assert!(matches!(field(info, "owner"), AnalysisValueKind::Label(label) if label.to_string() == LABEL));
+        for (name, expected) in [("name", "sorted_vector_map"), ("type", "rlib"), ("edition", "2024")] {
+            assert!(matches!(field(info, name), AnalysisValueKind::String(value) if value == expected), "{name}");
+        }
+        let AnalysisValueKind::Artifact(root) = field(info, "root") else {
+            panic!("pinned CrateInfo root artifact");
+        };
+        let AnalysisValueKind::Artifact(output_artifact) = field(info, "output") else {
+            panic!("pinned CrateInfo output artifact");
+        };
+        assert!(root.short_path().ends_with("/src/lib.rs"));
+        let AnalysisValueKind::Depset(deps) = field(info, "deps") else {
+            panic!("pinned CrateInfo dependencies");
+        };
+        let mut owners = Vec::new();
+        for item in deps.to_list() {
+            let AnalysisValueKind::Provider(dep) = item.kind() else {
+                panic!("pinned DepVariantInfo");
+            };
+            let AnalysisValueKind::Provider(dep_crate) = field(dep, "crate_info") else {
+                assert!(matches!(field(dep, "crate_info"), AnalysisValueKind::None));
+                continue;
+            };
+            let AnalysisValueKind::Label(owner) = field(dep_crate, "owner") else {
+                panic!("pinned dependency CrateInfo owner");
+            };
+            owners.push(owner.to_string());
+        }
+        owners.sort_unstable();
+        assert_eq!(owners, [
+            "@@rules_rust++crate+slug_crates__itertools-0.15.0//:itertools",
+            "@@rules_rust++crate+slug_crates__quickcheck-1.1.0//:quickcheck",
+        ]);
+        let AnalysisValueKind::Depset(data) = field(info, "data") else {
+            panic!("pinned CrateInfo data");
+        };
+        assert!(data.to_list().is_empty());
+        eprintln!("PINNED_CRATE_INFO {}", serde_json::json!({
+            "name": "sorted_vector_map", "type": "rlib", "edition": "2024",
+            "root": root.short_path(), "output": output_artifact.short_path(), "deps": owners,
+        }));
+
+        assert!(started.elapsed() < Duration::from_secs(27));
+        println!(
+            "PINNED_GIT_CQUERY elapsed_ms={}",
+            started.elapsed().as_millis()
+        );
+        return;
+    }
+    if matches!(terminal, GenuineTerminal::HubQuery) {
+        let published = active
+            .finish(query, &completed)
+            .expect("accept terminal replay through the original command");
+        let query_result = published
+            .accepted
+            .terminal_for_test()
+            .result()
+            .as_ref()
+            .as_ref()
+            .expect("load the published aliases through the normal query");
+        assert!(!query_result.labels.is_empty());
+        assert!(
+            query_result
+                .labels
+                .iter()
+                .all(|label| label.starts_with("@slug_crates//:"))
+        );
+        let hub = runtime
+            .native_demand_sessions
+            .state
+            .lock()
+            .unwrap()
+            .accepted
+            .repository_results
+            .borrowed_entries(scope.workspace(), 128)
+            .unwrap()
+            .find_map(|entry| {
+                if &entry.request.id.canonical_repo != owner.requested() {
+                    return None;
+                }
+                match (&entry.request.kind, &entry.result) {
+                    (
+                        slug_bzlmod_v2::RepositoryMaterializationKind::GeneratedFileEffects(_),
+                        slug_bzlmod_v2::RepositoryMaterializationResult::Success(
+                            slug_bzlmod_v2::RepositoryMaterializationSuccess::Immutable {
+                                generation_root,
+                                ..
+                            },
+                        ),
+                    ) => Some(generation_root.clone()),
+                    _ => None,
+                }
+            })
+            .expect("the accepted snapshot owns the immutable generated hub");
+        for file in &hub_files {
+            assert_eq!(
+                std::fs::read(hub.join(file)).unwrap(),
+                captured_hub_file(file)
+            );
+        }
+        println!(
+            "PINNED_PUBLICATION hub_files={} query_labels={} elapsed_ms={}",
+            hub_files.len(),
+            query_result.labels.len(),
+            started.elapsed().as_millis()
+        );
+        assert!(started.elapsed() < Duration::from_secs(27));
+        return;
+    }
     active.discard().unwrap();
     let preflight = runtime.begin_native_demand_command().unwrap();
     assert!(preflight.path_observations().observations().is_empty());

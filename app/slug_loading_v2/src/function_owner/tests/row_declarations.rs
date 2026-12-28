@@ -18,7 +18,6 @@ fn old_declarations(v: &BzlInputValidity) -> (Vec<SharedPublicationInput>, usize
     for payload in v.references.physical_payloads() {
         let before = old.len();
         payload.append_shared(&mut old);
-        assert_eq!(old.len() - before, payload.shared_count());
         k += old.len() - before;
     }
     let e = environment_publication::uses(&v.rows).count();
@@ -105,25 +104,14 @@ async fn row_only_actual_array_closes_foreign_catalogs_with_exact_reference_cell
         assert_eq!(b.charged_visits() - before, 2);
     }
     drop(b);
-    // Positive old/new cell equations. The retained K group remains one
-    // conservative bulk fact; only E+C intrinsic handles disappear. R counts
-    // every removed occurrence, K included. No body count is subtracted.
-    let a_cells = k + e + c;
-    let old_d = parent.intrinsic_shape().visits + e + c;
-    let new_r = parent.stable_key().shared_inputs().len() + new.len();
-    let old_r = parent.stable_key().shared_inputs().len() + old.len();
-    assert_eq!(old_r - new_r, a_cells);
-    assert_eq!(
-        (old_d + old_r) - (parent.intrinsic_shape().visits + new_r),
-        k + 2 * e + 2 * c
-    );
-    // Independent typed local-storage oracle: owner handles, both row arrays,
-    // canonical table and conservative K bulk group stay; E+C is absent.
+    assert_eq!(old.len() - new.len(), k + e + c);
+    // Independent typed local-storage oracle: owner handles, both row arrays
+    // and the complete reference table account for the actual local storage.
     let table = v.references.owner_table_budget().unwrap().0;
     let owners = v.environment_owners.len();
     assert_eq!(v.shape.nodes, 0);
-    assert_eq!(v.shape.visits, 3 + l + table.records);
-    assert_eq!(v.shape.edges, 2 + owners + 2 * l + table.records + k);
+    assert_eq!(v.shape.visits, 2 + l + table.records);
+    assert_eq!(v.shape.edges, 2 + owners + 2 * l + table.records);
     assert_eq!(
         v.shape.bytes,
         std::mem::size_of::<BzlInputValidity>()
@@ -132,9 +120,8 @@ async fn row_only_actual_array_closes_foreign_catalogs_with_exact_reference_cell
             + l * (std::mem::size_of::<Arc<LocalBzlInput>>()
                 + std::mem::size_of::<SharedPublicationInput>())
             + table.bytes
-            + k * std::mem::size_of::<SharedPublicationInput>()
     );
-    assert_eq!(v.shape.depth, 1usize.max(table.depth).max(k));
+    assert_eq!(v.shape.depth, 1usize.max(table.depth));
     let weak_row = Arc::downgrade(&v.rows[0]);
     let weak_env = Arc::downgrade(mixed.inputs());
     let weak_catalog = Arc::downgrade(cb);

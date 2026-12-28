@@ -149,10 +149,11 @@ fn capture_prepared_leaf(
                 let _scratch = resources
                     .descriptor_budget()
                     .try_reserve(64 * 1024 + 8192)?;
-                super::linux::file_copy::copy_file(
+                super::linux::file_copy::copy_regular(
                     &source,
                     &owner.root,
-                    &owner.certificate,
+                    Path::new("leaf"),
+                    entry,
                     active,
                 )?;
             }

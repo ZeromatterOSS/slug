@@ -140,8 +140,9 @@ fn complete_large_source_seals_with_exact_scalar_read_work_allowance() {
     let mut setup_work = 0;
     super::prepare_checked_draft(&mut setup_work, &mut 0, &mut 0, &mut false).unwrap();
     assert_eq!(setup_work, 8);
-    let required = raw_work + setup_work + 1;
-    assert_eq!(required, 16);
+    let mapping_work = 3; // One source count and two mapping reference reads.
+    let required = raw_work + setup_work + 1 + mapping_work;
+    assert_eq!(required, 19);
     for (remaining, succeeds) in [(required, true), (required - 1, false)] {
         let authority = source(2048);
         let mut builder = PublishedValueArenaBuilder::new();
@@ -157,7 +158,7 @@ fn complete_large_source_seals_with_exact_scalar_read_work_allowance() {
         if let Ok(arena) = result {
             assert_eq!(arena.sources()[0], authority);
             assert_eq!(arena.0.local_shape.visits, authority.fact_count() + 4);
-            assert_eq!(arena.shape().visits, arena.0.local_shape.visits);
+            assert_eq!(arena.shape().visits, arena.0.local_shape.visits - 2048);
         }
     }
 }
@@ -187,4 +188,50 @@ fn source_partition_counts_successful_actual_guard_bodies_and_preserves_foreign_
     assert_eq!(meter.native, 0);
     assert_eq!(*meter.work, 6); // Setup, two successful reads, and one alias lookup.
     assert_eq!(sources.values().len(), 2);
+}
+
+#[test]
+fn retained_closures_pay_a_shared_mapping_backing_once_across_imports() {
+    let original = source(128);
+    let shared = CallableSourceAuthority::new(original.data().clone()).unwrap();
+    let foreign = source(128);
+    assert_eq!(original, shared);
+    assert_eq!(shared, foreign);
+    assert_ne!(original.storage_identity(), shared.storage_identity());
+
+    let arena = |source| {
+        let mut builder = PublishedValueArenaBuilder::new();
+        code(&mut builder, source);
+        seal(builder, 0)
+    };
+    let first = arena(original);
+    let shared = arena(shared);
+    let foreign = arena(foreign);
+    assert_eq!(shared.0.local_shape.visits, foreign.0.local_shape.visits);
+
+    let seal_with = |second: &PublishedValueArena| {
+        let mut builder = PublishedValueArenaBuilder::new();
+        builder.import(first.clone()).unwrap();
+        builder.import(second.clone()).unwrap();
+        seal(builder, 0)
+    };
+    let shared_seal = seal_with(&shared);
+    let foreign_seal = seal_with(&foreign);
+    assert_eq!(shared_seal.imports().len(), 2);
+    assert_eq!(
+        foreign_seal.shape().visits - shared_seal.shape().visits,
+        128
+    );
+
+    let owner_visits = |second: &PublishedValueArena| {
+        let mut audit = PublishedValueArenaBuilder::new_strict_shared_audit();
+        audit.audit_arena_closure(&first, 1).unwrap();
+        audit.audit_arena_closure(second, 1).unwrap();
+        audit
+            .complete_owner_shape(&Part, &Part, 0)
+            .unwrap()
+            .shape
+            .visits
+    };
+    assert_eq!(owner_visits(&foreign) - owner_visits(&shared), 128);
 }

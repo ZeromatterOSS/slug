@@ -4695,18 +4695,7 @@ fn union_build_observations(
     left: &PathObservationEpoch,
     right: &PathObservationEpoch,
 ) -> Result<PathObservationEpoch, ObservedPathFrontierError> {
-    PathObservationEpoch::from_shared(
-        left.observations()
-            .iter()
-            .map(|(demand, result)| (demand.dupe(), result.dupe()))
-            .chain(
-                right
-                    .observations()
-                    .iter()
-                    .map(|(demand, result)| (demand.dupe(), result.dupe())),
-            ),
-    )
-    .map_err(ObservedPathFrontierError::from)
+    left.try_union(right).map_err(Into::into)
 }
 
 fn command_configuration_preparation_key(
@@ -5858,19 +5847,7 @@ fn singleton_root_single_complete(
         }) {
         None => None,
         Some(certificate) => {
-            match PathObservationEpoch::from_shared(
-                certificate
-                    .observations()
-                    .observations()
-                    .iter()
-                    .map(|(demand, result)| (demand.dupe(), result.dupe()))
-                    .chain(
-                        input_observations
-                            .observations()
-                            .iter()
-                            .map(|(demand, result)| (demand.dupe(), result.dupe())),
-                    ),
-            ) {
+            match certificate.observations().try_union(input_observations) {
                 Ok(observations) => Some(observations),
                 Err(error) => {
                     return slug_bzlmod_v2::SourcePreparationOutcome::Complete(Err(error.into()));
@@ -6645,6 +6622,13 @@ impl WorkspaceRuntime {
         ));
         let loader = BzlModuleEvaluator::new(&workspace)?;
         let mut runtime_builder = tokio::runtime::Builder::new_current_thread();
+        #[cfg(test)]
+        if std::env::var_os("SLUG_PINNED_PARALLEL_DICE").is_some() {
+            runtime_builder = tokio::runtime::Builder::new_multi_thread();
+            let workers = std::env::var("SLUG_PINNED_PARALLEL_DICE").unwrap().parse::<usize>().unwrap();
+            assert!(matches!(workers, 4 | 8 | 12 | 16));
+            runtime_builder.worker_threads(workers);
+        }
         runtime_builder.enable_all();
         // Only the explicit Linux test diagnostic bounds the shared blocking
         // pool. Queueing may select a deadline; running OS DNS remains join-owned.
@@ -7181,6 +7165,8 @@ impl WorkspaceRuntime {
                 .then(|| guard.command().command_scope.clone())
                 .flatten();
             let attempt = self.runtime.block_on(repository_workspace_driver::command_source_work(command_scope.as_ref(), async {
+                #[cfg(test)]
+                let injection = graph_path_diagnostic::span(0);
                 begin_probe_phase!(attempt_phase, self, AttemptInjectionRevision);
                 let data = guard.attempt_user_computation_data()?;
                 let mut updater = self.dice.updater_with_data(data);
@@ -7195,11 +7181,24 @@ impl WorkspaceRuntime {
                 };
                 guard.command.as_mut().unwrap().confirm_attempt_inputs();
                 finish_probe_phase!(attempt_phase);
+                #[cfg(test)]
+                drop(injection);
+                #[cfg(test)]
+                let compute = graph_path_diagnostic::span(1);
                 begin_probe_phase!(root_phase, self, RootCompute);
                 #[cfg(test)]
                 self.native_demand_sessions.mark_workspace_stage("graph");
+                #[cfg(test)]
+                let mut diagnostic = graph_deadline_diagnostic::Root::new();
                 let root_outcome = attempt_root.compute(&mut transaction).await?;
+                #[cfg(test)]
+                {
+                    diagnostic.complete(&root_outcome);
+                    drop(diagnostic);
+                }
                 finish_probe_phase!(root_phase);
+                #[cfg(test)]
+                drop(compute);
                 match &root_outcome {
                     slug_bzlmod_v2::SourcePreparationOutcome::Need(needs) => {
                         if let Some(prefix) = needs.selected_extension_process_request() {
@@ -7234,6 +7233,8 @@ impl WorkspaceRuntime {
                         ))]
                         guard.command().retire_registry_for_terminal().await?;
                         let mut terminal = terminal.clone();
+                        #[cfg(test)]
+                        guard.command().trace_pinned_terminal("root_complete");
                         // Bind any transient receipt to the transaction that returned this terminal.
                         let transient_root_context = attempt_root
                             .requires_completed_transient_root(&terminal)
@@ -7263,11 +7264,15 @@ impl WorkspaceRuntime {
                             guard.seal_terminal()?
                         };
                         let terminal_root_count = sealed.root_count();
+                        #[cfg(test)]
+                        guard.command().trace_pinned_terminal("activation_closure_begin");
                         begin_probe_phase!(selection_phase, self, TerminalSelection);
                         let selected = sealed
                             .select_with_transient_root(&transaction, transient_root_context)
                             .await?;
                         finish_probe_phase!(selection_phase);
+                        #[cfg(test)]
+                        guard.command().trace_pinned_terminal("activation_closure_end");
                         begin_probe_phase!(preparation_phase, self, AcceptancePreparation);
                         let mut prepared = match guard
                             .prepare_accept_with_revision_events(
@@ -7301,6 +7306,8 @@ impl WorkspaceRuntime {
                                 attempt_root.terminal_observed_selection_association(&terminal),
                             )?;
                         }
+                        #[cfg(test)]
+                        guard.command().trace_pinned_terminal("complete_begin");
                         attempt_root
                             .complete(
                                 &mut terminal,
@@ -7318,6 +7325,8 @@ impl WorkspaceRuntime {
                                 },
                             )
                             .await?;
+                        #[cfg(test)]
+                        guard.command().trace_pinned_terminal("complete_end");
                         if let Some(scope) = selected_scope {
                             scope.check().map_err(|error|
                                 NativeDemandSessionError::Computation(anyhow::Error::new(error)))?;
@@ -7382,6 +7391,8 @@ impl WorkspaceRuntime {
                             None
                         };
                         finish_probe_phase!(revision_phase);
+                        #[cfg(test)]
+                        guard.command().trace_pinned_terminal("revision_end");
                         begin_probe_phase!(cleanup_phase, self, TransactionCleanup);
                         drop(root_outcome);
                         drop(attempt_root);
@@ -7454,6 +7465,10 @@ impl WorkspaceRuntime {
                     }
                     #[cfg(all(test, target_os = "linux"))]
                     root.progress_observed(&needs, guard.command(), attempts, None);
+                    #[cfg(test)]
+                    graph_deadline_diagnostic::record_path_retry(&needs, guard.command());
+                    #[cfg(test)]
+                    let _progress = graph_path_diagnostic::span(2);
                     let progress = if prepares_first {
                         guard.progress(&needs)
                     } else {
@@ -8747,6 +8762,10 @@ impl NativeDemandCommand<'_> {
             }
         }
         if let Some(progress) = self.progress_general_workspace(needs)? {
+            #[cfg(test)]
+            if allow_workspace_stage_handoff && std::env::var_os("SLUG_PINNED_CO_READ").is_some() {
+                self.trial_cover_offered_paths(needs)?;
+            }
             return Ok(progress);
         }
         // Validate every archive descriptor before any mixed-frontier I/O.
@@ -9033,6 +9052,41 @@ impl NativeDemandCommand<'_> {
         Err(NativeDemandSessionError::PathInternalNonProgress)
     }
 
+    #[cfg(test)]
+    fn trial_cover_offered_paths(
+        &mut self,
+        needs: &slug_bzlmod_v2::SourcePreparationNeeds,
+    ) -> Result<(), NativeDemandSessionError> {
+        use slug_workspace_v2::PathObservationOperation;
+        let Some(paths) = needs.path_observations() else { return Ok(()) };
+        if !graph_deadline_diagnostic::remaining_enabled() { return Ok(()) }
+        let demands = paths.demands();
+        let lstat = demands.iter().all(|d| d.operation() == PathObservationOperation::Lstat);
+        graph_deadline_diagnostic::co_read_offer(demands.len(), lstat);
+        if !lstat || demands.len() > 128 {
+            return Ok(());
+        }
+        let Some(scope) = self.command_source_scope() else { return Ok(()) };
+        if !demands.iter().all(|demand| {
+            let PathObservationNamespace::Materialization(instance) = demand.namespace() else { return false; };
+            self.repository_results.borrowed_instance_for_namespace(scope.workspace(), instance, 128)
+                .ok().flatten().is_some_and(|row| {
+                    matches!(&row.request().kind, RepositoryMaterializationKind::GeneralWorkspace(_))
+                        && demand.path().as_path().starts_with(row.generation_root())
+                })
+        }) {
+            return Ok(());
+        }
+        let new = demands.iter().filter(|d| self.path_observations.get(d).is_none()).cloned().collect::<Vec<_>>();
+        if new.is_empty() { return Ok(()) }
+        let observed = input_image_bridge::observe_command_paths(self, new)?;
+        self.check_source_scope()?;
+        self.path_input_ledger.append_observations(&mut self.path_observations, &observed)
+            .map_err(NativeDemandSessionError::PathEpoch)?;
+        graph_deadline_diagnostic::co_read_observed(observed.observations().len());
+        Ok(())
+    }
+
     fn associate_terminal_observations(
         &mut self,
         terminal: &PathObservationEpoch,
@@ -9184,6 +9238,16 @@ impl NativeDemandCommand<'_> {
         self.runtime.native_demand_sessions.close(self.lease)
     }
 
+    #[cfg(test)]
+    fn trace_pinned_terminal(&self, stage: &'static str) {
+        if std::env::var_os("SLUG_PINNED_TERMINAL_TRACE").is_some()
+            && let Some(scope) = &self.command_scope
+        {
+            let remaining = scope.work_deadline().saturating_duration_since(std::time::Instant::now());
+            eprintln!("PINNED_TERMINAL_STAGE {stage} remaining_us={}", remaining.as_micros());
+        }
+    }
+
     fn selected_snapshot(
         &self,
         selected: SelectedWorkspaceDemands,
@@ -9198,6 +9262,8 @@ impl NativeDemandCommand<'_> {
         self.runtime
             .native_demand_sessions
             .mark_workspace_stage("selection");
+        #[cfg(test)]
+        self.trace_pinned_terminal("snapshot_begin");
         let source_epoch = self.current_source_snapshot_epoch();
         #[cfg(target_os = "linux")]
         let mut command_paths_credit = None;
@@ -9273,6 +9339,8 @@ impl NativeDemandCommand<'_> {
             );
         }
         let selected = selected.partition_command_sources(&source_epoch);
+        #[cfg(test)]
+        self.trace_pinned_terminal("partition_end");
         let repository_results = self
             .runtime
             .repository_materializer
@@ -9371,14 +9439,9 @@ fn associate_terminal_observation_epoch(
     terminal: &PathObservationEpoch,
     command: &PathObservationEpoch,
 ) -> Result<PathObservationEpoch, NativeDemandSessionError> {
-    PathObservationEpoch::from_shared(
-        terminal
-            .observations()
-            .iter()
-            .chain(command.observations().iter())
-            .map(|(demand, result)| (demand.clone(), result.dupe())),
-    )
-    .map_err(NativeDemandSessionError::PathEpoch)
+    terminal
+        .try_union(command)
+        .map_err(NativeDemandSessionError::PathEpoch)
 }
 
 #[cfg(test)]
@@ -9743,14 +9806,20 @@ impl<'a> NativeDemandAbortGuard<'a> {
             None => demands,
         };
         let (mut snapshot, validation) = self.command().selected_snapshot(demands)?;
+        #[cfg(test)]
+        self.command().trace_pinned_terminal("snapshot_end");
         let (events, accepted_events, provisional_events) = events.reconcile_revision(
             &self.command().prior.events,
             revision_events,
             event_reconciliation_policy,
         );
         snapshot.events = accepted_events;
+        #[cfg(test)]
+        self.command().trace_pinned_terminal("events_end");
         let selected_updater =
             prepare_selected_native_demand_snapshot(self.command(), terminal_authority, &snapshot)?;
+        #[cfg(test)]
+        self.command().trace_pinned_terminal("updater_prepared");
         Ok(NativeDemandPreparedAcceptance {
             events,
             provisional_events,
@@ -9779,6 +9848,8 @@ impl<'a> NativeDemandAbortGuard<'a> {
                 "prepared native snapshot reached acceptance before publication"
             )));
         }
+        #[cfg(test)]
+        self.command().trace_pinned_terminal("retire_begin");
         if let Err(error) = self
             .command
             .as_mut()
@@ -9787,6 +9858,8 @@ impl<'a> NativeDemandAbortGuard<'a> {
         {
             return self.abort(error);
         }
+        #[cfg(test)]
+        self.command().trace_pinned_terminal("retire_end");
         if let Err(error) = self.command().check_source_scope() {
             return self.abort(error);
         }
@@ -15623,5 +15696,321 @@ root(name = "root", deps = [":parent_a", ":parent_b"])
     #[cfg(target_os = "linux")]
     mod rules_rust_public_source_prerequisite_tests {
         include!("tests/rules_rust_public_source_prerequisite_tests.rs");
+    }
+}
+
+#[cfg(test)]
+mod graph_deadline_diagnostic {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    use std::time::Instant;
+    use slug_bzlmod_v2::SourcePreparationOutcome;
+
+    pub(super) const LABELS: [&str; 10] = [
+        "lstat", "other_single_path", "multiple_path", "materialization", "workspace_operation",
+        "workspace_reservation", "selected_process", "mixed_path", "other", "terminal",
+    ];
+    static ROWS: [[AtomicU64; 2]; LABELS.len() + 1] =
+        [const { [const { AtomicU64::new(0) }; 2] }; LABELS.len() + 1];
+
+    pub(super) struct Root {
+        start: Instant,
+        class: usize,
+    }
+    impl Root {
+        pub(super) fn new() -> Self {
+            Self { start: Instant::now(), class: LABELS.len() }
+        }
+        pub(super) fn complete<T>(&mut self, outcome: &SourcePreparationOutcome<T>) {
+            self.class = match outcome {
+                SourcePreparationOutcome::Complete(_) => 9,
+                SourcePreparationOutcome::Need(needs) => {
+                    detail(needs);
+                    if let Some(paths) = needs.only_path_observations() {
+                        match paths.demands() {
+                            [demand] if demand.operation() == slug_workspace_v2::PathObservationOperation::Lstat => 0,
+                            [_] => 1,
+                            _ => 2,
+                        }
+                    } else if !needs.repository_materializations().is_empty() {
+                        3
+                    } else if !needs.workspace_operations().is_empty() {
+                        4
+                    } else if !needs.workspace_reservations().is_empty() {
+                        5
+                    } else if needs.selected_extension_process_request().is_some() {
+                        6
+                    } else if needs.path_observations().is_some() {
+                        7
+                    } else {
+                        8
+                    }
+                }
+            };
+        }
+    }
+    impl Drop for Root {
+        fn drop(&mut self) {
+            ROWS[self.class][0].fetch_add(1, Relaxed);
+            ROWS[self.class][1].fetch_add(self.start.elapsed().as_nanos() as u64, Relaxed);
+        }
+    }
+
+
+
+    static ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    const REPOS: [&str; 76] = [        "rules_rust++crate+slug_crates__aho-corasick-1.1.4",
+        "rules_rust++crate+slug_crates__cfg-if-1.0.4",
+        "rules_rust++crate+slug_crates__either-1.16.0",
+        "rules_rust++crate+slug_crates__env_filter-2.0.0",
+        "rules_rust++crate+slug_crates__env_logger-0.11.11",
+        "rules_rust++crate+slug_crates__getrandom-0.4.3",
+        "rules_rust++crate+slug_crates__itertools-0.15.0",
+        "rules_rust++crate+slug_crates__libc-0.2.189",
+        "rules_rust++crate+slug_crates__log-0.4.33",
+        "rules_rust++crate+slug_crates__memchr-2.8.3",
+        "rules_rust++crate+slug_crates__quickcheck-1.1.0",
+        "rules_rust++crate+slug_crates__rand-0.10.2",
+        "rules_rust++crate+slug_crates__rand_core-0.10.1",
+        "rules_rust++crate+slug_crates__regex-1.13.1",
+        "rules_rust++crate+slug_crates__regex-automata-0.4.16",
+        "rules_rust++crate+slug_crates__regex-syntax-0.8.11",
+        "rules_rust++crate+slug_crates__sorted_vector_map-0.2.1",
+        "rules_rust++i2+rrc__autocfg-1.5.0",
+        "rules_rust++i2+rrc__cargo-util-schemas-0.3.1",
+        "rules_rust++i2+rrc__displaydoc-0.2.5",
+        "rules_rust++i2+rrc__equivalent-1.0.1",
+        "rules_rust++i2+rrc__erased-serde-0.4.5",
+        "rules_rust++i2+rrc__form_urlencoded-1.2.1",
+        "rules_rust++i2+rrc__hashbrown-0.16.1",
+        "rules_rust++i2+rrc__icu_collections-1.5.0",
+        "rules_rust++i2+rrc__icu_locid-1.5.0",
+        "rules_rust++i2+rrc__icu_locid_transform-1.5.0",
+        "rules_rust++i2+rrc__icu_locid_transform_data-1.5.0",
+        "rules_rust++i2+rrc__icu_normalizer-1.5.0",
+        "rules_rust++i2+rrc__icu_normalizer_data-1.5.0",
+        "rules_rust++i2+rrc__icu_properties-1.5.1",
+        "rules_rust++i2+rrc__icu_properties_data-1.5.0",
+        "rules_rust++i2+rrc__icu_provider-1.5.0",
+        "rules_rust++i2+rrc__icu_provider_macros-1.5.0",
+        "rules_rust++i2+rrc__idna-1.0.3",
+        "rules_rust++i2+rrc__idna_adapter-1.2.0",
+        "rules_rust++i2+rrc__indexmap-2.13.0",
+        "rules_rust++i2+rrc__litemap-0.7.4",
+        "rules_rust++i2+rrc__num-traits-0.2.19",
+        "rules_rust++i2+rrc__ordered-float-2.10.1",
+        "rules_rust++i2+rrc__pathdiff-0.1.0",
+        "rules_rust++i2+rrc__percent-encoding-2.3.1",
+        "rules_rust++i2+rrc__proc-macro2-1.0.93",
+        "rules_rust++i2+rrc__quote-1.0.38",
+        "rules_rust++i2+rrc__semver-1.0.25",
+        "rules_rust++i2+rrc__serde-1.0.228",
+        "rules_rust++i2+rrc__serde-untagged-0.1.6",
+        "rules_rust++i2+rrc__serde-value-0.7.0",
+        "rules_rust++i2+rrc__serde_core-1.0.228",
+        "rules_rust++i2+rrc__serde_derive-1.0.228",
+        "rules_rust++i2+rrc__serde_spanned-0.6.8",
+        "rules_rust++i2+rrc__smallvec-1.13.2",
+        "rules_rust++i2+rrc__stable_deref_trait-1.2.0",
+        "rules_rust++i2+rrc__syn-2.0.98",
+        "rules_rust++i2+rrc__synstructure-0.13.1",
+        "rules_rust++i2+rrc__thiserror-1.0.69",
+        "rules_rust++i2+rrc__thiserror-impl-1.0.69",
+        "rules_rust++i2+rrc__tinystr-0.7.6",
+        "rules_rust++i2+rrc__toml-0.8.20",
+        "rules_rust++i2+rrc__toml_datetime-0.6.8",
+        "rules_rust++i2+rrc__toml_edit-0.22.24",
+        "rules_rust++i2+rrc__typeid-1.0.2",
+        "rules_rust++i2+rrc__unicode-ident-1.0.16",
+        "rules_rust++i2+rrc__unicode-xid-0.2.6",
+        "rules_rust++i2+rrc__url-2.5.4",
+        "rules_rust++i2+rrc__utf16_iter-1.0.5",
+        "rules_rust++i2+rrc__utf8_iter-1.0.4",
+        "rules_rust++i2+rrc__winnow-0.7.15",
+        "rules_rust++i2+rrc__write16-1.0.0",
+        "rules_rust++i2+rrc__writeable-0.5.5",
+        "rules_rust++i2+rrc__yoke-0.7.5",
+        "rules_rust++i2+rrc__yoke-derive-0.7.5",
+        "rules_rust++i2+rrc__zerofrom-0.1.5",
+        "rules_rust++i2+rrc__zerofrom-derive-0.1.5",
+        "rules_rust++i2+rrc__zerovec-0.10.4",
+        "rules_rust++i2+rrc__zerovec-derive-0.10.3",
+    ];
+    static ADOPTED: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+    static OFFERED: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+    static CO_READ: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
+    pub(super) fn remaining_enabled() -> bool { ENABLED.load(Relaxed) }
+    pub(super) fn co_read_offer(count: usize, lstat: bool) {
+        CO_READ[0].fetch_add(1, Relaxed);
+        CO_READ[1].fetch_add(u64::from(lstat), Relaxed);
+        CO_READ[2].fetch_add(if lstat { count as u64 } else { 0 }, Relaxed);
+    }
+    pub(super) fn co_read_observed(count: usize) {
+        CO_READ[3].fetch_add(1, Relaxed);
+        CO_READ[4].fetch_add(count as u64, Relaxed);
+    }
+    static RETRIES: [[AtomicU64; 3]; 4] = [const { [const { AtomicU64::new(0) }; 3] }; 4];
+    static PENDING: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+
+    pub(super) fn enable_remaining_census() {
+        ENABLED.store(true, Relaxed);
+    }
+    fn record_repo(cells: &[AtomicU64; 2], name: &str) {
+        if let Ok(index) = REPOS.binary_search(&name) {
+            cells[index / 64].fetch_or(1 << (index % 64), Relaxed);
+        }
+    }
+    pub(super) fn adopt(repo: &str) {
+        if ENABLED.load(Relaxed) {
+            record_repo(&ADOPTED, repo);
+        }
+    }
+    pub(super) fn record_path_retry(needs: &slug_bzlmod_v2::SourcePreparationNeeds, command: &super::NativeDemandCommand<'_>) {
+        if !ENABLED.load(Relaxed) { return; }
+        if let Some(need) = needs.path_observations() {
+            let class = if !needs.workspace_operations().is_empty() { 0 }
+                else if !needs.workspace_reservations().is_empty() { 1 }
+                else if !needs.repository_materializations().is_empty() { 2 }
+                else { 3 };
+            RETRIES[class][0].fetch_add(1, Relaxed);
+            RETRIES[class][1].fetch_add(need.demands().len() as u64, Relaxed);
+            RETRIES[class][2].fetch_add(need.demands().iter().filter(|d| command.path_observations.get(d).is_none()).count() as u64, Relaxed);
+        }
+    }
+    pub(super) fn pending_counts(count: usize, executed: bool) {
+        if !ENABLED.load(Relaxed) { return; }
+        PENDING[0].fetch_add(count as u64, Relaxed);
+        PENDING[1].fetch_add(u64::from(count > 1), Relaxed);
+        PENDING[2].fetch_max(count as u64, Relaxed);
+        PENDING[3].fetch_add(u64::from(executed), Relaxed);
+    }
+    pub(super) fn remaining_census() -> serde_json::Value {
+        let contains = |cells: &[AtomicU64; 2], index: usize| {
+            cells[index / 64].load(Relaxed) & (1 << (index % 64)) != 0
+        };
+        let remaining = REPOS.iter().enumerate().filter(|(i,_)| !contains(&ADOPTED, *i))
+            .map(|(i,r)| (*r, contains(&OFFERED, i))).collect::<Vec<_>>();
+        serde_json::json!({
+            "missing": remaining,
+            "required": REPOS.len(),
+            "path_classes": ["operation", "reservation", "materialization", "other"],
+            "path_rows": RETRIES.each_ref().map(|r| r.each_ref().map(|n| n.load(Relaxed))),
+            "path_columns": ["retries", "offered_demands", "unsupplied_demands"],
+            "pending": PENDING.each_ref().map(|r| r.load(Relaxed)),
+            "pending_columns": ["offers", "multi_frontiers", "largest", "dispatches"],
+            "co_read": CO_READ.each_ref().map(|v| v.load(Relaxed)),
+            "co_read_columns": ["mixed with workspace progress", "lstat_only", "lstat_rows", "observed_frontiers", "observed_rows"],
+        })
+    }
+
+    const PATH_LABELS: [&str; 6] = ["BUILD", ".bzl", "MODULE", "other_lstat", "other_bytes", "other_operation"];
+    const OP_LABELS: [&str; 7] = ["Archive", "Execute", "File", "Template", "Symlink", "ReadOrExists", "Delete"];
+    static PATHS: [[[AtomicU64; 2]; PATH_LABELS.len()]; 2] =
+        [const { [const { [const { AtomicU64::new(0) }; 2] }; PATH_LABELS.len()] }; 2];
+    static OPS: [[AtomicU64; 2]; OP_LABELS.len()] =
+        [const { [const { AtomicU64::new(0) }; 2] }; OP_LABELS.len()];
+    static PATH_FRONTS: [[AtomicU64; 4]; 2] =
+        [const { [const { AtomicU64::new(0) }; 4] }; 2];
+
+    fn detail(needs: &slug_bzlmod_v2::SourcePreparationNeeds) {
+        use slug_bzlmod_v2::RepositoryWorkspaceOperation as Operation;
+        use slug_workspace_v2::{PathObservationNamespace, PathObservationOperation};
+
+        if let Some(paths) = needs.only_path_observations() {
+            let row = usize::from(paths.demands().len() > 1);
+            PATH_FRONTS[row][0].fetch_add(1, Relaxed);
+            PATH_FRONTS[row][1].fetch_add(paths.demands().len() as u64, Relaxed);
+            let mut previous = None;
+            for demand in paths.demands() {
+                if previous != Some(demand.namespace()) {
+                    PATH_FRONTS[row][2].fetch_add(1, Relaxed);
+                    previous = Some(demand.namespace());
+                }
+                let name = demand.path().as_path().file_name().and_then(|name| name.to_str());
+                let kind = match (demand.operation(), name) {
+                    (_, Some("BUILD" | "BUILD.bazel")) => 0,
+                    (_, Some(name)) if name.ends_with(".bzl") => 1,
+                    (_, Some("MODULE.bazel")) => 2,
+                    (PathObservationOperation::Lstat, _) => 3,
+                    (PathObservationOperation::FileBytes, _) => 4,
+                    _ => 5,
+                };
+                let namespace = usize::from(matches!(demand.namespace(), PathObservationNamespace::Materialization(_)));
+                PATHS[row][kind][namespace].fetch_add(1, Relaxed);
+            }
+            if paths.file_read().is_some() {
+                PATH_FRONTS[row][3].fetch_add(1, Relaxed);
+            }
+        }
+
+        for demand in needs.workspace_operations().values() {
+            if ENABLED.load(Relaxed) {
+                record_repo(&OFFERED, demand.request().reservation().repository().as_str());
+            }
+            let kind = match demand.request().operation() {
+                Operation::Archive(_) => 0,
+                Operation::Execute(_) => 1,
+                Operation::File { .. } => 2,
+                Operation::Template { .. } => 3,
+                Operation::Symlink { .. } => 4,
+                Operation::Read(_) | Operation::Exists(_) => 5,
+                Operation::Delete(_) => 6,
+            };
+            OPS[kind][0].fetch_add(1, Relaxed);
+            OPS[kind][1].fetch_add(demand.file_tail().len() as u64, Relaxed);
+        }
+    }
+
+    pub(super) type Detail = ([[[u64; 2]; 6]; 2], [[u64; 2]; 7], [[u64; 4]; 2]);
+
+    pub(super) fn detail_snapshot() -> Detail {
+        (PATHS.each_ref().map(|rows| rows.each_ref().map(|row| row.each_ref().map(|x| x.load(Relaxed)))),
+         OPS.each_ref().map(|row| row.each_ref().map(|x| x.load(Relaxed))),
+         PATH_FRONTS.each_ref().map(|row| row.each_ref().map(|x| x.load(Relaxed))))
+    }
+    pub(super) fn detail_report(before: Detail) -> serde_json::Value {
+        let after = detail_snapshot();
+        let paths = after.0.iter().zip(before.0).map(|(after, before)| {
+            after.iter().zip(before).map(|(a,b)| [a[0]-b[0], a[1]-b[1]]).collect::<Vec<_>>()
+        }).collect::<Vec<_>>();
+        let ops = after.1.iter().zip(before.1).map(|(a,b)| [a[0]-b[0], a[1]-b[1]]).collect::<Vec<_>>();
+        let fronts = after.2.iter().zip(before.2).map(|(a,b)| {
+            [a[0]-b[0], a[1]-b[1], a[2]-b[2], a[3]-b[3]]
+        }).collect::<Vec<_>>();
+        serde_json::json!({"path_labels": PATH_LABELS, "path_counts": paths, "operation_labels": OP_LABELS,
+            "operation_counts": ops, "path_frontiers": fronts})
+    }
+    pub(super) fn snapshot() -> [[u64; 2]; LABELS.len() + 1] {
+        ROWS.each_ref().map(|row| row.each_ref().map(|v| v.load(Relaxed)))
+    }
+}
+
+#[cfg(test)]
+mod graph_path_diagnostic {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    use std::time::Instant;
+    const PHASES: [&str; 4] = ["injection", "compute", "progress", "file_continuation"];
+    const REASONS: [&str; 11] = ["scope_unavailable", "mixed_or_oversized", "no_file_hint", "wrong_namespace", "no_current_root", "ineligible_root_or_fact", "no_resource_owner", "optional_scratch_refused", "eligible", "new_rows", "new_file_bytes"];
+    static SPANS: [[AtomicU64; 2]; 4] = [const { [const { AtomicU64::new(0) }; 2] }; 4];
+    static COUNTS: [AtomicU64; 11] = [const { AtomicU64::new(0) }; 11];
+    pub(super) struct Span(usize, Instant);
+    impl Drop for Span {
+        fn drop(&mut self) {
+            SPANS[self.0][0].fetch_add(1, Relaxed);
+            SPANS[self.0][1].fetch_add(self.1.elapsed().as_nanos() as u64, Relaxed);
+        }
+    }
+    pub(super) fn span(phase: usize) -> Option<Span> {
+        super::graph_deadline_diagnostic::remaining_enabled().then(|| Span(phase, Instant::now()))
+    }
+    pub(super) fn count(reason: &str, value: usize) {
+        if super::graph_deadline_diagnostic::remaining_enabled() {
+            let index = REASONS.iter().position(|name| *name == reason).unwrap();
+            COUNTS[index].fetch_add(value as u64, Relaxed);
+        }
+    }
+    pub(super) fn report() -> serde_json::Value {
+        serde_json::json!({"phases": PHASES, "phase_columns": ["calls", "wall_ns"],
+            "phase_rows": SPANS.each_ref().map(|row| row.each_ref().map(|value| value.load(Relaxed))),
+            "continuation_reasons": REASONS, "continuation_counts": COUNTS.each_ref().map(|value| value.load(Relaxed))})
     }
 }

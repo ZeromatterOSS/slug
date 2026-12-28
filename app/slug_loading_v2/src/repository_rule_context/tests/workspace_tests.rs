@@ -235,6 +235,17 @@ def implementation(ctx):
         matches!(need.request().operation(), RepositoryWorkspaceOperation::Exists(path) if path == "b")
     );
     assert!(need.request().predecessor().entry("b").is_some());
+    for changed in [
+        r#"ctx.file("a", "Z", False)"#,
+        r#"ctx.file("elsewhere", "A", False)"#,
+        r#"ctx.file("a", "A", True)"#,
+    ] {
+        let changed = source.replace(r#"ctx.file("a", "A", False)"#, changed);
+        assert!(matches!(
+            attempt(&changed, &epoch, &reservation).result,
+            Err(RepositoryRuleInvocationError::WorkspaceReplay)
+        ));
+    }
 }
 
 #[tokio::test]
@@ -300,15 +311,95 @@ def implementation(ctx):
 }
 
 #[tokio::test]
+async fn general_readdir_uses_current_names_and_keeps_the_requested_path_spelling() {
+    let (epoch, demand) = binding(7).await;
+    let source = r#"
+def implementation(ctx):
+    ctx.execute(["generator"])
+    root = ctx.path("")
+    if [p.basename for p in root.readdir()] != ["alias", "build", "build-other"]:
+        fail("root listing")
+    direct = root.get_child("build").readdir()
+    via_link = root.get_child("alias").readdir(watch = "no")
+    expected = [".hidden", "a", "sub"]
+    if [p.basename for p in direct] != expected or [p.basename for p in via_link] != expected:
+        fail("direct child names")
+    if via_link[2] != root.get_child("alias", "sub"):
+        fail("routed child lost the requested path")
+"#;
+    let Err(RepositoryRuleInvocationError::WorkspaceNeed(process)) =
+        attempt(source, &epoch, &demand).result
+    else {
+        panic!("expected an Execute observation");
+    };
+    let file = || RepositoryWorkspaceNode::File(Arc::<[u8]>::from(&b"data"[..]).into());
+    let completed = epoch
+        .complete(
+            process.request().as_ref().clone(),
+            RepositoryWorkspaceResult::Execute(slug_bzlmod_v2::RepositoryExecuteResult::new(
+                0,
+                Arc::from([]),
+                Arc::from([]),
+            )),
+            RepositoryWorkspaceMode::Process,
+            vec![
+                entry("", 0o755, RepositoryWorkspaceNode::Directory),
+                entry(
+                    "alias",
+                    0o777,
+                    RepositoryWorkspaceNode::Link("build".into()),
+                ),
+                entry("build", 0o755, RepositoryWorkspaceNode::Directory),
+                entry("build-other", 0o644, file()),
+                entry("build/.hidden", 0o644, file()),
+                entry("build/a", 0o644, file()),
+                entry("build/sub", 0o755, RepositoryWorkspaceNode::Directory),
+                entry("build/sub/nested", 0o644, file()),
+            ],
+        )
+        .unwrap();
+    let invocation = attempt(source, &completed, &demand).result.unwrap();
+    assert_eq!(
+        invocation
+            .workspace_realization
+            .unwrap()
+            .transcript()
+            .records()
+            .len(),
+        1
+    );
+    for (expression, expected) in [
+        ("ctx.path('build/a').readdir()", "not a directory"),
+        (
+            "ctx.path('build').readdir(watch = 'yes')",
+            "inside the repository",
+        ),
+        (
+            "ctx.path('build').readdir(watch = 'typo')",
+            "invalid watch mode",
+        ),
+    ] {
+        let source =
+            format!("def implementation(ctx):\n    ctx.execute(['generator'])\n    {expression}\n");
+        assert!(matches!(
+            attempt(&source, &completed, &demand).result,
+            Err(RepositoryRuleInvocationError::Evaluation(message)) if message.contains(expected)
+        ));
+    }
+}
+
+#[tokio::test]
 async fn general_original_replays_nonzero_state_reads_template_delete_and_ordered_output() {
     let source = r#"
 def implementation(ctx):
+    if ctx.report_progress("preparing") != None: fail("progress result")
     print("before")
     root = ctx.path("")
     if str(root) != "/__slug_repositories__/ordinary": fail("reserved root")
     ctx.file(root.get_child("seed"), "seed", False)
     result = ctx.execute(["arbitrary", "literal", ctx.path("seed")], 600, {"EMPTY":"", "DROP":None}, False, "work")
     if type(result) != "exec_result" or result.return_code != 7 or result.stdout != "\xffout": fail("result")
+    if ctx.report_progress("checking result") != None: fail("progress result")
     print("after")
     if not ctx.path("process").exists: fail("process write missing")
     if ctx.read(Label("@@repo//:process")) != "\xffvalue": fail("process read")
@@ -318,6 +409,7 @@ def implementation(ctx):
     if ctx.path("seed").exists: fail("deleted file remains")
     again = ctx.execute(["different",ctx.path("copy")])
     if again.return_code != 0: fail("second result")
+    if ctx.report_progress() != None: fail("progress result")
 "#;
     let (mut epoch, demand) = binding(7).await;
     let mut executes = 0;

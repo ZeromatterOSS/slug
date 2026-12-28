@@ -49,6 +49,7 @@ use slug_workspace_v2::PathDirectoryListingKey;
 use slug_workspace_v2::PathDirectoryListingObservationKey;
 use slug_workspace_v2::PathLstat;
 use slug_workspace_v2::PathNodeKind;
+use slug_workspace_v2::PathObservationAccumulator;
 use slug_workspace_v2::PathObservationEpoch;
 use slug_workspace_v2::PathObservationError;
 #[cfg(unix)]
@@ -364,18 +365,7 @@ fn union_observation_epochs(
     left: &PathObservationEpoch,
     right: &PathObservationEpoch,
 ) -> Result<PathObservationEpoch, ObservedPathFrontierError> {
-    PathObservationEpoch::from_shared(
-        left.observations()
-            .iter()
-            .map(|(demand, result)| (demand.dupe(), result.dupe()))
-            .chain(
-                right
-                    .observations()
-                    .iter()
-                    .map(|(demand, result)| (demand.dupe(), result.dupe())),
-            ),
-    )
-    .map_err(ObservedPathFrontierError::from)
+    left.try_union(right).map_err(Into::into)
 }
 
 #[track_caller]
@@ -829,7 +819,7 @@ impl HostGlobSegmentCandidatesKey {
         outcomes: Vec<PendingSymlinkOutcome>,
     ) -> HostGlobSegmentDriverOutcome {
         let mut all_need: Option<SourcePreparationNeeds> = None;
-        let mut observations = batch.observations;
+        let mut observations = PathObservationAccumulator::from(batch.observations);
         let mut slots = batch.slots;
         for (pending, outcome) in outcomes {
             let resolved = match outcome {
@@ -847,14 +837,13 @@ impl HostGlobSegmentCandidatesKey {
                 }
                 SourcePreparationOutcome::Complete(Ok(resolved)) => resolved,
             };
-            observations = match union_observation_epochs(&observations, &resolved.observations) {
-                Ok(observations) => observations,
-                Err(error) => return SourcePreparationOutcome::Complete(Err(error)),
-            };
+            if let Err(error) = observations.merge(&resolved.observations) {
+                return SourcePreparationOutcome::Complete(Err(error.into()));
+            }
             let resolved = match resolved.result {
                 Ok(resolved) => resolved,
                 Err(error) => {
-                    return segment_complete(Err(error), observations);
+                    return segment_complete(Err(error), observations.finish());
                 }
             };
             let physical_child = logical_child(&batch.directory_real_path, &pending.component);
@@ -868,7 +857,7 @@ impl HostGlobSegmentCandidatesKey {
                         logical_directory: self.logical_directory.dupe(),
                         component: pending.component,
                     }),
-                    observations,
+                    observations.finish(),
                 );
             }
             match resolved.state() {
@@ -882,7 +871,7 @@ impl HostGlobSegmentCandidatesKey {
                             logical_directory: self.logical_directory.dupe(),
                             component: pending.component,
                         }),
-                        observations,
+                        observations.finish(),
                     );
                 }
                 ResolvedPathState::Present(lstat) => {
@@ -901,7 +890,7 @@ impl HostGlobSegmentCandidatesKey {
             Ok(HostGlobSegmentCandidates::from_vec(
                 slots.into_iter().flatten().collect(),
             )),
-            observations,
+            observations.finish(),
         )
     }
 }

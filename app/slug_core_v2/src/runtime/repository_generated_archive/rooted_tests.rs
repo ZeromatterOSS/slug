@@ -577,3 +577,59 @@ fn rooted_archive_cancelled_before_decode_preserves_existing_file() {
     assert_eq!(fs::read(parent.path().join("file")).unwrap(), b"keep");
     assert!(root.lstat(Path::new("")).is_ok());
 }
+
+#[test]
+#[ignore = "requires the verified Bazel 9.2 configured crate archive corpus"]
+fn pinned_configured_crate_archive_corpus() {
+    use std::io::Write;
+
+    use slug_workspace_v2::NormalizedAbsolutePath;
+
+    use crate::runtime::dice::source_service::SourceServiceLimits;
+
+    let manifest = std::env::var_os("SLUG_PINNED_ARCHIVE_MANIFEST").unwrap();
+    let destination = std::path::PathBuf::from(
+        std::env::var_os("SLUG_PINNED_ARCHIVE_DESTINATION").unwrap(),
+    );
+    let mut results = File::create(destination.join("outcomes.tsv")).unwrap();
+    let manifest = fs::read_to_string(manifest).unwrap();
+    let mut refused = 0;
+    for row in manifest.lines() {
+        let (name, archive) = row.split_once('\t').unwrap();
+        assert!(!name.is_empty() && !name.contains(['/', '\\']) && name != "." && name != "..");
+        let path = destination.join(name);
+        fs::create_dir(&path).unwrap();
+        let dir = File::open(&path).unwrap();
+        let root = RootIo::new(&dir, limits()).unwrap();
+        let input = File::open(archive).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(27);
+        let scope = SourceServiceScope::new_for_test(
+            NormalizedAbsolutePath::new("/workspace").unwrap(),
+            deadline,
+            deadline + Duration::from_secs(3),
+            SourceServiceLimits::default(),
+        )
+        .unwrap();
+        let mut decoded = 0;
+        let result = extract_generated_archive_at(
+            &input,
+            &root,
+            name,
+            GeneratedRepositoryArchiveFormat::TarGz,
+            &|| true,
+            &mut decoded,
+            Some(&scope),
+            None,
+            None,
+        );
+        let written = scope.snapshot().written_bytes;
+        match result {
+            Ok(()) => writeln!(results, "{name}\t{decoded}\t{written}").unwrap(),
+            Err(error) => {
+                refused += 1;
+                writeln!(results, "{name}\tREFUSED\t{error:?}").unwrap();
+            }
+        }
+    }
+    assert_eq!(refused, 0, "see per-archive outcomes");
+}

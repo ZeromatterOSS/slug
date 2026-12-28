@@ -554,6 +554,10 @@ impl<'request> VerifiedWorkspaceArchiveCapture<'request> {
         let running = || active() && scope.check().is_ok();
         use crate::runtime::repository_generated_archive as generated;
         let mut writer = None;
+        #[cfg(test)]
+        let started = std::time::Instant::now();
+        #[cfg(test)]
+        let is_replay = tar.is_some();
         let result = if let Some(tar) = tar {
             generated::extract_replayed_archive_at(
                 tar.reader(),
@@ -584,6 +588,22 @@ impl<'request> VerifiedWorkspaceArchiveCapture<'request> {
                 recording.then_some(&mut record as &mut dyn FnMut(&[u8])),
             )
         };
+        #[cfg(test)]
+        if self.archive().format() == slug_bzlmod_v2::GeneratedRepositoryArchiveFormat::TarXz {
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            static ROWS: AtomicUsize = AtomicUsize::new(0);
+            let row = ROWS.fetch_add(1, Ordering::Relaxed);
+            if row < 40 {
+                eprintln!("PINNED_XZ_EXTRACTION {}", serde_json::json!({
+                    "ordinal": row,
+                    "digest": hex::encode(self.capture.digest()),
+                    "bytes": *aggregate_decoded,
+                    "replay": is_replay,
+                    "complete": result.is_ok(),
+                    "elapsed_us": started.elapsed().as_micros() as u64,
+                }));
+            }
+        }
         result.map_err(|error| PhysicalRootError::Mutation(error).with_source_cause(scope))?;
         self.check_scope(scope, active)?;
         if let ArchiveInput::Compressed(capture) = &self.capture {

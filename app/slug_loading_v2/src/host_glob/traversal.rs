@@ -42,6 +42,7 @@ use slug_workspace_v2::NormalizedAbsolutePath;
 use slug_workspace_v2::ObservedPathFrontierError;
 use slug_workspace_v2::PathDirectoryEntryKind;
 use slug_workspace_v2::PathDirectoryListing;
+use slug_workspace_v2::PathObservationAccumulator;
 use slug_workspace_v2::PathObservationEpoch;
 use slug_workspace_v2::PathOutcome;
 use starlark_map::small_set::SmallSet;
@@ -55,7 +56,6 @@ use super::HostGlobSegmentError;
 use super::HostGlobSegmentPattern;
 use super::dice_invariant;
 use super::logical_child;
-use super::union_observation_epochs;
 use crate::glob::GlobPattern;
 use crate::glob::glob_segment_matches;
 
@@ -287,16 +287,16 @@ fn driver_need(need: SourcePreparationNeeds) -> HostGlobTraversalDriverOutcome {
 
 struct TraversalTerminals {
     needs: Option<SourcePreparationNeeds>,
-    observations: PathObservationEpoch,
+    observations: PathObservationAccumulator,
     first_outer: Option<ObservedPathFrontierError>,
-    first_error: Option<((usize, usize), HostGlobTraversalError, PathObservationEpoch)>,
+    first_error: Option<((usize, usize), HostGlobTraversalError)>,
 }
 
 impl TraversalTerminals {
     fn new() -> Self {
         Self {
             needs: None,
-            observations: PathObservationEpoch::empty(),
+            observations: PathObservationAccumulator::default(),
             first_outer: None,
             first_error: None,
         }
@@ -321,28 +321,27 @@ impl TraversalTerminals {
         if self.first_error.is_some() || self.first_outer.is_some() {
             return;
         }
-        match union_observation_epochs(&self.observations, next) {
-            Ok(observations) => self.observations = observations,
-            Err(error) => self.first_outer = Some(error),
+        if let Err(error) = self.observations.merge(next) {
+            self.record_outer(error.into());
         }
     }
 
     fn record_error(&mut self, rank: (usize, usize), error: HostGlobTraversalError) {
         if self.first_error.is_none() && self.first_outer.is_none() {
-            self.first_error = Some((rank, error, self.observations.dupe()));
+            self.first_error = Some((rank, error));
         }
     }
 
     fn finish(self, paths: Vec<Arc<[u8]>>) -> HostGlobTraversalDriverOutcome {
         if let Some(error) = self.first_outer {
-            SourcePreparationOutcome::Complete(Err(error))
-        } else if let Some((_, error, observations)) = self.first_error {
-            complete_driver(Err(error), observations)
-        } else if let Some(need) = self.needs {
-            driver_need(need)
-        } else {
-            complete_driver(Ok(HostGlobTraversal::from_paths(paths)), self.observations)
+            return SourcePreparationOutcome::Complete(Err(error));
         }
+        let result = match (self.first_error, self.needs) {
+            (Some((_, error)), _) => Err(error),
+            (None, Some(need)) => return driver_need(need),
+            (None, None) => Ok(HostGlobTraversal::from_paths(paths)),
+        };
+        complete_driver(result, self.observations.finish())
     }
 }
 

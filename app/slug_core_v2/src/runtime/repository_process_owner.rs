@@ -346,6 +346,23 @@ impl Payload<'_> {
     }
 }
 
+fn source_work_millis(
+    scope: &SourceServiceScope,
+    now: impl FnOnce() -> Instant,
+) -> Result<u64, PhysicalRootError> {
+    scope.check()?;
+    let remaining = scope
+        .work_deadline()
+        .saturating_duration_since(now())
+        .as_millis();
+    // The wire requires at least one complete millisecond. Refuse on the
+    // original scope when no positive timeout fits, without rounding up.
+    if remaining == 0 {
+        return Err(scope.poison(SourceServiceError::WorkDeadline).into());
+    }
+    u64::try_from(remaining).map_err(|_| PhysicalRootError::Resource)
+}
+
 fn plan<L: ProcessLaunch>(
     launch: &L,
     mirrors: Vec<wire::MirrorEntry>,
@@ -420,32 +437,16 @@ fn plan<L: ProcessLaunch>(
             forecast.item(path.as_bytes().len())?;
         }
     }
-    // Native execution consumes the ORIGINAL source scope's remaining time;
-    // the immutable requested timeout (e.g.600) is never rewritten or refreshed.
-    launch.scope().check()?;
-    let remaining = u64::try_from(
-        launch
-            .scope()
-            .work_deadline()
-            .saturating_duration_since(Instant::now())
-            .as_millis(),
-    )
-    .map_err(|_| PhysicalRootError::Resource)?;
+    // The wire timeout is a projection of the request and the original scope.
+    let remaining = source_work_millis(launch.scope(), Instant::now)?;
     let requested = if let Some(e) = &execute {
         e.timeout_seconds()?
             .checked_mul(1000)
             .ok_or(PhysicalRootError::Resource)?
     } else {
-        27000
+        wire::MAX_TIMEOUT_MILLIS
     };
-    let timeout_millis = requested.min(27000).min(remaining);
-    if timeout_millis == 0 {
-        return Err(io::Error::new(
-            io::ErrorKind::TimedOut,
-            "repository source scope has no execution time remaining",
-        )
-        .into());
-    }
+    let timeout_millis = requested.min(wire::MAX_TIMEOUT_MILLIS).min(remaining);
     let cstring = |s: &[u8]| CString::new(s).map_err(|_| failure("invalid execution string"));
     let mut argv = Vec::new();
     let mut env = Vec::new();

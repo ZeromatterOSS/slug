@@ -173,7 +173,7 @@ fn assert_projection(
 #[tokio::test]
 async fn root_subrule_implementation_deps_preserves_target_exec_and_restores_configuration() {
     for route in [AnalysisRoute::Legacy, AnalysisRoute::Observed] {
-        let dice = Arc::new(Dice::builder().build(DetectCycles::Enabled));
+        let dice = fixture_dice();
         let tracker = Arc::new(Tracker::default());
         let default = request(&dice, &tracker, route, "A", configuration(None)).await;
         let disabled = request(&dice, &tracker, route, "A", configured(false)).await;
@@ -306,7 +306,7 @@ async fn root_subrule_implementation_deps_restores_source_in_one_dice() {
                 [false, true].map(|save_feature_state| (route, remove_legacy, save_feature_state))
             })
     {
-        let dice = Arc::new(Dice::builder().build(DetectCycles::Enabled));
+        let dice = fixture_dice();
         let tracker = Arc::new(Tracker::default());
         let configuration =
             configured_policies(false, false, false, remove_legacy, save_feature_state);

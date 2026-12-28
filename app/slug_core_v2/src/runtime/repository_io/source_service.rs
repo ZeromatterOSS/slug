@@ -1,8 +1,11 @@
 //! Diagnostic source accounting; none of these helpers mints source authority.
+use std::fs::File;
 use std::io::BufReader;
 use std::io::Read;
 use std::io::Write;
 use std::io::{self};
+#[cfg(unix)]
+use std::os::unix::fs::FileExt;
 use std::sync::Arc;
 
 use flate2::bufread::MultiGzDecoder;
@@ -61,6 +64,46 @@ pub(in crate::runtime) fn decoder(
     scope
         .map(|s| s.reserve_decoder(bytes).map_err(|e| e.to_string()))
         .transpose()
+}
+
+/// Start a decoder at byte zero of an already verified regular file.
+pub(in crate::runtime) fn archive_reader<'a>(
+    capture: &'a File,
+    #[cfg_attr(unix, allow(unused_variables))] subject: &str,
+) -> Result<impl Read + use<'a>, String> {
+    #[cfg(unix)]
+    {
+        Ok(ArchiveCursor { capture, offset: 0 })
+    }
+    #[cfg(not(unix))]
+    {
+        use std::io::Seek;
+
+        let mut file = capture
+            .try_clone()
+            .map_err(|error| format!("opening verified {subject}: {error}"))?;
+        file.rewind()
+            .map_err(|error| format!("seeking verified {subject}: {error}"))?;
+        Ok(file)
+    }
+}
+
+#[cfg(unix)]
+struct ArchiveCursor<'a> {
+    capture: &'a File,
+    offset: u64,
+}
+
+#[cfg(unix)]
+impl Read for ArchiveCursor<'_> {
+    fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
+        let count = self.capture.read_at(output, self.offset)?;
+        self.offset = self
+            .offset
+            .checked_add(count as u64)
+            .ok_or_else(|| io::Error::other("archive input offset overflow"))?;
+        Ok(count)
+    }
 }
 
 // flate2 1.1.9 retains one member header with three fields capped at 65,535

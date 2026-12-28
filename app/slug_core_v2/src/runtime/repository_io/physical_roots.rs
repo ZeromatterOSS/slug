@@ -1069,6 +1069,19 @@ impl RepositoryMaterializer {
         demands: Vec<PathObservationDemand>,
     ) -> Result<PhysicalObservationBatch, RepositorySessionError> {
         let scope = self.command_source_scope(token)?;
+        // Need frontiers already group rows by namespace. Other callers may
+        // supply arbitrary order, which still determines demand validation.
+        let grouped = demands.is_sorted_by_key(PathObservationDemand::namespace);
+        let requested = |instance| {
+            let namespace = PathObservationNamespace::Materialization(instance);
+            if grouped {
+                demands
+                    .binary_search_by_key(&namespace, PathObservationDemand::namespace)
+                    .is_ok()
+            } else {
+                demands.iter().any(|demand| demand.namespace() == namespace)
+            }
+        };
         let (credit, rows) = {
             let state = self
                 .state
@@ -1080,17 +1093,19 @@ impl RepositoryMaterializer {
                     SourceServiceError::ForeignScope,
                 ));
             }
+            let eligible = |row: &RetainedRepositoryRoot| {
+                row.root.is_physical()
+                    && requested(row.observation_instance)
+                    && active.entries.iter().any(|entry| {
+                        Arc::ptr_eq(&entry.request, &row.request)
+                            && row_matches_result(row, &entry.result)
+                    })
+            };
             let count = state
                 .accepted_roots
                 .iter()
                 .chain(&active.provisional_roots)
-                .filter(|row| {
-                    row.root.is_physical()
-                        && active.entries.iter().any(|entry| {
-                            Arc::ptr_eq(&entry.request, &row.request)
-                                && row_matches_result(row, &entry.result)
-                        })
-                })
+                .filter(|row| eligible(row))
                 .count();
             if count == 0 {
                 return Ok(PhysicalObservationBatch {
@@ -1131,19 +1146,23 @@ impl RepositoryMaterializer {
                         if root.reservation().lease() != active.workspace_lease);
                     (row, staged)
                 }))
-                .filter(|(row, _)| {
-                    row.root.is_physical()
-                        && active.entries.iter().any(|entry| {
-                            Arc::ptr_eq(&entry.request, &row.request)
-                                && row_matches_result(row, &entry.result)
-                        })
-                })
+                .filter(|(row, _)| eligible(row))
                 .map(|(row, staged)| (row.clone(), staged))
                 .collect::<Vec<_>>();
             (credit, rows)
         };
         let mut physical = Vec::with_capacity(rows.len());
         for (row, staged) in rows {
+            #[cfg(test)]
+            {
+                use std::sync::atomic::Ordering::Relaxed;
+                OBSERVATION_ROOT_CHECKS[0].fetch_add(1, Relaxed);
+                if demands.iter().any(|demand| demand.namespace() ==
+                    PathObservationNamespace::Materialization(row.observation_instance))
+                {
+                    OBSERVATION_ROOT_CHECKS[1].fetch_add(1, Relaxed);
+                }
+            }
             let RetainedRootOwner::Physical(root) = &row.root else {
                 unreachable!()
             };
@@ -1258,4 +1277,13 @@ impl RepositoryMaterializer {
             _credit: Some(credit),
         })
     }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+static OBSERVATION_ROOT_CHECKS: [std::sync::atomic::AtomicU64; 2] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+
+#[cfg(all(test, target_os = "linux"))]
+pub(in crate::runtime) fn physical_observation_root_checks_for_diagnostic() -> [u64; 2] {
+    OBSERVATION_ROOT_CHECKS.each_ref().map(|count| count.load(std::sync::atomic::Ordering::Relaxed))
 }

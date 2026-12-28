@@ -641,7 +641,7 @@ fn label_path_methods(builder: &mut MethodsBuilder) {
 fn checkpoint_extra_methods(builder: &mut MethodsBuilder) {
     fn report_progress<'v>(
         this: Value<'v>,
-        #[starlark(default = "")] status: &str,
+        #[starlark(require = pos, default = "")] status: &str,
     ) -> anyhow::Result<Value<'v>> {
         let this = CheckpointContext::from_value(this)
             .ok_or_else(|| anyhow::anyhow!("invalid private context receiver"))?;

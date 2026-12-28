@@ -237,6 +237,7 @@ impl EnvironmentSourceFacts {
     pub(crate) fn physical_budget(&self) -> Budget {
         self.physical
     }
+    #[cfg(test)]
     pub(crate) fn nested_payloads(&self) -> &[super::references::Payload] {
         self.plan.physical_payloads()
     }

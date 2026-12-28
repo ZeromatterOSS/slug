@@ -90,7 +90,7 @@ fn fixed_numeric_error_layout_decoration_and_partial_failures_stay_separate() {
     );
     assert_eq!(
         std::mem::size_of::<PublicationRetainedFactRefusal>(),
-        10 * std::mem::size_of::<usize>() + std::mem::size_of::<Option<usize>>()
+        11 * std::mem::size_of::<usize>() + std::mem::size_of::<Option<usize>>()
     );
     let mut b = PublishedValueArenaBuilder::new();
     b.failed_budget = true;
@@ -101,6 +101,7 @@ fn fixed_numeric_error_layout_decoration_and_partial_failures_stay_separate() {
             native: 11,
         },
         43,
+        0,
         None,
     );
     assert_eq!(report(error.clone()).local_other_facts(), 13);

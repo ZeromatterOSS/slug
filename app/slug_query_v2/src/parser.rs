@@ -27,9 +27,9 @@ use nom::Needed;
 use nom::Offset;
 use nom::Parser as _;
 use nom::branch::alt;
-use nom::bytes::complete::is_a;
 use nom::bytes::complete::tag;
 use nom::bytes::complete::take_till;
+use nom::bytes::complete::take_while1;
 use nom::character::complete::alpha1;
 use nom::character::complete::alphanumeric1;
 use nom::character::complete::char;
@@ -494,7 +494,12 @@ fn word(input: Span<'_>) -> Parsed<'_, Span<'_>> {
         {
             return Err(nom::Err::Error(()));
         }
-        recognize(many1(alt((alphanumeric1, is_a("*/@.-_:$#%"))))).parse(input)
+        // Bazel's Lexer.scanWord allows '+' within words beginning with '@@'.
+        let canonical = input.fragment().starts_with("@@");
+        take_while1(|ch: char| {
+            ch.is_ascii_alphanumeric() || "*/@.-_:$#%".contains(ch) || (canonical && ch == '+')
+        })
+        .parse(input)
     }
     alt((quoted('\''), quoted('"'), unquoted)).parse(input)
 }

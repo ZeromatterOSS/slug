@@ -195,7 +195,7 @@ fn assert_empty(result: &slug_analysis_v2::ConfiguredNodeResult, marker: &str) {
 #[tokio::test]
 async fn disabled_instrumented_files_info_preserves_native_empty_and_dice_restoration() {
     for route in [AnalysisRoute::Legacy, AnalysisRoute::Observed] {
-        let dice = Arc::new(Dice::builder().build(DetectCycles::Enabled));
+        let dice = fixture_dice();
         let tracker = Arc::new(Tracker::default());
         let first = request(&dice, &tracker, route, "A", configuration(None))
             .await
@@ -263,7 +263,7 @@ async fn disabled_instrumented_files_info_preserves_native_empty_and_dice_restor
 #[tokio::test]
 async fn disabled_instrumented_files_info_validates_binding_fields_and_private_extras() {
     for route in [AnalysisRoute::Legacy, AnalysisRoute::Observed] {
-        let dice = Arc::new(Dice::builder().build(DetectCycles::Enabled));
+        let dice = fixture_dice();
         let tracker = Arc::new(Tracker::default());
         let nested_empty = analyze_result(
             &dice,

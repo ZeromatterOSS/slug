@@ -1,5 +1,53 @@
 use super::*;
 
+#[test]
+fn whole_millisecond_launch_admission_records_the_first_scope_refusal() {
+    let deadline = Instant::now() + Duration::from_secs(27);
+    let scope = || {
+        SourceServiceScope::new_for_test(
+            slug_workspace_v2::NormalizedAbsolutePath::new("/workspace").unwrap(),
+            deadline,
+            deadline + Duration::from_secs(3),
+            Default::default(),
+        )
+        .unwrap()
+    };
+    let owner = scope();
+    for micros in [1000, 1999, 2000] {
+        assert_eq!(
+            source_work_millis(&owner, || deadline - Duration::from_micros(micros)).unwrap(),
+            micros / 1000,
+        );
+        assert_eq!(owner.first_error(), None);
+    }
+    let refused = source_work_millis(&owner, || deadline - Duration::from_nanos(999_999));
+    assert!(
+        matches!(
+            refused,
+            Err(PhysicalRootError::SourceService(
+                SourceServiceError::WorkDeadline
+            ))
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(owner.first_error(), Some(SourceServiceError::WorkDeadline));
+    assert!(matches!(
+        source_work_millis(&owner, || panic!("a recorded deadline stops admission")),
+        Err(PhysicalRootError::SourceService(
+            SourceServiceError::WorkDeadline
+        ))
+    ));
+
+    let cancelled = scope();
+    cancelled.cancel();
+    assert!(matches!(
+        source_work_millis(&cancelled, || panic!("check cancellation before the clock")),
+        Err(PhysicalRootError::SourceService(
+            SourceServiceError::Cancelled
+        ))
+    ));
+}
+
 fn bank() -> Arc<RepositoryRootResources> {
     RepositoryRootResources::new(
         RepositoryRootResourceLimits::new(8 * 1024 * 1024, 16, ARCHIVE_BYTES).unwrap(),

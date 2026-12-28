@@ -182,16 +182,12 @@ fn extract_to(
     extract_bcr_stream(decoder, root, strip_prefix, active, scope)
 }
 
-pub(super) fn open_bcr_decoder(
-    capture: &File,
+pub(super) fn open_bcr_decoder<'a>(
+    capture: &'a File,
     scope: Option<&Arc<SourceServiceScope>>,
-) -> Result<impl Read + use<>, ArchiveMaterializationError> {
-    let mut capture = capture
-        .try_clone()
-        .map_err(|error| materialization(format!("opening verified archive capture: {error}")))?;
-    capture
-        .seek(SeekFrom::Start(0))
-        .map_err(|error| materialization(format!("seeking verified archive capture: {error}")))?;
+) -> Result<impl Read + use<'a>, ArchiveMaterializationError> {
+    let capture =
+        source_service::archive_reader(capture, "archive capture").map_err(materialization)?;
     let parser_credit =
         source_service::buffer(scope, PARSER_BUFFER_BYTES).map_err(materialization)?;
     let decoder = source_service::gzip_decoder(capture, scope).map_err(materialization)?;

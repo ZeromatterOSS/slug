@@ -132,6 +132,8 @@ impl FirstSelectedPreparation {
         mut guard: NativeDemandAbortGuard<'a>,
         observed: &slug_loading_v2::ObservedSelectedExtensionScratchPrefix,
     ) -> Result<ActiveSelectedExtension<'a>, NativeDemandSessionError> {
+        #[cfg(test)]
+        let prepare_start = std::time::Instant::now();
         let (tools, mode, mut stages) = self.work.take().expect("one first-process preparation");
         let view = prepare_in_command(
             runtime,
@@ -142,6 +144,8 @@ impl FirstSelectedPreparation {
             Some(observed),
             self.deadline,
         )?;
+        #[cfg(test)]
+        eprintln!("PINNED_FIRST_TOOL_CAPTURE elapsed_us={}", prepare_start.elapsed().as_micros());
         Ok(ActiveSelectedExtension {
             guard,
             view,
