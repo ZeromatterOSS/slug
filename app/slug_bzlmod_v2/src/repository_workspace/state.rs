@@ -60,14 +60,38 @@ impl RepositoryWorkspaceEntry {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Allocative)]
+#[derive(Debug, Clone, Allocative)]
 pub struct RepositoryWorkspaceState {
     reservation: Arc<RepositoryWorkspaceReservation>,
     mode: RepositoryWorkspaceMode,
     entries: Arc<[RepositoryWorkspaceEntry]>,
     source_bindings: Arc<[RepositoryWorkspaceReadView]>,
+    // Realizations share the digest with this immutable state. The cache is
+    // derived data and never participates in structural equality.
+    source_digest: std::sync::OnceLock<[u8; 32]>,
 }
+impl PartialEq for RepositoryWorkspaceState {
+    fn eq(&self, other: &Self) -> bool {
+        self.reservation == other.reservation
+            && self.mode == other.mode
+            && self.entries == other.entries
+            && self.source_bindings == other.source_bindings
+    }
+}
+impl Eq for RepositoryWorkspaceState {}
+
 impl RepositoryWorkspaceState {
+    pub(super) fn source_digest(&self) -> [u8; 32] {
+        *self.source_digest.get_or_init(|| {
+            crate::source_preparation::workspace_identity::derive_workspace_source_digest(self)
+        })
+    }
+
+    pub(super) fn remember_source_digest(&self, digest: [u8; 32]) {
+        let stored = self.source_digest.get_or_init(|| digest);
+        debug_assert_eq!(stored, &digest);
+    }
+
     /// Intrinsic allocation paid by every retained state, including empty trees.
     /// This is also the history-count floor; no separate version policy exists.
     pub(super) fn minimum_metadata_bytes() -> Result<usize, RepositoryWorkspaceError> {
@@ -158,6 +182,7 @@ impl RepositoryWorkspaceState {
             mode,
             entries: entries.into(),
             source_bindings: Arc::from([]),
+            source_digest: Default::default(),
         }
     }
     pub(super) fn from_admitted_with_sources(
@@ -171,6 +196,7 @@ impl RepositoryWorkspaceState {
             mode,
             entries: entries.into(),
             source_bindings: source_bindings.into(),
+            source_digest: Default::default(),
         }
     }
     pub(super) fn validate(
