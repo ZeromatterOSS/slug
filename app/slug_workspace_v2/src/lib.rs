@@ -38,7 +38,6 @@ pub use path_observation::DirectoryTraversalCapability;
 pub use path_observation::DirectoryTraversalObservation;
 pub use path_observation::DirectoryTraversalWitness;
 pub use path_observation::EmptyPathObservationNeed;
-pub use path_observation::FileReadProgress;
 pub use path_observation::InvalidPathDirectoryName;
 pub use path_observation::NeedPathObservations;
 pub use path_observation::NormalizedAbsolutePath;
@@ -65,6 +64,7 @@ pub use path_observation::PathObservationResult;
 pub use path_observation::PathObservationShardKey;
 pub use path_observation::PathOperationResult;
 pub use path_observation::PathOutcome;
+pub use path_observation::PathResolutionProgress;
 pub use path_observation::PathResult;
 pub use path_observation::WindowsOptionPathLongNameOutcome;
 #[doc(hidden)]

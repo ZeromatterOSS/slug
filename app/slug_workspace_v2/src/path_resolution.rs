@@ -342,7 +342,7 @@ impl fmt::Display for ResolvedPathObservationKey {
     }
 }
 
-impl crate::FileReadProgress {
+impl crate::PathResolutionProgress {
     /// Replays the resolver for scheduling only. The original DICE key still
     /// consumes each observation and owns the semantic result or path error.
     pub fn resolve_with_work<E>(
