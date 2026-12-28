@@ -410,12 +410,11 @@ fn shared_fact_certificates_reuse_actual_rows_and_separate_payload_from_referenc
     let handle_bytes =
         std::mem::size_of::<Arc<LocalBzlInput>>() + std::mem::size_of::<SharedPublicationInput>();
     assert_eq!(p.shape.nodes, 0);
-    // Validity, environment-owner slice, and shared-payload expansion each
-    // have a fixed paid header. Empty expansion has zero bytes/edges, but its
-    // record remains; all ordered row and physical plan records stay exact.
+    // Validity and the environment-owner slice have fixed paid headers.
+    // Ordered row handles and the complete reference table stay exact.
     assert_eq!(
         p.shape.visits,
-        3 + p.rows.len() + p.references.owner_table_budget().unwrap().0.records
+        2 + p.rows.len() + p.references.owner_table_budget().unwrap().0.records
     );
     assert_eq!(
         p.shape.edges,

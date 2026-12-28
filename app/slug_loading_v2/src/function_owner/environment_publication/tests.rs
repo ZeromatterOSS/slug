@@ -71,7 +71,7 @@ fn declaration_scratch_bound_and_precopy_refusals_are_positive() {
         bytes: 64 * 1024 * 1024,
         ..zero_shape()
     };
-    assert!(admit(&v.rows, count, v.rows.len(), &mut retained, &mut full_work).is_err());
+    assert!(admit_catalogs(&v.rows, count, &mut retained, &mut full_work).is_err());
     assert_eq!(Arc::strong_count(env), before);
     // Exact and +1 joint scratch boundaries, without allocation or guard copies.
     let scratch = descriptor_memo_scratch_bytes(count).unwrap();
@@ -140,34 +140,17 @@ async fn original_environment_stream_declares_duplicate_and_foreign_catalog_guar
     drop(declared);
     assert_eq!(Arc::strong_count(mixed.inputs()), env_before);
     assert_eq!(Arc::strong_count(cb), catalog_before);
-    let old = v
-        .references
-        .physical_payloads()
-        .iter()
-        .map(|p| p.shared_count())
-        .sum::<usize>()
-        + v.rows.len();
     assert_eq!(v.shared_inputs.len(), v.rows.len());
 
-    // The conservative body forecast still includes every legacy direct handle.
+    // The constructor charges each actual catalog in full, including a
+    // distinct equal allocation. The row graph already owns their guards.
     let mut r = zero_shape();
     let mut w = zero_shape();
-    assert_eq!(
-        admit(&v.rows, original.len(), old, &mut r, &mut w).unwrap(),
-        old + original.len() * 2
-    );
+    admit_catalogs(&v.rows, original.len(), &mut r, &mut w).unwrap();
     let ca = a.inputs().own_catalog().unwrap().physical_budget();
     let cb_budget = b_catalog.physical_budget();
-    assert_eq!(
-        r.visits,
-        original.len() * 2 + ca.records + cb_budget.records
-    );
-    assert_eq!(
-        r.bytes,
-        original.len() * 2 * std::mem::size_of::<SharedPublicationInput>()
-            + ca.bytes
-            + cb_budget.bytes
-    );
+    assert_eq!(r.visits, ca.records + cb_budget.records);
+    assert_eq!(r.bytes, ca.bytes + cb_budget.bytes);
     // The full actual catalogs and SAME scratch ledger pass exactly, then
     // refuse +1 before any extra env/catalog guard clone. No credit is reused.
     let base = 64 * 1024 * 1024 - r.bytes - w.bytes;
@@ -178,7 +161,7 @@ async fn original_environment_stream_declares_duplicate_and_foreign_catalog_guar
         };
         let mut work = zero_shape();
         assert_eq!(
-            admit(&v.rows, original.len(), old, &mut retained, &mut work).is_ok(),
+            admit_catalogs(&v.rows, original.len(), &mut retained, &mut work).is_ok(),
             succeeds
         );
         assert_eq!(Arc::strong_count(mixed.inputs()), env_before);

@@ -106,12 +106,7 @@ impl Payload {
             Self::Sources(p) => p.retained_shape(),
         }
     }
-    pub(crate) fn shared_count(&self) -> usize {
-        match self {
-            Self::Catalog(_) => 1,
-            Self::Sources(v) => 1usize.saturating_add(v.nested_payloads().len()),
-        }
-    }
+    #[cfg(test)]
     pub(crate) fn append_shared(
         &self,
         out: &mut Vec<slug_build_api_v2::published_value::SharedPublicationInput>,

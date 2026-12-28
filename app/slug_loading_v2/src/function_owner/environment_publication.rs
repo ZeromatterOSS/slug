@@ -83,48 +83,15 @@ fn overflow() -> anyhow::Error {
 
 /// No guard is cloned here. Rows retain every borrowed env/catalog until this
 /// scratch set drops; actual addresses are only a no-ABA physical admission key.
-pub(super) fn admit(
+pub(super) fn admit_catalogs(
     rows: &[Arc<LocalBzlInput>],
     count: usize,
-    old_shared_count: usize,
     retained: &mut PublicationShape,
     work: &mut PublicationShape,
-) -> anyhow::Result<usize> {
-    // Three paid field/iterator operations per original occurrence, before walk.
+) -> anyhow::Result<()> {
+    // The existing environment declarations own the guards. Forecast the
+    // borrowed walk and its memo, including catalogs outside a source proof.
     operations(work, count.checked_mul(3).ok_or_else(overflow)?, 0)?;
-    let mut catalogs = 0usize;
-    let mut encountered = 0usize;
-    for environment in uses(rows) {
-        encountered = encountered.checked_add(1).ok_or_else(overflow)?;
-        if environment.own_catalog().is_some() {
-            catalogs = catalogs.checked_add(1).ok_or_else(overflow)?;
-        }
-    }
-    anyhow::ensure!(
-        encountered == count,
-        "environment declaration count mismatch"
-    );
-    let extra = count.checked_add(catalogs).ok_or_else(overflow)?;
-    let total = old_shared_count.checked_add(extra).ok_or_else(overflow)?;
-    let handles = PublicationShape {
-        visits: extra,
-        edges: extra,
-        bytes: extra
-            .checked_mul(std::mem::size_of::<SharedPublicationInput>())
-            .ok_or_else(overflow)?,
-        depth: 1,
-        nodes: 0,
-    };
-    // These legacy handles are no longer stored in validity. Their full
-    // physical preflight stays conservative; only local intrinsic omits them.
-    add_shape(retained, handles, 0)?;
-    // Five slots cover Vec old/new/final Arc transfer; clone/coercion/append and
-    // the later iterator/field reads all precede the corresponding copies.
-    operations(
-        work,
-        extra.checked_mul(5).ok_or_else(overflow)?,
-        handles.bytes.checked_mul(5).ok_or_else(overflow)?,
-    )?;
     operations(
         work,
         1,
@@ -136,9 +103,11 @@ pub(super) fn admit(
     // SmallSet<usize> is SmallMap<usize,()>: the prepaid usize/usize bound
     // dominates its entries/alignment/hash array/index and minimum capacity.
     let mut admitted = SmallSet::<usize>::with_capacity(count);
-    // Prepay the complete second borrowed walk, including own-catalog reads.
-    operations(work, count.checked_mul(3).ok_or_else(overflow)?, 0)?;
-    for environment in uses(rows) {
+    let mut environments = uses(rows);
+    for _ in 0..count {
+        let environment = environments
+            .next()
+            .ok_or_else(|| anyhow::anyhow!("environment declaration count mismatch"))?;
         if let Some(catalog) = environment.own_catalog() {
             // Both actual pointer read and lookup precede any cached body read.
             operations(work, 2, 0)?;
@@ -151,8 +120,11 @@ pub(super) fn admit(
             }
         }
     }
-    peak(*retained, *work)?;
-    Ok(total)
+    anyhow::ensure!(
+        environments.next().is_none(),
+        "environment declaration count mismatch"
+    );
+    peak(*retained, *work)
 }
 
 /// Reconstruct the former direct handle array for independent storage oracles.
