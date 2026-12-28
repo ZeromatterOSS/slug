@@ -151,6 +151,7 @@ pub(super) async fn verify(
     tx: &mut dice::DiceTransaction,
     command: &NativeDemandCommand<'_>,
     need: &SourcePreparationNeeds,
+    templates: bool,
 ) -> Result<Option<PathObservationDemand>, NativeDemandSessionError> {
     let env = &command.inputs.request.repository_environment;
     if env.get("PATH").map(AsRef::as_ref) != Some("/usr/bin:/bin")
@@ -179,6 +180,11 @@ pub(super) async fn verify(
     // Both repository_ctx.path calls must now complete from existing facts.
     for (name, hit) in TEMPLATE.into_iter().zip(selected) {
         let (path, expected) = template_path(name, hit);
+        // The pinned script body uses the logical spelling selected by
+        // which(), even if the executable is a symlink or a fallback.
+        if templates && path != paths(name)[0] {
+            return Err(refused("unexpected_compiler_script_path"));
+        }
         if !matches!(probe(tx, original, &path).await?, Probe::Complete(found) if found == expected)
         {
             return Err(refused("unexpected_compiler_template_path"));

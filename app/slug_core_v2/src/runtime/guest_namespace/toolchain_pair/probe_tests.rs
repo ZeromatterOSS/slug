@@ -14,8 +14,14 @@ fn locked_compiler_probe_requires_successful_gcc_stderr_without_clang() {
 }
 
 fn probe_inputs() -> (RepositoryWorkspaceEpoch, impl Fn() -> RustTranscript) {
+    probe_inputs_with_link("a")
+}
+
+fn probe_inputs_with_link(
+    first: &'static str,
+) -> (RepositoryWorkspaceEpoch, impl Fn() -> RustTranscript) {
     let start = write(&six_archives(&epochs()()), &files());
-    let (one, a) = compiler_step(&start, "a");
+    let (one, a) = compiler_step(&start, first);
     let (two, b) = compiler_step(&one, "b");
     let (three, c) = compiler_step(&two, "empty.cc");
     (three.clone(), move || {
@@ -131,4 +137,100 @@ fn locked_compiler_tools_require_the_same_probe_on_the_exact_first_result() {
         let (bad, demand) = probe_step(&four, flag, stderr, changed);
         assert!(receipt().completed_probe(&bad, &demand).is_none());
     }
+}
+
+fn template_inputs(first: &'static str) -> (RepositoryWorkspaceEpoch, impl Fn() -> RustTranscript) {
+    let (three, inputs) = probe_inputs_with_link(first);
+    let (four, a) = probe_step(&three, "-v", b"gcc version 14\n", false);
+    let (five, b) = probe_step(&four, "-v", b"gcc version 14\n", false);
+    (five.clone(), move || {
+        inputs()
+            .completed_probe(&four, &a)
+            .unwrap()
+            .completed_probe(&five, &b)
+            .unwrap()
+    })
+}
+
+fn template_step(
+    epoch: &RepositoryWorkspaceEpoch,
+    path: &str,
+    mode: u16,
+    source: &str,
+) -> (RepositoryWorkspaceEpoch, RepositoryWorkspaceOperationDemand) {
+    use slug_bzlmod_v2::HostRepositoryLabelPathValue;
+    use slug_bzlmod_v2::RepositoryWorkspaceEntry;
+    use slug_bzlmod_v2::RepositoryWorkspaceNode;
+
+    let cc = &epoch.transcripts().unwrap()[0];
+    let script = b"#!/bin/sh\n".to_vec();
+    let request = cc
+        .request(RepositoryWorkspaceOperation::Template {
+            path: path.into(),
+            body: script.clone().into(),
+            mode,
+            source: HostRepositoryLabelPathValue::new(
+                NormalizedAbsolutePath::new(source).unwrap(),
+                PathObservationNamespace::Host,
+            )
+            .unwrap(),
+            source_body: script.clone().into(),
+            substitutions: Default::default(),
+        })
+        .unwrap();
+    let mut entries = cc.current().entries().to_vec();
+    entries.retain(|entry| entry.path() != path);
+    let node = RepositoryWorkspaceNode::File(script.into());
+    entries.push(RepositoryWorkspaceEntry::new(path.into(), mode, node).unwrap());
+    entries.sort_unstable_by(|a, b| a.path().cmp(b.path()));
+    let after = epoch
+        .complete(
+            request.clone(),
+            RepositoryWorkspaceResult::Unit,
+            RepositoryWorkspaceMode::Process,
+            entries,
+        )
+        .unwrap();
+    (
+        after,
+        RepositoryWorkspaceOperationDemand::new(Arc::new(request), Arc::from([])).unwrap(),
+    )
+}
+
+#[test]
+fn locked_compiler_templates_pin_three_ordered_insertions_and_both_probes() {
+    let (mut epoch, inputs) = template_inputs("a");
+    let mut receipt = inputs();
+    for path in [
+        "validate_static_library.sh",
+        "cc_wrapper.sh",
+        "deps_scanner_wrapper.sh",
+    ] {
+        let (after, demand) = template_step(&epoch, path, 0o755, "/source");
+        let (rebuilt, _) = template_step(&epoch, path, 0o755, "/source");
+        assert!(!receipt.probes_complete(&after));
+        receipt = receipt.completed_template(&after, &demand).unwrap();
+        assert!(receipt.probes_complete(&after));
+        assert!(!receipt.probes_complete(&epoch));
+        assert!(!receipt.probes_complete(&rebuilt));
+        epoch = after;
+    }
+    let (extra, demand) = template_step(&epoch, "extra.sh", 0o755, "/source");
+    assert!(receipt.completed_template(&extra, &demand).is_none());
+}
+
+#[test]
+fn locked_compiler_templates_reject_wrong_order_mode_source_and_replacement() {
+    let first = "validate_static_library.sh";
+    let (five, inputs) = template_inputs("a");
+    for (path, mode) in [("cc_wrapper.sh", 0o755), (first, 0o644)] {
+        let (after, demand) = template_step(&five, path, mode, "/source");
+        assert!(inputs().completed_template(&after, &demand).is_none());
+    }
+    let (after, _) = template_step(&five, first, 0o755, "/source");
+    let (_, alias) = template_step(&five, first, 0o755, "/other");
+    assert!(inputs().completed_template(&after, &alias).is_none());
+    let (five, inputs) = template_inputs(first);
+    let (after, overwrite) = template_step(&five, first, 0o755, "/source");
+    assert!(inputs().completed_template(&after, &overwrite).is_none());
 }

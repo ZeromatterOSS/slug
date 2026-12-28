@@ -473,11 +473,68 @@ impl RustTranscript {
             .ok_or_else(|| refused("wrong_compiler_probe_record"))
     }
 
+    fn completed_template(
+        mut self,
+        epoch: &RepositoryWorkspaceEpoch,
+        demand: &RepositoryWorkspaceOperationDemand,
+    ) -> Option<Self> {
+        use slug_bzlmod_v2::RepositoryWorkspaceNode::File;
+
+        let expected = match self.compiler_len() {
+            5 => "validate_static_library.sh",
+            6 => "cc_wrapper.sh",
+            7 => "deps_scanner_wrapper.sh",
+            _ => return None,
+        };
+        let RepositoryWorkspaceOperation::Template {
+            path,
+            body,
+            mode: 0o755,
+            ..
+        } = demand.request().operation()
+        else {
+            return None;
+        };
+        let (cc, record) = self.accepted_compiler(epoch, demand)?;
+        let before = record.request().predecessor();
+        let after = record.next();
+        // Template ordinarily permits replacing a path. Here the ordered
+        // snapshot must be the old entries with exactly one script inserted.
+        let (prefix, tail) = after.entries().split_at(after.entry_index(expected)?);
+        let (script, suffix) = tail.split_first()?;
+        if path.as_str() != expected
+            || record.result() != &RepositoryWorkspaceResult::Unit
+            || cc.retention().executes() != 2
+            || before.mode() != RepositoryWorkspaceMode::Process
+            || after.mode() != RepositoryWorkspaceMode::Process
+            || before.source_bindings() != after.source_bindings()
+            || before.entries().iter().ne(prefix.iter().chain(suffix))
+            || script.mode() != 0o755
+            || !matches!(script.node(), File(actual) if actual == body)
+        {
+            return None;
+        }
+        self.compiler.push(record.clone());
+        Some(self)
+    }
+
+    pub(super) fn after_template(
+        self,
+        command: &NativeDemandCommand<'_>,
+        demand: &RepositoryWorkspaceOperationDemand,
+    ) -> Result<Self, NativeDemandSessionError> {
+        if !self.pair.cc.unpublished(command) {
+            return Err(refused("published_compiler_template"));
+        }
+        self.completed_template(command.current_workspace_epoch(), demand)
+            .ok_or_else(|| refused("wrong_compiler_template_record"))
+    }
+
     // Both outcomes have already been checked on admission. Recheck their
     // exact immutable records and both writer identities on every path retry.
     fn probes_complete(&self, epoch: &RepositoryWorkspaceEpoch) -> bool {
         self.len() == rust_archive::COUNT + rust_files::COUNT
-            && self.compiler_len() == 5
+            && matches!(self.compiler_len(), 5..=8)
             && self.current_pair(epoch).is_some_and(|(_, cc)| {
                 cc.retention().executes() == 2
                     && cc.current().mode() == RepositoryWorkspaceMode::Process

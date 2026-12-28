@@ -119,7 +119,8 @@ fn path_limit(goal: ConfiguredGoal) -> Option<usize> {
         ConfiguredGoal::ConsumeRustToolsTargets
         | ConfiguredGoal::ConsumeCompilerInputs
         | ConfiguredGoal::ConsumeCompilerProbe
-        | ConfiguredGoal::ConsumeCompilerTools => Some(rust_package::TARGETS_END),
+        | ConfiguredGoal::ConsumeCompilerTools
+        | ConfiguredGoal::ConsumeCompilerTemplates => Some(rust_package::TARGETS_END),
         _ => None,
     }
 }
@@ -212,9 +213,13 @@ impl Run {
         command: &NativeDemandCommand<'_>,
         goal: ConfiguredGoal,
     ) -> Result<(), NativeDemandSessionError> {
-        if goal != ConfiguredGoal::ConsumeCompilerTools
+        let valid = matches!(
+            (goal, self.compiler_inputs()),
+            (ConfiguredGoal::ConsumeCompilerTools, Some((29, 5)))
+                | (ConfiguredGoal::ConsumeCompilerTemplates, Some((29, 5..=8)))
+        );
+        if !valid
             || self.package_paths != rust_package::TARGETS_END
-            || self.compiler_inputs() != Some((29, 5))
             || !self.rust.compiler_probes_complete(command)
         {
             return Err(refused("unexpected_compiler_search"));
@@ -317,6 +322,7 @@ impl Run {
                     ConfiguredGoal::ConsumeCompilerInputs
                         | ConfiguredGoal::ConsumeCompilerProbe
                         | ConfiguredGoal::ConsumeCompilerTools
+                        | ConfiguredGoal::ConsumeCompilerTemplates
                 ) {
                     return Ok(None);
                 }

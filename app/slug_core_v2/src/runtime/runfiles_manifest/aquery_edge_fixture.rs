@@ -858,6 +858,7 @@ platform_checks! {
     installed_ordinary_consumes_locked_compiler_inputs_and_discards => ConsumeCompilerInputs, "compiler_inputs";
     installed_ordinary_consumes_locked_compiler_probe_and_discards => ConsumeCompilerProbe, "compiler_probe";
     installed_ordinary_consumes_locked_compiler_tools_and_discards => ConsumeCompilerTools, "compiler_tools";
+    installed_ordinary_consumes_locked_compiler_templates_and_discards => ConsumeCompilerTemplates, "compiler_templates";
 }
 
 fn check_ordinary_platform(goal: ConfiguredGoal, suffix: &str) {
@@ -1089,7 +1090,8 @@ fn check_ordinary_platform(goal: ConfiguredGoal, suffix: &str) {
         | ConfiguredGoal::ConsumeRustToolsTargets
         | ConfiguredGoal::ConsumeCompilerInputs
         | ConfiguredGoal::ConsumeCompilerProbe
-        | ConfiguredGoal::ConsumeCompilerTools => (6, 3),
+        | ConfiguredGoal::ConsumeCompilerTools
+        | ConfiguredGoal::ConsumeCompilerTemplates => (6, 3),
         ConfiguredGoal::ConsumeRustToolsArchives => (6, 0),
         ConfiguredGoal::ConsumeRustcArchive => (1, 0),
         _ => (0, 0),
@@ -1116,6 +1118,7 @@ fn check_ordinary_platform(goal: ConfiguredGoal, suffix: &str) {
                 | ConfiguredGoal::ConsumeCompilerInputs
                 | ConfiguredGoal::ConsumeCompilerProbe
                 | ConfiguredGoal::ConsumeCompilerTools
+                | ConfiguredGoal::ConsumeCompilerTemplates
         )
     );
     if graph.rust_generation {
@@ -1128,19 +1131,25 @@ fn check_ordinary_platform(goal: ConfiguredGoal, suffix: &str) {
         ConfiguredGoal::ConsumeRustToolsTargets
         | ConfiguredGoal::ConsumeCompilerInputs
         | ConfiguredGoal::ConsumeCompilerProbe
-        | ConfiguredGoal::ConsumeCompilerTools => 37,
+        | ConfiguredGoal::ConsumeCompilerTools
+        | ConfiguredGoal::ConsumeCompilerTemplates => 37,
         _ => 0,
     };
     assert_eq!(graph.rust_package_paths, paths);
     if paths > 0 {
         detail.push_str(&format!(" rust_package_paths={paths}"));
     }
-    if goal == ConfiguredGoal::ConsumeCompilerTools {
-        assert_eq!(graph.compiler_inputs, Some((29, 5)));
+    let templates = goal == ConfiguredGoal::ConsumeCompilerTemplates;
+    if templates || goal == ConfiguredGoal::ConsumeCompilerTools {
+        let records = if templates { 8 } else { 5 };
+        assert_eq!(graph.compiler_inputs, Some((29, records)));
         detail.push_str(&format!(
-            " compiler_env_names=29 compiler_records=5 compiler_probes=2 compiler_paths={}",
+            " compiler_env_names=29 compiler_records={records} compiler_probes=2 compiler_paths={}",
             graph.compiler_paths
         ));
+        if templates {
+            detail.push_str(" compiler_template_paths=6 compiler_templates=3");
+        }
     } else if goal == ConfiguredGoal::ConsumeCompilerProbe {
         assert_eq!(graph.compiler_inputs, Some((29, 4)));
         detail.push_str(" compiler_env_names=29 compiler_records=4 compiler_probes=1");
@@ -1152,8 +1161,9 @@ fn check_ordinary_platform(goal: ConfiguredGoal, suffix: &str) {
     }
     assert_eq!(
         graph.compiler_paths != 0,
-        goal == ConfiguredGoal::ConsumeCompilerTools
+        templates || goal == ConfiguredGoal::ConsumeCompilerTools
     );
+    assert_eq!(graph.compiler_template_paths, if templates { 6 } else { 0 });
     println!(
         "SLUG_CONSUMED_{name} ordinals=0,1 entries={} repositories=455 watches={} events={} path_retries={} hub_ordinal={} files={} batches={} load=defs.bzl registry_reads={} host_files={} host_batches={} constraints=x86_64,linux{detail} discarded=true elapsed_ms={}",
         generated.entries,

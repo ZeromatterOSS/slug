@@ -1,5 +1,5 @@
 //! rules_cc 0.2.17, cc/private/toolchain/unix_cc_configure.bzl:272–273,
-//! 332–340, 350–438. The two _is_clang calls require distinct permissions.
+//! 332–340, 350–496. The two _is_clang calls require distinct permissions.
 use slug_bzlmod_v2::RepositorySourceSnapshotState;
 use slug_bzlmod_v2::RepositoryWorkspaceArgument as Argument;
 use slug_bzlmod_v2::RepositoryWorkspaceOperation as Operation;
@@ -47,7 +47,10 @@ impl Run {
         rust: &toolchain_pair::RustTranscript,
         need: &SourcePreparationNeeds,
     ) -> Result<Grant, NativeDemandSessionError> {
-        let lookup = self.goal == ConfiguredGoal::ConsumeCompilerTools && rust.compiler_len() == 5;
+        let index = rust.compiler_len();
+        let templates = self.goal == ConfiguredGoal::ConsumeCompilerTemplates;
+        let lookup = (self.goal == ConfiguredGoal::ConsumeCompilerTools && index == 5)
+            || (templates && (5..=8).contains(&index));
         if !lookup {
             self.pending(command, rust, need)?;
         }
@@ -61,11 +64,30 @@ impl Run {
         if !rust.compiler_probes_complete(command) {
             return Err(refused("missing_compiler_probes"));
         }
-        if let Some(demand) = compiler_search::verify(tx, command, need).await? {
+        if let Some(demand) = compiler_search::verify(tx, command, need, templates).await? {
+            if index != 5 {
+                return Err(refused("late_compiler_search"));
+            }
             return Ok(Grant::CompilerTool(demand));
         }
-        compiler_template::verify(tx, command, need, &self.source).await?;
-        Ok(Grant::CompilerTemplate)
+        use compiler_template::Step;
+        let step = compiler_template::observe(tx, command, need, &self.source, index).await?;
+        match step {
+            Step::Stat if !templates => Ok(Grant::CompilerTemplate),
+            Step::Stat | Step::Bytes if templates && index < 8 => Ok(Grant::CompilerSource {
+                index,
+                bytes: matches!(step, Step::Bytes),
+            }),
+            Step::Ready if templates => {
+                self.pending(command, rust, need)?;
+                Ok(if index == 8 {
+                    Grant::CompilerLinker
+                } else {
+                    Grant::CompilerWrite(index)
+                })
+            }
+            _ => Err(refused("unexpected_compiler_template_input")),
+        }
     }
 
     fn pending<'a>(
@@ -116,6 +138,9 @@ impl Run {
         }
         let demand = self.pending(command, &rust, need)?;
         let index = rust.compiler_len();
+        if index >= 5 && (goal != ConfiguredGoal::ConsumeCompilerTemplates || index >= 8) {
+            return Err(refused("excess_compiler_records"));
+        }
         let probe = matches!(demand.request().operation(), Operation::Execute(_));
         if probe {
             match serve_probe(self.goal, index) {
@@ -138,6 +163,10 @@ impl Run {
             let next = rust.after_probe(command, demand)?;
             eprintln!("SLUG_LOCKED_COMPILER_PROBE index={index} exit=0 unchanged=true");
             next
+        } else if index >= 5 {
+            let next = rust.after_template(command, demand)?;
+            eprintln!("SLUG_LOCKED_COMPILER_WRITE index={index}");
+            next
         } else {
             let next = rust.after_compiler(command, demand)?;
             eprintln!("SLUG_LOCKED_COMPILER_INPUT index={index}");
@@ -152,7 +181,9 @@ impl Run {
 fn serve_probe(goal: ConfiguredGoal, index: usize) -> Option<bool> {
     use ConfiguredGoal::*;
     match (goal, index) {
-        (ConsumeCompilerProbe, 3) | (ConsumeCompilerTools, 3 | 4) => Some(true),
+        (ConsumeCompilerProbe, 3) | (ConsumeCompilerTools | ConsumeCompilerTemplates, 3 | 4) => {
+            Some(true)
+        }
         (ConsumeCompilerInputs, 3) | (ConsumeCompilerProbe, 4) => Some(false),
         _ => None,
     }
@@ -206,6 +237,72 @@ pub(super) fn progress(
     Ok(())
 }
 
+// The original transaction authenticated this exact source, anchor and
+// demand. Only FileBytes may charge an acquisition for these templates.
+pub(super) fn source_progress(
+    guard: &mut NativeDemandAbortGuard<'_>,
+    need: &SourcePreparationNeeds,
+    scope: &source_service::SourceServiceScope,
+    index: usize,
+    bytes: bool,
+    completed: usize,
+) -> Result<(), NativeDemandSessionError> {
+    use slug_workspace_v2::NeedPathObservations;
+    let Some([key]) = need
+        .only_path_observations()
+        .map(NeedPathObservations::demands)
+    else {
+        return Err(refused("missing_compiler_template_path"));
+    };
+    let op = if bytes {
+        PathObservationOperation::FileBytes
+    } else {
+        PathObservationOperation::Lstat
+    };
+    let before = guard.command().path_observations.clone();
+    if !(5..=7).contains(&index)
+        || completed != 2 * (index - 5) + usize::from(bytes)
+        || !matches!(
+            key.namespace(),
+            PathObservationNamespace::Materialization(_)
+        )
+        || key.operation() != op
+        || *need != SourcePreparationNeeds::path(NeedPathObservations::singleton(key.clone()))
+        || before.get(key).is_some()
+    {
+        return Err(refused("unexpected_compiler_template_path"));
+    }
+    let mut expected = scope.snapshot();
+    if guard.progress(need)? != NativeDemandProgress::Paths {
+        return Err(refused("wrong_compiler_template_progress"));
+    }
+    let observed = &guard.command().path_observations;
+    if !extended(&before, observed, key) {
+        return Err(refused("wrong_compiler_template_delta"));
+    }
+    if bytes {
+        let Some(PathObservationResult::FileBytes(PathOperationResult::Present(body))) =
+            observed.get(key).map(Arc::as_ref)
+        else {
+            return Err(refused("missing_compiler_template_bytes"));
+        };
+        if !compiler_scripts::source_bytes(index, body) {
+            return Err(refused("changed_compiler_template_bytes"));
+        }
+        expected.source_attempts += 1;
+        expected.decoded_bytes += body.len() as u64;
+    }
+    let after = scope.snapshot();
+    eprintln!(
+        "SLUG_LOCKED_COMPILER_SOURCE index={index} bytes={bytes} attempts={}",
+        after.source_attempts
+    );
+    if !same_source_usage(expected, after) {
+        return Err(refused("wrong_compiler_template_charge"));
+    }
+    Ok(())
+}
+
 fn extended(
     before: &PathObservationEpoch,
     after: &PathObservationEpoch,
@@ -230,9 +327,14 @@ fn matches_operation(
         return matches_input(request.index(), request.operation(), source);
     }
     match (request.index(), request.operation()) {
-        (3 | 4, Operation::Execute(call)) => {
-            compiler_argv(call.argv())
-                && call.environment() == environment
+        (5..=7, operation) => compiler_scripts::matches(request.index(), operation, source),
+        (3 | 4 | 8, Operation::Execute(call)) => {
+            let argv = if request.index() == 8 {
+                linker_argv(call.argv(), slot.display_root())
+            } else {
+                compiler_argv(call.argv())
+            };
+            argv && call.environment() == environment
                 && call.overrides().is_empty()
                 && call.quiet()
                 && call.timeout_seconds() == 600
@@ -291,8 +393,62 @@ const LINKS: [(&str, &str); 2] = [
     ),
 ];
 
+// _find_linker_path uses str(ctx.path(...)) as its second argument.
+// This request is checked but never dispatched by the templates permit.
+fn linker_argv(argv: &[Argument], root: &NormalizedAbsolutePath) -> bool {
+    let input = root.as_path().join("tools/cpp/empty.cc");
+    matches!(argv, [
+        Argument::String(cc), Argument::String(path), Argument::String(output),
+        Argument::String(null), Argument::String(start), Argument::String(end),
+        Argument::String(linker), Argument::String(verbose)
+    ] if cc == "/usr/bin/gcc" && Some(path.as_str()) == input.to_str()
+        && output == "-o" && null == "/dev/null"
+        && start == "-Wl,--start-lib" && end == "-Wl,--end-lib"
+        && linker == "-fuse-ld=lld" && verbose == "-v")
+}
+
 fn compiler_argv(argv: &[Argument]) -> bool {
     matches!(argv, [Argument::String(bin), Argument::String(flag)] if bin == "/usr/bin/gcc" && flag == "-v")
+}
+
+#[test]
+fn locked_compiler_templates_require_exact_lld_request_on_original_root() {
+    let root = NormalizedAbsolutePath::new("/__slug_repositories__/cc").unwrap();
+    let words = [
+        "/usr/bin/gcc",
+        "/__slug_repositories__/cc/tools/cpp/empty.cc",
+        "-o",
+        "/dev/null",
+        "-Wl,--start-lib",
+        "-Wl,--end-lib",
+        "-fuse-ld=lld",
+        "-v",
+    ];
+    let args = words.map(|s| Argument::String(s.into()));
+    assert!(linker_argv(&args, &root));
+    assert!(!linker_argv(&args[..7], &root));
+    assert!(!linker_argv(
+        &args,
+        &NormalizedAbsolutePath::new("/another").unwrap()
+    ));
+    for i in 0..args.len() {
+        let mut changed = args.clone();
+        changed[i] = Argument::String("other".into());
+        assert!(!linker_argv(&changed, &root));
+    }
+    let mut typed = args;
+    typed[1] = Argument::Path(
+        slug_bzlmod_v2::HostRepositoryLabelPathValue::new(
+            NormalizedAbsolutePath::new(words[1]).unwrap(),
+            PathObservationNamespace::Host,
+        )
+        .unwrap(),
+    );
+    assert!(!linker_argv(&typed, &root));
+    assert_eq!(
+        serve_probe(ConfiguredGoal::ConsumeCompilerTemplates, 8),
+        None
+    );
 }
 
 #[test]
