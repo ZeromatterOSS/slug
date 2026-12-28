@@ -205,12 +205,13 @@ impl RepositoryEnvironmentRequestInputs {
 }
 
 /// The complete daemon-wire output surface admitted by configured query.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum CqueryOutput {
     Label,
     LabelKind,
     StarlarkLabel,
+    StarlarkFile { name: String, source: String },
     Graph,
 }
 
@@ -625,7 +626,7 @@ pub(crate) fn handle_request(daemon: &mut Daemon, request_json: &str) -> DaemonR
             if let Err(error) = validate_cquery_expression(
                 &request.expression,
                 request.include_implicit,
-                request.output,
+                &request.output,
             ) {
                 return DaemonResponse {
                     exit_code: 2,
@@ -682,7 +683,7 @@ fn validate_aquery_expression(
 fn validate_cquery_expression(
     expression: &str,
     include_implicit: bool,
-    output: CqueryOutput,
+    output: &CqueryOutput,
 ) -> Result<(), String> {
     let expression =
         slug_query_v2::QueryExpression::parse(expression).map_err(|error| error.to_string())?;
@@ -690,7 +691,7 @@ fn validate_cquery_expression(
     if expression.cquery_preactivation_deps_spec().is_some() && include_implicit {
         return Err("deps() requires --noimplicit_deps in this cquery".to_owned());
     }
-    if output == CqueryOutput::Graph {
+    if matches!(output, CqueryOutput::Graph) {
         let Some(_) = expression.cquery_preactivation_deps_spec() else {
             return Err("graph output requires a top-level deps() cquery expression".to_owned());
         };
@@ -863,7 +864,7 @@ pub fn send_cquery_request(
             expression: request.expression.clone(),
             include_implicit: request.include_implicit,
             include_tool: request.include_tool,
-            output: request.output,
+            output: request.output.clone(),
             configuration_overlay: request.configuration_overlay.clone(),
             distdirs: request.distdirs.clone(),
             bzlmod: request.bzlmod.clone(),
