@@ -138,6 +138,7 @@ pub(super) async fn invoke_repository_rule_with_label_paths(
                     key,
                     certificate,
                     address.clone(),
+                    input.workspace_context(),
                     mode,
                     observations,
                 )
@@ -215,9 +216,16 @@ pub(super) async fn invoke_repository_rule_with_label_paths(
                         observations,
                     ));
                 }
-                let (bytes, next_observations) =
-                    resolve_repository_source(ctx, key, certificate, &address, mode, observations)
-                        .await?;
+                let (bytes, next_observations) = resolve_repository_source(
+                    ctx,
+                    key,
+                    certificate,
+                    &address,
+                    input.workspace_context(),
+                    mode,
+                    observations,
+                )
+                .await?;
                 observations = next_observations;
                 prepared_sources.insert(address, bytes);
             }

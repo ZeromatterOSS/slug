@@ -413,63 +413,63 @@ async fn resolve_source_path(
         };
     }
     match mode {
-        HostRepositoryObservationMode::Legacy => match ctx
-            .compute(&ResolvedPathKey::new(namespace, requested_path))
-            .await
-        {
-            Ok(PathOutcome::Need(need)) => {
-                ControlFlow::Break(SourcePreparationOutcome::path_need(need))
-            }
-            Ok(PathOutcome::Complete(Ok(value))) => {
-                ControlFlow::Continue((value, PathObservationEpoch::empty()))
-            }
-            Ok(PathOutcome::Complete(Err(error))) => {
-                ControlFlow::Break(source_observation_complete(
-                    key,
-                    Err(HostRepositorySourceObservationErrorKind::Request(
-                        project_resolution_error(repo_relative_path, error),
-                    )),
-                    PathObservationEpoch::empty(),
-                ))
-            }
-            Err(error) => ControlFlow::Break(source_observation_complete(
-                key,
-                Err(HostRepositorySourceObservationErrorKind::RequestCompute(
-                    error.to_string().into(),
-                )),
-                PathObservationEpoch::empty(),
-            )),
-        },
-        HostRepositoryObservationMode::Observed => match ctx
-            .compute(&ResolvedPathObservationKey::new(namespace, requested_path))
-            .await
-        {
-            Ok(PathOutcome::Need(need)) => {
-                ControlFlow::Break(SourcePreparationOutcome::path_need(need))
-            }
-            Ok(PathOutcome::Complete(Err(error))) => {
-                ControlFlow::Break(SourcePreparationOutcome::Complete(Err(error)))
-            }
-            Ok(PathOutcome::Complete(Ok(value))) => match value.result() {
-                Ok(resolved) => {
-                    ControlFlow::Continue((resolved.clone(), value.observations().dupe()))
+        HostRepositoryObservationMode::Legacy => {
+            let route = ResolvedPathKey::new(namespace, requested_path);
+            match ctx.compute(&route).await {
+                Ok(PathOutcome::Need(need)) => ControlFlow::Break(
+                    SourcePreparationOutcome::path_need(route.prepare_file_read(need)),
+                ),
+                Ok(PathOutcome::Complete(Ok(value))) => {
+                    ControlFlow::Continue((value, PathObservationEpoch::empty()))
+                }
+                Ok(PathOutcome::Complete(Err(error))) => {
+                    ControlFlow::Break(source_observation_complete(
+                        key,
+                        Err(HostRepositorySourceObservationErrorKind::Request(
+                            project_resolution_error(repo_relative_path, error),
+                        )),
+                        PathObservationEpoch::empty(),
+                    ))
                 }
                 Err(error) => ControlFlow::Break(source_observation_complete(
                     key,
-                    Err(HostRepositorySourceObservationErrorKind::Request(
-                        project_resolution_error(repo_relative_path, error.clone()),
+                    Err(HostRepositorySourceObservationErrorKind::RequestCompute(
+                        error.to_string().into(),
                     )),
-                    value.observations().dupe(),
+                    PathObservationEpoch::empty(),
                 )),
-            },
-            Err(error) => ControlFlow::Break(source_observation_complete(
-                key,
-                Err(HostRepositorySourceObservationErrorKind::RequestCompute(
-                    error.to_string().into(),
+            }
+        }
+        HostRepositoryObservationMode::Observed => {
+            let route = ResolvedPathObservationKey::new(namespace, requested_path);
+            match ctx.compute(&route).await {
+                Ok(PathOutcome::Need(need)) => ControlFlow::Break(
+                    SourcePreparationOutcome::path_need(route.prepare_file_read(need)),
+                ),
+                Ok(PathOutcome::Complete(Err(error))) => {
+                    ControlFlow::Break(SourcePreparationOutcome::Complete(Err(error)))
+                }
+                Ok(PathOutcome::Complete(Ok(value))) => match value.result() {
+                    Ok(resolved) => {
+                        ControlFlow::Continue((resolved.clone(), value.observations().dupe()))
+                    }
+                    Err(error) => ControlFlow::Break(source_observation_complete(
+                        key,
+                        Err(HostRepositorySourceObservationErrorKind::Request(
+                            project_resolution_error(repo_relative_path, error.clone()),
+                        )),
+                        value.observations().dupe(),
+                    )),
+                },
+                Err(error) => ControlFlow::Break(source_observation_complete(
+                    key,
+                    Err(HostRepositorySourceObservationErrorKind::RequestCompute(
+                        error.to_string().into(),
+                    )),
+                    PathObservationEpoch::empty(),
                 )),
-                PathObservationEpoch::empty(),
-            )),
-        },
+            }
+        }
     }
 }
 

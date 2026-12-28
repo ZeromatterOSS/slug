@@ -18,6 +18,7 @@ pub(in crate::runtime) struct SelectedProcessSources {
     source_rows: Vec<super::source_snapshots::SourceSnapshotRow>,
     token: RepositorySessionToken,
     lease: u64,
+    request_lease: u64,
     scope: Arc<SourceServiceScope>,
     resources: Arc<RepositoryRootResources>,
     current_sources: Option<super::source_snapshots::SelectedSourceSnapshots>,
@@ -33,6 +34,7 @@ impl SelectedProcessSources {
         active: &dyn Fn() -> bool,
     ) -> Result<(), PhysicalRootError> {
         if self.lease != executor.lease()
+            || self.request_lease != executor.request_lease()
             || !Arc::ptr_eq(resources, &self.resources)
             || !Arc::ptr_eq(scope, &self.scope)
             || manifest.views().len() != self.rows.len() + self.source_rows.len()
@@ -78,14 +80,11 @@ impl SelectedProcessSources {
         Ok(())
     }
     pub(in crate::runtime) fn matches_data(&self, data: &Arc<NativeReadViewData>) -> bool {
-        if let Some(source) = data.source_root() {
-            return self.source_rows.iter().any(|row| {
-                Arc::ptr_eq(&row.root, source)
-                    && data
-                        .projection()
-                        .source_state()
-                        .is_some_and(|state| row.root.state().same_allocation(state))
-            });
+        if data.source_root().is_some() {
+            return self
+                .source_rows
+                .iter()
+                .any(|row| Arc::ptr_eq(&row.data, data));
         }
         self.rows.iter().any(|row| {
             match (&row.root, data.root(), data.projection().workspace_state()) {
@@ -129,6 +128,7 @@ impl SelectedProcessSources {
             .as_ref()
             .ok_or(PhysicalRootError::Reservation)?;
         if general.lease() != self.lease
+            || general.request_lease() != self.request_lease
             || !Arc::ptr_eq(general.resources(), &self.resources)
             || !Arc::ptr_eq(general.scope(), &self.scope)
         {
@@ -149,11 +149,11 @@ impl SelectedProcessSources {
             }
         }
         for row in &self.source_rows {
-            if row.root.reservation().lease() != self.lease
+            if row.root.reservation().request().lease() != self.request_lease
                 || !active
                     .source_snapshots
                     .iter()
-                    .any(|now| Arc::ptr_eq(&now.root, &row.root))
+                    .any(|now| Arc::ptr_eq(&now.data, &row.data))
             {
                 return Err(PhysicalRootError::Reservation);
             }
@@ -276,8 +276,7 @@ impl RepositoryMaterializer {
                         row.root.reservation().instance() == source.reservation().instance()
                     })
                     .ok_or(PhysicalRootError::Reservation)?;
-                row.root.check_origin(scope, &|| true)?;
-                if row.root.reservation().lease() != general.lease() {
+                if row.root.reservation().request().lease() != general.request_lease() {
                     return Err(PhysicalRootError::Reservation);
                 }
                 source_rows.push(row.clone());
@@ -288,6 +287,7 @@ impl RepositoryMaterializer {
                 source_rows,
                 token,
                 lease: general.lease(),
+                request_lease: general.request_lease(),
                 scope: scope.clone(),
                 resources: general.resources().clone(),
                 current_sources: None,
@@ -307,6 +307,8 @@ impl RepositoryMaterializer {
             }
         }
         for (row, declared) in snapshot.source_rows.iter().zip(declared_sources) {
+            self.source_row_current(token, row, scope)
+                .map_err(|_| PhysicalRootError::Reservation)?;
             if !comparison.source_state_equal(row.root.state(), declared)? {
                 return Err(PhysicalRootError::Reservation);
             }
@@ -479,75 +481,32 @@ impl RepositoryMaterializer {
             readers,
         )
         .map_err(|_| PhysicalRootError::Reservation)?;
-        // The full epoch authenticates every Source read. Only declarations
-        // from this writer may be used by the native link/mount controller.
-        let writer = request.reservation().lease();
-        let has_retired_source = declared_sources
-            .iter()
-            .any(|source| source.reservation().lease() != writer);
-        let _declaration_credit = if has_retired_source {
-            if matches!(
-                request.operation(),
-                slug_bzlmod_v2::RepositoryWorkspaceOperation::Execute(_)
-                    | slug_bzlmod_v2::RepositoryWorkspaceOperation::Symlink {
-                        source: Some(_),
-                        ..
-                    }
-            ) || declared_sources.len() > slug_bzlmod_v2::REPOSITORY_WORKSPACE_MAX_READ_VIEWS
-            {
-                return Err(PhysicalRootError::Reservation);
-            }
-            let credit = readers
-                .reserve(
-                    declared_sources.len()
-                        * std::mem::size_of::<slug_bzlmod_v2::RepositorySourceSnapshotState>(),
-                    0,
-                    0,
-                )
-                .map_err(|_| PhysicalRootError::Resource)?;
-            Some(credit)
-        } else {
-            None
-        };
-        let mut current_declarations = Vec::new();
-        let declared_sources = if has_retired_source {
-            current_declarations
-                .try_reserve_exact(declared_sources.len())
-                .map_err(|_| PhysicalRootError::Resource)?;
-            if current_declarations.capacity() > declared_sources.len() {
-                return Err(PhysicalRootError::Resource);
-            }
-            for declared in declared_sources {
-                if declared.reservation().lease() == writer {
-                    current_declarations.push(declared.clone());
-                } else if source_epoch
-                    .find(declared.reservation().request())
-                    .map_err(PhysicalRootError::Protocol)?
-                    != Some(declared)
-                {
-                    return Err(PhysicalRootError::Reservation);
-                }
-            }
-            current_declarations.as_slice()
-        } else {
-            declared_sources
-        };
-        let mut snapshot = self.selected_process_sources(
-            token,
-            selected,
-            results,
+        // Filesystem links use exact, guarded Source data from this request.
+        // Execute still selects its separate current-writer mount handles.
+        let mut snapshot =
+            self.selected_process_sources(token, selected, results, &[], scope, active)?;
+        let sources = current.links_for_workspace(
+            request.reservation(),
             declared_sources,
+            &snapshot.resources,
             scope,
             active,
         )?;
-        let sources =
-            command.source_links_for_declared(&snapshot, declared_sources, scope, active)?;
         snapshot.current_sources = Some(current);
         snapshot.recheck(self)?;
         let active = || active() && self.session_is_active(token);
+        let accepted_source = |request: &RepositoryWorkspaceRequest| {
+            self.workspace_body_source(token, request, &snapshot.resources, scope)
+        };
         let command = if command.can_project_pending_archive(&request)? {
             command.apply_projected_first_archive(
-                request, sources, runtime, distdirs, scope, &active,
+                request,
+                sources,
+                runtime,
+                distdirs,
+                scope,
+                &active,
+                accepted_source,
             )?
         } else {
             command.apply_with_sources(
@@ -557,22 +516,61 @@ impl RepositoryMaterializer {
                 distdirs,
                 scope,
                 &active,
-                |reservation| self.previous_final_bodies(token, reservation, &snapshot.resources),
+                accepted_source,
             )?
         };
         snapshot.recheck(self)?;
         Ok(command)
     }
 
-    fn previous_final_bodies(
+    fn workspace_body_source(
         &self,
         token: RepositorySessionToken,
-        reservation: &Arc<RepositoryWorkspaceReservation>,
+        request: &RepositoryWorkspaceRequest,
         resources: &Arc<RepositoryRootResources>,
+        scope: &Arc<SourceServiceScope>,
     ) -> Result<Option<AcceptedFinalBodySource>, PhysicalRootError> {
-        Ok(self
+        let reservation = request.reservation();
+        if let Some(prior) = self
             .previous_final_root(token, reservation)?
-            .and_then(|root| root.accepted_final_body_source(reservation, resources)))
+            .and_then(|root| root.accepted_final_body_source(reservation, resources))
+        {
+            return Ok(Some(prior));
+        }
+        let slug_bzlmod_v2::RepositoryWorkspaceOperation::Archive(archive) = request.operation()
+        else {
+            return Ok(None);
+        };
+        if archive.expected_sha256().is_none() {
+            return Ok(None);
+        }
+        let state = self
+            .state
+            .lock()
+            .map_err(|_| PhysicalRootError::Reservation)?;
+        let active =
+            matching_validated_active(&state, token).map_err(|_| PhysicalRootError::Reservation)?;
+        let general = active
+            .general
+            .as_ref()
+            .ok_or(PhysicalRootError::Reservation)?;
+        if !Arc::ptr_eq(scope, general.scope())
+            || !Arc::ptr_eq(resources, general.resources())
+            || general.lease() != reservation.lease()
+        {
+            return Err(PhysicalRootError::Reservation);
+        }
+        Ok(active.provisional_roots.iter().find_map(|row| {
+            let (
+                RetainedRootOwner::Physical(root),
+                RepositoryMaterializationKind::GeneralWorkspace(publication),
+                Some(_),
+            ) = (&row.root, &row.request.kind, &row.guard)
+            else {
+                return None;
+            };
+            root.published_archive_body_source(publication, reservation, resources, archive)
+        }))
     }
 
     pub(super) fn previous_final_root(

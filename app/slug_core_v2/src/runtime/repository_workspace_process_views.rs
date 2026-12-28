@@ -141,104 +141,14 @@ impl RepositoryWorkspaceCommand {
         }))
     }
 
-    pub(in crate::runtime) fn source_links_for_declared(
-        &self,
-        snapshot: &SelectedProcessSources,
-        declared: &[slug_bzlmod_v2::RepositorySourceSnapshotState],
-        scope: &Arc<SourceServiceScope>,
-        active: &dyn Fn() -> bool,
-    ) -> Result<Arc<SourceLinkSet>, PhysicalRootError> {
-        self.check_scope(scope, active)?;
-        if declared.len() > 128 {
-            return Err(PhysicalRootError::Resource);
-        }
-        // The borrowed scan allocates nothing. A comparison memo may retain
-        // foreign states only after their complete allocation guard is admitted.
-        let mut foreign = 0usize;
-        for state in declared {
-            let slot = self
-                .source_slots
-                .iter()
-                .find(|slot| slot.reservation.instance() == state.reservation().instance())
-                .ok_or(PhysicalRootError::Reservation)?;
-            let retained = slot
-                .process_view
-                .as_ref()
-                .ok_or(PhysicalRootError::Reservation)?;
-            let canonical = retained
-                .data
-                .projection()
-                .source_state()
-                .ok_or(PhysicalRootError::Reservation)?;
-            if !canonical.same_allocation(state) {
-                foreign = add(
-                    foreign,
-                    state
-                        .retained_storage_bytes()
-                        .map_err(PhysicalRootError::Protocol)?,
-                )?;
-            }
-        }
-        let _foreign = self.resources.reserve(foreign, 0, 0)?;
-        let _selection = self.resources.reserve(
-            add(
-                4096,
-                declared
-                    .len()
-                    .checked_mul(2 * std::mem::size_of::<Arc<NativeReadViewData>>())
-                    .ok_or(PhysicalRootError::Resource)?,
-            )?,
-            0,
-            0,
-        )?;
-        let mut comparison = ViewComparison::new(&self.resources, scope, active)?;
-        let mut owners = Vec::with_capacity(declared.len());
-        for state in declared {
-            self.check_scope(scope, active)?;
-            let slot = self
-                .source_slots
-                .iter()
-                .find(|slot| slot.reservation.instance() == state.reservation().instance())
-                .ok_or(PhysicalRootError::Reservation)?;
-            let retained = slot
-                .process_view
-                .as_ref()
-                .ok_or(PhysicalRootError::Reservation)?;
-            let canonical = retained
-                .data
-                .projection()
-                .source_state()
-                .ok_or(PhysicalRootError::Reservation)?;
-            if !snapshot.matches_data(&retained.data)
-                || !comparison.source_state_equal(state, canonical)?
-                || !Arc::ptr_eq(
-                    retained.view.domain(),
-                    self.mount_domain
-                        .as_ref()
-                        .ok_or(PhysicalRootError::Reservation)?,
-                )
-            {
-                return Err(PhysicalRootError::Reservation);
-            }
-            let source = retained
-                .data
-                .source_root()
-                .ok_or(PhysicalRootError::Reservation)?;
-            source.check_origin(scope, active)?;
-            if !Arc::ptr_eq(&source.resources, &self.resources) {
-                return Err(PhysicalRootError::Reservation);
-            }
-            owners.push(retained.data.clone());
-        }
-        SourceLinkSet::new(&owners, &self.resources, scope, active)
-    }
     fn process_view_slot(
         &self,
         projection: &slug_bzlmod_v2::RepositoryWorkspaceReadView,
     ) -> Result<ProcessViewSlot, PhysicalRootError> {
         if let Some(state) = projection.source_state() {
             return self
-                .source_slots
+                .source_views
+                .slots
                 .iter()
                 .position(|slot| &slot.reservation == state.reservation())
                 .map(ProcessViewSlot::Source)
@@ -256,19 +166,19 @@ impl RepositoryWorkspaceCommand {
     fn process_view_at(&self, slot: ProcessViewSlot) -> Option<&RetainedProcessView> {
         match slot {
             ProcessViewSlot::Workspace(i) => self.finalized[i].process_view.as_ref(),
-            ProcessViewSlot::Source(i) => self.source_slots[i].process_view.as_ref(),
+            ProcessViewSlot::Source(i) => self.source_views.slots[i].process_view.as_ref(),
         }
     }
     fn take_process_view(&mut self, slot: ProcessViewSlot) -> Option<RetainedProcessView> {
         match slot {
             ProcessViewSlot::Workspace(i) => self.finalized[i].process_view.take(),
-            ProcessViewSlot::Source(i) => self.source_slots[i].process_view.take(),
+            ProcessViewSlot::Source(i) => self.source_views.slots[i].process_view.take(),
         }
     }
     fn set_process_view(&mut self, slot: ProcessViewSlot, view: RetainedProcessView) {
         match slot {
             ProcessViewSlot::Workspace(i) => self.finalized[i].process_view = Some(view),
-            ProcessViewSlot::Source(i) => self.source_slots[i].process_view = Some(view),
+            ProcessViewSlot::Source(i) => self.source_views.slots[i].process_view = Some(view),
         }
     }
     pub(in crate::runtime::repository_physical_root) fn install_process_view(
@@ -287,8 +197,7 @@ impl RepositoryWorkspaceCommand {
             || self.roots[slot].pending_claim.is_some()
             || view.instance() != reservation.instance()
             || view.root_identity() != sealed.root().identity
-            || !Arc::ptr_eq(
-                view.domain(),
+            || !view.in_domain(
                 self.mount_domain
                     .as_ref()
                     .ok_or(PhysicalRootError::Reservation)?,
@@ -388,6 +297,7 @@ impl RepositoryWorkspaceCommand {
             0,
         )?;
         let mut indices = Vec::with_capacity(count);
+        let mut source_data = Vec::with_capacity(count);
         let mut canonical_bytes = incoming
             .request
             .body_covered_storage_partition()
@@ -400,16 +310,13 @@ impl RepositoryWorkspaceCommand {
                 .ok_or(PhysicalRootError::Reservation)?;
             if controller.data.projection().repo_spec() != projection.repo_spec()
                 || !sources.matches_data(&controller.data)
-                || !Arc::ptr_eq(
-                    controller.view.domain(),
-                    self.mount_domain
-                        .as_ref()
-                        .ok_or(PhysicalRootError::Reservation)?,
-                )
             {
                 return Err(PhysicalRootError::Reservation);
             }
             indices.push(index);
+            if let ProcessViewSlot::Source(_) = index {
+                source_data.push(controller.data.clone());
+            }
             canonical_bytes = add(
                 canonical_bytes,
                 controller
@@ -449,18 +356,23 @@ impl RepositoryWorkspaceCommand {
             .clone()
             .with_read_views(manifest)
             .map_err(PhysicalRootError::Protocol)?;
+        let dependencies = self
+            .source_dependencies
+            .merge(&source_data, &self.resources)?;
         let covered = CoveredWorkspaceRequest::from_canonical_with_bodies(
             request,
-            self.source_dependencies.clone(),
+            dependencies.clone(),
             &self.resources,
             incoming.bodies,
             scope,
             active,
         )?;
+        self.source_dependencies = dependencies;
         if let RepositoryWorkspaceOperation::Execute(execute) = covered.operation() {
             let sources = SourceLinkSet::from_views(
                 covered.dependencies(),
                 execute.read_views().views(),
+                covered.request().reservation().request_lease(),
                 &self.resources,
                 scope,
                 active,
@@ -491,8 +403,8 @@ impl RepositoryWorkspaceCommand {
         {
             return Ok(SelectedExecuteDecision::Replay(self));
         }
-        // Full admission and construction credits precede the infallible local
-        // checkout. The command is exclusive, so there is no token mutex/race.
+        // The command exclusively owns the tokens. A staged Source binds
+        // here, after validating the exact actor data and Execute manifest.
         let executor = progress.builder.identity;
         let domain = self
             .mount_domain
@@ -502,10 +414,15 @@ impl RepositoryWorkspaceCommand {
         let resources = self.resources.clone();
         let scope = scope.clone();
         let mut pairs = Vec::with_capacity(count);
+        let observer = self.retirement_observer();
         for index in indices {
-            let retained = self
+            let mut retained = self
                 .take_process_view(index)
                 .expect("validated exclusive controller");
+            retained
+                .view
+                .bind_to_writer(&domain, &observer, &scope, active)
+                .map_err(PhysicalRootError::mount)?;
             pairs.push((retained.view, retained.data));
         }
         let batch = NativeViewBatch::new(
@@ -549,8 +466,7 @@ impl RepositoryWorkspaceCommand {
             if self.process_view_at(slot).is_some()
                 || view.instance() != data.projection().instance()
                 || view.root_identity() != data.identity()
-                || !Arc::ptr_eq(
-                    view.domain(),
+                || !view.in_domain(
                     self.mount_domain
                         .as_ref()
                         .ok_or(PhysicalRootError::Reservation)?,

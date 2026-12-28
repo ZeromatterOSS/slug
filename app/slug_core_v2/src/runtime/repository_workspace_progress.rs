@@ -416,6 +416,7 @@ impl RepositoryWorkspaceProgress {
         self.link_sources = Some(SourceLinkSet::from_views(
             request.dependencies(),
             views,
+            request.request().reservation().request_lease(),
             &self.builder.resources,
             scope,
             active,

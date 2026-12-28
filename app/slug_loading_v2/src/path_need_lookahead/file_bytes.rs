@@ -328,7 +328,7 @@ fn byte_candidate(need: &SourcePreparationNeeds) -> Option<Candidate<'_>> {
     if control_bytes > MAX_METADATA {
         return None;
     }
-    let mut path_bytes = paths.anchored_file_read_storage_bytes();
+    let mut path_bytes = paths.file_read_storage_bytes();
     for demand in paths.demands() {
         if demand.operation() != PathObservationOperation::FileBytes
             || demand.path().as_path().as_os_str().len() > MAX_PATH

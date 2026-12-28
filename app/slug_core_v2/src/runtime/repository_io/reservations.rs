@@ -452,7 +452,14 @@ impl RepositoryMaterializer {
         &self,
         token: RepositorySessionToken,
         retired: crate::runtime::repository_physical_root::RetiredWorkspaceStage,
-    ) -> Result<(Arc<SourceServiceScope>, u64), RepositorySessionError> {
+    ) -> Result<
+        (
+            Arc<SourceServiceScope>,
+            u64,
+            crate::runtime::repository_physical_root::StagedSourceViews,
+        ),
+        RepositorySessionError,
+    > {
         let previous = retired.scope();
         self.check_command_scope(token, previous)?;
         if self.source_scope.is_some() {
@@ -503,17 +510,11 @@ impl RepositoryMaterializer {
                     return Err(refusal());
                 }
             }
-            let current_sources = || {
-                active
+            if active.source_snapshots.len() != retired.sources().len()
+                || !active
                     .source_snapshots
                     .iter()
-                    .filter(|row| row.root.reservation().lease() == retired.lease())
-            };
-            if current_sources().count() != retired.sources().len()
-                || retired
-                    .sources()
-                    .iter()
-                    .any(|root| !current_sources().any(|row| Arc::ptr_eq(root, &row.root)))
+                    .all(|row| retired.sources().any(|data| Arc::ptr_eq(data, &row.data)))
             {
                 return Err(refusal());
             }
@@ -530,7 +531,7 @@ impl RepositoryMaterializer {
         };
         drop(slots);
         drop(credit);
-        Ok((next, lease))
+        Ok((next, lease, retired.into_sources()))
     }
 
     pub(in crate::runtime) fn reserve_workspace(
@@ -600,7 +601,7 @@ impl RepositoryMaterializer {
             general.limits.stage.max_roots(),
         )?;
         let reservation = Arc::new(
-            RepositoryWorkspaceReservation::new(
+            RepositoryWorkspaceReservation::for_writer(
                 self.workspace.clone(),
                 key.owner().clone(),
                 key.repository().clone(),
@@ -609,6 +610,7 @@ impl RepositoryMaterializer {
                 claim.display.clone(),
                 instance,
                 general.lease,
+                general.request_lease,
                 general.limits.stage,
             )
             .map_err(|_| refusal())?,
@@ -744,6 +746,32 @@ impl RepositoryMaterializer {
         // borrowed original scope without recursively locking the actor.
         source_service::check_identity(Some(&general.scope), Some(scope))
             .map_err(RepositorySessionError::SourceService)?;
+        #[cfg(test)]
+        {
+            use slug_bzlmod_v2::RepositoryWorkspaceNode;
+            let mut distinct = std::collections::HashSet::new();
+            let mut logical = 0;
+            let mut native = 0;
+            let mut raw = 0;
+            for entry in realization.final_state().entries() {
+                if let RepositoryWorkspaceNode::File(body) = entry.node()
+                    && distinct.insert(body.allocation_identity())
+                {
+                    logical += body.len();
+                    native += body.native_storage_bytes();
+                    if body.raw_arc().is_some() {
+                        raw += body.native_storage_bytes();
+                    }
+                }
+            }
+            if native >= 1024 * 1024 {
+                eprintln!(
+                    "COLD_ADOPTED repo={} logical={logical} native={native} raw={raw} bank={}",
+                    request.id.canonical_repo.as_str(),
+                    general.resources.snapshot().retained_bytes,
+                );
+            }
+        }
         // Only now disarm the receipt. Every earlier refusal drops actual root
         // and immutable payload before its complete guard, outside the mutex.
         let (request, root, credit) = sealed.into_parts();

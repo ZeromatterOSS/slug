@@ -89,18 +89,22 @@ fn append(
 #[derive(Clone, Debug, Allocative)]
 struct Consumer {
     projection: RepositoryWorkspaceTranscriptProjection,
+    scoped: bool,
     #[allocative(skip)]
     counter: Arc<AtomicUsize>,
 }
 impl PartialEq for Consumer {
     fn eq(&self, other: &Self) -> bool {
-        self.projection == other.projection && Arc::ptr_eq(&self.counter, &other.counter)
+        self.scoped == other.scoped
+            && self.projection == other.projection
+            && Arc::ptr_eq(&self.counter, &other.counter)
     }
 }
 impl Eq for Consumer {}
 impl Hash for Consumer {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.projection.hash(state);
+        self.scoped.hash(state);
         Arc::as_ptr(&self.counter).hash(state);
     }
 }
@@ -114,6 +118,12 @@ impl Key for Consumer {
     type Value = Result<Arc<RepositoryWorkspaceTranscriptObservation>, RepositoryWorkspaceError>;
     async fn compute(&self, ctx: &mut DiceComputations, _: &CancellationContext) -> Self::Value {
         self.counter.fetch_add(1, Ordering::Relaxed);
+        if self.scoped {
+            return RepositoryWorkspaceContextInputKey::new(workspace())
+                .observe_transcript(ctx, &self.projection.demand)
+                .await
+                .map_err(|error| error.downcast().expect("typed workspace refusal"));
+        }
         let opaque = ctx
             .compute_opaque(&RepositoryWorkspaceEpochKey::new(workspace()))
             .await
@@ -136,6 +146,7 @@ async fn opaque_transcript_cutoff_preserves_presence_own_append_and_freshness() 
     let counter = Arc::new(AtomicUsize::new(0));
     let key = Consumer {
         projection: RepositoryWorkspaceTranscriptProjection::new(demand(&a)),
+        scoped: false,
         counter: counter.clone(),
     };
     let base_key = RepositoryWorkspaceEpochKey::new(workspace());
@@ -479,19 +490,62 @@ async fn staged_archive_replay_binds_transcript_and_materialization_to_one_reque
         Some(&RepositoryWorkspaceError::ForeignReservation),
     );
 
+    let published = Consumer {
+        projection: RepositoryWorkspaceTranscriptProjection::new(demand(&first)),
+        scoped: true,
+        counter: Arc::new(AtomicUsize::new(0)),
+    };
+    let live = Consumer {
+        projection: RepositoryWorkspaceTranscriptProjection::new(demand(&second)),
+        scoped: true,
+        counter: Arc::new(AtomicUsize::new(0)),
+    };
+    let original_publication = transaction.compute(&published).await.unwrap().unwrap();
+    assert!(original_publication.is_published());
+    assert_eq!(original_publication.context().lease(), 7);
+    let live_observation = transaction.compute(&live).await.unwrap().unwrap();
+    assert!(!live_observation.is_published());
+    assert_eq!(live_observation.context().lease(), 8);
+
+    let mut update = transaction.into_updater();
+    context_key
+        .clone()
+        .stage(
+            &mut update,
+            RepositoryWorkspaceContextInput::Scoped(RepositoryWorkspaceContext::from_stage(
+                &epoch(9),
+                &origin,
+            )),
+        )
+        .unwrap();
+    let mut transaction = update.commit().await;
+    let same_publication = transaction.compute(&published).await.unwrap().unwrap();
+    assert!(Arc::ptr_eq(&same_publication, &original_publication));
+    assert_eq!(published.counter.load(Ordering::Relaxed), 1);
+    assert_eq!(
+        transaction.compute(&live).await.unwrap(),
+        Err(RepositoryWorkspaceError::ForeignReservation),
+    );
+    assert_eq!(live.counter.load(Ordering::Relaxed), 2);
+
     let mut update = transaction.into_updater();
     context_key
         .clone()
         .stage(
             &mut update,
             RepositoryWorkspaceContextInput::Scoped(RepositoryWorkspaceContext::from_epoch(
-                &epoch(9),
+                &epoch(10),
                 &workspace(),
             )),
         )
         .unwrap();
     let mut transaction = update.commit().await;
     let context = context_key.observe(&mut transaction).await.unwrap();
+    assert_eq!(
+        transaction.compute(&published).await.unwrap(),
+        Err(RepositoryWorkspaceError::ForeignReservation),
+    );
+    assert_eq!(published.counter.load(Ordering::Relaxed), 2);
     assert!(matches!(
         context.transcript(&mut transaction, &demand(&first)).await,
         Err(error) if error.downcast_ref() == Some(&RepositoryWorkspaceError::ForeignReservation)

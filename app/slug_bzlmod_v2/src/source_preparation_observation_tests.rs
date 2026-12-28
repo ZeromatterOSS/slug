@@ -9277,27 +9277,24 @@ async fn observed_selected_graph_mixed_horizon_fixed_point_matches_legacy() {
             reg,
         ]
     );
-    let observed_events = discovered_eventful(&tracker);
+    let mut observed_events = discovered_eventful(&tracker);
     assert_eq!(observed_events.len(), 3);
     assert!(observed_events[0]
         .0
         .starts_with("bzlmod-observed-host-root-module-file:"));
-    assert_eq!(
-        observed_events[1].0,
-        observed_discovered_key("reg", "1").to_string()
-    );
-    assert_eq!(
-        observed_events[2].0,
-        observed_discovered_key("dep", "").to_string()
-    );
     assert!(observed_events[0].1.events().is_empty());
+    // The dependency list above is ordered. Independent child activations can
+    // finish in either order, so compare their events by owner.
+    observed_events[1..].sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(observed_events[1].0, observed_discovered_key("dep", "").to_string());
+    assert_eq!(observed_events[2].0, observed_discovered_key("reg", "1").to_string());
     assert!(matches!(
         observed_events[1].1.events(),
-        [EvaluationEvent::StarlarkPrint { text, .. }] if text == "registry"
+        [EvaluationEvent::StarlarkPrint { text, .. }] if text == "local"
     ));
     assert!(matches!(
         observed_events[2].1.events(),
-        [EvaluationEvent::StarlarkPrint { text, .. }] if text == "local"
+        [EvaluationEvent::StarlarkPrint { text, .. }] if text == "registry"
     ));
     assert!(tracker.batches.lock().unwrap().iter().all(
         |(owner, _, batch)| owner != &key.to_string() || batch.is_none()
@@ -9349,11 +9346,12 @@ async fn observed_selected_graph_mixed_horizon_fixed_point_matches_legacy() {
             legacy_reg.clone(),
         ]
     );
-    let legacy_events = discovered_eventful(&tracker);
+    let mut legacy_events = discovered_eventful(&tracker);
     assert_eq!(legacy_events.len(), 3);
     assert!(legacy_events[0].0.starts_with("root-module-evaluation:"));
-    assert_eq!(legacy_events[1].0, legacy_reg);
-    assert_eq!(legacy_events[2].0, legacy_dep);
+    legacy_events[1..].sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(legacy_events[1].0, legacy_dep);
+    assert_eq!(legacy_events[2].0, legacy_reg);
     assert_eq!(
         discovered_event_values(&legacy_events),
         discovered_event_values(&observed_events)

@@ -213,11 +213,11 @@ fn generation_with_adoption_spec(
             &crate::runtime::ArchiveDistdirPolicy::default(),
             scope,
             &|| true,
-            |reservation| {
+            |request| {
                 Ok(prior.and_then(|prior| {
                     prior
                         .clone()
-                        .accepted_final_body_source(reservation, resources)
+                        .accepted_final_body_source(request.reservation(), resources)
                 }))
             },
         )

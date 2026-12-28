@@ -315,12 +315,12 @@ fn run_case(id: u64, inputs: &[&ArchiveInput], overflow: Option<&str>) {
     assert_eq!(
         facts(fd),
         Facts {
-            bytes: TINY_ARCHIVE_BYTES,
+            bytes: MIN_ARCHIVE_BYTES,
             inodes: 8192,
             ..with_link
         }
     );
-    assert_eq!(bank.snapshot().backing_bytes, TINY_ARCHIVE_BYTES);
+    assert_eq!(bank.snapshot().backing_bytes, MIN_ARCHIVE_BYTES);
     let state = sealed.root().state();
     let link = state.entry("member-link").unwrap().node();
     assert!(

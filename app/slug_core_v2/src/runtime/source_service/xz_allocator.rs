@@ -103,6 +103,10 @@ impl CallbackState {
         {
             Ok(credit) => credit,
             Err(_) => {
+                #[cfg(test)]
+                if layout.size() >= 1024 * 1024 {
+                    eprintln!("COLD_XZ_REFUSAL payload={payload} layout={}", layout.size());
+                }
                 counts.failure = Some(Failure::Allocation);
                 return std::ptr::null_mut();
             }

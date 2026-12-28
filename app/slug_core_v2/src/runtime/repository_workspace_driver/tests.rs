@@ -767,16 +767,22 @@ fn native_original_starlark_uses_general_needs_normal_records_and_same_root_adop
 #[test]
 #[ignore = "installed native archive helper and original configured graph across acquisition scopes"]
 fn configured_original_archives_replay_across_acquisition_stages() {
-    assert_configured_workspace_stage(false);
+    assert_configured_workspace_stage(false, false);
+}
+
+#[test]
+#[ignore = "installed native archive helper and sealed body coverage across writer scopes"]
+fn configured_staged_archives_share_verified_pinned_bodies() {
+    assert_configured_workspace_stage(false, true);
 }
 
 #[test]
 #[ignore = "installed Process finalization and Source-linked configured replay across writer scopes"]
 fn configured_completed_process_replays_with_source_dependencies() {
-    assert_configured_workspace_stage(true);
+    assert_configured_workspace_stage(true, false);
 }
 
-fn assert_configured_workspace_stage(process: bool) {
+fn assert_configured_workspace_stage(process: bool, shared_archive: bool) {
     use std::fs;
     use std::num::NonZeroUsize;
 
@@ -798,13 +804,18 @@ fn assert_configured_workspace_stage(process: bool) {
             ("payload", b"first"),
         ],
     );
-    let second_sha = write_archive(
-        &second,
-        &[
-            ("BUILD.bazel", b"exports_files(['payload'])\n"),
-            ("payload", b"second"),
-        ],
-    );
+    let second_sha = if shared_archive {
+        fs::copy(&first, &second).unwrap();
+        first_sha.clone()
+    } else {
+        write_archive(
+            &second,
+            &[
+                ("BUILD.bazel", b"exports_files(['payload'])\n"),
+                ("payload", b"second"),
+            ],
+        )
+    };
     let first_url = url::Url::from_file_path(first).unwrap();
     let second_url = url::Url::from_file_path(&second).unwrap();
     let process_steps = if process {
@@ -813,6 +824,14 @@ fn assert_configured_workspace_stage(process: bool) {
     result = ctx.execute(["/usr/bin/python3", "-c", "import pathlib,sys; pathlib.Path('process-output').write_text(pathlib.Path('linked-source').read_text()); print('completed stage process'); sys.exit(7)"], quiet=False)
     if result.return_code != 7: fail("expected recorded nonzero exit")
     ctx.file("BUILD.bazel", "exports_files(['process-output','linked-source'])\n")
+"#
+    } else {
+        ""
+    };
+    let successor_process_steps = if process {
+        r#"
+    result = ctx.execute(["/usr/bin/python3", "-c", "import pathlib,sys; pathlib.Path('process-output').write_text(pathlib.Path('linked-successor').read_text()); print('completed successor process'); sys.exit(7)"], quiet=False)
+    if result.return_code != 7: fail("expected recorded successor exit")
 "#
     } else {
         ""
@@ -827,7 +846,10 @@ def _first(ctx):
 def _second(ctx):
     ctx.download_and_extract("{second_url}", sha256="{second_sha}", type="tar.xz")
     ctx.file("original-path", str(ctx.path("payload")))
+    ctx.symlink(ctx.path(Label("//data:second.txt")), "linked-successor")
+    ctx.file("linked-source-bytes", ctx.read("linked-successor"))
     ctx.file("source-bytes", ctx.read(Label("//data:second.txt")))
+{successor_process_steps}
 first = repository_rule(implementation=_first)
 second = repository_rule(implementation=_second)
 def _extension(ctx):
@@ -889,7 +911,29 @@ ext = module_extension(implementation=_extension)
             CommandConfigurationOverlay::new(Arc::from([])),
         )
     };
+    let archive_bytes = fs::metadata(&second).unwrap().len();
+    let archive_work = crate::runtime::repository_archive_checksum::work_for_test::begin();
     let accepted = cquery().unwrap_or_else(|error| panic!("configured archive replay: {error:#?}"));
+    let archive_work = {
+        let snapshot = archive_work.snapshot();
+        drop(archive_work);
+        snapshot
+    };
+    if shared_archive {
+        assert_eq!(
+            archive_work.hashed + archive_work.verified,
+            2 * archive_bytes
+        );
+        assert_eq!(
+            archive_work.copied, archive_bytes,
+            "the successor must verify its input without copying it into a new capture"
+        );
+    }
+    drop(
+        resources
+            .enable_archive_replay(1)
+            .expect("request retired replay"),
+    );
     let evaluation = accepted.terminal_for_test().as_ref().as_ref().unwrap();
     assert!(evaluation.analyses().count() >= 3);
     let prior = runtime
@@ -900,13 +944,40 @@ ext = module_extension(implementation=_extension)
         .accepted
         .clone();
     let mut leases = Vec::new();
+    let mut payloads = Vec::new();
     let mut source_values = Vec::new();
     let mut process_count = 0;
+    let mut staged_link_count = 0;
     for request in prior.selected.repository_requests() {
         let RepositoryMaterializationKind::GeneralWorkspace(realization) = &request.kind else {
             continue;
         };
         let state = realization.final_state();
+        if let Some(link) = state.entry("linked-successor") {
+            let slug_bzlmod_v2::RepositoryWorkspaceNode::Link(target) = link.node() else {
+                panic!("expected a retained Source symlink");
+            };
+            let [source] = state.source_bindings() else {
+                panic!("expected the exact symlink Source");
+            };
+            assert_ne!(source.lease(), realization.reservation().lease());
+            assert_eq!(
+                source.display_root().as_path().join("data/second.txt"),
+                std::path::Path::new(target.as_str())
+            );
+            assert!(matches!(
+                state.entry("linked-source-bytes").unwrap().node(),
+                slug_bzlmod_v2::RepositoryWorkspaceNode::File(body)
+                    if body.equals_slice(b"read by successor writer")
+            ));
+            staged_link_count += 1;
+        }
+        let slug_bzlmod_v2::RepositoryWorkspaceNode::File(payload) =
+            state.entry("payload").unwrap().node()
+        else {
+            panic!("expected the original archive payload");
+        };
+        payloads.push(payload);
         let marker = state.entry("original-path").unwrap();
         let slug_bzlmod_v2::RepositoryWorkspaceNode::File(body) = marker.node() else {
             panic!("expected the original marker file");
@@ -953,7 +1024,16 @@ ext = module_extension(implementation=_extension)
                 );
                 assert_eq!(state.source_bindings().len(), 1);
                 assert_eq!(result.return_code(), 7);
-                assert_eq!(result.stdout(), b"completed stage process\n");
+                let staged = state.entry("linked-successor").is_some();
+                let (stdout, expected_body): (&[u8], &[u8]) = if staged {
+                    (
+                        b"completed successor process\n",
+                        b"read by successor writer",
+                    )
+                } else {
+                    (b"completed stage process\n", b"read by first writer")
+                };
+                assert_eq!(result.stdout(), stdout);
                 let slug_bzlmod_v2::RepositoryWorkspaceNode::File(body) =
                     state.entry("process-output").unwrap().node()
                 else {
@@ -961,15 +1041,17 @@ ext = module_extension(implementation=_extension)
                 };
                 let mut bytes = vec![0; body.len()];
                 assert!(body.copy_into(0, &mut bytes));
-                assert_eq!(bytes, b"read by first writer");
+                assert_eq!(bytes, expected_body);
             }
         }
     }
-    assert_eq!(process_count, usize::from(process));
+    assert_eq!(process_count, 2 * usize::from(process));
+    assert_eq!(staged_link_count, 1);
     assert_eq!(
         accepted.batches_for_test().iter().flat_map(|batch| batch.events()).filter(|event| {
             matches!(event, slug_events_v2::EvaluationEvent::RepositoryExecuteOutput { stdout, .. }
-                if stdout.as_ref() == b"completed stage process\n")
+                if stdout.as_ref() == b"completed stage process\n"
+                    || stdout.as_ref() == b"completed successor process\n")
         }).count(),
         process_count,
     );
@@ -977,6 +1059,12 @@ ext = module_extension(implementation=_extension)
     assert_ne!(
         leases[0], leases[1],
         "configured closure must span two writer stages"
+    );
+    assert_eq!(payloads.len(), 2);
+    assert_eq!(
+        payloads[0].ptr_eq(payloads[1]),
+        shared_archive,
+        "only a verified identical archive should share body storage"
     );
     source_values.sort_unstable();
     assert_eq!(
@@ -1014,6 +1102,11 @@ ext = module_extension(implementation=_extension)
         matches!(&error, CqueryCommandError::Infrastructure(message)
             if message.contains("generated archive") && message.contains("SHA-256 SRI mismatch")),
         "{error:?}"
+    );
+    drop(
+        resources
+            .enable_archive_replay(1)
+            .expect("rollback retired replay"),
     );
     let state = runtime.native_demand_sessions.state.lock().unwrap();
     assert!(matches!(state.phase, NativeDemandLeasePhase::Idle));

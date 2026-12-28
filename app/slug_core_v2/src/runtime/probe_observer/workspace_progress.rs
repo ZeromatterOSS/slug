@@ -34,6 +34,9 @@ pub(crate) enum Stage {
     SourceFinalize,
     SourcePostReap,
     SourceAdoption,
+    WriterHandoff,
+    FinalizeWorkspace,
+    AdoptWorkspace,
 }
 
 #[derive(Clone, Copy)]
@@ -65,7 +68,7 @@ impl Stage {
     }
 }
 
-const LABELS: [&str; 23] = [
+const LABELS: [&str; 26] = [
     "preflight",
     "reserve_and_initialize",
     "source_snapshot",
@@ -89,6 +92,9 @@ const LABELS: [&str; 23] = [
     "source_finalize",
     "source_post_reap",
     "source_adoption",
+    "writer_handoff",
+    "finalize_workspace",
+    "adopt_workspace",
 ];
 
 #[derive(Clone, Copy)]
@@ -130,6 +136,9 @@ impl BackingInventory {
     }
 }
 
+// Ten byte quotas paired with either inode quota.
+const CLOSED_ARCHIVE_QUOTA_ROWS: usize = 10 * 2;
+
 #[derive(Default)]
 pub(super) struct Totals {
     // Two independent outcomes per stage. Column pairs are calls and wall ns.
@@ -141,7 +150,7 @@ pub(super) struct Totals {
     last_backing_refusal: Option<[u64; 3]>,
     last_retained_refusal: Option<[usize; 3]>,
     backing_inventory: Option<BackingInventory>,
-    closed_archive_quotas: [Option<(u32, u32, u64, u64)>; 12],
+    closed_archive_quotas: [Option<(u32, u32, u32, u32)>; CLOSED_ARCHIVE_QUOTA_ROWS],
 }
 
 impl Totals {
@@ -507,7 +516,8 @@ fn workspace_progress_report_is_bounded_at_maximum_counts() {
             }); 4],
             complete: false,
         }),
-        closed_archive_quotas: [Some((u32::MAX, u32::MAX, u64::MAX, u64::MAX)); 12],
+        closed_archive_quotas: [Some((u32::MAX, u32::MAX, u32::MAX, u32::MAX));
+            CLOSED_ARCHIVE_QUOTA_ROWS],
     }
     .report();
     assert!(json!({"workspace_progress": report}).to_string().len() < REPORT_BYTES);

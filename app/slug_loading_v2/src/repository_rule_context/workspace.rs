@@ -55,6 +55,9 @@ impl WorkspaceInput {
             bindings: SmallMap::new(),
         })
     }
+    pub(super) fn context(&self) -> &Arc<slug_bzlmod_v2::RepositoryWorkspaceContext> {
+        self.observed.context()
+    }
     pub(super) fn with_bindings(
         mut self,
         bindings: bindings::PreparedRepositoryWorkspaceBindings,
@@ -197,6 +200,9 @@ impl WorkspaceReplay {
         request: Arc<slug_bzlmod_v2::RepositoryWorkspaceRequest>,
         tail: Vec<RepositoryWorkspaceOperation>,
     ) -> Result<Arc<RepositoryWorkspaceOperationDemand>, RepositoryRuleInvocationError> {
+        if self.input.observed.is_published() {
+            return Err(RepositoryRuleInvocationError::WorkspaceReplay);
+        }
         let demand = RepositoryWorkspaceOperationDemand::new_with_source_context(
             request,
             self.declarations

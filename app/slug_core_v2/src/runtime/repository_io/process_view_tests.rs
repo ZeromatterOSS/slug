@@ -27,7 +27,7 @@ use crate::runtime::repository_physical_root::SourceLinkSet;
 
 const ARCHIVE: u64 = 2 * 1024 * 1024 * 1024;
 const PROCESS: u64 = 64 * 1024 * 1024;
-const SEALED_TINY_ARCHIVE: u64 = 8 * 1024 * 1024;
+const SEALED_MIN_ARCHIVE: u64 = 256 * 1024;
 const SEALED_MEDIUM_ARCHIVE: u64 = 256 * 1024 * 1024;
 struct Fixture {
     actor: RepositoryMaterializer,
@@ -186,6 +186,7 @@ impl Fixture {
                         &crate::runtime::ArchiveDistdirPolicy::default(),
                         &scope,
                         &|| true,
+                        |_| Ok(None),
                     )
                     .unwrap();
             } else {
@@ -309,6 +310,7 @@ impl Fixture {
                     &crate::runtime::ArchiveDistdirPolicy::default(),
                     &scope,
                     &|| true,
+                    |_| Ok(None),
                 )
                 .unwrap();
         } else {
@@ -336,7 +338,7 @@ impl Fixture {
             source_quota: if !overlay && large {
                 SEALED_MEDIUM_ARCHIVE
             } else {
-                SEALED_TINY_ARCHIVE
+                SEALED_MIN_ARCHIVE
             },
             executor_quota: if layered_executor {
                 PROCESS - 4096
@@ -624,7 +626,7 @@ fn native_archive_stage_reads_exact_prior_generation_under_successor_scope() {
     assert_eq!(scope.snapshot().source_attempts, 1);
     assert_eq!(scope.remaining(attempts), Ok(0));
     let retired = first.retire_workspace_stage(&active).unwrap();
-    let (second_scope, second_lease) = actor.advance_workspace_stage(token, retired).unwrap();
+    let (second_scope, second_lease, _) = actor.advance_workspace_stage(token, retired).unwrap();
     assert_ne!(lease, second_lease);
     assert_eq!(scope.work_deadline(), second_scope.work_deadline());
     assert_eq!(
@@ -643,7 +645,7 @@ fn native_archive_stage_reads_exact_prior_generation_under_successor_scope() {
     let (second, second_request, _, second_demand, second_path) =
         initialize("second", 1, &second_scope, second_lease);
     let retired = second.retire_workspace_stage(&active).unwrap();
-    let (third_scope, third_lease) = actor.advance_workspace_stage(token, retired).unwrap();
+    let (third_scope, third_lease, _) = actor.advance_workspace_stage(token, retired).unwrap();
     assert_ne!(second_lease, third_lease);
     assert_eq!(second_scope.snapshot().source_attempts, 1);
     assert_eq!(third_scope.snapshot().source_attempts, 0);
@@ -855,7 +857,7 @@ fn native_selected_execute_records_replays_and_retains_data_after_controller_dro
         RepositoryMaterializationResultEpoch::new(fixture.actor.workspace().clone(), []).unwrap();
     assert_eq!(
         fixture.bank.snapshot().backing_bytes,
-        SEALED_MEDIUM_ARCHIVE + SEALED_TINY_ARCHIVE + PROCESS,
+        SEALED_MEDIUM_ARCHIVE + SEALED_MIN_ARCHIVE + PROCESS,
         "B's native history keeps both sealed Archive source roots after their rows and controllers retire"
     );
     assert_eq!(

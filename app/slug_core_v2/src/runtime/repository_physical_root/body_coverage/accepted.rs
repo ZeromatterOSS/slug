@@ -1,5 +1,6 @@
 //! Reuse a credited immutable body after verifying a fresh rooted file.
 //! A different repository can contribute only a proved pinned archive emission.
+use std::num::NonZeroUsize;
 use std::path::Path;
 
 use slug_bzlmod_v2::GeneratedRepositoryArchiveEffect;
@@ -38,13 +39,41 @@ impl RepositoryPhysicalRoot {
         scope: &Arc<SourceServiceScope>,
         archive: &GeneratedRepositoryArchiveEffect,
     ) -> Option<AcceptedFinalBodySource> {
+        if !Arc::ptr_eq(&self.origin_scope, scope) || self.reservation().lease() != current.lease()
+        {
+            return None;
+        }
+        self.archive_body_source(current, resources, archive)
+    }
+
+    /// The materializer selects the exact provisional publication in the active
+    /// request. This projects only file allocation coverage from its sealed state.
+    pub(in crate::runtime) fn published_archive_body_source(
+        self: &Arc<Self>,
+        publication: &RepositoryWorkspaceRealization,
+        current: &Arc<RepositoryWorkspaceReservation>,
+        resources: &Arc<RepositoryRootResources>,
+        archive: &GeneratedRepositoryArchiveEffect,
+    ) -> Option<AcceptedFinalBodySource> {
+        if publication.reservation() != self.reservation()
+            || !Arc::ptr_eq(publication.final_state(), self.state())
+        {
+            return None;
+        }
+        self.archive_body_source(current, resources, archive)
+    }
+
+    fn archive_body_source(
+        self: &Arc<Self>,
+        current: &Arc<RepositoryWorkspaceReservation>,
+        resources: &Arc<RepositoryRootResources>,
+        archive: &GeneratedRepositoryArchiveEffect,
+    ) -> Option<AcceptedFinalBodySource> {
         let prior = self.reservation();
         let digest = archive.expected_sha256()?;
         if self._body_coverage.is_none()
             || !Arc::ptr_eq(&self.resources, resources)
-            || !Arc::ptr_eq(&self.origin_scope, scope)
             || prior.workspace() != current.workspace()
-            || prior.lease() != current.lease()
             || prior.repository() == current.repository()
             || prior.instance() == current.instance()
         {
@@ -84,7 +113,10 @@ pub(in crate::runtime::repository_physical_root) struct AcceptedBodyComparison<'
 
 #[derive(Clone, Copy)]
 enum ComparisonSource<'a> {
-    Final(&'a AcceptedFinalBodySource),
+    Final {
+        source: &'a AcceptedFinalBodySource,
+        projected_input: Option<NonZeroUsize>,
+    },
     #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
     Projected {
         state: &'a RepositoryWorkspaceState,
@@ -106,7 +138,41 @@ impl AcceptedFinalBodySource {
             return Err(PhysicalRootError::Reservation);
         }
         Ok(AcceptedBodyComparison {
-            source: ComparisonSource::Final(self),
+            source: ComparisonSource::Final {
+                source: self,
+                projected_input: None,
+            },
+            compared,
+        })
+    }
+
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    pub(in crate::runtime::repository_physical_root) fn compare_projected_with<'a>(
+        &'a self,
+        current: &Arc<RepositoryWorkspaceReservation>,
+        archive: &GeneratedRepositoryArchiveEffect,
+        digest: [u8; 32],
+        compared: &'a mut usize,
+    ) -> Result<AcceptedBodyComparison<'a>, PhysicalRootError> {
+        if self.current.as_ref() != current.as_ref() || archive.expected_sha256() != Some(digest) {
+            return Err(PhysicalRootError::Reservation);
+        }
+        let projected_input = if self.archive_only {
+            Some(
+                self.prior
+                    .archive_emission_origins
+                    .as_ref()
+                    .and_then(|origins| origins.input(archive, digest))
+                    .ok_or(PhysicalRootError::Reservation)?,
+            )
+        } else {
+            None
+        };
+        Ok(AcceptedBodyComparison {
+            source: ComparisonSource::Final {
+                source: self,
+                projected_input,
+            },
             compared,
         })
     }
@@ -119,7 +185,7 @@ impl AcceptedBodyComparison<'_> {
         digest: [u8; 32],
     ) -> Option<archive_emission::ArchiveEmissions> {
         match self.source {
-            ComparisonSource::Final(source) => {
+            ComparisonSource::Final { source, .. } => {
                 archive_emission::ArchiveEmissions::new(&source.prior, archive, digest)
             }
             #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
@@ -132,7 +198,7 @@ impl AcceptedBodyComparison<'_> {
         transcript: &mut RepositoryWorkspaceTranscript,
     ) {
         match self.source {
-            ComparisonSource::Final(source) => {
+            ComparisonSource::Final { source, .. } => {
                 if !source.archive_only
                     && source.current.as_ref() == transcript.reservation().as_ref()
                     && let Some(prior) = &source.prior.pinned_archive_content_identity
@@ -161,11 +227,23 @@ impl AcceptedBodyComparison<'_> {
             return Ok(None);
         };
         let (state, proved_emission) = match self.source {
-            ComparisonSource::Final(source) => {
+            ComparisonSource::Final {
+                source,
+                projected_input,
+            } => {
                 let prior = &source.prior;
-                let proved = emissions.is_some_and(|proof| proof.covers(prior, text, framed));
+                let proved = projected_input.is_none()
+                    && emissions.is_some_and(|proof| proof.covers(prior, text, framed));
                 if source.archive_only && !proved {
-                    return Ok(None);
+                    let member = projected_input.and_then(|input| {
+                        prior
+                            .archive_emission_origins
+                            .as_ref()?
+                            .member(prior.state(), input, text)
+                    });
+                    if member.is_none() {
+                        return Ok(None);
+                    }
                 }
                 (prior.state().as_ref(), proved)
             }
@@ -192,7 +270,7 @@ impl AcceptedBodyComparison<'_> {
         *self.compared = next;
         candidates.ledger.origin.check(active)?;
         let lease = match self.source {
-            ComparisonSource::Final(source) => source
+            ComparisonSource::Final { source, .. } => source
                 .prior
                 ._body_coverage
                 .as_ref()

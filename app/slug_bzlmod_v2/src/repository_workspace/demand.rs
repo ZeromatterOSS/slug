@@ -182,7 +182,7 @@ impl RepositoryWorkspaceOperationDemand {
         selected: Arc<[RepositoryMaterializationEpochEntry]>,
         prefix_source_states: Arc<[crate::RepositorySourceSnapshotState]>,
     ) -> Result<Self, RepositoryWorkspaceError> {
-        let lease = request.reservation().lease();
+        let lease = request.reservation().request_lease();
         Self::with_request_sources(request, selected, prefix_source_states, lease)
     }
 
@@ -195,6 +195,7 @@ impl RepositoryWorkspaceOperationDemand {
     ) -> Result<Self, RepositoryWorkspaceError> {
         if request.reservation().workspace() != context.workspace()
             || request.reservation().lease() != context.lease()
+            || request.reservation().request_lease() != context.request_lease()
         {
             return Err(RepositoryWorkspaceError::ForeignReservation);
         }
@@ -280,20 +281,11 @@ impl RepositoryWorkspaceOperationDemand {
                 }
             }
         }
-        let uses_native_source_view = matches!(
-            request.operation(),
-            RepositoryWorkspaceOperation::Execute(_)
-                | RepositoryWorkspaceOperation::Symlink {
-                    source: Some(_),
-                    ..
-                }
-        );
         for (index, state) in prefix_source_states.iter().enumerate() {
             let source = state.reservation();
             state.retained_storage_bytes()?;
             if source.workspace() != executor.workspace()
                 || source.request().lease() != source_request_lease
-                || (uses_native_source_view && source.lease() != executor.lease())
                 || source.repository() == executor.repository()
                 || source.instance() == executor.instance()
                 || overlaps(

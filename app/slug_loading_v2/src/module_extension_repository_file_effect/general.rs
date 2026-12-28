@@ -1,6 +1,5 @@
 //! Original-evaluation fences and immutable reservation binding.
 use slug_bzlmod_v2::RepositoryWorkspaceContextInputKey;
-use slug_bzlmod_v2::RepositoryWorkspaceContextObservation;
 use slug_bzlmod_v2::RepositoryWorkspaceExecutionPolicy;
 use slug_bzlmod_v2::RepositoryWorkspaceExecutionPolicyKey;
 use slug_bzlmod_v2::RepositoryWorkspaceReservationDemand;
@@ -12,7 +11,7 @@ use super::*;
 pub(super) async fn fence(
     ctx: &mut DiceComputations<'_>,
     key: &HostSelectedRepositoryFileEffectKey,
-) -> Result<Option<RepositoryWorkspaceContextObservation>, EffectDriver> {
+) -> Result<Option<RepositoryWorkspaceContextInputKey>, EffectDriver> {
     let fail = |message: String| {
         complete_effect_error(
             HostSelectedRepositoryFileEffectError::Compute(message.into()),
@@ -28,16 +27,14 @@ pub(super) async fn fence(
     if policy == RepositoryWorkspaceExecutionPolicy::Disabled {
         return Ok(None);
     }
-    RepositoryWorkspaceContextInputKey::new(key.workspace.dupe())
-        .observe(ctx)
-        .await
-        .map(Some)
-        .map_err(|e| fail(e.to_string()))
+    Ok(Some(RepositoryWorkspaceContextInputKey::new(
+        key.workspace.dupe(),
+    )))
 }
 pub(super) async fn reservation(
     ctx: &mut DiceComputations<'_>,
     key: &HostSelectedRepositoryFileEffectKey,
-    context: &RepositoryWorkspaceContextObservation,
+    context: &RepositoryWorkspaceContextInputKey,
     certificate: &Arc<HostSelectedExtensionOwnerCertificate>,
     repository: &HostInstantiatedModuleExtensionRepository,
     observations: &PathObservationEpoch,
@@ -66,7 +63,7 @@ pub(super) async fn reservation(
     })
     .map_err(|e| fail(e.to_string()))?;
     let observed = context
-        .transcript(ctx, &demand)
+        .observe_transcript(ctx, &demand)
         .await
         .map_err(|e| fail(e.to_string()))?;
     if observed.transcript().is_none() {

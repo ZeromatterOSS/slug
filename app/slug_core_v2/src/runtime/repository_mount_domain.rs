@@ -8,6 +8,7 @@ pub(in crate::runtime::repository_physical_root) struct NativeMountDomain {
     namespace: File,
     identity: NamespaceIdentity,
     lease: u64,
+    request_lease: u64,
     scope: Arc<SourceServiceScope>,
     resources: Arc<RepositoryRootResources>,
     // Namespace descriptor and scope payload retire before their allowance.
@@ -42,6 +43,7 @@ impl NativeMountDomain {
             namespace,
             identity: clone.namespace,
             lease: reservation.lease(),
+            request_lease: reservation.request().lease(),
             scope: scope.clone(),
             resources: resources.clone(),
             _credit: credit,
@@ -59,6 +61,7 @@ impl NativeMountDomain {
         self.check_scope(scope, active)?;
         if reservation.workspace() != self.scope.workspace()
             || reservation.lease() != self.lease
+            || reservation.request().lease() != self.request_lease
             || !Arc::ptr_eq(resources, &self.resources)
         {
             return Err(MountLeaseError::Request);
@@ -83,6 +86,7 @@ impl NativeMountDomain {
             namespace,
             identity: seed.clone.namespace,
             lease: root.reservation.lease(),
+            request_lease: root.reservation.request_lease(),
             scope: scope.clone(),
             resources: root.resources.clone(),
             _credit: credit,
@@ -113,6 +117,7 @@ impl NativeMountDomain {
     ) -> Result<(), MountLeaseError> {
         self.check_scope(scope, active)?;
         if reservation.lease() != self.lease
+            || reservation.request_lease() != self.request_lease
             || reservation.workspace() != self.scope.workspace()
             || !Arc::ptr_eq(resources, &self.resources)
         {
@@ -152,13 +157,23 @@ impl NativeMountDomain {
     pub(in crate::runtime::repository_physical_root) fn borrow_namespace(&self) -> BorrowedFd<'_> {
         self.namespace.as_fd()
     }
-    pub(super) fn namespace_identity(&self) -> NamespaceIdentity {
-        self.identity
-    }
-    /// Caller prepays the returned FD before duplicating it. No data owner has
-    /// access to this private setup-only method.
+    /// The caller prepays the duplicate descriptor.
     pub(super) fn duplicate_namespace(&self) -> Result<File, MountLeaseError> {
         duplicate_namespace(&self.namespace)
+    }
+
+    pub(super) fn check_source_view(
+        &self,
+        root: &super::super::source::RepositorySourceRoot,
+        scope: &Arc<SourceServiceScope>,
+        active: &dyn Fn() -> bool,
+    ) -> Result<(), MountLeaseError> {
+        self.check_scope(scope, active)?;
+        if !Arc::ptr_eq(&root.resources, &self.resources) {
+            return Err(MountLeaseError::Request);
+        }
+        root.check_workspace_data(self.request_lease, scope, active)?;
+        Ok(())
     }
 }
 fn duplicate_namespace(input: &File) -> Result<File, MountLeaseError> {

@@ -40,9 +40,9 @@ impl NativeReadViewData {
         &self.projection
     }
     pub(in crate::runtime) fn from_source(
-        sealed: &source::SealedSourceSnapshot,
+        root: Arc<source::RepositorySourceRoot>,
     ) -> Result<Arc<Self>, PhysicalRootError> {
-        let projection = RepositoryWorkspaceReadView::from_source(sealed.state().clone())
+        let projection = RepositoryWorkspaceReadView::from_source(root.state().clone())
             .map_err(PhysicalRootError::Protocol)?;
         let bytes = add(
             arc_bytes::<Self>()?,
@@ -51,10 +51,10 @@ impl NativeReadViewData {
                 .map_err(PhysicalRootError::Protocol)?
                 .owned_bytes(),
         )?;
-        let credit = sealed.root().resources.reserve(bytes, 0, 0)?;
+        let credit = root.resources.reserve(bytes, 0, 0)?;
         Ok(Arc::new(Self {
             projection,
-            root: ReadViewRoot::Source(sealed.root().clone()),
+            root: ReadViewRoot::Source(root),
             _credit: credit,
         }))
     }

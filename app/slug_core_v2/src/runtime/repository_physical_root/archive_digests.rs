@@ -2,6 +2,7 @@
 
 use std::fmt;
 use std::mem::size_of;
+use std::path::Path;
 
 use slug_workspace_v2::FileContentDigest;
 use slug_workspace_v2::PathObservationResult;
@@ -91,6 +92,37 @@ impl ArchiveDigestReceipts {
 }
 
 impl RepositoryPhysicalRoot {
+    /// Only an exact regular member of this sealed, read-only backing can
+    /// lend the digest from its consuming seal or a later framed observation.
+    pub(in crate::runtime) fn archive_image_digest(
+        &self,
+        relative: &Path,
+        current: &libc::stat,
+    ) -> Option<FileContentDigest> {
+        if self.mode != RepositoryWorkspaceMode::Archive
+            || self.frozen_archive_quota.is_none()
+            || !self.state.source_bindings().is_empty()
+        {
+            return None;
+        }
+        let (entry, body, _) = self.canonical_file(relative.to_str()?)?;
+        if body.raw_arc().is_some() {
+            return None;
+        }
+        let evidence = self.archive_digests.lock().ok()?.get(entry)?;
+        let digest = match evidence {
+            ArchiveFileEvidence::Sealed(frame) if frame.matches(current) => frame.digest(),
+            ArchiveFileEvidence::Observed(receipt)
+                if receipt.matches_file(receipt.digest(), current) =>
+            {
+                receipt.digest()
+            }
+            _ => return None,
+        };
+        mount_lease::readonly::validate_flags(self.validated_backing_flags().ok()?).ok()?;
+        Some(digest)
+    }
+
     /// The complete prior byte comparison also verifies the canonical body.
     pub(super) fn observed_archive_digest(&self, path: &str) -> Option<FileContentDigest> {
         let (entry, _, _) = self.canonical_file(path)?;

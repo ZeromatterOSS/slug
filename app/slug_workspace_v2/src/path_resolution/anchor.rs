@@ -260,7 +260,21 @@ impl AnchoredResolvedPathKey {
         observe: impl FnMut(&PathObservationDemand) -> Result<PathObservationResult, E>,
         before_work: impl FnMut(usize) -> Result<(), E>,
     ) -> Result<Result<ResolvedPath, AnchoredPathResolutionError>, E> {
-        work::resolve(self, observe, before_work)
+        Ok(work::resolve(
+            self.anchor.namespace(),
+            &self.logical_path,
+            Some(&self.anchor),
+            observe,
+            before_work,
+        )?
+        .map_err(|failure| match failure {
+            work::ResolutionFailure::Path(cause) => {
+                anchored_error(&self.anchor, &self.logical_path, cause)
+            }
+            work::ResolutionFailure::Allocation => {
+                AnchoredPathResolutionError::WorkingStorageRefused
+            }
+        }))
     }
 
     pub fn resolve_sync<E>(

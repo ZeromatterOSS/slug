@@ -122,6 +122,7 @@ pub struct RepositoryWorkspaceReservation {
     display_root: NormalizedAbsolutePath,
     instance: PathObservationInstanceId,
     lease: u64,
+    request_lease: u64,
     limits: RepositoryWorkspaceRetentionLimits,
 }
 
@@ -136,6 +137,7 @@ impl fmt::Debug for RepositoryWorkspaceReservation {
             .field("display_root", &self.display_root)
             .field("instance", &self.instance)
             .field("lease", &self.lease)
+            .field("request_lease", &self.request_lease)
             .field("limits", &self.limits)
             .finish()
     }
@@ -151,6 +153,7 @@ impl Hash for RepositoryWorkspaceReservation {
         self.display_root.hash(state);
         self.instance.hash(state);
         self.lease.hash(state);
+        self.request_lease.hash(state);
         self.limits.hash(state);
     }
 }
@@ -168,8 +171,37 @@ impl RepositoryWorkspaceReservation {
         lease: u64,
         limits: RepositoryWorkspaceRetentionLimits,
     ) -> Result<Self, RepositoryWorkspaceError> {
+        Self::for_writer(
+            workspace,
+            owner,
+            repository,
+            ordinal,
+            expected_repo_spec,
+            display_root,
+            instance,
+            lease,
+            lease,
+            limits,
+        )
+    }
+
+    #[doc(hidden)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn for_writer(
+        workspace: NormalizedAbsolutePath,
+        owner: Arc<HostSelectedExtensionOwner>,
+        repository: CanonicalRepoName,
+        ordinal: usize,
+        expected_repo_spec: Arc<RepoSpec>,
+        display_root: NormalizedAbsolutePath,
+        instance: PathObservationInstanceId,
+        lease: u64,
+        request_lease: u64,
+        limits: RepositoryWorkspaceRetentionLimits,
+    ) -> Result<Self, RepositoryWorkspaceError> {
         if instance.value() == 0
             || lease == 0
+            || request_lease == 0
             || repository.is_root()
             || display_root.as_path().parent().is_none()
             || display_root
@@ -189,6 +221,7 @@ impl RepositoryWorkspaceReservation {
             display_root,
             instance,
             lease,
+            request_lease,
             limits,
         })
     }
@@ -215,6 +248,9 @@ impl RepositoryWorkspaceReservation {
     }
     pub fn lease(&self) -> u64 {
         self.lease
+    }
+    pub fn request_lease(&self) -> u64 {
+        self.request_lease
     }
     pub fn limits(&self) -> RepositoryWorkspaceRetentionLimits {
         self.limits
