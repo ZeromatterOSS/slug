@@ -10,8 +10,8 @@ Make REAPI the primary and routine execution boundary for Slug V2.
   `Execute`, output materialization, and evidence logging.
 - BuildBuddy for hosted developer checks, managed NativeLink for local
   bootstrap and regression runs, and actiond for local VM conformance.
-- direct-local execution only for narrowly scoped debugging, never as parity
-  proof.
+- isolate any direct-local debugging from the ordinary Build route. Require
+  zero direct-local actions for [bootstrap execution and replay](bootstrap-readiness.md#delivery-order).
 - remote cache identity as `ActionDigest -> ActionResult`.
 - no Slug-local sandbox implementation until the post-aquery execution/cache
   gate is stable.

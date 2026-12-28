@@ -25,6 +25,39 @@ classification and discriminating semantic action comparisons.
 - A separately invented Slug query language or a command-owned mock analysis
   graph.
 
+## Versioned compatibility
+
+Bazel 9+ is the product target. [Stage 1](01-compliance-oracle-harness.md#canonical-bazel-9-baseline)
+pins **9.2.0**, source `8220c6198837d5c13d53fea211cf3282aa12408a`, for
+all current acceptance decisions. Treat each release as a set of named,
+tested surfaces. Never imply compatibility with every later release.
+
+1. **Lock the baseline.** For the affected fixture record source and binary
+   pins, bundled tools, platform, flags, rules and lock inputs, command,
+   comparison mode, relevant upstream tests and active classification.
+   Capture refusal and diagnostics as well as success. Regenerate only
+   affected evidence. Keep the current tests green throughout.
+2. **Probe the next release separately.** A useful first candidate is
+   9.3.2, the version in [Blaze's pin](https://github.com/liamwarfield/blaze/blob/7a3fb98fc999f7c8b04e4c2addc5486c757a808d/UPSTREAM.json).
+   Verify its binary and matching source independently. Use isolated
+   installs, output roots, repository state and fixtures. Start with a
+   version/default flag probe, extension resolution and mapping, configured
+   toolchain selection, one deferred Args action and a tiny remote build.
+   Run the same fixtures on 9.2.0. Record flag acceptance, exit, diagnostics,
+   ordered output, graph, parameter bytes and REAPI field differences.
+3. **Classify each delta.** Unchanged behavior shares a test. For changed,
+   added or removed behavior, reduce the difference to a fixture and assign
+   one semantic owner. Explicitly defer anything unmodeled. If two versions
+   must coexist, track affected semantics (including `native.bazel_version`,
+   defaults and bundled content where observed) in request inputs and DICE
+   dependencies. Test old/new/old in one daemon and against fresh results.
+   Require exact command and input digests before sharing action hits.
+   Never use an installed Bazel to choose semantics at runtime.
+4. **Promote deliberately.** Update the Stage 1 pin, fixture provenance,
+   root pin and affected acceptance rows together only after review. Keep
+   exact, Slug-native and unsupported lists per tested release. Apply the
+   same process to the next major version. This probe is outside M7A.
+
 ## Current status and command dependency order
 
 M3/M4 and bounded FileWrite M5 are accepted. Preserve those slices and use
@@ -284,6 +317,26 @@ These are post-conformance Slug extensions, not Bazel parity gates. They may be
 scheduled only after the exact underlying query/configuration/action/execution
 facts are accepted and their Stage 2/6/7 prerequisites are present.
 
+#### First opt-in experiments
+
+Schedule in M7B, after M8 and the cache library. Start with a read-only
+answer to “why did this target recompute or refuse?” on one configured
+target. Reuse the [bounded activation sample](zabel-adoption-roadmap.md#buck2)
+and accepted dependency deltas. Show the first supported cause, its
+revision and the affected producer. Say “unknown” on missing evidence.
+Use an unused edit, a selected toolchain edit, a refusal and restoration
+to verify the attribution against an independent mutation log. Keep that
+log out of the implementation. Next try a single watched query.
+
+For both trials, compare ordinary and opt-in runs, including cancellation,
+with separate diagnostic output. Require identical accepted results,
+invalidation, action/cache identities and publication. Redact private input,
+cap events and report truncation. With the option off, retain no trace
+buffers, tasks or extra edges. Drop the trial on incorrect attribution,
+observable semantic change, unbounded retention or measurable default-path
+regression. A future experiment that **changes** build semantics needs
+its own tracked identity and cache isolation review before execution.
+
 #### Explain and provenance output
 
 Add a machine-readable core with a concise text renderer that can answer:
@@ -349,16 +402,69 @@ when their command/ruleset surface is admitted. A real-workspace mismatch must
 first become a focused repo-owned fixture. Stress success never upgrades an
 unsupported compatibility surface by itself.
 
-For demonstrated hot paths, use the plan-authoring performance discipline:
-exact output/RPC invariants, alternating control/candidate runs, predetermined
-thresholds, instructions, cycles, wall time, and RSS. Keep a compact ledger of
-accepted and rejected experiments. Do not replace `starlark-rust` with Zabel's
-runtime; use its call-order fixture themes and measurement method to optimize
-the retained Rust engine or Slug Host boundaries only when profiles identify
-them.
+#### Matched command comparisons
 
-This section does not change the active M7 packet, make watch a Bazel-exact
-claim, or authorize a command implementation without a separate packet.
+Keep two verdicts. The existing bootstrap ceilings are elapsed time
+**≤10×** Bazel in each cold and retained lane and completed-command peak
+RSS **≤1.25×** Bazel. They are bring-up limits. For a **performance win**
+use the following proposed product target, fixed before collecting results.
+Report each lane even when it loses.
+
+- Start with a small public fixture, then the default Linux opt/nightly
+  `//app/slug_cli_v2:slug` closure. Measure `query`, `cquery` and `aquery`
+  over `deps(//app/slug_cli_v2:slug)` with the same output format per pair,
+  then `build //app/slug_cli_v2:slug`. Only compare admitted surfaces. For
+  build use [ordinary substitution](10-bazel-build-and-bootstrap.md#ordinary-command-substitution)
+  and the same managed NativeLink setup. Refusal, timeout, missing outputs
+  or incompatible profiles leave a comparison open.
+- Pin revision, CPU allocation, OS, workers, memory, flags, locks, environment,
+  filesystem, input bytes and network policy. Use optimized Slug, release
+  Bazel, normal daemon startup and no probes. Give both tools isolated but
+  equivalent cache states. Separate offline preseeded inputs from network
+  fetches, and label OS page-cache state. Restore each trial's initial
+  state outside the timer. Never compare a retained server with batch mode.
+- Time from client launch through final output and exit. Sample the maximum
+  **simultaneous** sum of RSS for client, daemon and their local children,
+  with the same sampler and interval. Record shared-page double counting
+  and check PSS or cgroup memory separately where possible. Record idle
+  post-drain memory. Keep worker and CAS costs separate and equally scoped.
+  Report output counts and hashes, actions, RPCs, hits, transferred bytes,
+  elapsed time, CPU, instructions and cycles when available. Preserve exact
+  result and action comparisons outside timing.
+- Run separate trials for fresh server and roots, retained no-op, relevant
+  edit, irrelevant edit and restore. For Build separate forced worker
+  misses, warm unchanged outputs and cleared-output cache restoration.
+  Verify the expected RPC outcome in each case. Keep initialization and
+  warm-up commands identical. Follow [Blaze's mutation and retention
+  approach](zabel-adoption-roadmap.md#blaze) for a correctness stress test.
+- Estimate host noise first with matched same-binary repeats. Use a noise
+  band of the larger of 3% and median absolute relative difference between
+  matched repeats for each metric. Alternate A/B/B/A and B/A/A/B blocks,
+  A = Bazel, B = Slug. Start with two blocks. For a win require at least
+  five blocks with both orders represented. Pair adjacent runs within a
+  block and compute Slug/Bazel for each pair. Require median elapsed
+  ratio ≤0.90 and improvement greater than noise, at least 80% of pairs
+  faster, median peak RSS ratio ≤1.00 and stable retained memory. After
+  warm-up, compare the first and last quarter of edit/restore cycles
+  at the same drained state. Investigate growth beyond noise. A rising
+  count of live obsolete generations blocks a win even if RSS is flat.
+  Publish raw pairs and ranges. A noisy or undersampled result stays
+  inconclusive. A small sample cannot establish tail latency.
+- Claim a win only for the named workload and state. Require wins on both
+  cold and retained workloads and no regression beyond noise on the other
+  declared workloads before a general performance claim. A speed win on
+  one lane cannot offset a correctness failure, memory leak or missing lane.
+
+#### Selecting one optimization
+
+For an internal change compare Slug baseline and candidate using the
+same controls. State the hot phase, primary metric, predicted saving,
+invariants and rejection threshold first. Use a separate diagnostic run
+for [DICE and layout attribution](zabel-adoption-roadmap.md#current-donor-leads).
+Choose one producer and one variable. Confirm a local gain survives the
+complete command, including publication and release. Record the measurements
+and keep or revert the candidate as a unit. Do not retune a failed threshold
+after measurement. Preserve `starlark-rust` and existing semantic owners.
 
 ## Exact Test Criteria
 

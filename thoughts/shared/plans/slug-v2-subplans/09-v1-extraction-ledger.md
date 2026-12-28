@@ -1,5 +1,15 @@
 # Stage 9: V1 Extraction Ledger
 
+## December 2026 donor disposition
+
+[Zabel, Buck2 and Blaze](zabel-adoption-roadmap.md#current-donor-leads) supply
+measurement methods, test designs and producer boundaries. No new code
+extraction is selected. Keep the existing Buck2 DICE and utility owners.
+The [layout screen](bootstrap-review-2026-12-28.md#memory-screens) rules
+out a new packed archive index for the measured table. Reopen only on a
+different measured workload. Record any future extraction under the
+[existing rule](#extraction-rule) with its specific source and license.
+
 ## WP425 rooted repository consumers
 
 Path demand rows reuse `Arc`, `Dupe` and `Allocative`. The payload layout follows

@@ -2,13 +2,17 @@
 
 ## Canonical Status
 
-This plan owns milestone priority and acceptance state. The
-[current packet](./slug-v2-subplans/current-packet.md) owns the one active
-contract; stage plans own subsystem invariants and future acceptance gates.
-The orchestration skill owns execution/recovery, and the
-[authoring guide](./slug-v2-plan-authoring-guide.md) owns packet readiness.
-Historical evidence is indexed in [plan-history.md](./plan-history.md) and
-never selects work. This compaction changes no accepted compatibility surface.
+Build a Rust-native Bazel 9+ tool that wins on complete cold and incremental
+commands, with Buck2 DICE as the single semantic graph. The first product
+milestone is a Linux self-build. The [performance contract](slug-v2-subplans/08-ruleset-and-command-conformance.md#86-real-workspace-and-measured-performance-ratchet)
+defines a win. The [compatibility policy](slug-v2-subplans/08-ruleset-and-command-conformance.md#versioned-compatibility)
+keeps exact behavior pinned while making room for later Bazel versions.
+
+This plan owns priority and acceptance. Start with the [current packet](slug-v2-subplans/current-packet.md#next-check).
+It is the only active contract. The [delivery order](slug-v2-subplans/bootstrap-readiness.md#delivery-order)
+explains what unlocks the next one. Stage plans supply owner decisions,
+the [authoring guide](slug-v2-plan-authoring-guide.md) supplies readiness
+criteria and [history](plan-history.md) preserves the evidence.
 
 ## Live Status
 
@@ -36,13 +40,14 @@ or compatibility work merely to close a Linux bootstrap packet.
 
 Packet: WP-7-425-m7a-general-repository-process
 
-The Linux [protected build and cleared-output replay](./slug-v2-subplans/current-packet.md#current-result-and-next-checks)
-produced the same `//app/slug_cli_v2:slug` through NativeLink. Whole provider
-and action comparisons, ordinary production execution, whole-build memory fit
-and retained performance remain open. General repository execution remains
-Disabled in production. Start with the [next check](./slug-v2-subplans/current-packet.md#next-check).
-Preserve the earlier
-[fixture and timing evidence](https://github.com/ZeromatterOSS/slug/blob/d25438fb0a8c1154ef64b2bb1f4c8eca2252c6b1/thoughts/shared/plans/2026-06-26-slug-v2-clean-restart.md#L39-L60).
+The [December review](slug-v2-subplans/bootstrap-review-2026-12-28.md)
+confirmed that a protected NativeLink replay and a sequence of test-only
+repository checks have not yielded an ordinary self-build. General production
+remains Disabled. [Next check](slug-v2-subplans/current-packet.md#next-check)
+uses a small configured target to return authenticated extension results to
+the existing guarded command loop. Keep the compiler-script candidate separate.
+The [Stage 5 resource decision](slug-v2-subplans/05-bzlmod-and-repository-graph.md#ordinary-command-checkpoint)
+must precede a cold full-graph attempt. No milestone changed in this review.
 
 ### Bootstrap command queue
 
@@ -61,10 +66,18 @@ remains M7A, M8, cache-library release, M7B, then M9.
 
 ## Non-Negotiables
 
-- Bazel 9 only. No pre-Bazel-9 behavior, no WORKSPACE support, and no legacy
-  toolchain-resolution compatibility.
+- Bazel 9+ is the product target. Bazel 9.2.0 is the active oracle. Require
+  a separate delta review for another release. Exclude pre-9 behavior,
+  WORKSPACE and legacy toolchain resolution.
 - Bazel source and Bazel tests are the compliance oracle. A parity claim needs
   a local Bazel source citation or an oracle fixture result.
+- Slug-native behavior includes Rust Host observations, valid-Unicode strings
+  and regex, and structural configuration, path and action identity. Exact
+  HotSpot, Java UTF-16 and `Pattern` edge behavior remain outside that scope.
+  A Bazel ActionKey requires the family's verified, ordered fingerprint inputs.
+  Preserve exact content, repository, lockfile and REAPI digests. The remote
+  action cache uses the REAPI Action digest. JVM restrictions on Slug
+  semantics do not restrict user-declared actions that execute Java.
 - DICE owns semantic build state. Do not hide semantic discovery inside
   synchronous Starlark-visible APIs.
 - REAPI is the execution boundary. Use managed NativeLink for the working
@@ -101,6 +114,8 @@ Stages are ownership boundaries, not execution order. Preserve
 product milestone. Establish the graph-independent cache core within demanded
 M7A execution work; standalone packaging, direct Bazel disk-cache compatibility,
 C/Python bindings and mixed-language breadth are post-bootstrap work.
+After bootstrap, [opt-in experiments](slug-v2-subplans/08-ruleset-and-command-conformance.md#85-slug-native-explain-and-watch-extensions)
+may reuse accepted observations without changing the default Bazel path.
 Exact Bazel ActionKeys do not gate functional action admission or self-hosting.
 Preserve accepted exact fields, complete semantic identity/invalidation and
 exact REAPI/CAS digests; classify each unadmitted inspection field explicitly.
@@ -132,7 +147,7 @@ executor is admitted.
 - [Stage 9](./slug-v2-subplans/09-v1-extraction-ledger.md) owns retained reuse
   decisions; V1 is archival reference only.
 - [Adoption roadmap](./slug-v2-subplans/zabel-adoption-roadmap.md) records
-  scoped Zabel and Blaze leads. Only Bazel 9.2 establishes compatibility.
+  measured Zabel, Blaze and Buck2 leads. Only the admitted oracle establishes compatibility.
 - [Plan history](./plan-history.md) preserves original acceptance inventories,
   source audits, and rejected experiments at immutable Git revisions.
 

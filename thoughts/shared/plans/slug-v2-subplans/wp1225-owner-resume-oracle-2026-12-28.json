@@ -1,0 +1,194 @@
+{
+  "scope": "R1 planning probe, Linux x86-64. External Bazel only. No Slug launch policy, native validation or parity approval.",
+  "provenance": {
+    "base": "7f1b090b255e1c4770a46c0b0184bacf8b67d935",
+    "bazel_release": "9.2.0",
+    "bazel_commit": "8220c6198837d5c13d53fea211cf3282aa12408a",
+    "bazel_sha256": "7668a95db1250f12c40407251e4e203b4ec8bf39bc495d2f485b2d8c99048694",
+    "anchors": [
+      "src/main/java/com/google/devtools/build/lib/bazel/repository/starlark/StarlarkBaseExternalContext.java::download,execute",
+      "src/main/java/com/google/devtools/build/lib/bazel/repository/starlark/StarlarkExecutionResult.java",
+      "src/test/shell/bazel/starlark_repository_test.sh::test_starlark_repository_execute_env_and_workdir"
+    ],
+    "translation": "One original module extension uses a static offline tool twice. Its second call requires the first call’s one-byte output. A File-only repository exports the second result as a configured dependency. All 14 builtin pins use local overrides. No actual crates, C++ toolchain, source ruleset or remote action.",
+    "comparisons": "Compare labels as a multiset, the generated file and event sequence exactly, failures by exit and diagnostic substring. The reported offsets describe only this extension materialization. Never derive launch authority from observations.",
+    "generation_and_verification": "Use the independent workspace recipe in bootstrap-review-2026-12-28.md#single-owner-oracle. Repeat with a new supervised slot. Verify inputs, exit, labels, events and output bytes together.",
+    "pins": "app/slug_analysis_v2/tests/fixtures/builtin_module_pins.rs",
+    "pins_sha256": "405ee6fd3593d43322f6e72f42da8712967f25d774a7520672f0a937daedd9f5",
+    "binutils": "GNU as and ld 2.42, x86-64 Linux, default flags, no libc",
+    "generator_sha256": "323456f2f534de8806928eb4c21f0cdcf4fdfc6d730c5aafd8cd8ee849a356f1",
+    "extension_sha256": "447e47cfe54510652c3e90fd096cc0515c075a9ec08e4d4cd76d3bfb8b49f162",
+    "opening_parentheses_zero_based": [
+      571,
+      733
+    ]
+  },
+  "inputs": {
+    "module": "module(name='selected_source_fixture')\ne=use_extension('//:ext.bzl','ext')\nuse_repo(e, proof='proof')\n",
+    "files": {
+      "platforms/host/BUILD.bazel": "exports_files(['constraints.bzl'])\nplatform(name='host', visibility=['//visibility:public'])\n",
+      "platforms/host/constraints.bzl": "HOST_CONSTRAINTS = []\n",
+      "BUILD.bazel": "exports_files(['marker'])\n",
+      "marker": "marker",
+      "use/BUILD.bazel": "filegroup(name='value', srcs=['@proof//:value'])\n"
+    },
+    "generator_asm": [
+      "",
+      ".text",
+      ".global _start",
+      "_start:",
+      "    cmpq $2, (%rsp)",
+      "    jne fail",
+      "    mov 16(%rsp), %rdi",
+      "    cmpb $113, (%rdi)",
+      "    je query",
+      "    cmpb $103, (%rdi)",
+      "    jne fail",
+      "    mov $257, %eax",
+      "    mov $-100, %edi",
+      "    lea state(%rip), %rsi",
+      "    xor %edx, %edx",
+      "    syscall",
+      "    test %rax, %rax",
+      "    js fail",
+      "    mov %eax, %edi",
+      "    sub $16, %rsp",
+      "    mov %rsp, %rsi",
+      "    mov $2, %edx",
+      "    xor %eax, %eax",
+      "    syscall",
+      "    cmp $1, %rax",
+      "    jne fail",
+      "    cmpb $81, (%rsp)",
+      "    jne fail",
+      "    lea result(%rip), %rsi",
+      "    lea generated(%rip), %r12",
+      "    mov $9, %r13d",
+      "    jmp put",
+      "query:",
+      "    lea state(%rip), %rsi",
+      "    lea first(%rip), %r12",
+      "    mov $1, %r13d",
+      "put:",
+      "    mov $257, %eax",
+      "    mov $-100, %edi",
+      "    mov $193, %edx",
+      "    mov $384, %r10d",
+      "    syscall",
+      "    test %rax, %rax",
+      "    js fail",
+      "    mov %eax, %edi",
+      "    mov %r12, %rsi",
+      "    mov %r13d, %edx",
+      "    mov $1, %eax",
+      "    syscall",
+      "    cmp %r13, %rax",
+      "    jne fail",
+      "    xor %edi, %edi",
+      "    jmp exit",
+      "fail:",
+      "    mov $41, %edi",
+      "exit:",
+      "    mov $60, %eax",
+      "    syscall",
+      ".section .rodata",
+      "state: .asciz \"work/state\"",
+      "result: .asciz \"result\"",
+      "first: .ascii \"Q\"",
+      "generated: .ascii \"generated\"",
+      ""
+    ],
+    "ext_bzl": [
+      "def _repo(ctx):",
+      "    ctx.file(\"BUILD.bazel\", \"exports_files(['value'])\\n\", executable=False)",
+      "    ctx.file(\"value\", ctx.attr.value, executable=False)",
+      "",
+      "repo = repository_rule(implementation=_repo, attrs={\"value\": attr.string()})",
+      "",
+      "def _run(ctx):",
+      "    ctx.watch(Label(\"//:marker\"))",
+      "    p = ctx.path(\"generator\")",
+      "    ctx.download(url=\"https://selected-generator.invalid/generator\", output=p, sha256=\"{sha}\", executable=True)",
+      "    ctx.file(ctx.path(\"work\").get_child(\"seed\"), \"seed\", executable=False)",
+      "    a = ctx.execute([p, \"query\"])",
+      "    if a.return_code != 0 or a.stdout or a.stderr:",
+      "        fail(\"bad first rc=%s\" % a.return_code)",
+      "    print(\"completed query\")",
+      "    b = ctx.execute([p, \"generate\"])",
+      "    if b.return_code != 0 or b.stdout or b.stderr:",
+      "        fail(\"bad second rc=%s\" % b.return_code)",
+      "    print(\"completed generate\")",
+      "    body = ctx.read(\"result\")",
+      "    if body != \"generated\":",
+      "        fail(\"bad result\")",
+      "    repo(name=\"proof\", value=body)",
+      "",
+      "ext = module_extension(implementation=_run)",
+      ""
+    ]
+  },
+  "argv": [
+    "cquery",
+    "deps(//use:value)",
+    "--output=starlark",
+    "--starlark:expr=str(target.label)",
+    "--noimplicit_deps",
+    "--repository_disable_download",
+    "--repo_contents_cache=",
+    "--lockfile_mode=off",
+    "--loading_phase_threads=2",
+    "--jobs=2",
+    "--noshow_progress",
+    "--color=no",
+    "--curses=no",
+    "--symlink_prefix=/"
+  ],
+  "cases": [
+    {
+      "name": "positive",
+      "exit": 0,
+      "labels": [
+        "@@//use:value",
+        "@@+ext+proof//:value"
+      ],
+      "prints": [
+        "query",
+        "generate"
+      ],
+      "files": [
+        "generated"
+      ]
+    },
+    {
+      "name": "unselected",
+      "exit": 0,
+      "labels": [
+        "@@//use:value"
+      ],
+      "prints": [],
+      "files": []
+    },
+    {
+      "name": "reversed",
+      "exit": 1,
+      "labels": [],
+      "prints": [],
+      "files": [],
+      "diagnostic": "bad first rc=41"
+    },
+    {
+      "name": "corrupt",
+      "exit": 1,
+      "labels": [],
+      "prints": [
+        "query"
+      ],
+      "files": [],
+      "diagnostic": "bad second rc=41"
+    },
+    {
+      "name": "repeat",
+      "same_as": "positive"
+    }
+  ]
+}

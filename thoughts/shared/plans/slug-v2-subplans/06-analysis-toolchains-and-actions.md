@@ -1827,6 +1827,16 @@ identity distinct from rendered paths, Bazel ActionKey and REAPI digests.
 
 ### 6.5 Toolchains and Platforms
 
+Before adding a toolchain cache, [count completed registration scans](zabel-adoption-roadmap.md#count-repeated-registration-work-first)
+across distinct resolution keys. A retry caused by a missing observation
+and repeated work on a complete configuration need different fixes.
+Share only the ordered, validated portion that is independent of the
+consumer. Retain required-type, execution-group and platform selection
+at their existing semantic owners. For provider or edge memory pressure,
+[measure live ownership](zabel-adoption-roadmap.md#select-a-layout-from-live-data)
+before changing the representation. Both experiments require a measured
+bottleneck and independent review of DICE dependencies and lifetime.
+
 - Implement constraint values/settings, platform target analysis, registered
   toolchains, toolchain type resolution, execution platform filtering, exec
   groups, and per-action exec properties.

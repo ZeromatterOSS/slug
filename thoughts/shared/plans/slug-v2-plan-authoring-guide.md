@@ -174,6 +174,26 @@ change. Correctness and exact outputs are prerequisites.
 - Reject an optimization that merely moves cost to another phase or regresses
   the declared primary metric outside noise.
 
+## Delegating one implementation step
+
+Dispatch a short assignment from the manifest. Avoid copying the full
+stage plan into worker prompts. A single worker can follow the same order.
+
+1. Name the base revision, dependency that is already green, current command
+   or test, first observed failure and one result that should change.
+2. Assign one writer per named file. Point to the producer, nearby control
+   and exact allowed edit. Give independent reviewers the negative case to
+   try. The root owns shared files, policy, integration and heavy test runs.
+3. Ask for the failing observation first. If the behavior already works,
+   verify the test actually reached it. If a different producer fails first,
+   report the evidence before broadening scope. Never add another prefix
+   expectation solely to move a diagnostic to the next line.
+4. Return the changed paths, exact selectors run and result counts, changed
+   behavior, unchanged controls and first outstanding gate. The root checks
+   the combined diff and runs the smallest cross-owner command. Replace the
+   current check with the next decision. Keep the same packet when only an
+   implementation detail or fixture needs correction.
+
 ## Readiness and closure
 
 Before marking ready, confirm the required record above, applicable complexity

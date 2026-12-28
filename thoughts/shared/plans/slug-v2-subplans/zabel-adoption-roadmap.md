@@ -1,4 +1,4 @@
-# Slug V2 adoption roadmap for Zabel and Blaze
+# Slug V2 adoption roadmap for Zabel, Blaze and Buck2
 
 ## Decision and scheduling boundary
 
@@ -17,28 +17,156 @@ M1 through M6 have accepted scopes. Preserve them.
 
 ## Current donor leads
 
+These are **concept and test leads**. Order experiments by the first
+measured constraint in [the ordinary route](bootstrap-readiness.md#delivery-order).
+Use counters in a diagnostic build to select one. Confirm the change with
+instrumentation off against the [same workload](08-ruleset-and-command-conformance.md#86-real-workspace-and-measured-performance-ratchet).
+The [local screen](bootstrap-review-2026-12-28.md#memory-screens) supplies
+inline sizes and a rejected packing idea. No donor speedup is a Slug estimate.
+
 ### Zabel
 
-The original review used `c7298478e2e56262a2f438e9c065325744c9f0fc`.
-The local sibling at `0795445f3ab60f4e49070bdd0b94425c5610f73a` (v0.0.7)
-contains 346 later commits. The upstream source ref could not be verified
-on 2026-12-20. Keep the reviewed pin distinct from the local checkout.
-`hermeticbuild/zabel_releases` publishes binaries. It cannot refresh the
-source tree. When source access returns, fast-forward a clean sibling main
-and compare the relevant paths against the recorded pin.
+The December source drop in `../zabel` has no Git metadata or top-level
+license file. Its changelog includes v0.0.11. Do not identify it with the
+earlier v0.0.7 checkout (`0795445f3`) or copy its code. Identify the files
+below by the first 16 hex digits of SHA-256. The historical inventory at
+`c7298478e2e56262a2f438e9c065325744c9f0fc` remains below.
 
-**Concept only.** In `git -C ../zabel show 67bb53de8 -- src/analysis/providers.zig`,
-provider freezing borrows the generic depset topology in place of finishing
-a scratch copy. If the Cquery measurements show repeated traversal/copying,
-measure the same opportunity inside Slug's provider owner. Keep published
-values independent of evaluator scratch, verify ordering and exact equality,
-and compare charged visits and retained bytes. No Zabel code is imported.
+#### Count repeated registration work first
+
+In `WORKLOG.md` (`6761e2151c8f606b`), 11 June, a warm LLVM Cquery kept
+26,937 sorted rows. Direct dependencies fell from 6,406,464 to 260,806,
+maximum RSS from 768,966,656 to 436,158,464 bytes and elapsed time from
+15.37 to 9.18 s. See `RegisteredToolchainsKey` in
+`src/toolchain/session_loaded_native_toolchain_inputs_projection.zig`
+(`1ff43797938d6cf7`). It shares ordered declaration preparation by source
+and configuration. This suggests reducing graph fan-out before packing edges.
+
+1. In `app/slug_analysis_v2/src/dice.rs::compute_configured_toolchain_resolution`
+   check the already shared platform and registration expansion keys. Extend
+   `dice/toolchain_resolution_probe.rs` temporarily. Count **completed**
+   declaration/type/setting/constraint visits separately from Need exits and
+   retries. Group successful resolutions by workspace, revision, structural
+   configuration, mode and tracked registration inputs. Count distinct
+   requirements and execution preferences in each group.
+2. Stop if no material scan repeats across at least two distinct successful
+   keys. Otherwise prove the common prefix has identical dependencies. Test
+   two requirements against one registration list, then reorder it, change a
+   setting, introduce an invalid declaration, restore and cancel. Use pinned
+   `RegisteredToolchainsFunction.java` and `RegisteredToolchainsFunctionTest.java`
+   under Bazel's `lib/skyframe/toolchains` for target-pattern order, wildcard
+   exclusions, target-setting error and reload behavior. Check explicit
+   versus wildcard declaration aliases separately against
+   `FilteringPolicies.ruleTypeExplicit("toolchain")`. For toolchain **type**
+   aliases use `ToolchainTypeLookupUtilTest.testToolchainTypeLookup_toolchainAlias`.
+3. Only then extract one immutable ordered DICE value in Analysis. Track the
+   inputs through existing dependencies. Keep the empty-requirement fast path,
+   required-type validation, Need and first-error order. Leave type filtering,
+   platform matching, preference and exec groups with their consumers.
+   Preserve [declaration laziness](wp1213-toolchain-declaration-laziness-acceptance-2026-10-13.json).
+   Rejected implementations must not trigger repository loads. Never cache
+   a partial result as a complete registration. Require one
+   completed scan per unchanged group, fewer net edges and a measured time
+   or retained-byte win including the producer. Exercise
+   `registration_error_shared_identity_restoration_and_release`,
+   `registration_error_execution_only_need_outer_and_temporary_release` and
+   `candidate_preparation_keeps_toolchain_need_and_outer_failure`.
+
+#### Select a layout from live data
+
+Start with `src/dice/root.zig::SessionStore.memorySnapshotAlloc`
+(`af9a9ec97e10ba1b`) for the questions to ask. On Slug, sample at quiescence
+after cold acceptance, no-op, edit, restore, discarded request and final
+reader drop. Reuse `dice/dice/src/impls/core/state.rs::CoreStateHandle::visit`
+and Core's `runtime/probe_observer/family_counts.rs` where available. Bound
+the walk. Report logical occurrences, distinct live owners, versions, edges,
+payload, spare capacity, unmeasured bytes and temporary peaks separately.
+Count a shared allocation once and track who still pins it. Measure overlap
+while publishing or refunding a generation separately from steady state.
+
+| Symptom | Smallest experiment and owner | Falsifier or safety check |
+|---|---|---|
+| Repeated short file-depset walks allocate traversal scratch | See `src/analysis/file_depset_action_importer.zig::Importer.Call.push` (`1c056e386b9ef90f`) and `providers.zig::Builder.finishImpl` (`c564004afdf7fdac`). If the current local `analysis_value/published.rs::visit_verified_file_depset_occurrences` candidate is adopted, count leaf-only roots and frame allocations. Try a direct-only path before allocating a stack. Reuse operation-local scratch on deeper walks. | Require zero traversal-frame allocations on the leaf path. Prove identical ordered raw and anchored occurrences, repeated aliases, shared diamond, depth/work refusal, prefix, rollback and last drop. Reuse the witness owner. Do not create another index. |
+| Region storage dominates retained bytes | Histogram live variants by region in `slug_build_api_v2/src/published_value/regions.rs`. A `PublishedNode` slot is 144 bytes even for a 24-byte leaf on the measured build. Model a checked region-local ID and cold slice for rare large functions. Include the next-largest variant, alignment, handles, spare slots, extra allocation and lookup cost. Check existing packed aliases and `edge_backing.rs` first. | Skip if predicted net savings are small or the borrowed API requires a graph rewrite. Test invalid/foreign ID, equality under collision, order, alias identity and release. Compare peak, cycles and retention. Zabel's 7 September generic depset split cost 6.693% more cycles with no measured peak win. |
+| Command rendering repeatedly copies full buffers | Compare `src/analysis/spawn_command_line_expansion.zig::Collector.appendRecipe` (`3c4fcdad4726e0ca`) with `actions/spec.rs::RetainedCommandLine::render_with_budget`, which already moves strings. Count growth and copies by spill class. Only trial direct output for an observed unspilled copy. | Preserve parameter bytes and grouping, mapper evaluation count, ranges, failure order and rollback. Zabel removed a step copying 134,041,696 bytes, yet instructions fell only 0.449% and peak footprint rose 1.496%. |
+
+### Buck2
+
+Use the sibling at `088c75c7e36805df99c3de29062baa95db700b8b` for usage
+patterns. Slug's [DICE contract](../../../../docs/developers/dice.md) and
+vendored API govern changes. Keep revision inputs at the boundary, pure
+semantic producers in DICE and effects on the guarded attempt.
+
+- **Find the critical path.** Compare Buck2 `app/buck2_build_signals_impl/src/`
+  (`BuildSignalSender::key_activated` and `backend/longest_path_graph.rs`)
+  with Slug `dice/dice/src/api/activation_tracker.rs`,
+  `AuditedRuntimeActivationTracker` and Core `runtime/probe_observer/`.
+  On a bounded diagnostic sample separate root retries, compute, validation,
+  reuse, writer waits and effects. Follow dependency and wait intervals to
+  the longest blocking chain. Report dropped samples and cancellations.
+  `ComputeFinished` alone cannot prove success. Do not sum overlapping waits
+  or retain all keys. Remove instrumentation from timing builds.
+- **Cut invalidation where facts stay equal.** Buck2
+  `app/buck2_common/src/legacy_configs/dice.rs` uses `compute_opaque` and
+  a projection for errors. `file_ops/dice.rs::FileChangeTracker::write_to_dice`
+  demonstrates changed inputs. Slug already has `NativePathInputLedger`,
+  `HostPackageInventoryResultProjection`, registration projections and
+  `SemanticBzlEvaluationKey`. If editing an unused sibling recomputes a hot
+  target, trace `compute_configured_package_input` to the broad dependency.
+  Project only the proven consumer facts. Keep current path observations,
+  package defaults, visibility, errors and event provenance. Compare unused
+  edits with relevant edits, failure/recovery and overlapping old/new requests.
+- **Join only measured independent reads.** Buck2
+  `app/buck2_interpreter_for_build/src/interpreter/dice_calculation_delegate.rs`
+  uses cycle-aware `try_compute_join`. Slug `bzl_module.rs::compute_external_bzl_children`
+  already combines Needs. Trial bounded fan-out only for a measured serial
+  pure load chain with independent siblings. Fold in source order, preserve
+  first failure, cycle and print order, cancel and drain losers. Reject if
+  speculative effects, memory, wait time or extra work erase the win.
+
+Recheck `projected_inventory_reuses_payload_and_keeps_current_observation_dependencies`,
+`observed_registration_projections_reuse_on_refresh_and_recover_from_need`,
+`cquery_observed_compute_cancellation_discards_child_events_and_recovers`
+and `overlapping_post_demand_requests_discard_v1_and_accept_only_v2`.
+Avoid a DICE engine rewrite or blanket worker increase. Prior [retry hints](wp1225-registration-retry-hints-trial-2026-11-29.json)
+saved 10,424 match workers and lost the timing gate. [Wider concurrency](wp1225-bounded-dice-qualification.json)
+hit the deadline. Check the [actual history costs](wp1225-dice-history-work-2026-11-28.json)
+before changing version retention.
 
 ### Blaze
 
-Reviewed [liamwarfield/blaze at b80e3980][blaze] on 2026-12-20. Its target
-is Bazel **9.3.2** on Linux x86-64. Use the following as leads only and check
-version differences against Slug's pinned **9.2.0** sources and tests.
+Updated the review from `b80e3980` to [liamwarfield/blaze at 7a3fb98f][blaze].
+Its `UPSTREAM.json` pins Linux Bazel 9.3.2. Use Slug's [versioned
+policy](08-ruleset-and-command-conformance.md#versioned-compatibility) for
+every semantic comparison. Keep these practices independent of its runtime.
+
+1. **Three-way incremental oracle.** Adapt the ideas in
+   [fuzz][fuzz] and [reuse-check][reuse] to one repo-owned fixture.
+   After each seeded mutation compare retained Slug, fresh Slug and pinned
+   Bazel. Require retained = fresh across all deterministic Slug fields,
+   then compare the exact admitted fields to Bazel. Start with equal-size
+   edit, rename/delete/recreate, transitive load or toolchain edit, broken
+   input, repair, missing output, cancellation and restore. Check exit,
+   label multiplicities and artifact digest/type/mode/link. Assert ordered
+   events and cache hits versus executions separately for each state.
+   A warm request must not replay old prints. Compare only the accepted
+   final revision on cancellation.
+   Minimize any mismatch into a fixture with seed and exact edit sequence.
+2. **Retention and scale.** Follow [arena-growth][arena] and
+   [lattice][lattice]. Change a loaded constant while keeping action keys
+   stable, warm the daemon, then repeat for 20 cycles and extend to 200 on
+   a rising trend. Track live owners, peak and post-drain RSS. Use a bounded
+   generated fan-out/diamond with a known node and edge count, initially 1k
+   then 10k if within the envelope. Measure cost per extra node and edge,
+   including release. Keep this separate from real CLI timing.
+3. **Nested sets.** Inspect [node layout][nested] and [fingerprint
+   caches][fingerprints] only after a measured flatten or fingerprint
+   bottleneck. Compare empty, singleton, repeated and shared subgraphs with
+   different mappers and parameter boundaries. Keep mapper-specific identity
+   and natural lifetimes. Avoid unsafe pointer layouts, global caches or a
+   second representation of Stage 6 values.
+
+The earlier compatibility leads below still require pinned 9.2 evidence.
 
 | Gap and owner | Reviewed source and disposition | Discriminator |
 |---|---|---|
@@ -57,14 +185,20 @@ forward applicable [NOTICE][notice] attributions, including relevant upstream
 Bazel or Starlark material. Keep Apache-only material distinct from Slug's
 MIT-or-Apache grant. Check vendored components separately.
 
-[blaze]: https://github.com/liamwarfield/blaze/tree/b80e39801f90543fd202a4da3fe2dd3b205e8035
-[compact]: https://github.com/liamwarfield/blaze/blob/b80e39801f90543fd202a4da3fe2dd3b205e8035/crates/blaze_exec/src/exec/compact_spawn_log_context.rs
-[params]: https://github.com/liamwarfield/blaze/blob/b80e39801f90543fd202a4da3fe2dd3b205e8035/crates/blaze_actions/src/actions/parameter_file.rs
-[visitor]: https://github.com/liamwarfield/blaze/blob/b80e39801f90543fd202a4da3fe2dd3b205e8035/crates/blaze_collect/src/nestedset/nested_set_visitor.rs
-[probe]: https://github.com/liamwarfield/blaze/blob/b80e39801f90543fd202a4da3fe2dd3b205e8035/scripts/remote/platform-probe
-[projection]: https://github.com/liamwarfield/blaze/blob/b80e39801f90543fd202a4da3fe2dd3b205e8035/crates/blaze_remote/src/platform_utils.rs
-[license]: https://github.com/liamwarfield/blaze/blob/b80e39801f90543fd202a4da3fe2dd3b205e8035/LICENSE
-[notice]: https://github.com/liamwarfield/blaze/blob/b80e39801f90543fd202a4da3fe2dd3b205e8035/NOTICE
+[fuzz]: https://github.com/liamwarfield/blaze/blob/7a3fb98fc999f7c8b04e4c2addc5486c757a808d/scripts/incremental/fuzz
+[reuse]: https://github.com/liamwarfield/blaze/blob/7a3fb98fc999f7c8b04e4c2addc5486c757a808d/scripts/incremental/reuse-check
+[arena]: https://github.com/liamwarfield/blaze/blob/7a3fb98fc999f7c8b04e4c2addc5486c757a808d/scripts/incremental/arena-growth
+[lattice]: https://github.com/liamwarfield/blaze/blob/7a3fb98fc999f7c8b04e4c2addc5486c757a808d/scripts/perf/lattice
+[nested]: https://github.com/liamwarfield/blaze/blob/7a3fb98fc999f7c8b04e4c2addc5486c757a808d/crates/blaze_collect/src/nestedset/nested_set.rs
+[fingerprints]: https://github.com/liamwarfield/blaze/blob/7a3fb98fc999f7c8b04e4c2addc5486c757a808d/crates/blaze_collect/src/nestedset/nested_set_fingerprint_cache.rs
+[blaze]: https://github.com/liamwarfield/blaze/tree/7a3fb98fc999f7c8b04e4c2addc5486c757a808d
+[compact]: https://github.com/liamwarfield/blaze/blob/7a3fb98fc999f7c8b04e4c2addc5486c757a808d/crates/blaze_exec/src/exec/compact_spawn_log_context.rs
+[params]: https://github.com/liamwarfield/blaze/blob/7a3fb98fc999f7c8b04e4c2addc5486c757a808d/crates/blaze_actions/src/actions/parameter_file.rs
+[visitor]: https://github.com/liamwarfield/blaze/blob/7a3fb98fc999f7c8b04e4c2addc5486c757a808d/crates/blaze_collect/src/nestedset/nested_set_visitor.rs
+[probe]: https://github.com/liamwarfield/blaze/blob/7a3fb98fc999f7c8b04e4c2addc5486c757a808d/scripts/remote/platform-probe
+[projection]: https://github.com/liamwarfield/blaze/blob/7a3fb98fc999f7c8b04e4c2addc5486c757a808d/crates/blaze_remote/src/platform_utils.rs
+[license]: https://github.com/liamwarfield/blaze/blob/7a3fb98fc999f7c8b04e4c2addc5486c757a808d/LICENSE
+[notice]: https://github.com/liamwarfield/blaze/blob/7a3fb98fc999f7c8b04e4c2addc5486c757a808d/NOTICE
 
 ## Adoption matrix
 

@@ -8,23 +8,89 @@ manifest, generated action graph, command bypass or source-acquisition authority
 M8 begins after the bootstrap-critical rows pass; unrelated M7B breadth does not
 block it. `REPLAN` candidates remain unapplied until separately resumed.
 
-The initial root is `//app/slug_cli_v2:slug`, with its declared runtime files.
-[Stage 10's accepted production inventory](./10-bazel-build-and-bootstrap.md#accepted-production-inventory)
-names all 33 first-party packages: 14 V2 and 19 retained infrastructure packages,
-including five local proc-macro packages. External crates and their build scripts
-are supplied by the pinned crate universe. Generated-source obligations are the
-LALRPOP grammar, five REAPI protos and compiler-configuration build scripts.
-The 43 tests in
-[the fixed developer manifest](../../../../tests/v2_oracle/buildbuddy_cache_targets.txt)
-are accepted Bazel developer-gate evidence; they are not additional Slug
-bootstrap production roots or a requirement to implement Slug `test` first.
+The first production root is `//app/slug_cli_v2:slug` and its declared
+runtime files. The [fresh census](bootstrap-review-2026-12-28.md#fresh-oracle-and-acquisition-floor)
+covers its default Linux opt/nightly configured crate repositories.
+The [Stage 10 inventory](10-bazel-build-and-bootstrap.md#accepted-production-inventory)
+and older counts below are scoped to their own revisions and profiles.
+Reconcile feature, proc-macro, toolchain, generated LALRPOP, five REAPI
+proto and build-script inputs before claiming closure. The 43 tests in the
+[developer manifest](../../../../tests/v2_oracle/buildbuddy_cache_targets.txt)
+remain Bazel evidence. Implementing Slug `test` first is unnecessary.
 
-This records the known boundary at the documentation review baseline
-`c5e7414d77b203a04337c980aacd0d37fd73e501`. It does not claim a fresh Bazel/Cargo
-closure audit. Preserve the accepted evidence; a future selected packet must
-reconcile live source/feature/toolchain/dependency deltas before calling the
-inventory complete. No audit, execution or network access is performed by this
-planning change.
+## Delivery order
+
+Use the table as dependencies for future packets. Only [the current
+check](current-packet.md#next-check) is dispatched. Each row ends in a
+command result, a specific first refusal or a measured resource decision.
+Select the smallest failing case within a row. Do not allocate a packet
+per repository, package, witness field, test run or correction.
+
+| Gate | Needs | Producer and action | Exit or next branch |
+|---|---|---|---|
+| R1. Resume a configured root | Existing owner and pair tests | Reuse the [five Bazel cases](bootstrap-review-2026-12-28.md#single-owner-oracle). Core returns a two-call owner to the guarded loop. Use the [handoff contract](current-packet.md#contract-for-the-handoff). | The selected Cquery consumes the generated file. Late deselection rolls back. Fresh deselection succeeds without dispatch. Default admission still refuses. |
+| R2. Exercise a general capability | R1 | Loading evaluates original sources. Core validates typed requests through the same writer. Use the [Stage 5 policy](05-bzlmod-and-repository-graph.md#ordinary-command-checkpoint) for script writes, linker choice and subsequent compiler probes. Vary names, branches and nonzero output in an unrelated original. | Both fixtures consume their real generated package. For a new kind of Need, fix the producer once. For a forbidden capability, retain the refusal and identify the policy decision. Never encode expected tool output in production. |
+| R3. Bound cold acquisition | Small control can start alongside R1. Full replay needs R2 and a reviewed envelope | Trace [writer and request accounting](05-bzlmod-and-repository-graph.md#resource-decision-before-the-cold-graph) through stage retirement and an injected late failure. | Evidence for the selected limits including exact/+1 and cleanup. If the cumulative budget cannot cover fresh input, stop the full trial. A fresh writer cannot mint credit. |
+| R4. Ordinary configured closure | R1–R3 and the [activation gates](current-packet.md#limits-and-production-activation) | Review helper provisioning, policy and confinement. Use the normal daemon and fresh CLI, a local offline source set and then the admitted registry/lock policy. Run `query 'deps(//app/slug_cli_v2:slug)'` and corresponding `cquery` cold, retained and after a source edit/restore. | Require real configured selection, producer observations, publication and fresh process samples. Compare `release_query_topology.py` and `release_cquery_topology.py` at equal scope. Remove redundant diagnostic dispatch only after its negative cases survive. |
+| P. Required providers | Can investigate protected data during R1–R3. Acceptance needs R4 | Trace the first required missing cache-target field through `bootstrap_{cc_info,crate_info,dep_info}.py`, `configured_receipt/` and the published producer. Start with `direct_crates` and `transitive_crates` nested bodies. | Classify missing oracle, refused traversal and unequal value separately. Preserve identity, repeated aliases and ordered prefixes on one evaluation. Require complete demanded field coverage. Do not turn a larger sample count into a pass. |
+| A. Required actions | Independent field probes can use protected data. Acceptance needs R4 and the corresponding P producers | Stage 6 publishes, Stage 8 renders and Stage 7 consumes the same rows. Compare `installed_production_generated_edges`, `bootstrap_action_{files,environment,family_commands}.py` and `bazel_compact_log.py`. | Require the paired graph, environment precedence, ordered arguments, actual parameter bytes bound to each spawn, input and output metadata and platform. A missing sidecar is an observation gap. A wrong byte goes to its producing owner. |
+| E. Execute and repair | Corresponding A rows, then all required families | Use `action_chain_execution.rs`, existing cache leaf and the [Stage 10 driver](10-bazel-build-and-bootstrap.md#104-self-hosted-fixed-point). Prove a small ordinary action cold, hit, corrupt/missing output, cancelled publication, then ordinary CLI closure. | Managed NativeLink, no direct-local actions. Compare all requested roots and runfiles, verify Action/Command/input digests and separate cleared-output replay. One extra target must use the same driver. Retire the `ActionChainDriver::for_public_build` single-label dependency for ordinary use. |
+| M7A close → M8 | All production rows except fixed point | Independent coverage review. [10.3](10-bazel-build-and-bootstrap.md#103-slug-as-bazel-analysis-gate) compares ordinary Slug to Bazel. [10.4](10-bazel-build-and-bootstrap.md#104-self-hosted-fixed-point) then builds with verified stage0 and stage1 executables. | Stage1 and stage2 independent misses, matching graphs and output manifests, separate warm replay. Track the [performance verdict](08-ruleset-and-command-conformance.md#86-real-workspace-and-measured-performance-ratchet) and [drop-in check](10-bazel-build-and-bootstrap.md#ordinary-command-substitution) independently. |
+
+### Before paying for another full replay
+
+Use the nearest saved comparison to identify one first missing observable.
+The following are starting points from [the protected results](../plan-history.md#december-2026-bootstrap-checkpoints).
+Recheck the candidate and fixture revision before applying them. Run
+`python3 -B -m unittest discover -s tests/v2_oracle -p 'test_bootstrap_*.py'`
+to check the comparison helpers independently of an installed run.
+
+- **P.** The protected cache target matched eight of ten DepInfo fields.
+  With `tools/v2_oracle/bootstrap_dep_info.py` keep `crate_sources_raw`
+  and `crate_inputs=(configured_raw, contributors_raw)` paired to the same
+  graph. Reduce a missing nested body to a shared diamond with repeated
+  occurrences and an exact visit boundary. Check the selected field
+  directly, then the full ordered result. Increasing the optional row count
+  previously exhausted visits earlier in the required body.
+- **A.** Start with two spawns using the same parameter path and different
+  bytes. Bind each to its own input set and owner. Compare the rendered
+  logical words, raw file, environment and execution digest independently.
+  Test a one-byte mutation and swapped owner. A 510-word logical match on
+  the CLI cannot prove an executed cache-target parameter file. Keep
+  `bootstrap_action_files.py` and `bootstrap_action_environment.py` on
+  the same graph and text capture.
+- **E.** Reuse the accepted FileWrite and choose the smallest admitted
+  dependency feeding a Spawn. Validate the selected input in CAS, force
+  execution in an empty namespace, remove local requested outputs and
+  verify restoration on a hit. Exercise damaged bytes, a missing blob and
+  cancellation before promotion. Preserve the previous accepted generation
+  on failure. Never count a local copy as a cache hit.
+
+### Parallel work and integration
+
+The root keeps one checked-out candidate and the output of
+`git diff --cached`, `git diff` and untracked-file inventory distinct.
+First check whether an existing candidate already solves the gap. Name
+the exact files for each selected row in the manifest before assigning
+writes. The following scopes permit parallel **investigation** across
+future rows without starting competing implementations.
+
+- One worker traces a source or quota failure in Core. Only the root
+  integrates `dice.rs`, activation, shared manifests or policy changes.
+- A second worker can reproduce one missing provider from a saved comparison.
+  A third can check the corresponding Bazel spawn or a DICE trace. If the
+  same owner file is needed, one writes and the other supplies a failing
+  fixture or reviews. Never merge two competing receipt formats.
+- Keep full-workload runs serial. Small tests can use an already preflighted
+  binary when it still matches. Do not share a mutable observed ancestor,
+  target-directory build lock, daemon, measurement host load or scratch slot.
+  Integrate one dependency at a time, rerun the affected discriminators
+  and the smallest shared command, then refresh the next check.
+
+Use the [archived controls](../plan-history.md#december-2026-bootstrap-checkpoints)
+for partial counts. A passing protected recheck preserves a regression
+baseline. The exit row still needs the ordinary profile on the candidate.
+The [matrix](#readiness-matrix) owns the complete list of obligations.
 
 ## Historical inventory reconciliation (2026-09-15)
 

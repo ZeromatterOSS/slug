@@ -110,6 +110,16 @@ crate universe. This is the accepted inventory, not a fresh audit of every
 current Cargo change. Before bootstrap admission, reconcile live Cargo/Bazel
 coverage against it and record any delta in the readiness matrix.
 
+#### December default-profile reconciliation
+
+The [28 December query](bootstrap-review-2026-12-28.md#fresh-oracle-and-acquisition-floor)
+on `7f1b090b2` supplies an updated crate acquisition floor. It used the
+default entry point, an offline registry and lockfile mode off. Keep the
+earlier metadata, planned units, configured actions and protected Build
+as distinct populations. Refresh only changed inputs or missing comparisons
+against the candidate before 10.3. Use the [delivery order](bootstrap-readiness.md#delivery-order)
+for the ordinary and protected split.
+
 #### Current offline CLI inventory (2026-10-06)
 
 [WP900 receipt](wp900-production-inventory-2026-10-06.json) reconciles the current
@@ -716,6 +726,10 @@ cannot establish Bazel parity. Inspect
 before a full trial. The strict runner stops after an incomplete stage1.
 
 ### Ordinary command substitution
+
+Use these same commands and initial states for the [matched performance
+comparison](08-ruleset-and-command-conformance.md#matched-command-comparisons)
+once ordinary correctness passes. Keep its result separate from the fixed point.
 
 After production activation, test this repository's Linux x86_64 build
 separately from the fixed point. The

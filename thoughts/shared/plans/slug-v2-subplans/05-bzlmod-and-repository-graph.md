@@ -44,183 +44,99 @@ is inferred.
 
 ### Ordinary command checkpoint
 
-The [installed O3 diagnostic](current-packet.md#current-result-and-next-checks)
-authorizes locked Query and Generate and captures 903 entries. Separate
-owner admission permits replay through the terminal certificate on the
-same offline writer. Check the hub and 454 locked spokes, selected inputs,
-watch digests and ordered warning batch before discard. The configured
-check stops at the certified hub reservation. The hub permit allows
-ordered File progress, provisional issuance and the CLI's direct
-`defs.bzl` load. The registry permit also allows the pinned `platforms`
-archive. Verify the root's fresh read in that generation. The host
-permit continues through the selected host reservation, two ordered
-writes and the automatic empty boundary. Require the configured root's
-direct load and ordered constraints from the issued files. The toolchain
-permit continues through the Rust hub's ordered files and the root's
-wildcard registration. Check the same generation's BUILD and inventory.
-The base registry permit adds the patched `rules_shell` archive. Verify
-all three fresh shell rule reads and stop at the sole WinSDK reservation.
-The WinSDK permit authenticates that built-in rule, advances only its
-missing declared names and verifies two non-executable writes. Require
-a fresh BUILD read and zero wildcard targets before discard. The C++
-permit adds only the first `cc_configure_extension` repository. Verify
-its declared switch, leased archive snapshot, single Template and
-both registered targets. The shell permit checks the command's first
-executable lookup before the BUILD write. Bind the fresh module load
-and all five registration pairs to the issued files. The Apple permit
-adds `apple_support` and its first extension repository. Verify the
-source-bound BUILD copy and 36 macOS execution registrations. The
-Protobuf and Java permit checks each archive separately. Verify both
-Protobuf BUILD reads before admitting Java, then require Java's
-toolchain BUILD in its own generation. The proxy permit continues through
-the Java compatibility repository. Check both executable writes and
-trace the generated module back to the original toolchain package.
-The local JDK permit checks the 81 ordered calls and grants only ordinal
-six. Require absent `JAVA_HOME`, both missing `javac` leaves and a nonmutating
-negative `Exists` between the two writes. Bind the diagnostic to the
-reserved root and check both registrations without analyzing `:jdk`.
-The next test-only permit checks the 37 configuration packages in MODULE
-order. Match each original BUILD read to the issued repository and check
-the target and execution platforms separately. No permit covers a JDK
-archive. Slug reads these declarations in Rust and must never embed or
-launch a JVM to implement Bazel semantics.
-Compiler discovery and toolchain selection remain open.
+The [current packet](current-packet.md#next-check) starts with one real
+configured consumer. See the [archived diagnostic checks](../plan-history.md#december-2026-bootstrap-checkpoints)
+for the test-only path through two GCC probes and twelve tool searches.
+Keep those tests as controls. The [local three-template result](bootstrap-review-2026-12-28.md#existing-candidate-and-independent-checks)
+stops before the linker. Neither path enables a default invocation.
 
-For `rules_python` 1.7.0, verify the [patched archive](../../../../tests/v2_oracle/fixtures/configured-cli-authentic/fixture.toml#L279-L307)
-and both extension reads before advancing the declared environment name
-and each dynamic name separately. Match the mapped wildcard, rule source
-and complete owner request to the sole fresh Python hub reservation.
-This permit ends before creating the workspace.
-A separate test-only permit checks all hub arguments, three ordered
-0644 writes and the automatic marker. Match the original BUILD read
-and both direct loads. Compare the 30 declarations in source order,
-keeping execution constraints distinct from target constraints. Stop
-before acquiring any interpreter or granting the next repository.
-The UV permit checks the separate `rules_python++uv` owner. Require
-only defaults, one 0755 BUILD and the automatic marker. Match the
-original package's single incompatible registration. No interpreter,
-UV binary or compiler is needed.
+Use three separate decisions.
 
-For Kotlin, verify the patched 1.9.6 archive and the original package
-reads. Match the default toolchain registration, four imports and five
-ordered calls. Only the capabilities request at ordinal one may be
-pending. The archive permit stops before granting any writer.
-The capabilities permit checks WORKSPACE before one source snapshot
-and three ordered templates. Require fresh reads of the issued module
-and its importers. Verify the default toolchain without acquiring the
-compiler or any sibling repository.
+1. **Who requested the operation?** Loading evaluates original extension and
+   repository code. The existing owner certificate, DICE dependencies,
+   source snapshots, exact operation, predecessor and command origin bind
+   the request. Check the entire mixed Need before any I/O. Keep pure-first
+   evaluation and commit events only at terminal selection.
+2. **May Core perform it?** Use the declared Linux capabilities, approved
+   executable and runtime sources, confinement, current writer and quotas.
+   Review the complete typed request before dispatch. An authorization check
+   can restrict sources and tools. It must never choose replacement semantics.
+   Keep fixture names, module versions, ordinals, expected calls and digests
+   as assertions in tests. Never learn authority from a discovered command.
+   Missing policy, a forbidden operation or a changed binding fails closed.
+3. **Can the result be used now?** Drain before progress and transfer. Verify
+   the actual successor tree, modes, bytes, nonzero result, observations,
+   watches, invocation order and lease. Revalidate replay on the current
+   command and final certificate on publication. Start a fresh process epoch
+   on the next command. Preserve rollback, revocation and last-owner release.
 
-Verify the patched Swift 3.1.2 archive and its five extension sources.
-Check the mapped local wildcard, all 11 imports and 15 calls. Keep
-the selected and generated `rules_shell` aliases distinct. Stop at the
-empty local configuration request before granting a writer.
-The local Swift permit requires the installed environment, four missing
-compiler paths and one executable BUILD. Check the three direct modules,
-the Xcode implementation and 18 Apple registrations without running a
-compiler or granting the next request.
+The ordinary entry is `slug_cli_v2/src/lib.rs::main` (Generic). The helper-only
+installed path can exercise repository rules but refuses the selected
+extension at ordinal zero. The admitted installation and bootstrap release
+are distinct positive controls. Inspect
+`guest_namespace.rs::drive_installed_configured_replay_with_clock` and
+`installed_cquery_admission.rs::matching_execute`. Matching a site and tool
+positions alone cannot certify a live replay. Keep the full typed and
+prepared-view checks, issued-generation evidence and role checks when
+generalizing the driver. No default branch may select a helper or allow a
+process from an observed call alone. Before public activation pin how the
+ordinary distribution supplies its built helper, verified runtime inputs
+and user-visible capability policy. Require a fresh, unrelated extension
+with different names and arguments to use the same path.
 
-The platforms BUILD needs the selected package_metadata archive
-alongside path observations. Admit that exact combination only for this
-profile. Verify both direct files and stop at the Python configuration
-reservation with the three provider files still pending. The provider
-permit checks the unused reservation, advances exactly five fresh paths
-and verifies the three reads against that archive. Require the same
-unissued reservation on recomputation.
+**Compiler discriminator.** In `rules_cc` 0.2.17,
+`cc/private/toolchain/unix_cc_configure.bzl` lines 144–207, 430–529 and
+561–630, the three templates precede the LLD call. A nonzero LLD exit
+can lead to Gold. Later probes consume stderr patterns and include paths.
+Preserve actual branches, seen environment, output, ordering and Host
+freshness. Prove both outcomes on a confined small fixture before the
+installed transcript. Stop at an unadmitted capability. No host fallback
+or per-linker production modes. Slug reads Java toolchain declarations as
+metadata and never fetches a JDK or launches Java for these semantics.
 
-The Python config permit authenticates the entire mixed request on
-replay. Reserve only ordinal zero, then issue the selected rules_license
-archive when the root asks again. Require both settings to be absent before
-writing. Verify the five files and the automatic marker, then check the
-original reads of the generated config and all nine platform modules.
-Leave all 15 wheel archives untouched.
+### Resource decision before the cold graph
 
-The path permit resumes with one fresh observation. Only complete,
-fresh path requests may advance. Recheck the Python and platforms
-reads before stopping. Authenticate the two unused implementation
-reservations in the same transaction, including the Rust proxy and
-hub and the C++ toolchain declaration. Grant neither workspace.
+The [fresh oracle](bootstrap-review-2026-12-28.md#fresh-oracle-and-acquisition-floor)
+counts 313 distinct HTTP crate inputs, before the Git spoke and toolchains.
+A single 64-attempt scope cannot discharge that workload. A single writer
+also cannot hold all 314 crate reservations in 128 slots. Distinguish active
+writers from sealed publications. The old
+[staging design](wp1225-general-repository-workspace-design.md#cold-repository-realization-across-bounded-stages)
+already implements much of this. Verify it before changing it.
 
-The pair permit uses a single ordinary dispatch and pins both fresh
-reservations and their empty states. Require the earlier missing Host
-parent for the guest HOME and no NETRC override. Reject any observations
-below that parent. Match the complete request for archive operation zero
-on the original Rust transcript and all 29 missing compiler names.
-Stop before either advances.
+- Use `repository_workspace_driver.rs::new_command_source_scope` and
+  `source_service/command_scope.rs::{SourceWorkBudget,PendingSourceStage}`.
+  Trace a small two-writer command first. After drain, retire the predecessor
+  and transfer only the remaining six counters, original deadline and bank.
+  Keep read-only generation evidence alive until the last reader. Test
+  exact fit, one over, stale lease, successor failure and cancellation.
+  The current 27 s work + 3 s cleanup, per-stage ceilings and total bank
+  stay fixed. Diagnostic read-ahead of three named 8 KiB inputs is optional
+  and unavailable as a production assumption.
+- In `source_service/scope.rs` the default six counters are 128 registry
+  attempts, 128 MiB registry bytes, 64 Source attempts and 2 GiB each for
+  transferred, decoded and written bytes. Non-test `MAX_SOURCE_ATTEMPTS`
+  is also 64. Distinguish a writer's `SourceServiceLimits` from the
+  command's remaining `SourceWorkBudget`. Use the Linux test-only
+  `source_service/source_charge_census.rs` to attribute attempts. Report
+  saturation and unassociated charges. Compare the [one-pass byte model](bootstrap-review-2026-12-28.md#decoded-volume-and-replay-sensitivity)
+  with actual repeated decode, capture and write counters. Do not extrapolate
+  a charge from compressed file length.
+- Inventory those counters, live roots, descriptors, backing and native
+  high-water at each handoff. Separate cumulative work from simultaneous
+  retention. If a per-stage limit binds,
+  prove earlier quiescent retirement helps on this same workload. If a
+  cumulative limit binds, no amount of handoff resets it. If time binds,
+  separate root recomputation, actual I/O, validation and child waits.
+- Before a whole-root run, the root must select and independently review an
+  explicit bounded request envelope supported by those counts, or a proven
+  lower-work path within existing authority. Document which limits are
+  operator policy and which are fixed. No silent promotion of the protected
+  512-attempt, 6 GiB decoded/written allowances or installed clocks. Never
+  override an explicit user ceiling. When it precludes the full run, keep
+  the precise blocked row open and proceed on small ordinary fixtures.
 
-The Rustc permit advances only operation zero on that mixed request.
-Verify the full compressed input even on reuse. Match the initial state
-structurally when the writer binds its physical root, then pin the new
-record and its exact predecessor. Check the Clippy request against that
-record. Keep the C++ transcript empty and the environment unchanged.
-
-Only the installed diagnostic may retain up to three named inputs of
-at most 8 KiB each during the final read-only scan. Require the exact
-snapshot request, original scope and live sealed frame. Rehash before
-use. Missing credit or evidence takes the ordinary charged path. An
-explicit certificate takes precedence.
-
-The six-archive permit repeats the mixed request check and recomputes
-the root after each archive. Pin the source size and digest, operation
-and preceding record at every step. At operation six check the exact
-ordered file batch, including modes, the BUILD digest and absence of
-`BAZEL_RUST_STDLIB_LINKFLAGS`. Stop before applying the files.
-
-The file permit submits the complete request once. Require three
-consecutive File records on the six pinned archive records, with the
-offered bytes and modes and no new source attempts or transfers.
-Recompute the root. Verify the exact nine-record realization, including
-the final state and authored boundary, alongside the 29 pending C++
-names. Stop before materialization or environment discovery.
-
-The generation permit issues only that realization. Verify the original
-request and all nine records, then check the provisional result against
-the command's live native root. Require the exact generation path,
-observation instance and source identity. Recompute and stop at the
-first anchored `REPO.bazel` lookup with the same 29 C++ names pending.
-
-The package permit verifies the generation root, the absence of
-`REPO.bazel` and `.bazelignore`, and the generated BUILD mode and bytes.
-Check each fresh singleton and its continuation against the generation.
-Pass the full mixed request to the path observer. Recompute after each
-observation. Stop before the first glob reads `bin`. Keep all 29 C++
-names pending.
-
-The glob permit resolves `bin` and both BUILD markers with metadata
-continuations, then observes the bare directory listing. Compare all
-ten regular files to the sealed state. Require the original transaction
-to confirm `NoPackage` and the same listing without additional input.
-Stop at the fresh `lib` lookup with the C++ environment unchanged.
-
-The library permit checks the remaining `rustc_lib` patterns. Require
-the same transaction to confirm each package boundary, the missing
-`codegen-backends` directory and both listings. Reuse the target
-listing for `*.so*` and `*.rmeta`. Independently verify all six paths
-with Loading's matcher. Stop before the first `rust-lld` lookup.
-
-The targets permit finishes the Rust tools package. Verify the linker
-boundary and data, literal objcopy metadata and empty recursive listing.
-Require all 37 observations in the original package inventory. Compare
-the five ordered glob calls, expanded paths, toolchain links and 16
-loaded declarations. Stop before serving the next request.
-
-The compiler inputs permit verifies the 29 missing names and resolves
-all nine Unix configuration labels against the original `rules_cc` archive.
-Use the existing source snapshot for both ordered symlinks. Verify the
-executable probe file, both workspace histories and the Rust package.
-Stop at the first complete compiler request without starting a process.
-
-The first compiler probe permit pins the full environment before
-discovery. Only index 3 may run. Require one successful GCC result,
-unchanged entries and source bindings on the Process successor, and
-the same two toolchain histories. Verify the second request against
-that successor and stop before dispatch. The two calls come from
-`unix_cc_configure.bzl` lines 333 and 377 of `rules_cc` 0.2.17.
-
-The compiler tools permit adds a fresh result at index 4. Preserve
-both probes and their distinct predecessors. Check the 12 tool searches
-in order against the original Host observations. Verify executable
-targets through symlinks and require actual misses before fallback.
-Stop at the first anchored stat of `validate_static_library.sh.tpl`.
+### Earlier protected controls
 
 Locked archive acquisition checks the live offline command scope before
 and after I/O. The daemon retains its separate lifetime checks.

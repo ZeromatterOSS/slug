@@ -19,6 +19,28 @@ The line ranges below refer to the archived version, not current files. Current
 owner docs retain the applicable invariants and point here for detailed source
 anchors/receipts. Do not append new worker chronology to this index.
 
+## December 2026 bootstrap checkpoints
+
+The pre-review snapshot is main `7f1b090b255e1c4770a46c0b0184bacf8b67d935`.
+The [review](slug-v2-subplans/bootstrap-review-2026-12-28.md) separates that
+commit from the local template candidate and a new default-profile Bazel census.
+To retrieve the old procedure locally, select the required range below.
+
+```sh
+dir=thoughts/shared/plans/slug-v2-subplans
+git show 7f1b090b2:"$dir/current-packet.md" | sed -n '25,62p'
+git show 7f1b090b2:"$dir/05-bzlmod-and-repository-graph.md" | sed -n '45,224p'
+```
+
+| File at the snapshot | Lines | Preserved subject |
+|---|---|---|
+| current-packet.md | 7–62 | Previous three-script check, ordered windows, sidecars and protected Cquery floor |
+| current-packet.md | 63–343 | Original writer, hub, registry, language registrations, tool archives, glob and compiler witnesses |
+| current-packet.md | 344–415 | Installed selectors, profile and policy digests, exact handoff and dispatch requirements |
+| current-packet.md | 416–597 | Installed launch, paired arguments, providers, remaining omissions, rejected trials, retained Build and time gate |
+| current-packet.md | 598–719 | Compatibility, limits, activation and earlier evidence anchors |
+| 05-bzlmod-and-repository-graph.md | 45–224 | Original diagnostic permit boundaries through the compiler tool search |
+
 ## October 5 WP899 scheduling compaction
 
 Completed WP899 chronology and source-launch instructions were removed from active
