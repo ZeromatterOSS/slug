@@ -1516,15 +1516,11 @@ mod native {
                 return Ok(true);
             }
 
-            // Expose the next logical path after ready work. The first effect
-            // or terminal demand chooses when its native backing is needed.
-            if let Some(demand) = needs
-                .workspace_reservations()
-                .values()
-                .find(|demand| !self.tickets.contains_key(demand.key()))
-            {
-                if self.tickets.len() >= self.max_roots {
-                    return Err(refusal("workspace reservation count exceeds policy"));
+            // Publish the preflighted logical paths after ready work. Each
+            // root still gets backing only for its first effect or terminal.
+            for demand in needs.workspace_reservations().values() {
+                if self.tickets.contains_key(demand.key()) {
+                    continue;
                 }
                 #[cfg(all(test, feature = "native-probe-observer"))]
                 let reservation = span(Stage::ReserveAndInitialize);
@@ -1560,9 +1556,12 @@ mod native {
                 if let Some(reservation) = reservation {
                     reservation.finish();
                 }
-                return Ok(true);
+                advanced = true;
             }
-            Err(refusal("workspace frontier made no progress"))
+            if !advanced {
+                return Err(refusal("workspace frontier made no progress"));
+            }
+            Ok(true)
         }
         pub(super) fn finish(
             &mut self,
