@@ -14,7 +14,7 @@ pub(crate) const EVENT_LABELS: [&str; 6] = [
     "compute_finished",
 ];
 
-pub(crate) const FAMILY_LABELS: [&str; 25] = [
+pub(crate) const FAMILY_LABELS: [&str; 31] = [
     "command_configuration",
     "selected_effect",
     "selected_effect_observed",
@@ -39,6 +39,12 @@ pub(crate) const FAMILY_LABELS: [&str; 25] = [
     "root_repository_mapping",
     "selected_owner_certificate",
     "repository_package_source",
+    "host_inventory",
+    "host_inventory_result",
+    "workspace_transcript_input",
+    "workspace_context_input",
+    "toolchain",
+    "command_prelude",
     "other",
 ];
 
@@ -144,6 +150,12 @@ fn classify(tag: &str) -> usize {
         | "RepositoryPackageSourceObservationKey"
         | "RootPackageSourceKey"
         | "RootPackageSourceObservationKey" => 23,
+        "HostPackageInventoryKey" | "HostPackageInventoryObservationKey" => 24,
+        "HostPackageInventoryResultProjection" => 25,
+        "RepositoryWorkspaceTranscriptInputKey" => 26,
+        "RepositoryWorkspaceContextInputKey" => 27,
+        "PlatformSelectionKey" | "ToolchainResolutionKey" | "ToolchainResolutionObservationKey" => 28,
+        "RootCommandConfigurationKey" | "RootConfiguredStarlarkPreludeKey" => 29,
         _ => OTHER,
     }
 }

@@ -746,6 +746,32 @@ impl RepositoryMaterializer {
         // borrowed original scope without recursively locking the actor.
         source_service::check_identity(Some(&general.scope), Some(scope))
             .map_err(RepositorySessionError::SourceService)?;
+        #[cfg(test)]
+        {
+            use slug_bzlmod_v2::RepositoryWorkspaceNode;
+            let mut distinct = std::collections::HashSet::new();
+            let mut logical = 0;
+            let mut native = 0;
+            let mut raw = 0;
+            for entry in realization.final_state().entries() {
+                if let RepositoryWorkspaceNode::File(body) = entry.node()
+                    && distinct.insert(body.allocation_identity())
+                {
+                    logical += body.len();
+                    native += body.native_storage_bytes();
+                    if body.raw_arc().is_some() {
+                        raw += body.native_storage_bytes();
+                    }
+                }
+            }
+            if native >= 1024 * 1024 {
+                eprintln!(
+                    "COLD_ADOPTED repo={} logical={logical} native={native} raw={raw} bank={}",
+                    request.id.canonical_repo.as_str(),
+                    general.resources.snapshot().retained_bytes,
+                );
+            }
+        }
         // Only now disarm the receipt. Every earlier refusal drops actual root
         // and immutable payload before its complete guard, outside the mutex.
         let (request, root, credit) = sealed.into_parts();

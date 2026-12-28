@@ -14,6 +14,27 @@ use super::super::super::process_owner::ReapedCapture;
 use super::*;
 use crate::runtime::repository_process_wire::RunMode;
 
+#[cfg(test)]
+struct SealPhase {
+    label: &'static str,
+    started: std::time::Instant,
+}
+#[cfg(test)]
+impl SealPhase {
+    fn start(name: &str, label: &'static str) -> Option<Self> {
+        (name.starts_with("rules_rust++rust") && name.ends_with("_tools")).then(|| Self {
+            label,
+            started: std::time::Instant::now(),
+        })
+    }
+}
+#[cfg(test)]
+impl Drop for SealPhase {
+    fn drop(&mut self) {
+        eprintln!("PINNED_SEAL phase={} elapsed_us={}", self.label, self.started.elapsed().as_micros());
+    }
+}
+
 pub(in crate::runtime::repository_physical_root) struct NativeViewFinalization {
     request: Arc<RepositoryMaterializationRequest>,
     command: RepositoryWorkspaceCommand,
@@ -123,7 +144,11 @@ impl RepositoryWorkspaceCommand {
         PhysicalRootError,
     > {
         let launcher = self.launcher().clone();
+        #[cfg(test)]
+        let admission_phase = SealPhase::start(request.id.canonical_repo.as_str(), "incoming_final_admission");
         let mut admission = self.admit_view_finalization(request, scope, active)?;
+        #[cfg(test)]
+        drop(admission_phase);
         if matches!(
             admission.builder().mount,
             RepositoryMount::ArchiveOverlay(_)
@@ -135,6 +160,8 @@ impl RepositoryWorkspaceCommand {
             } else {
                 None
             };
+            #[cfg(test)]
+            let close_phase = SealPhase::start(admission.builder().reservation.repository().as_str(), "overlay_close");
             let (pending, upper) = seal_bound_archive(
                 &mut admission.command.roots[admission.slot]
                     .progress
@@ -149,6 +176,8 @@ impl RepositoryWorkspaceCommand {
                 active,
             )
             .await?;
+            #[cfg(test)]
+            drop(close_phase);
             return admission.complete_seal(pending, active, |sealed, pending| {
                 upper.commit(sealed.root(), pending, scope, active)
             });
@@ -289,9 +318,13 @@ impl NativeViewFinalization {
         let scope = self.scope().clone();
         let domain = self.domain().clone();
         let retirement = self.retirement_observer();
+        #[cfg(test)]
+        let sealed_phase = SealPhase::start(self.request.id.canonical_repo.as_str(), "post_close_seal");
         let (command, sealed) =
             self.command
                 .seal_for_materialization(self.request, &scope, active)?;
+        #[cfg(test)]
+        drop(sealed_phase);
         commit_backing(&sealed, &pending)?;
         let view = FinalizedRepositoryView::bind(&sealed, pending, domain, &scope, active)
             .map_err(PhysicalRootError::mount)?

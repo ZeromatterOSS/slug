@@ -195,6 +195,14 @@ pub(super) fn observe(
     ))
 }
 
+thread_local! {
+    static PINNED_DIGEST_WORK: std::cell::Cell<[u64; 6]> = const { std::cell::Cell::new([0; 6]) };
+}
+
+pub(in crate::runtime) fn pinned_digest_work() -> [u64; 6] {
+    PINNED_DIGEST_WORK.with(std::cell::Cell::get)
+}
+
 fn digest(
     source: &ScopedImageSource,
     relative: &Path,
@@ -265,6 +273,19 @@ fn digest(
         return Ok(ImageObservationData::Digest(PathOperationResult::Error(
             inconsistency(&before, Some(&after)),
         )));
+    }
+    if sealed.is_none() {
+        let row = match &source._pin {
+            ImageSourcePin::Physical { .. } => 0,
+            ImageSourcePin::Legacy(_) => 2,
+            ImageSourcePin::Named(_) => 4,
+        };
+        PINNED_DIGEST_WORK.with(|work| {
+            let mut next = work.get();
+            next[row] += 1;
+            next[row + 1] += count;
+            work.set(next);
+        });
     }
     Ok(ImageObservationData::Digest(PathOperationResult::Present(
         FileContentDigest::new(sha256, count).ok_or(InputImageCaptureError::LimitExceeded)?,

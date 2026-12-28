@@ -1332,7 +1332,7 @@ impl RepositoryWorkspaceCommand {
         let (lower, overlay, producer) = match reused {
             Some(pair) => pair,
             None => {
-                let (lower, overlay) = SealedArchiveLower::initialize(
+                let result = SealedArchiveLower::initialize(
                     &expected,
                     domain,
                     scope,
@@ -1342,7 +1342,24 @@ impl RepositoryWorkspaceCommand {
                     runtime,
                     distdirs,
                     active,
-                )?;
+                );
+                #[cfg(all(test, feature = "native-probe-observer"))]
+                if matches!(&result, Err(PhysicalRootError::Resource)) {
+                    eprintln!("PINNED_ARCHIVE_REFUSAL repo={}", expected.reservation().repository());
+                    self.resources.report_backing_sites();
+                    for row in self.roots.iter().filter(|row| row.progress.is_some()).take(12) {
+                        let progress = row.progress.as_ref().unwrap();
+                        let mounted = match &progress.builder.mount {
+                            RepositoryMount::ArchiveOverlay(pair) => pair.upper_quota().0,
+                            _ => 0,
+                        };
+                        eprintln!(
+                            "PINNED_LIVE_ARCHIVE repo={} upper={} records={}",
+                            row.reservation.repository(), mounted, progress.transcript().records().len()
+                        );
+                    }
+                }
+                let (lower, overlay) = result?;
                 (lower, overlay, self.roots[slot].reservation.clone())
             }
         };
