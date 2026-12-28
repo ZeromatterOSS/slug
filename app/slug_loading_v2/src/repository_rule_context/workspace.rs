@@ -154,14 +154,24 @@ impl WorkspaceReplay {
             });
             return Ok(true);
         }
-        let operation = RepositoryWorkspaceOperation::File {
-            path,
-            body: Arc::<[u8]>::from(content).into(),
-            mode,
-        };
-        if self.index < self.transcript.records().len()
-            || content.len() > REPOSITORY_WORKSPACE_FILE_FRONTIER_BYTES
-        {
+        // A replay can borrow the recorded body after checking the exact
+        // operand bytes. The ordinary request and predecessor checks still run.
+        let record = self.transcript.records().get(self.index);
+        let recorded_body = record.and_then(|record| {
+            let RepositoryWorkspaceOperation::File {
+                path: recorded_path,
+                body,
+                mode: recorded_mode,
+            } = record.request().operation()
+            else {
+                return None;
+            };
+            (*recorded_mode == mode && recorded_path == &path && body.equals_slice(content))
+                .then_some(body)
+        });
+        let body = recorded_body.map_or_else(|| Arc::<[u8]>::from(content).into(), Dupe::dupe);
+        let operation = RepositoryWorkspaceOperation::File { path, body, mode };
+        if record.is_some() || content.len() > REPOSITORY_WORKSPACE_FILE_FRONTIER_BYTES {
             return self.replay(operation).map(|_| false);
         }
         let first = self.request(operation)?;

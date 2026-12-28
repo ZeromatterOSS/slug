@@ -1281,7 +1281,7 @@ compatibility=module_extension(implementation=impl)
         assert_eq!(
             tracker.dependencies(source_key),
             [
-                "host-repository-path:@@parent+:defs.bzl".to_owned(),
+                "host-repository-path:@@parent+:file:defs.bzl".to_owned(),
                 "repository-materialization-result:@@parent+".to_owned(),
                 "path-observation:Materialization(PathObservationInstanceId { value: 76 }):\"/registry-parent/defs.bzl\":FileBytes".to_owned(),
             ]
@@ -1289,7 +1289,7 @@ compatibility=module_extension(implementation=impl)
         assert_eq!(
             tracker.dependencies(observed_source_key),
             [
-                "observed-host-repository-path:@@parent+:defs.bzl".to_owned(),
+                "observed-host-repository-path:@@parent+:file:defs.bzl".to_owned(),
                 "repository-materialization-result:@@parent+".to_owned(),
                 "path-observation:Materialization(PathObservationInstanceId { value: 76 }):\"/registry-parent/defs.bzl\":FileBytes".to_owned(),
             ]
