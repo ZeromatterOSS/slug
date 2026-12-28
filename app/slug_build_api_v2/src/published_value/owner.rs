@@ -71,6 +71,12 @@ impl<'a> OwnerSharedAudit<'a> {
 #[derive(Debug, Clone, Dupe, Allocative)]
 pub struct FunctionEvaluationOwner(Arc<OwnerData>);
 impl FunctionEvaluationOwner {
+    /// Exact live owner reuse for a scope that already proved this allocation.
+    #[doc(hidden)]
+    pub fn same_storage(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
     pub(crate) fn storage_identity(&self) -> usize {
         Arc::as_ptr(&self.0) as usize
     }

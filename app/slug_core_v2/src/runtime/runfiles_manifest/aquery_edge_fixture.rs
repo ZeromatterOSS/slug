@@ -103,6 +103,36 @@ pub(super) fn is_installed_bootstrap(fixture: &Value) -> bool {
         })
 }
 
+#[test]
+#[ignore = "requires the protected self-workspace and pinned Bootstrap profile"]
+fn installed_bootstrap_clean_compile_data_pair_preparation() {
+    let fixture = manifest();
+    assert!(is_installed_bootstrap(&fixture));
+    let inputs = bootstrap_inputs(&fixture);
+    super::dep_info::with_cquery(&inputs, |evaluation| {
+        crate::runtime::configured_receipt::check_clean_compile_data_pair_preparation(evaluation);
+    })
+    .expect("protected pair preparation Cquery refused");
+}
+
+#[test]
+#[ignore = "requires the reviewed installed Bootstrap workspace and retained inputs"]
+fn installed_bootstrap_cquery_inherited_crate_comparison() {
+    let fixture = manifest();
+    assert!(is_installed_bootstrap(&fixture));
+    check_bootstrap_cquery(&bootstrap_inputs(&fixture));
+}
+
+pub(super) fn check_bootstrap_cquery(inputs: &FixtureInputs) {
+    let accepted = inputs.prepare_bootstrap_cquery();
+    let evaluation = accepted
+        .terminal()
+        .as_ref()
+        .as_ref()
+        .expect("protected Cquery failed");
+    crate::runtime::configured_receipt::check_installed_inherited_crate_turn(evaluation);
+}
+
 pub(super) fn bazel_rustc_dirname_stream(fixture: &Value) -> Result<Option<(&str, Vec<u8>)>, &'static str> {
     let Some(row) = fixture.get("rustc_dirname") else {
         return Ok(None);
@@ -1269,7 +1299,7 @@ pub(super) fn prepared_aquery_from_manifest(
     target: &str,
 ) -> AcceptedCommand<PreparedAqueryText<'static>> {
     let registry = string(fixture, "registry").to_owned();
-    prepare(fixture, target, vec![registry], false, false)
+    fixture_inputs(fixture, vec![registry], false).prepare_aquery(target, false)
 }
 
 pub(super) fn prepared_bootstrap_aquery(
@@ -1282,14 +1312,10 @@ pub(super) fn prepared_bootstrap_aquery_with_terminal_receipt(
     fixture: &Value,
     graph_receipt: bool,
 ) -> AcceptedCommand<PreparedAqueryText<'static>> {
-    prepare(fixture, "//app/slug_cli_v2:slug", bootstrap_registries(fixture), true, graph_receipt)
+    bootstrap_inputs(fixture).prepare_bootstrap_aquery(graph_receipt)
 }
 
 pub(super) fn bootstrap_inputs(fixture: &Value) -> FixtureInputs {
-    fixture_inputs(fixture, bootstrap_registries(fixture), true)
-}
-
-fn bootstrap_registries(fixture: &Value) -> Vec<String> {
     let registries = fixture["registries"]
         .as_array()
         .expect("bootstrap registries must be the ordered Stage 0 registry pair");
@@ -1304,26 +1330,32 @@ fn bootstrap_registries(fixture: &Value) -> Vec<String> {
         })
         .collect::<Vec<_>>();
     assert_ne!(registries[0], registries[1], "registry roles must differ");
-    registries
-}
-
-fn prepare(
-    fixture: &Value,
-    target: &str,
-    registries: Vec<String>,
-    bootstrap: bool,
-    graph_receipt: bool,
-) -> AcceptedCommand<PreparedAqueryText<'static>> {
-    let target = TargetPattern::parse(target).expect("invalid qualification aquery target");
-    fixture_inputs(fixture, registries, bootstrap).prepare_aquery(&target, graph_receipt)
+    fixture_inputs(fixture, registries, true)
 }
 
 pub(super) struct FixtureInputs {
-    runtime: WorkspaceRuntime,
-    registries: Vec<String>,
-    environment: RepositoryEnvironmentSnapshot,
-    configuration: CommandConfigurationOverlay,
-    archive_policy: ArchiveDistdirPolicy,
+    pub(super) runtime: WorkspaceRuntime,
+    pub(super) registries: Vec<String>,
+    pub(super) environment: RepositoryEnvironmentSnapshot,
+    pub(super) configuration: CommandConfigurationOverlay,
+    pub(super) archive_policy: ArchiveDistdirPolicy,
+    #[cfg(feature = "native-probe-observer")]
+    _source_attempt_report: Option<SourceAttemptReport>,
+}
+
+#[cfg(feature = "native-probe-observer")]
+struct SourceAttemptReport(crate::runtime::probe_observer::ProbeGuard);
+
+#[cfg(feature = "native-probe-observer")]
+impl Drop for SourceAttemptReport {
+    fn drop(&mut self) {
+        let observer = self.0.observer();
+        let report = serde_json::json!({
+            "refusal": observer.source_attempt_refusal().map(|refusal| refusal.report()),
+            "writer_retries": observer.writer_wait_report(),
+        });
+        println!("SLUG_INSTALLED_SOURCE_ATTEMPTS {report}");
+    }
 }
 
 fn fixture_inputs(fixture: &Value, registries: Vec<String>, bootstrap: bool) -> FixtureInputs {
@@ -1395,6 +1427,22 @@ fn fixture_inputs_with_runtime(
     let admission = Box::leak(admission.into_boxed_slice());
     let runtime = construct(workspace, helper, admission)
         .expect("could not initialize the installed aquery runtime");
+    let report_source_attempts = fixture["report_source_attempts"].as_bool().unwrap_or(false);
+    assert!(
+        !report_source_attempts || bootstrap && cfg!(feature = "native-probe-observer"),
+        "source attempt reporting requires the installed bootstrap and native probe observer",
+    );
+    #[cfg(feature = "native-probe-observer")]
+    let (runtime, source_attempt_report) = {
+        let mut runtime = runtime;
+        let report = report_source_attempts.then(|| {
+            let guard = crate::runtime::probe_observer::ProbeGuard::install_for_test()
+                .expect("could not install the bounded source attempt observer");
+            runtime.attach_probe_observer(guard.observer());
+            SourceAttemptReport(guard)
+        });
+        (runtime, report)
+    };
     let configuration = if bootstrap {
         let flags = fixture["configuration_flags"]
             .as_array()
@@ -1451,6 +1499,8 @@ fn fixture_inputs_with_runtime(
         environment,
         configuration: configuration.into(),
         archive_policy,
+        #[cfg(feature = "native-probe-observer")]
+        _source_attempt_report: source_attempt_report,
     }
 }
 
@@ -1561,18 +1611,18 @@ impl FixtureInputs {
         &self,
         graph_receipt: bool,
     ) -> AcceptedCommand<PreparedAqueryText<'static>> {
-        let target = TargetPattern::parse("//app/slug_cli_v2:slug").expect("fixed Aquery target");
-        self.prepare_aquery(&target, graph_receipt)
+        self.prepare_aquery("//app/slug_cli_v2:slug", graph_receipt)
     }
 
     fn prepare_aquery(
         &self,
-        target: &TargetPattern,
+        target: &str,
         graph_receipt: bool,
     ) -> AcceptedCommand<PreparedAqueryText<'static>> {
+        let target = TargetPattern::parse(target).expect("invalid qualification aquery target");
         self.runtime
             .prepare_aquery_terminal(
-                target,
+                &target,
                 AqueryScope::Deps,
                 AqueryTextOptions {
                     include_file_write_contents: graph_receipt,
@@ -1591,15 +1641,4 @@ impl FixtureInputs {
             )
             .expect("protected aquery preparation failed")
     }
-}
-
-#[test]
-#[ignore = "requires the protected self-workspace and pinned Bootstrap profile"]
-fn installed_bootstrap_clean_compile_data_pair_preparation() {
-    let fixture = manifest();
-    assert!(is_installed_bootstrap(&fixture));
-    let inputs = bootstrap_inputs(&fixture);
-    super::dep_info::with_cquery(&inputs, |evaluation| {
-        crate::runtime::configured_receipt::check_clean_compile_data_pair_preparation(evaluation);
-    }).expect("protected pair preparation Cquery refused");
 }

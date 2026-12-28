@@ -28,6 +28,7 @@ use slug_build_api_v2::DepsetOrder;
 use slug_build_api_v2::ProviderIdentity;
 use slug_build_api_v2::RetainedCppFragment;
 use slug_build_api_v2::analysis_value::AnalysisProjectionIdentity;
+use slug_build_api_v2::analysis_value::owner_witness::{WitnessBudget, WitnessError, WitnessWriter};
 use slug_build_api_v2::cc_features::CcFeatureOccurrence;
 use slug_build_api_v2::cc_features::CcToolchainFeatures;
 use slug_build_api_v2::cc_variables::CcToolchainVariables;
@@ -35,6 +36,7 @@ use slug_build_api_v2::cc_variables::CcVariableCacheEntry;
 use slug_build_api_v2::cc_variables::CcVariablesKind;
 use slug_build_api_v2::cc_variables::CcVariablesOccurrence;
 use slug_build_api_v2::package_specification::receipt as package_receipt;
+use slug_build_api_v2::published_value::FunctionEvaluationOwner;
 use slug_build_api_v2::published_value::FunctionOwnerDomain;
 use slug_build_api_v2::published_value::FunctionSymbolName;
 use slug_build_api_v2::published_value::PublishedCcVariables;
@@ -50,7 +52,10 @@ use slug_build_api_v2::published_value::PublishedValueIdentity;
 use slug_build_api_v2::published_value::PublishedValueRef;
 use slug_build_api_v2::published_value::PublishedVariableSeed;
 use slug_build_api_v2::published_value::SealedOccurrenceResolver;
+use slug_build_api_v2::published_value::write_configured_callable_definition;
 use slug_loading_v2::function_owner::BzlWitnessBudget;
+use slug_loading_v2::function_owner::BzlWitnessError;
+use slug_loading_v2::function_owner::configured_callable_source_witness;
 use slug_loading_v2::function_owner::portable_bzl_owner_witness;
 use slug_loading_v2::function_owner::portable_bzl_source_witness;
 use slug_query_v2::receipt::GraphReceiptError;
@@ -93,27 +98,38 @@ fn pinned_pic_witness(
     origin: &PublishedValueRef,
     function: &PublishedFunction,
     work: &mut BzlWitnessBudget,
-) -> Option<([u8; 32], [u8; 32])> {
+) -> Result<([u8; 32], [u8; 32]), &'static str> {
     let code = &function.code;
     let arena = origin.arena();
     let source = code.source.data();
     let package = source.root.label.package();
     let [parameter] = function.parameters.as_ref() else {
-        return None;
+        return Err("signature");
     };
-    if origin.original_slot().is_none()
-        || function.symbol.owner().domain() != FunctionOwnerDomain::BzlLoad
-        || code.name != "_needs_pic_for_dynamic_libraries"
-        || code.definition != PIC_DEFINITION
-        || parameter.name != "feature_configuration"
+    if origin.original_slot().is_none() {
+        return Err("original_slot");
+    }
+    if function.symbol.owner().domain() != FunctionOwnerDomain::BzlLoad {
+        return Err("owner_domain");
+    }
+    if code.name != "_needs_pic_for_dynamic_libraries" || code.definition != PIC_DEFINITION {
+        return Err("definition");
+    }
+    if parameter.name != "feature_configuration"
         || parameter.mode != CallableParameterMode::NamedOnly
         || parameter.requirement != PublishedParameterRequirement::Required
         || parameter.annotation.is_some()
         || function.return_annotation.is_some()
-        || !function.capture_names.is_empty()
-        || !arena.edges(function.captures).ok()?.is_empty()
+    {
+        return Err("signature");
+    }
+    if !function.capture_names.is_empty()
+        || !arena.edges(function.captures).map_err(|_| "environment")?.is_empty()
         || !code.globals.is_empty()
-        || package.repo().as_str() != "rules_cc+"
+    {
+        return Err("environment");
+    }
+    if package.repo().as_str() != "rules_cc+"
         || package.package().as_str() != "cc/private/rules_impl"
         || source.root.label.target().as_str() != "cc_toolchain_info.bzl"
         || source.root.source.archive_coordinate() != Some((package.repo(), Path::new(PIC_MEMBER)))
@@ -121,13 +137,16 @@ fn pinned_pic_witness(
             member.identity == source.root && member.source_digest == PIC_SOURCE_SHA256
         })
     {
-        return None;
+        return Err("source_pin");
     }
-    let literals = arena.edges(code.dependencies).ok()?;
+    let literals = arena.edges(code.dependencies).map_err(|_| "dependencies")?;
     if literals.len() != 1 {
-        return None;
+        return Err("dependencies");
     }
-    let literal = arena.resolve(literals.get(0)?).ok()?;
+    let literal = literals
+        .get(0)
+        .and_then(|edge| arena.resolve(edge).ok())
+        .ok_or("dependencies")?;
     let is_feature = match literal.node() {
         PublishedNode::Leaf(leaf) => {
             matches!(leaf.scalar(), Some(PublishedScalar::String("supports_pic")))
@@ -139,12 +158,271 @@ fn pinned_pic_witness(
         _ => false,
     };
     if !is_feature {
-        return None;
+        return Err("dependencies");
     }
-    Some((
-        portable_bzl_owner_witness(function.symbol.owner(), work).ok()?,
-        portable_bzl_source_witness(&code.source, work).ok()?,
+    Ok((
+        portable_bzl_owner_witness(function.symbol.owner(), work).map_err(|error| match error {
+            BzlWitnessError::Limit => "owner_limit",
+            _ => "owner_witness",
+        })?,
+        portable_bzl_source_witness(&code.source, work).map_err(|error| match error {
+            BzlWitnessError::Limit => "source_limit",
+            _ => "source_witness",
+        })?,
     ))
+}
+
+pub(super) struct CppFunctionRefusal {
+    pub(super) definition: usize,
+    pub(super) reason: &'static str,
+    pub(super) domain: &'static str,
+    pub(super) original: bool,
+    pub(super) span: CallableDefinitionSpan,
+    pub(super) parameters: usize,
+    pub(super) captures: usize,
+    pub(super) globals: usize,
+    pub(super) dependencies: Option<usize>,
+    pub(super) source: Option<[u8; 32]>,
+}
+
+impl CppFunctionRefusal {
+    fn new(
+        definition: usize,
+        reason: &'static str,
+        origin: &PublishedValueRef,
+        function: &PublishedFunction,
+    ) -> Self {
+        let source = function.code.source.data();
+        Self {
+            definition,
+            reason,
+            domain: match function.symbol.owner().domain() {
+                FunctionOwnerDomain::BzlLoad => "bzl_load",
+                FunctionOwnerDomain::ConfiguredRule => "configured_rule",
+                FunctionOwnerDomain::ConfiguredAspect => "configured_aspect",
+            },
+            original: origin.original_slot().is_some(),
+            span: function.code.definition,
+            parameters: function.parameters.len(),
+            captures: function.capture_names.len(),
+            globals: function.code.globals.len(),
+            dependencies: origin
+                .arena()
+                .edges(function.code.dependencies)
+                .ok()
+                .map(|edges| edges.len()),
+            source: source.reachable.first()
+                .filter(|member| member.identity == source.root)
+                .map(|member| member.source_digest),
+        }
+    }
+}
+
+#[cfg(all(test, feature = "native-probe-observer"))]
+fn pinned_dynamic_runtime_callback(origin: &PublishedValueRef, function: &PublishedFunction) -> bool {
+    let code = &function.code;
+    let source = code.source.data();
+    let package = source.root.label.package();
+    code.name == "dynamic_runtime_lib_func"
+        && code.definition == (CallableDefinitionSpan { start: 1287, end: 1336 })
+        && package.repo().as_str() == "rules_cc+"
+        && package.package().as_str() == "cc/private/rules_impl"
+        && source.root.label.target().as_str() == "cc_toolchain_info.bzl"
+        && source.root.source.archive_coordinate() == Some((package.repo(), Path::new(PIC_MEMBER)))
+        && source.reachable.first().is_some_and(|member| {
+            member.identity == source.root && member.source_digest == PIC_SOURCE_SHA256
+        })
+        && origin.original_slot().is_some()
+}
+
+#[cfg(all(test, feature = "native-probe-observer"))]
+pub(super) fn observe_dynamic_runtime_owner(
+    ordinal: u32,
+    definition: usize,
+    origin: &PublishedValueRef,
+    context: &ConfiguredActionOwnerContext,
+) -> (serde_json::Value, Option<serde_json::Value>) {
+    use slug_analysis_v2::starlark_rule::observe_configured_rule_owner_witness;
+    use slug_build_api_v2::ProviderOccurrence;
+    use slug_build_api_v2::analysis_value::owner_witness::{WitnessBudget, WitnessError};
+
+    fn selected_cc(
+        context: &ConfiguredActionOwnerContext,
+    ) -> Result<(&ConfiguredTargetKey, &ProviderOccurrence), &'static str> {
+        let selected = context.toolchain().ok_or("no_context")?;
+        let rows = selected.rows();
+        if rows.len() > 64 {
+            return Err("selection_limit");
+        }
+        let mut candidate = None;
+        for selection in rows.iter().filter_map(|row| row.selected()) {
+            let info = selection.info();
+            if !info.identity().is_builtin("ToolchainInfo") {
+                continue;
+            }
+            if info.fields().len() > 16 {
+                return Err("selection_limit");
+            }
+            if matches!(
+                info.field("cc_provider_in_toolchain").map(AnalysisValue::kind),
+                Some(AnalysisValueKind::Boolean(true))
+            ) && candidate.replace(selection).is_some() {
+                return Err("ambiguous_cc");
+            }
+        }
+        let candidate = candidate.ok_or("no_cc_selection")?;
+        let Some(AnalysisValueKind::Provider(cc)) =
+            candidate.info().field("cc").map(AnalysisValue::kind)
+        else {
+            return Err("cc_carrier");
+        };
+        if !cc.has_schema() || cc.fields().len() > 128
+            || !cc.identity().user_id().is_some_and(|id| {
+                id.source_label() == "@@rules_cc+//cc/private/rules_impl:cc_toolchain_info.bzl"
+                    && id.exported_name() == "CcToolchainInfo"
+            })
+        {
+            return Err("cc_carrier");
+        }
+        Ok((candidate.actual_implementation(), cc))
+    }
+
+    fn alias(
+        resolver: &mut SealedOccurrenceResolver,
+        a: Option<&PublishedValueRef>,
+        b: Option<&PublishedValueRef>,
+    ) -> &'static str {
+        let (Some(a), Some(b)) = (a, b) else { return "no_original"; };
+        let (Some(a_slot), Some(b_slot)) = (a.original_slot(), b.original_slot()) else {
+            return "no_original";
+        };
+        if let (Some(a_raw), Some(b_raw)) = (
+            a.arena().originals().anchored_occurrence(a_slot),
+            b.arena().originals().anchored_occurrence(b_slot),
+        ) {
+            return if a_raw == b_raw { "same_frozen" } else { "distinct_frozen" };
+        }
+        if a.same_original(b) {
+            return "same_descriptor";
+        }
+        match resolver.identify(a).and_then(|a| resolver.identify(b).map(|b| (a, b))) {
+            // Different descriptors cannot share a synthetic ordinal.
+            Ok((Some(a), Some(b))) if a == b => "same_frozen",
+            Ok((Some(_), Some(_))) => "no_shared_proof",
+            Ok(_) => "no_original",
+            Err(PublishedValueError::Limit(_)) => "alias_limit",
+            Err(_) => "alias_invalid",
+        }
+    }
+
+    let PublishedNode::Function(function) = origin.node() else {
+        unreachable!("selected sealed runtime callback")
+    };
+    let selected = selected_cc(context);
+    let (matched, phase, error, callable_refusal, mixed_usage, locator) =
+        observe_configured_rule_owner_witness(
+            function.symbol.owner(),
+            selected.as_ref().ok().map(|(key, _)| *key),
+            &mut WitnessBudget::new(32_768, 1 << 20),
+        );
+    let codec = match error {
+        None => "ok",
+        Some(WitnessError::Unsupported) => "unsupported",
+        Some(WitnessError::Limit) => "limit",
+        Some(WitnessError::Invalid) => "invalid",
+    };
+    let (selection, callback, capture) = match selected {
+        Err(reason) => (reason, "not_inspected", "not_inspected"),
+        Ok((_, cc)) => {
+            let Ok(mut resolver) = SealedOccurrenceResolver::new(4, 8192, 64 << 10) else {
+                return (serde_json::json!([
+                    ordinal, definition, "selected", matched, "alias_limit", "alias_limit", phase, codec,
+                ]), None);
+            };
+            let field = |name| cc.field(name).and_then(AnalysisValue::original_origin);
+            let callback = alias(&mut resolver, Some(origin), field("dynamic_runtime_lib"));
+            let arena = origin.arena();
+            let captured = (function.capture_names.len() == 1
+                && function.capture_names[0] == "dynamic_runtime_lib")
+                .then(|| arena.edges(function.captures).ok())
+                .flatten()
+                .filter(|edges| edges.len() == 1)
+                .and_then(|edges| arena.resolve(edges.get(0)?).ok())
+                .and_then(|cell| match cell.node() {
+                    PublishedNode::Cell { contents: Some(edge) } => cell.arena().resolve(*edge).ok(),
+                    _ => None,
+                });
+            let capture = captured.as_ref().map_or("capture_shape", |captured| {
+                alias(&mut resolver, Some(captured), field("_dynamic_runtime_lib_depset"))
+            });
+            ("selected", callback, capture)
+        }
+    };
+    let mut row = serde_json::json!([
+        ordinal, definition, selection, matched, callback, capture, phase, codec
+    ]);
+    if selection == "selected" && matched == Some(true) {
+        let extra = if let Some((slot, failed)) = callable_refusal {
+            Some(serde_json::json!([
+                slot,
+                failed.component,
+                failed.available[0],
+                failed.available[1],
+                failed.requested[0],
+                failed.requested[1],
+            ]))
+        } else {
+            mixed_usage.map(
+                |(stage, [entry_work, entry_bytes, work, bytes], original)| {
+                    let mut observation = serde_json::json!([
+                        stage,
+                        entry_work,
+                        entry_bytes,
+                        entry_work - work,
+                        entry_bytes - bytes,
+                        work,
+                        bytes,
+                    ]);
+                    if let Some(refused) = original {
+                        let mut charge = serde_json::json!([
+                            refused.site,
+                            refused.available[0],
+                            refused.available[1],
+                            refused.requested[0],
+                            refused.requested[1],
+                        ]);
+                        if let Some(progress) = refused.prefix_progress {
+                            charge.as_array_mut().expect("original charge").push(serde_json::json!([
+                                progress.next_row,
+                                progress.requested_row,
+                                progress.materialized,
+                            ]));
+                        }
+                        observation
+                            .as_array_mut()
+                            .expect("mixed witness observation")
+                            .push(charge);
+                    }
+                    observation
+                },
+            )
+        };
+        if let Some(extra) = extra {
+            row.as_array_mut()
+                .expect("owner observation row")
+                .push(extra);
+        }
+    }
+    let locator = locator.map(|locator| {
+        let Some((dependency, owner, provider, path)) = locator else {
+            return serde_json::json!([ordinal, definition]);
+        };
+        serde_json::json!([
+            ordinal, definition, dependency, path.mixed_root, hex::encode(owner), hex::encode(provider),
+            path.row, path.original_slot, path.imports, path.steps(),
+        ])
+    });
+    (row, locator)
 }
 
 pub(super) fn additional_owner_context(context: &ConfiguredActionOwnerContext) -> bool {
@@ -164,7 +442,11 @@ fn optional_label(value: GraphReceiptValue<'_>, label: Option<&slug_identity_v2:
     }
 }
 
-fn configured_key(value: GraphReceiptValue<'_>, key: &ConfiguredTargetKey) -> Written {
+fn configured_key(
+    value: GraphReceiptValue<'_>,
+    key: &ConfiguredTargetKey,
+    compact: bool,
+) -> Written {
     let configuration = key.configuration().slug_configuration()
         .ok_or(GraphReceiptError::Unsupported("unproved C++ owner configuration"))?;
     value.record(1, |row| {
@@ -175,7 +457,18 @@ fn configured_key(value: GraphReceiptValue<'_>, key: &ConfiguredTargetKey) -> Wr
             ConfigurationKind::HostLike => 3,
             ConfigurationKind::NoConfig => 4,
         }))?;
-        row.field(3, |value| value.bytes(configuration.canonical_bytes()))?;
+        row.field(3, |value| {
+            if compact {
+                let len = u64::try_from(configuration.canonical_bytes().len())
+                    .map_err(|_| GraphReceiptError::Limit(GraphReceiptLimit::Bytes))?;
+                let mut commitment = [0; 40];
+                commitment[..8].copy_from_slice(&len.to_be_bytes());
+                commitment[8..].copy_from_slice(configuration.projection().as_bytes());
+                value.bytes(&commitment)
+            } else {
+                value.bytes(configuration.canonical_bytes())
+            }
+        })?;
         row.field(4, |value| value.boolean(key.should_apply_rule_transition()))?;
         row.field(5, |value| optional_label(value, key.toolchain_execution_platform().map(AsRef::as_ref)))
     })
@@ -407,6 +700,192 @@ impl RecipeCoverage {
     }
 }
 
+#[cfg(all(test, feature = "installed-cquery-diagnostic", feature = "native-probe-observer"))]
+pub(super) struct ConfiguredCallbackStop {
+    pub(super) definition: u16,
+    pub(super) part: &'static str,
+    pub(super) offered: [usize; 2],
+    pub(super) spent: [usize; 2],
+    pub(super) owner: Option<slug_analysis_v2::starlark_rule::CompactConfiguredOwnerStop>,
+}
+
+struct CompleteCallableProof {
+    owner: Option<(FunctionEvaluationOwner, [u8; 32])>,
+}
+
+impl CompleteCallableProof {
+    fn owner_digest(
+        &mut self,
+        owner: &FunctionEvaluationOwner,
+        budget: &mut WitnessBudget,
+        prove: impl FnOnce(&FunctionEvaluationOwner, &mut WitnessBudget) -> Result<[u8; 32], WitnessError>,
+    ) -> Result<[u8; 32], WitnessError> {
+        budget.charge(1, 0)?;
+        if let Some((prior, digest)) = &self.owner
+            && prior.same_storage(owner)
+        {
+            return Ok(*digest);
+        }
+        let digest = prove(owner, budget)?;
+        self.owner = Some((owner.clone(), digest));
+        Ok(digest)
+    }
+
+    fn write(
+        &mut self,
+        values: &mut CppValues,
+        row: &mut GraphReceiptRecord<'_>,
+        field: u16,
+        origin: &PublishedValueRef,
+    ) -> Result<(), GraphReceiptError> {
+        let work = row.remaining_visits();
+        let bytes = values.portable_callbacks.preimage_bytes();
+        let mut budget = WitnessBudget::new(work, bytes);
+        const CONTROLS: usize = size_of::<WitnessBudget>()
+            + 2 * size_of::<WitnessWriter<'static>>()
+            + size_of::<BzlWitnessBudget>();
+        let scratch = values.original_alias_bytes.saturating_sub(CONTROLS);
+        #[cfg(all(test, feature = "installed-cquery-diagnostic", feature = "native-probe-observer"))]
+        let part = std::cell::Cell::new("descriptor");
+        #[cfg(all(test, feature = "installed-cquery-diagnostic", feature = "native-probe-observer"))]
+        let mut owner_stop = None;
+        let result = (|| {
+            let mut writer = WitnessWriter::new(&mut budget, b"slug-cpp-configured-def-v1")?;
+            write_configured_callable_definition(
+                &mut writer,
+                origin,
+                |owner, budget| {
+                    #[cfg(all(test, feature = "installed-cquery-diagnostic", feature = "native-probe-observer"))]
+                    part.set("owner");
+                    let result = self.owner_digest(owner, budget, |owner, budget| {
+                        #[cfg(all(test, feature = "installed-cquery-diagnostic", feature = "native-probe-observer"))]
+                        return slug_analysis_v2::starlark_rule::observe_compact_configured_rule_owner_attempt(
+                            owner, budget, scratch, &mut owner_stop,
+                        );
+                        #[cfg(not(all(test, feature = "installed-cquery-diagnostic", feature = "native-probe-observer")))]
+                        slug_analysis_v2::starlark_rule::compact_configured_rule_owner_witness(
+                            owner, budget, scratch,
+                        )
+                    });
+                    #[cfg(all(test, feature = "installed-cquery-diagnostic", feature = "native-probe-observer"))]
+                    if result.is_ok() {
+                        part.set("descriptor");
+                    }
+                    result
+                },
+                |authority, budget| {
+                    #[cfg(all(test, feature = "installed-cquery-diagnostic", feature = "native-probe-observer"))]
+                    part.set("source");
+                    let result = configured_callable_source_witness(authority, budget);
+                    #[cfg(all(test, feature = "installed-cquery-diagnostic", feature = "native-probe-observer"))]
+                    if result.is_ok() {
+                        part.set("descriptor");
+                    }
+                    result
+                },
+                &mut |child, _| {
+                    let ordinal = values
+                        .node_id(Key::Original(child.identity()), Node::Original(child.clone()))
+                        .map_err(|error| match error {
+                            GraphReceiptError::Limit(_) => WitnessError::Limit,
+                            _ => WitnessError::Invalid,
+                        })?;
+                    if let Some(coverage) = &mut values.coverage {
+                        coverage.reference(ordinal as usize);
+                    }
+                    Ok(ordinal)
+                },
+            )?;
+            Ok(writer.finish())
+        })();
+        let (left, preimage_bytes) = budget.remaining();
+        values.portable_callbacks.charge_preimage_bytes(bytes - preimage_bytes)
+            .map_err(|_| GraphReceiptError::Limit(GraphReceiptLimit::Bytes))?;
+        row.charge_shape_visits(work - left)?;
+        let written = (|| {
+            let digest = result.map_err(|error| match error {
+                WitnessError::Limit => GraphReceiptError::Unsupported("C++ callable witness limit"),
+                WitnessError::Unsupported | WitnessError::Invalid => INVALID_ORIGINAL,
+            })?;
+            #[cfg(all(test, feature = "installed-cquery-diagnostic", feature = "native-probe-observer"))]
+            part.set("wire");
+            values.original_aliases.mark();
+            row.field(field, |value| value.record(27, |row| {
+                row.field(1, |value| value.bytes(&digest))
+            }))
+        })();
+        #[cfg(all(test, feature = "installed-cquery-diagnostic", feature = "native-probe-observer"))]
+        if written.is_err() {
+            values.configured_callback_stop = Some(ConfiguredCallbackStop {
+                definition: field - OWNER_DEFINITION_FIELD,
+                part: part.get(),
+                offered: [work, bytes],
+                spent: [work - left, bytes - preimage_bytes],
+                owner: owner_stop,
+            });
+        }
+        written
+    }
+}
+
+// The optional census is exact through the committed alias prefix.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct OriginalAliasProgress {
+    prefix: Option<u16>,
+    frozen: Option<u16>,
+}
+
+const _: () = {
+    assert!(MAX_NODES <= u16::MAX as usize);
+    assert!(size_of::<OriginalAliasProgress>() <= size_of::<Option<usize>>());
+};
+
+impl OriginalAliasProgress {
+    fn first(self) -> Option<usize> {
+        self.prefix.map(usize::from)
+    }
+
+    fn mark(&mut self) {
+        self.prefix.get_or_insert(0);
+    }
+
+    fn advance(&mut self, written: usize, frozen: Option<usize>) {
+        debug_assert!(written <= MAX_NODES && frozen.is_none_or(|count| count <= written));
+        self.prefix = Some(written as u16);
+        self.frozen = frozen.map(|count| count as u16);
+    }
+}
+
+#[derive(Clone, Copy)]
+struct CppPrimaryBookmark {
+    nodes: usize,
+    depsets: usize,
+    original_aliases: OriginalAliasProgress,
+}
+
+enum OwnerCompletion {
+    Inactive,
+    Bookmarked(CppPrimaryBookmark),
+    Active(CompleteCallableProof),
+}
+
+// The bookmark shares the inactive complete-callable storage throughout
+// the legacy frame, so ordinary alias-decoder scratch keeps its old quote.
+const _: () = assert!(size_of::<OwnerCompletion>() <= size_of::<Option<CompleteCallableProof>>());
+
+impl OwnerCompletion {
+    fn active(&self) -> bool {
+        matches!(self, Self::Active(_))
+    }
+
+    fn bookmark(&self) -> Option<CppPrimaryBookmark> {
+        match self {
+            Self::Bookmarked(primary) => Some(*primary),
+            _ => None,
+        }
+    }
+}
+
 pub(super) struct CppValues {
     nodes: SmallMap<Key, Node>,
     depset_occurrences: SmallMap<AnalysisDepsetOccurrence, ()>,
@@ -416,9 +895,15 @@ pub(super) struct CppValues {
     native: Option<CppOmissionSite>,
     files_to_run: Option<CppOmissionSite>,
     portable_callbacks: BzlWitnessBudget,
+    first_function_refusal: Option<CppFunctionRefusal>,
+    #[cfg(all(test, feature = "native-probe-observer"))]
+    dynamic_runtime_callback: Option<(usize, PublishedValueRef)>,
     package_work: usize,
     original_alias_bytes: usize,
-    original_alias_prefix: Option<usize>,
+    original_aliases: OriginalAliasProgress,
+    completion: OwnerCompletion,
+    #[cfg(all(test, feature = "installed-cquery-diagnostic", feature = "native-probe-observer"))]
+    configured_callback_stop: Option<ConfiguredCallbackStop>,
 }
 
 impl CppValues {
@@ -451,10 +936,101 @@ impl CppValues {
             // One cumulative meter for the optional owner suffix. A failed
             // candidate still spends its work, with no new retained backing.
             portable_callbacks: BzlWitnessBudget::without_mapping_memo(32_768, 8 << 20),
+            first_function_refusal: None,
+            #[cfg(all(test, feature = "native-probe-observer"))]
+            dynamic_runtime_callback: None,
             package_work: package_receipt::WORK_BYTES,
             original_alias_bytes,
-            original_alias_prefix: None,
+            original_aliases: OriginalAliasProgress::default(),
+            completion: OwnerCompletion::Inactive,
+            #[cfg(all(test, feature = "installed-cquery-diagnostic", feature = "native-probe-observer"))]
+            configured_callback_stop: None,
         })
+    }
+
+    #[cfg(all(test, feature = "installed-cquery-diagnostic", feature = "native-probe-observer"))]
+    pub(super) fn take_configured_callback_stop(&mut self) -> Option<ConfiguredCallbackStop> {
+        self.configured_callback_stop.take()
+    }
+
+    pub(super) fn bookmark_primary(&mut self) {
+        if self.coverage.is_some() && matches!(self.completion, OwnerCompletion::Inactive) && self.written == self.nodes.len() {
+            self.completion = OwnerCompletion::Bookmarked(CppPrimaryBookmark {
+                nodes: self.nodes.len(),
+                depsets: self.depset_occurrences.len(),
+                original_aliases: self.original_aliases,
+            });
+        }
+    }
+
+    pub(super) fn primary_definition_counts(&self) -> Option<[u32; 2]> {
+        let primary = self.completion.bookmark()?;
+        Some([primary.nodes as u32, primary.depsets as u32])
+    }
+
+    fn completion_rewind_work(&self, primary: CppPrimaryBookmark) -> Option<usize> {
+        let nodes = self.nodes.ordered_suffix_retirement_work(primary.nodes, MAX_NODES)?;
+        let depsets = self.depset_occurrences.ordered_suffix_retirement_work(primary.depsets, MAX_NODES)?;
+        // Quote the whole coverage suffix reset before either table changes.
+        let cells = self.nodes.len().checked_sub(primary.nodes)?.checked_add(1)?;
+        nodes.checked_add(depsets)?.checked_add(cells)
+    }
+
+    pub(super) fn begin_owner_completion(
+        &mut self,
+        work: &mut usize,
+    ) -> Result<(), GraphReceiptError> {
+        const ROWS: GraphReceiptError = GraphReceiptError::Limit(GraphReceiptLimit::Rows);
+        const BYTES: GraphReceiptError = GraphReceiptError::Limit(GraphReceiptLimit::Bytes);
+        let primary = self.completion.bookmark().ok_or(INVALID_ORIGINAL)?;
+        if self.coverage.is_none() || self.completion.active() || primary.nodes > self.written {
+            return Err(INVALID_ORIGINAL);
+        }
+        // The compact census occupies the old inline prefix slot. Keep
+        // the existing conservative bookmark/control debit.
+        type PreviousBookmark = (usize, usize, Option<usize>);
+        let controls = 2 * size_of::<Option<PreviousBookmark>>()
+            + size_of::<OwnerCompletion>() + size_of::<CompleteCallableProof>();
+        let bytes = self.original_alias_bytes.checked_sub(controls).ok_or(BYTES)?;
+        let quote = self.completion_rewind_work(primary).ok_or(ROWS)?;
+        *work = work.checked_sub(quote).ok_or(GraphReceiptError::Limit(GraphReceiptLimit::Visits))?;
+        let discarded_end = self.nodes.len();
+        // The combined admission above checked both maps before either changed.
+        self.nodes.try_retire_ordered_suffix(primary.nodes, MAX_NODES, |_| Ok::<(), ()>(()))
+            .expect("preflighted C++ definition prefix");
+        self.depset_occurrences.try_retire_ordered_suffix(primary.depsets, MAX_NODES, |_| Ok::<(), ()>(()))
+            .expect("preflighted C++ depset occurrence prefix");
+        let coverage = self.coverage.as_mut().expect("preflighted C++ coverage");
+        coverage.nodes[primary.nodes..discarded_end].fill_with(CoverageNode::default);
+        coverage.begin(primary.nodes);
+        self.written = primary.nodes;
+        self.original_aliases = primary.original_aliases;
+        self.original = None;
+        self.native = None;
+        self.files_to_run = None;
+        self.first_function_refusal = None;
+        #[cfg(all(test, feature = "native-probe-observer"))]
+        {
+            self.dynamic_runtime_callback = None;
+        }
+        // Keep the remaining package and callable preimage allowances. The
+        // legacy path has already spent its share of these bounded ledgers.
+        self.original_alias_bytes = bytes;
+        self.completion = OwnerCompletion::Active(CompleteCallableProof { owner: None });
+        Ok(())
+    }
+
+    fn charge_complete_coverage(
+        &self,
+        row: &mut GraphReceiptRecord<'_>,
+    ) -> Result<(), GraphReceiptError> {
+        if let Some(proof) = &self.coverage
+            && self.completion.active()
+        {
+            let new = self.written - proof.first;
+            row.charge_shape_visits(new + 3 * (new + proof.links.len() + 1))?;
+        }
+        Ok(())
     }
 
     pub(super) fn recipe_omission(&self) -> Option<&'static str> {
@@ -477,6 +1053,15 @@ impl CppValues {
         if let Some(proof) = &mut self.coverage {
             proof.nodes[proof.parent].mask |= MISSING;
         }
+    }
+
+    pub(super) fn take_function_refusal(&mut self) -> Option<CppFunctionRefusal> {
+        self.first_function_refusal.take()
+    }
+
+    #[cfg(all(test, feature = "native-probe-observer"))]
+    pub(super) fn take_dynamic_runtime_callback(&mut self) -> Option<(usize, PublishedValueRef)> {
+        self.dynamic_runtime_callback.take()
     }
 
     pub(super) fn take_omission_sites(&mut self) -> impl Iterator<Item = CppOmissionSite> {
@@ -525,7 +1110,7 @@ impl CppValues {
                 // occurrence, even if an earlier row provided its body.
                 row.field(5, |value| value.u32(id))?;
             }
-            Ok(())
+            self.charge_complete_coverage(row)
         });
         self.finish_proof(result)
     }
@@ -550,7 +1135,7 @@ impl CppValues {
             // the same depth allowance as the declaration-side model.
             self.write_owner_definitions(row, phase)?;
             *phase = CppOwnerPhase::Frame;
-            Ok(())
+            self.charge_complete_coverage(row)
         })();
         self.finish_proof(result)
     }
@@ -561,23 +1146,52 @@ impl CppValues {
         phase: &mut CppOwnerPhase,
     ) -> Result<(), GraphReceiptError> {
         *phase = CppOwnerPhase::Definitions;
-        self.write_definition_fields(row, OWNER_DEFINITION_FIELD, true)?;
+        self.write_definition_fields(row, OWNER_DEFINITION_FIELD, true, Some(&mut *phase))?;
         *phase = CppOwnerPhase::FrozenAliases;
-        let Some(first) = self.original_alias_prefix else {
+        let Some(first) = self.original_aliases.first() else {
             return Ok(());
         };
-        row.charge_shape_visits(self.written - first)?;
-        if !(first..self.written).any(|id| matches!(self.nodes.get_index(id), Some((_, Node::Original(_))))) {
-            self.original_alias_prefix = Some(self.written);
-            return Ok(());
+        if first > self.written || self.written != self.nodes.len() {
+            return Err(INVALID_ORIGINAL);
         }
-
+        row.charge_shape_visits(self.written - first)?;
+        let is_frozen = |node: &&Node| {
+            matches!(node, Node::Original(origin) if origin.original_slot().is_some())
+        };
+        let entries = if self.completion.active() {
+            // The existing paid suffix scan also counts its frozen rows. The
+            // last original decides whether any new alias links are needed.
+            let mut last_original = None;
+            let mut frozen = 0;
+            for id in first..self.written {
+                if let Some((_, Node::Original(origin))) = self.nodes.get_index(id) {
+                    last_original = Some(id);
+                    frozen += usize::from(origin.original_slot().is_some());
+                }
+            }
+            let previous = self.original_aliases.frozen.map(usize::from);
+            if previous.is_some_and(|count| count > first) {
+                return Err(INVALID_ORIGINAL);
+            }
+            if last_original.is_none() {
+                self.original_aliases.advance(self.written, previous);
+                return Ok(());
+            }
+            // Pay the full alias replay, and count the old prefix once if it
+            // was never admitted by this completion writer.
+            row.charge_shape_visits(self.written + if previous.is_none() { first } else { 0 })?;
+            previous.unwrap_or_else(|| self.nodes.values().take(first).filter(is_frozen).count()) + frozen
+        } else {
+            if !(first..self.written).any(|id| matches!(self.nodes.get_index(id), Some((_, Node::Original(_))))) {
+                self.original_aliases.advance(self.written, None);
+                return Ok(());
+            }
+            // The ordinary writer keeps its previous proof and debit order.
+            row.charge_shape_visits(2 * self.written)?;
+            self.nodes.values().filter(is_frozen).count()
+        };
         // The complete immutable prefix establishes the same first-encounter
         // aliases on every trial. Only the new descriptor range emits links.
-        row.charge_shape_visits(2 * self.written)?;
-        let entries = self.nodes.values().filter(|node| {
-            matches!(node, Node::Original(origin) if origin.original_slot().is_some())
-        }).count();
         let (init, index_bytes) = SealedOccurrenceResolver::initial_index_quote(entries)
             .ok_or(GraphReceiptError::Limit(GraphReceiptLimit::Bytes))?;
         if index_bytes > self.original_alias_bytes {
@@ -608,12 +1222,15 @@ impl CppValues {
                 row.field(OWNER_ALIAS_FIELD + id as u16, |value| value.u32(alias))?;
             }
         }
-        self.original_alias_prefix = Some(self.written);
+        self.original_aliases.advance(
+            self.written,
+            self.completion.active().then_some(entries),
+        );
         Ok(())
     }
 
     fn write_definitions(&mut self, value: GraphReceiptValue<'_>, owner: bool) -> Written {
-        value.record(1, |definitions| self.write_definition_fields(definitions, 1, owner))
+        value.record(1, |definitions| self.write_definition_fields(definitions, 1, owner, None))
     }
 
     fn write_definition_fields(
@@ -621,15 +1238,53 @@ impl CppValues {
         row: &mut GraphReceiptRecord<'_>,
         first_field: u16,
         owner: bool,
+        mut owner_phase: Option<&mut CppOwnerPhase>,
     ) -> Result<(), GraphReceiptError> {
         while let Some((_, node)) = self.nodes.get_index(self.written) {
             let node = node.clone();
             if let Some(proof) = &mut self.coverage {
                 proof.parent = self.written;
             }
-            row.field(self.written as u16 + first_field, |value| {
-                self.definition(value, &node, owner)
-            })?;
+            let field = self.written as u16 + first_field;
+            if owner
+                && self.completion.active()
+                && let Node::Original(origin) = &node
+                && let PublishedNode::Function(function) = origin.node()
+            {
+                if function.symbol.owner().domain() == FunctionOwnerDomain::ConfiguredRule {
+                    if let Some(phase) = owner_phase.as_deref_mut() {
+                        *phase = CppOwnerPhase::ConfiguredCallback;
+                    }
+                    let OwnerCompletion::Active(mut complete) =
+                        std::mem::replace(&mut self.completion, OwnerCompletion::Inactive)
+                    else {
+                        unreachable!("checked active C++ owner proof");
+                    };
+                    let result = complete.write(self, row, field, origin);
+                    self.completion = OwnerCompletion::Active(complete);
+                    result?;
+                    if let Some(phase) = owner_phase.as_deref_mut() {
+                        *phase = CppOwnerPhase::Definitions;
+                    }
+                } else {
+                    let (proof, spent) = self.portable_callbacks.within_work(
+                        row.remaining_visits(),
+                        |budget| pinned_pic_witness(origin, function, budget),
+                    );
+                    row.charge_shape_visits(spent)?;
+                    let (owner, source) = proof.map_err(|reason| match reason {
+                        "owner_limit" | "source_limit" => {
+                            GraphReceiptError::Unsupported("C++ callable witness limit")
+                        }
+                        _ => INVALID_ORIGINAL,
+                    })?;
+                    row.field(field, |value| {
+                        self.write_pic(value, origin, function, &owner, &source)
+                    })?;
+                }
+            } else {
+                row.field(field, |value| self.definition(value, &node, owner))?;
+            }
             self.written += 1;
         }
         Ok(())
@@ -662,8 +1317,8 @@ impl CppValues {
                 value.sequence(constraints.len(), |items| {
                     for constraint in constraints {
                         items.item(|value| value.record(1, |row| {
-                            row.field(1, |value| configured_key(value, constraint.constraint_value()))?;
-                            row.field(2, |value| configured_key(value, constraint.constraint_setting()))?;
+                            row.field(1, |value| configured_key(value, constraint.constraint_value(), self.completion.active()))?;
+                            row.field(2, |value| configured_key(value, constraint.constraint_setting(), self.completion.active()))?;
                             row.field(3, |value| optional_label(value, constraint.default_constraint_value()))
                         }))?;
                     }
@@ -679,8 +1334,8 @@ impl CppValues {
                 value.present(|value| value.sequence(context.rows().len(), |items| {
                     for selected_type in context.rows() {
                         items.item(|value| value.record(1, |row| {
-                            row.field(1, |value| configured_key(value, selected_type.requested()))?;
-                            row.field(2, |value| configured_key(value, selected_type.actual()))?;
+                            row.field(1, |value| configured_key(value, selected_type.requested(), self.completion.active()))?;
+                            row.field(2, |value| configured_key(value, selected_type.actual(), self.completion.active()))?;
                             row.field(3, |value| value.boolean(selected_type.mandatory()))?;
                             row.field(4, |value| {
                                 let Some(selected) = selected_type.selected() else {
@@ -688,8 +1343,8 @@ impl CppValues {
                                 };
                                 value.present(|value| value.record(1, |row| {
                                     row.field(1, |value| write_label(value, selected.declaration()))?;
-                                    row.field(2, |value| configured_key(value, selected.implementation()))?;
-                                    row.field(3, |value| configured_key(value, selected.actual_implementation()))?;
+                                    row.field(2, |value| configured_key(value, selected.implementation(), self.completion.active()))?;
+                                    row.field(3, |value| configured_key(value, selected.actual_implementation(), self.completion.active()))?;
                                     row.field(4, |value| {
                                         if let Some(origin) = selected.info().original_origin() {
                                             self.original_ref(value, origin)
@@ -887,8 +1542,18 @@ impl CppValues {
             Kind::Depset(depset) => self.depset_ref(value, depset.clone()),
             Kind::PackageSpecificationInfo(info) => {
                 let mut bytes = [0u8; package_receipt::MAX_BODY_BYTES];
-                let body = package_receipt::encode(info, &mut bytes, &mut self.package_work);
                 value.record(8, |row| {
+                    let mut allowed = self.package_work;
+                    if self.completion.active() {
+                        allowed = allowed.min(row.remaining_visits().saturating_mul(256));
+                    }
+                    let offered = allowed;
+                    let body = package_receipt::encode(info, &mut bytes, &mut allowed);
+                    let spent = offered - allowed;
+                    self.package_work -= spent;
+                    if self.completion.active() {
+                        row.charge_shape_visits(spent.div_ceil(256))?;
+                    }
                     if let Some(body) = body
                         && row.can_end_with_bytes_field(body.len(), 0)
                     {
@@ -1015,39 +1680,62 @@ impl CppValues {
                 })
             }
             PublishedNode::Function(function) => {
-                let Some((owner, source)) =
-                    pinned_pic_witness(origin, function, &mut self.portable_callbacks)
-                else {
-                    return self.omit_original(value, origin);
+                let (owner, source) = match pinned_pic_witness(
+                    origin,
+                    function,
+                    &mut self.portable_callbacks,
+                ) {
+                    Ok(witness) => witness,
+                    Err(reason) => {
+                        #[cfg(all(test, feature = "native-probe-observer"))]
+                        if self.dynamic_runtime_callback.is_none()
+                            && pinned_dynamic_runtime_callback(origin, function)
+                        {
+                            self.dynamic_runtime_callback = Some((self.written, origin.clone()));
+                        }
+                        self.first_function_refusal.get_or_insert_with(|| {
+                            CppFunctionRefusal::new(self.written, reason, origin, function)
+                        });
+                        return self.omit_original(value, origin);
+                    }
                 };
-                // Signature, span and empty captures/globals are part of the
-                // pinned tag. The dependency retains its shared DAG ordinal.
-                value.record(20, |row| {
-                    row.field(1, |value| value.bytes(&owner))?;
-                    row.field(2, |value| value.bytes(&source))?;
-                    row.field(3, |value| match function.symbol.name() {
-                        FunctionSymbolName::Local(ordinal) => value.u64(*ordinal),
-                        FunctionSymbolName::Exported(name) => value.text(name),
-                    })?;
-                    row.field(4, |value| {
-                        self.original_edges(value, origin, function.code.dependencies)
-                    })
-                })
+                self.write_pic(value, origin, function, &owner, &source)
             }
             PublishedNode::Cell { contents } if origin.original_slot().is_none() => {
-                self.original_alias_prefix.get_or_insert(0);
+                self.original_aliases.mark();
                 value.record(25, |row| {
                     row.field(1, |value| self.original_optional_ref(value, origin, *contents))
                 })
             }
             PublishedNode::Intrinsic(intrinsic) if origin.original_slot().is_some() => {
-                self.original_alias_prefix.get_or_insert(0);
+                self.original_aliases.mark();
                 self.original_intrinsic(value, origin, intrinsic)
             }
             PublishedNode::CcVariables(variables) => self.original_variable(value, origin, variables),
             // Configured Targets and other hidden metadata stay explicit.
             _ => self.omit_original(value, origin),
         }
+    }
+
+    fn write_pic(
+        &mut self,
+        value: GraphReceiptValue<'_>,
+        origin: &PublishedValueRef,
+        function: &PublishedFunction,
+        owner: &[u8; 32],
+        source: &[u8; 32],
+    ) -> Written {
+        // Signature, span and empty captures/globals are part of the
+        // pinned tag. The dependency retains its shared DAG ordinal.
+        value.record(20, |row| {
+            row.field(1, |value| value.bytes(owner))?;
+            row.field(2, |value| value.bytes(source))?;
+            row.field(3, |value| match function.symbol.name() {
+                FunctionSymbolName::Local(ordinal) => value.u64(*ordinal),
+                FunctionSymbolName::Exported(name) => value.text(name),
+            })?;
+            row.field(4, |value| self.original_edges(value, origin, function.code.dependencies))
+        })
     }
 
     fn omit_original(&mut self, value: GraphReceiptValue<'_>, origin: &PublishedValueRef) -> Written {
@@ -1095,7 +1783,7 @@ impl CppValues {
         origin: &PublishedValueRef,
         vars: &PublishedCcVariables,
     ) -> Written {
-        self.original_alias_prefix.get_or_insert(0);
+        self.original_aliases.mark();
         // A Variable ID names the inner alias across both native and frozen
         // rows. The exact original descriptor always supplies its own body.
         let inner = self.node_id(Key::Variable(vars.occurrence.clone()), Node::VariableAlias)?;
@@ -1622,6 +2310,7 @@ pub(in crate::runtime) fn check_cpp_pic_callback_for_test(
     let written = values.written;
     values.coverage.as_mut().unwrap().finish(written);
     assert_eq!(values.recipe_omission().is_none(), admitted);
+    assert_eq!(values.take_function_refusal().is_none(), admitted);
     writer.finish().unwrap();
     if admitted {
         let PublishedNode::Function(function) = origin.node() else {
@@ -1629,22 +2318,22 @@ pub(in crate::runtime) fn check_cpp_pic_callback_for_test(
         };
         let mut changed = function.clone();
         changed.code.definition.end += 1;
-        assert!(pinned_pic_witness(origin, &changed, &mut values.portable_callbacks).is_none());
+        assert!(pinned_pic_witness(origin, &changed, &mut values.portable_callbacks).is_err());
 
         let mut foreign = function.clone();
         let mut source = foreign.code.source.data().clone();
         source.root.source = slug_build_api_v2::ModuleSourceOrigin::Workspace(PIC_MEMBER.into());
         foreign.code.source = slug_build_api_v2::CallableSourceAuthority::new(source).unwrap();
-        assert!(pinned_pic_witness(origin, &foreign, &mut values.portable_callbacks).is_none());
+        assert!(pinned_pic_witness(origin, &foreign, &mut values.portable_callbacks).is_err());
 
         let mut edited = function.clone();
         let mut source = edited.code.source.data().clone();
         std::sync::Arc::make_mut(&mut source.reachable)[0].source_digest[0] ^= 1;
         edited.code.source = slug_build_api_v2::CallableSourceAuthority::new(source).unwrap();
-        assert!(pinned_pic_witness(origin, &edited, &mut values.portable_callbacks).is_none());
+        assert!(pinned_pic_witness(origin, &edited, &mut values.portable_callbacks).is_err());
 
         let mut empty = BzlWitnessBudget::without_mapping_memo(0, 0);
-        assert!(pinned_pic_witness(origin, function, &mut empty).is_none());
+        assert!(pinned_pic_witness(origin, function, &mut empty).is_err());
     }
 }
 
@@ -1896,7 +2585,7 @@ fn cpp_fragments_share_only_exact_declared_occurrences_across_owner_rows() {
             .try_supplement_within(OWNER_SUPPLEMENT, &mut (4096, 1 << 20), |row| {
                 row.field(1, |value| value.u32(524))?;
                 row.field(2, |value| values.original_ref(value, &original))?;
-                values.write_definition_fields(row, OWNER_DEFINITION_FIELD, true)
+                values.write_definition_fields(row, OWNER_DEFINITION_FIELD, true, None)
             })
             .unwrap()
             .unwrap();
@@ -2252,7 +2941,9 @@ fn cpp_callable_rows_preserve_frozen_and_synthetic_aliases() {
         }
     }
 
-    let frame = |shared_cell: bool, shared_frozen, swap_parameters, bounds: (usize, usize)| {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum AliasLane { Joined, Split, Completion, LateCompletion }
+    let frame = |shared_cell: bool, shared_frozen, swap_parameters, bounds: (usize, usize), lane: AliasLane| {
         let mut graph = PublishedValueArenaBuilder::new();
         let [payload, first, second, cell, alternate] =
             std::array::from_fn(|_| graph.reserve().unwrap());
@@ -2318,7 +3009,12 @@ fn cpp_callable_rows_preserve_frozen_and_synthetic_aliases() {
         assert!(roots[..2].iter().all(|cell| cell.original_slot().is_none()));
 
         let mut values = CppValues::new().unwrap();
-        values.coverage.as_mut().unwrap().begin(0);
+        if lane == AliasLane::Completion {
+            values.bookmark_primary();
+            let mut rewind = values.completion_rewind_work(values.completion.bookmark().unwrap()).unwrap();
+            values.begin_owner_completion(&mut rewind).unwrap();
+            assert_eq!(rewind, 0);
+        }
         let mut writer = GraphReceiptWriter::new(
             GraphReceiptVerb::Aquery,
             "cpp_callable_rows_test",
@@ -2328,49 +3024,103 @@ fn cpp_callable_rows_preserve_frozen_and_synthetic_aliases() {
         writer
             .record(1, |row| row.field(1, |value| value.u32(42)))
             .unwrap();
-        let baseline = writer.finished_usage().unwrap();
         let mut remaining = bounds;
         let mut phase = CppOwnerPhase::Frame;
-        let result = writer
-            .try_supplement_within(OWNER_SUPPLEMENT, &mut remaining, |row| {
-                row.field(1, |value| {
-                    value.sequence(roots.len(), |items| {
-                        for root in &roots {
-                            items.item(|value| values.original_ref(value, root))?;
-                        }
-                        Ok(())
-                    })
-                })?;
-                values.write_owner_definitions(row, &mut phase)
-            })
-            .unwrap();
-        let spent = (bounds.0 - remaining.0, bounds.1 - remaining.1);
-        if let Err(error) = result {
-            assert_eq!(writer.finished_usage().unwrap(), baseline);
-            assert!(spent.0 > 0);
-            return Err(error);
+        let single = [0..roots.len()];
+        let split_ranges = [0..1, 1..2, 2..3, 3..4];
+        let ranges = if lane == AliasLane::Joined { &single[..] } else { &split_ranges[..] };
+        for (index, range) in ranges.iter().enumerate() {
+            if lane == AliasLane::LateCompletion && index == 2 {
+                assert_eq!(values.original_aliases.first(), Some(2));
+                assert_eq!(values.original_aliases.frozen, None);
+                values.bookmark_primary();
+                let mut rewind = values.completion_rewind_work(values.completion.bookmark().unwrap()).unwrap();
+                values.begin_owner_completion(&mut rewind).unwrap();
+                assert_eq!(rewind, 0);
+            }
+            let before = writer.current_digest().unwrap();
+            let aliases = values.original_aliases;
+            values.coverage.as_mut().unwrap().begin(values.written);
+            let inputs = &roots[range.clone()];
+            let mut aliases_written = false;
+            let result = writer
+                .try_supplement_within(OWNER_SUPPLEMENT, &mut remaining, |row| {
+                    row.field(1, |value| {
+                        value.sequence(inputs.len(), |items| {
+                            for root in inputs {
+                                items.item(|value| values.original_ref(value, root))?;
+                            }
+                            Ok(())
+                        })
+                    })?;
+                    values.write_owner_definitions(row, &mut phase)?;
+                    aliases_written = true;
+                    Ok(())
+                })
+                .unwrap();
+            if let Err(error) = result {
+                let after = writer.current_digest().unwrap();
+                assert_eq!(after.sha256, before.sha256);
+                assert_eq!((after.visits, after.encoded_bytes, after.rows),
+                    (before.visits, before.encoded_bytes, before.rows));
+                // A late outer record refusal discards the entire private
+                // completion attempt, even if its alias body finished.
+                if !aliases_written && aliases.frozen.is_some() {
+                    assert_eq!(values.original_aliases, aliases);
+                }
+                assert!(bounds.0 - remaining.0 > 0);
+                return Err(error);
+            }
+            values.coverage.as_mut().unwrap().finish(values.written);
+            assert_eq!(values.recipe_omission(), None);
+            if values.completion.active() {
+                assert_eq!(values.original_aliases.first(), Some(values.written));
+                let frozen = values.nodes.values().filter(|node| {
+                    matches!(node, Node::Original(origin) if origin.original_slot().is_some())
+                }).count();
+                assert_eq!(values.original_aliases.frozen.map(usize::from), Some(frozen));
+            }
         }
-        values.coverage.as_mut().unwrap().finish(values.written);
-        assert_eq!(values.recipe_omission(), None);
+        let spent = (bounds.0 - remaining.0, bounds.1 - remaining.1);
         assert_eq!(values.written, if shared_cell { 4 } else { 5 });
         Ok((writer.finish().unwrap().sha256, spent))
     };
 
     let ample = (1024, 8192);
-    let (digest, exact) = frame(true, true, false, ample).unwrap();
-    assert_eq!(frame(true, true, false, exact).unwrap(), (digest, exact));
-    assert_ne!(frame(false, true, false, ample).unwrap().0, digest);
-    assert_ne!(frame(true, false, false, ample).unwrap().0, digest);
-    assert_ne!(frame(true, true, true, ample).unwrap().0, digest);
+    let (digest, exact) = frame(true, true, false, ample, AliasLane::Joined).unwrap();
+    assert_eq!(frame(true, true, false, exact, AliasLane::Joined).unwrap(), (digest, exact));
+    assert_ne!(frame(false, true, false, ample, AliasLane::Joined).unwrap().0, digest);
+    assert_ne!(frame(true, false, false, ample, AliasLane::Joined).unwrap().0, digest);
+    assert_ne!(frame(true, true, true, ample, AliasLane::Joined).unwrap().0, digest);
     for (budget, limit) in [
         ((exact.0 - 1, exact.1), GraphReceiptLimit::Visits),
         ((exact.0, exact.1 - 1), GraphReceiptLimit::Bytes),
     ] {
         assert_eq!(
-            frame(true, true, false, budget),
+            frame(true, true, false, budget, AliasLane::Joined),
             Err(GraphReceiptError::Limit(limit))
         );
     }
+
+    // Split the admitted synthetic/frozen aliases into ordered owner
+    // frames. The repeated synthetic root introduces no new definition.
+    let (legacy, old) = frame(true, true, false, ample, AliasLane::Split).unwrap();
+    let (compact, used) = frame(true, true, false, ample, AliasLane::Completion).unwrap();
+    assert_eq!(compact, legacy);
+    // Frames add [2, 0, 1, 1] definitions. The count replaces scans of 2,
+    // 3 and 4 rows without changing the raw-alias replay.
+    assert_eq!(used, (old.0 - (2 + 3 + 4), old.1));
+    assert_eq!(frame(true, true, false, used, AliasLane::Completion).unwrap(), (compact, used));
+    assert_eq!(frame(true, true, false, (used.0 - 1, used.1), AliasLane::Completion),
+        Err(GraphReceiptError::Limit(GraphReceiptLimit::Visits)));
+    let (split_frozen, _) = frame(true, false, false, ample, AliasLane::Completion).unwrap();
+    assert_ne!(split_frozen, compact);
+    assert_eq!(frame(true, false, false, ample, AliasLane::Split).unwrap().0, split_frozen);
+    let (late, late_used) = frame(true, true, false, ample, AliasLane::LateCompletion).unwrap();
+    assert_eq!(late, legacy);
+    // Two prior definitions had no count; the third frame still pays that
+    // prefix scan. The fourth frame can use the committed count.
+    assert_eq!(late_used, (old.0 - (1 + 4), old.1));
 }
 
 #[test]
@@ -2443,4 +3193,112 @@ fn cpp_values_digest_tracks_shared_aliases_and_typed_cache_entries() {
     assert_eq!(capture(true, false), capture(true, false));
     assert_ne!(capture(true, false), capture(false, false));
     assert_ne!(capture(true, false), capture(true, true));
+}
+
+
+#[test]
+fn configured_cpp_escrow_owner_reuse_requires_the_exact_live_owner() {
+    use std::any::Any;
+    use std::hash::Hasher;
+    use std::sync::Arc;
+
+    use slug_build_api_v2::published_value::StructuralFunctionOwnerPart;
+
+    #[derive(Debug, allocative::Allocative)]
+    struct OwnerPart(u8);
+
+    impl StructuralFunctionOwnerPart for OwnerPart {
+        fn as_any(&self) -> &dyn Any {
+            self
+        }
+
+        fn eq_part(&self, other: &dyn StructuralFunctionOwnerPart) -> bool {
+            other.as_any().downcast_ref::<Self>().is_some_and(|part| self.0 == part.0)
+        }
+
+        fn hash_part(&self, state: &mut dyn Hasher) {
+            state.write_u8(self.0);
+        }
+
+        fn retained_bytes(&self) -> usize {
+            0
+        }
+    }
+
+    let new_owner = || FunctionEvaluationOwner::new(
+        FunctionOwnerDomain::ConfiguredRule, Arc::new(OwnerPart(1)), Arc::new(OwnerPart(2)),
+    ).unwrap();
+    let first = new_owner();
+    let alias = first.clone();
+    let equal = new_owner();
+    assert_eq!(first, equal);
+
+    let mut cache = CompleteCallableProof { owner: None };
+    let mut budget = WitnessBudget::new(6, 64);
+    let emit = |_: &FunctionEvaluationOwner, budget: &mut WitnessBudget| {
+        budget.charge(2, 32)?;
+        Ok([7; 32])
+    };
+    assert_eq!(cache.owner_digest(&first, &mut budget, emit), Ok([7; 32]));
+    assert_eq!(cache.owner_digest(&alias, &mut budget, |_, _| panic!("same exact owner")), Ok([7; 32]));
+    assert_eq!(cache.owner_digest(&equal, &mut budget, emit), Err(WitnessError::Limit));
+    assert_eq!(budget.remaining(), (1, 32));
+    assert_eq!(cache.owner_digest(&alias, &mut budget, |_, _| panic!("refusal preserves prior")), Ok([7; 32]));
+    assert_eq!(budget.remaining(), (0, 32));
+}
+
+#[test]
+fn cpp_completion_reuses_only_paid_primary_prefix_without_stale_masks() {
+    let make_depset = |name| {
+        let source = AnalysisArtifact::Source(slug_identity_v2::CanonicalLabel::parse(name).unwrap());
+        AnalysisDepset::new(DepsetOrder::Default, vec![AnalysisValue::artifact(source)], Vec::new())
+            .unwrap()
+    };
+    let first = make_depset("@@//src:first");
+    let late = make_depset("@@//src:late");
+    let insert = |values: &mut CppValues, set: &AnalysisDepset| {
+        let node = values.node_id(Key::Depset(set.node_identity()), Node::Depset(set.clone())).unwrap();
+        let occurrence = values.depset_ordinal(set.occurrence()).unwrap();
+        (node, occurrence)
+    };
+    let mut values = CppValues::new().unwrap();
+    assert_eq!(insert(&mut values, &first), (0, 0));
+    values.written = 1;
+    values.bookmark_primary();
+    let primary = values.completion.bookmark().unwrap();
+
+    assert_eq!(insert(&mut values, &late), (1, 1));
+    let coverage = values.coverage.as_mut().unwrap();
+    coverage.begin(1);
+    coverage.reference(1);
+    coverage.nodes[1].mask = MISSING;
+    coverage.finish(2);
+    // The failed legacy frame may still own a suffix whose final row was
+    // registered before its definition bytes reached the ordinary writer.
+    values.original_aliases.advance(1, None);
+    let mut exact = values.completion_rewind_work(primary).unwrap();
+    let mut short = exact - 1;
+    assert_eq!(
+        values.begin_owner_completion(&mut short),
+        Err(GraphReceiptError::Limit(GraphReceiptLimit::Visits))
+    );
+    assert_eq!(short, exact - 1);
+    assert_eq!((values.nodes.len(), values.depset_occurrences.len()), (2, 2));
+    assert_eq!(values.original_aliases.first(), Some(1));
+    assert!(values.completion.bookmark().is_some());
+    assert_eq!(values.recipe_omission(), Some("cpp_compile_retained_recipe"));
+
+    values.begin_owner_completion(&mut exact).unwrap();
+    assert_eq!(exact, 0);
+    assert_eq!((values.written, values.nodes.len(), values.depset_occurrences.len()), (1, 1, 1));
+    assert_eq!(values.original_aliases, OriginalAliasProgress::default());
+    assert!(values.completion.bookmark().is_none());
+    assert_eq!(insert(&mut values, &first), (0, 0));
+    assert_eq!(insert(&mut values, &late), (1, 1));
+    let coverage = values.coverage.as_mut().unwrap();
+    assert_eq!((coverage.nodes[1].mask, coverage.nodes[1].incoming), (0, NO_LINK));
+    coverage.begin(1);
+    coverage.reference(1);
+    coverage.finish(2);
+    assert_eq!(values.recipe_omission(), None);
 }

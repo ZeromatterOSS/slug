@@ -818,10 +818,27 @@ impl BazelCapture {
                         let bound = row.contributors.ok_or(CONTRIBUTOR)??;
                         let local = self.local_contributors.ok_or(CONTRIBUTOR)??;
                         let evaluation = evaluation.ok_or(CONTRIBUTOR)?;
-                        compare_contributors(evaluation, bazel, slug, counterparts, row.action, selected,
-                            observed.declarations, &left_words, &right_words, &rows, &bound, &local)
+                        let (ranges, cohort, aliases) = compare_contributors(evaluation, bazel, slug, counterparts,
+                            row.action, selected, observed.declarations, &left_words, &right_words, &rows, &bound, &local)?;
+                        // The selected extern request used the ordinary closed
+                        // Bzl owner graph. Its bound-source registration digest
+                        // is already linked to this exact rendered operand.
+                        let proof = &local.report["extern"];
+                        let mapper = &proof["retained_cache_mapper"];
+                        let registration = json!({
+                            "scope": "cache_rustc_extern_bound_source_v2",
+                            "slug_action": selected, "bazel_action": row.action,
+                            "declarations_sha256": proof["declarations_sha256"],
+                            "coordinate": proof["coordinate"], "argv_range": proof["argv_range"],
+                            "parameter_lines": proof["parameter_lines"], "parameter_path": proof["parameter_path"],
+                            "parameter_digest": proof["parameter_digest"], "argv_sha256": proof["argv_sha256"],
+                            "owner_source_registration_sha256": mapper["owner_source_registration_sha256"],
+                            "mapper_sha256": mapper["sha256"]
+                        });
+                        Ok::<_, &'static str>((ranges, cohort, aliases, registration))
                     })();
-                    if let Ok((ranges, cohort, _)) = &matched {
+                    if let Ok((ranges, cohort, _, registration)) = &matched {
+                        result["bound_source_graph"] = registration.clone();
                         let extra = rows.ranges.iter().map(|range| range[1]-range[0]).sum::<usize>();
                         if left.len() + extra > MAX_WORDS || right.len() + extra > MAX_WORDS {
                             return Err(CONTRIBUTOR);
@@ -838,7 +855,7 @@ impl BazelCapture {
                         }
                     }
                     result["cache_contributors"] = match matched {
-                        Ok((ranges, cohort, direct_alias_roles)) => json!({"matched": true, "scope": "cache_rustc_contributor_groups", "ranges": [rows.ranges, ranges],
+                        Ok((ranges, cohort, direct_alias_roles, _)) => json!({"matched": true, "scope": "cache_rustc_contributor_groups", "ranges": [rows.ranges, ranges],
                             "members": [rows.externs.len(), rows.dirnames.len()], "sha256": hex::encode(rows.evidence),
                             "cohort_sha256": hex::encode(cohort), "bazel_action": row.action, "slug_action": selected,
                             "direct_alias_roles":direct_alias_roles}),

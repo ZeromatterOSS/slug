@@ -53,6 +53,9 @@ pub(super) const BLOCKED_RECIPE_KEYS: [&str; 8] = [
 pub(super) const BLOCKER_GROUPS: usize = BLOCKED_RECIPE_KEYS.len() + 1;
 const _: () = assert!(BLOCKED_RECIPE_KEYS.len() <= u8::BITS as usize);
 
+const EVALUATOR_FILE: u8 = 1;
+const RAW_FILE: u8 = 2;
+
 #[derive(Clone, Copy, Default)]
 pub(super) struct AuthoredSavings {
     pub(super) mapped: (usize, usize),
@@ -77,6 +80,8 @@ pub(super) struct RecipeBlockers {
     savings: AuthoredSavings,
     first: Option<BlockedRecipe>,
     seen: u8,
+    file_origins: u8,
+    native_mapped_depset: bool,
 }
 
 impl RecipeBlockers {
@@ -101,6 +106,20 @@ impl RecipeBlockers {
             BLOCKER_GROUPS - 1
         };
         Some((first, group))
+    }
+
+    /// Four File-origin bins: neither, evaluator only, raw only, both.
+    /// The subset has a certified File and a published mapped depset, and
+    /// every remaining hole is a mapped sequence or published mapped depset.
+    pub(super) fn mixed_rustc_file_shape(self) -> (usize, bool) {
+        let file = 1 << BlockedRecipe::FileDepset as usize;
+        let sequence = 1 << BlockedRecipe::MappedSequence as usize;
+        let depset = 1 << BlockedRecipe::MappedDepset as usize;
+        let subset = self.file_origins == EVALUATOR_FILE
+            && self.seen & depset != 0
+            && self.seen & !(file | sequence | depset) == 0
+            && !self.native_mapped_depset;
+        (usize::from(self.file_origins), subset)
     }
 }
 
@@ -266,16 +285,21 @@ fn write_vector(
             RetainedVectorSource::Depset(depset) => {
                 // The retained wrapper carries element type, but cannot distinguish
                 // raw evaluator depsets from restored or unwrapped originals.
-                omission.note(match depset.element_type() {
-                    AnalysisValueType::Artifact => BlockedRecipe::FileDepset,
+                let reason = match depset.element_type() {
+                    AnalysisValueType::Artifact => {
+                        omission.file_origins |= RAW_FILE;
+                        BlockedRecipe::FileDepset
+                    }
                     AnalysisValueType::Empty => BlockedRecipe::EmptyDepset,
                     AnalysisValueType::String => BlockedRecipe::StringDepset,
                     AnalysisValueType::Integer => BlockedRecipe::IntegerDepset,
                     _ => BlockedRecipe::OtherDepset,
-                });
+                };
+                omission.note(reason);
                 value.record(2, |row| row.field(1, |value| value.absent()))
             }
             RetainedVectorSource::EvaluatorFileDepset(_) => {
+                omission.file_origins |= EVALUATOR_FILE;
                 omission.note(BlockedRecipe::FileDepset);
                 value.record(2, |row| row.field(1, |value| value.absent()))
             }
@@ -286,7 +310,12 @@ fn write_vector(
                         omission.note(BlockedRecipe::MappedSequence);
                         write_mapped_source(value, Some(values.len() as u64))
                     }
-                    RetainedArgsInputs::Depset(_) | RetainedArgsInputs::PublishedDepset(_) => {
+                    RetainedArgsInputs::Depset(_) => {
+                        omission.native_mapped_depset = true;
+                        omission.note(BlockedRecipe::MappedDepset);
+                        write_mapped_source(value, None)
+                    }
+                    RetainedArgsInputs::PublishedDepset(_) => {
                         omission.note(BlockedRecipe::MappedDepset);
                         write_mapped_source(value, None)
                     }
@@ -533,6 +562,33 @@ fn authored_args_differ_when_equal_rendered_words_hide_options_or_types() {
     assert_eq!(digest_calls(vec![file_call(), file_call()]).2, file_only);
     assert_eq!(
         digest_calls(vec![file_call(), empty_call(), file_call()]).2,
+        Some((BlockedRecipe::FileDepset, BLOCKER_GROUPS - 1))
+    );
+}
+
+#[test]
+fn mixed_rustc_file_shape_keeps_unknown_origins_and_unpublished_operands_out() {
+    let mut blockers = RecipeBlockers::default();
+    blockers.note(BlockedRecipe::FileDepset);
+    blockers.note(BlockedRecipe::MappedDepset);
+    assert_eq!(blockers.mixed_rustc_file_shape(), (0, false));
+
+    blockers.file_origins = EVALUATOR_FILE;
+    assert_eq!(blockers.mixed_rustc_file_shape(), (1, true));
+    blockers.native_mapped_depset = true;
+    assert_eq!(blockers.mixed_rustc_file_shape(), (1, false));
+    blockers.native_mapped_depset = false;
+
+    blockers.file_origins |= RAW_FILE;
+    assert_eq!(blockers.mixed_rustc_file_shape(), (3, false));
+    blockers.file_origins = RAW_FILE;
+    assert_eq!(blockers.mixed_rustc_file_shape(), (2, false));
+
+    blockers.file_origins = EVALUATOR_FILE;
+    blockers.note(BlockedRecipe::EmptyDepset);
+    assert_eq!(blockers.mixed_rustc_file_shape(), (1, false));
+    assert_eq!(
+        blockers.blocked(),
         Some((BlockedRecipe::FileDepset, BLOCKER_GROUPS - 1))
     );
 }

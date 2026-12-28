@@ -205,9 +205,19 @@ impl EnvironmentReferencePlan {
         &self,
         writer: &mut BzlWitnessWriter<'_>,
     ) -> Result<(), BzlWitnessError> {
+        #[cfg(feature = "native-probe-observer")]
+        let observe = writer.probe_is_at("reference_plan");
+        #[cfg(feature = "native-probe-observer")]
+        if observe {
+            writer.probe_at("reference_payload");
+        }
         writer.count(self.payloads.len())?;
         for payload in &*self.payloads {
             payload.borrowed().write_witness(writer)?;
+        }
+        #[cfg(feature = "native-probe-observer")]
+        if observe {
+            writer.probe_at("reference_descriptor");
         }
         writer.count(self.descriptors.len())?;
         for descriptor in &*self.descriptors {
@@ -219,6 +229,10 @@ impl EnvironmentReferencePlan {
                 None => writer.tag(0)?,
             }
             descriptor.environment.write_witness_descriptor(writer)?;
+        }
+        #[cfg(feature = "native-probe-observer")]
+        if observe {
+            writer.probe_at("reference_ordinal");
         }
         writer.count(self.ordinals.len())?;
         for ordinal in &*self.ordinals {

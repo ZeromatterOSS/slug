@@ -8,6 +8,8 @@ use std::hash::Hasher;
 use std::sync::Arc;
 
 use allocative::Allocative;
+use sha2::Digest;
+use sha2::Sha256;
 use slug_build_api_v2::published_value::FunctionEvaluationOwner;
 use slug_build_api_v2::published_value::FunctionOwnerDomain;
 use slug_build_api_v2::published_value::FunctionSymbolName;
@@ -106,6 +108,8 @@ struct LocalBzlInput {
     source_digest: [u8; 32],
     fingerprint: [u8; 32],
     source: CodeMap,
+    /// This row was built from the CodeMap whose SHA agrees with its manifest.
+    source_digest_bound: bool,
     /// Complete ACTUAL attached client-data metadata remains budgeted, while
     /// its redundant expanded semantic representation is validated then dropped.
     original_metadata: PublicationShape,
@@ -234,7 +238,13 @@ mod key_publication;
 pub(crate) mod portable_witness;
 pub use portable_witness::{
     BzlWitnessBudget, BzlWitnessError, configured_callable_source_witness,
-    portable_bzl_owner_witness, portable_bzl_source_witness, write_configured_bzl_owner,
+    portable_bzl_owner_witness, portable_bzl_source_witness, write_compact_configured_bzl_owner,
+    write_configured_bzl_owner,
+};
+#[cfg(feature = "native-probe-observer")]
+pub use portable_witness::{
+    BzlOwnerBudgetRefusal, observe_canonical_configured_bzl_owner,
+    observe_compact_configured_bzl_owner,
 };
 pub(crate) mod reference_coverage;
 mod stable_owner;
@@ -414,17 +424,48 @@ fn insert_local_row(
     rows.push(row.clone());
     Ok(())
 }
-/// Construct before module evaluation; all child owners come from actual loaded
-/// module client metadata. Source bytes participate directly in equality, with
-/// source digests retained solely as tracked integrity metadata.
+pub(crate) struct BzlEvaluationSource {
+    code_map: CodeMap,
+    bound_digest: Option<[u8; 32]>,
+}
+
+impl BzlEvaluationSource {
+    /// Hash the exact immutable parser source that the owner will retain.
+    pub(crate) fn bind(code_map: CodeMap) -> (Self, [u8; 32]) {
+        let digest = Sha256::digest(code_map.source().as_bytes()).into();
+        (
+            Self {
+                code_map,
+                bound_digest: Some(digest),
+            },
+            digest,
+        )
+    }
+}
+
+impl From<CodeMap> for BzlEvaluationSource {
+    fn from(code_map: CodeMap) -> Self {
+        Self {
+            code_map,
+            bound_digest: None,
+        }
+    }
+}
+
+/// Construct before module evaluation using actual loaded child metadata.
+/// Exact equality always compares the full source text.
 pub(crate) fn bzl_evaluation_owner(
     metadata: crate::starlark_label::PreparedDefiningModuleMetadata<'_>,
-    source: CodeMap,
+    source: impl Into<BzlEvaluationSource>,
     environment: &crate::bzl_environment::PreparedBzlEnvironment,
     bazel_internal_strings: bool,
     children: impl IntoIterator<Item = anyhow::Result<FunctionEvaluationOwner>>,
 ) -> anyhow::Result<FunctionEvaluationOwner> {
     let manifest = metadata.raw_manifest();
+    let BzlEvaluationSource {
+        code_map: source,
+        bound_digest,
+    } = source.into();
     if source.source().len() > 64 * 1024 * 1024 {
         anyhow::bail!("function owner source byte limit");
     }
@@ -628,6 +669,9 @@ pub(crate) fn bzl_evaluation_owner(
     }
     let source_digest = manifest::validate(manifest, &child_rows, &mut work)
         .map_err(|error| anyhow::anyhow!("Bzl manifest validation: {error}"))?;
+    if bound_digest.is_some_and(|digest| digest != source_digest) {
+        anyhow::bail!("Bzl owner source digest differs from its bound CodeMap");
+    }
     let mut candidate_hasher = DefaultHasher::new();
     write_candidate_index_hash(
         &manifest.root,
@@ -663,6 +707,7 @@ pub(crate) fn bzl_evaluation_owner(
         source_digest,
         fingerprint: manifest.fingerprint,
         source,
+        source_digest_bound: bound_digest.is_some(),
         original_metadata,
         children: child_keys.into(),
         shape: local_shape,

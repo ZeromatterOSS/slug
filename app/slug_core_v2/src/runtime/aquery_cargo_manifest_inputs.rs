@@ -85,8 +85,8 @@ pub(super) enum CargoOperandPass {
 }
 
 pub(super) enum CargoProofOutcome {
-    Deferred,
-    Refused,
+    Deferred(#[cfg(all(test, feature = "installed-cquery-diagnostic"))] [usize; 2]),
+    Refused(#[cfg(all(test, feature = "installed-cquery-diagnostic"))] [usize; 2]),
     Operand,
     /// The operand and mapper body are committed. The configured owner and
     /// cross-root frozen aliases still require proof.
@@ -257,6 +257,51 @@ fn manifest_call<'a>(
     })
 }
 
+/// The selected action's ordinary tag-6 admission has already bound this
+/// immutable call to the pinned source and its action owner.
+#[cfg(all(test, feature = "installed-cquery-diagnostic", feature = "native-probe-observer"))]
+pub(super) fn observe_committed_callback_owner(
+    action: &ConfiguredAction,
+    budget: &mut WitnessBudget,
+) -> (
+    &'static str,
+    Result<(), WitnessError>,
+    Option<(usize, slug_loading_v2::function_owner::BzlOwnerBudgetRefusal)>,
+    Option<slug_analysis_v2::starlark_rule::TopologyToolchainProbe>,
+) {
+    if let Err(error) = budget.charge(6, 0) {
+        return ("cargo_owner_operand", Err(error), None, None);
+    }
+    let mapper = (|| {
+        let spawn = action.spawn_spec().filter(|spawn| spawn.mnemonic() == FAMILY)?;
+        let [_, RetainedCommandLineSegment::ArgsSnapshot(manifest)] =
+            spawn.command_line().segments()
+        else {
+            return None;
+        };
+        let [_, _, RetainedArgCall::AddAll(mapped)] = manifest.recipe().calls() else {
+            return None;
+        };
+        let RetainedVectorSource::Mapped { mapper, .. } = mapped.source() else {
+            return None;
+        };
+        let mapper = mapper.published_callable();
+        if !pinned_mapper_header(mapper) {
+            return None;
+        }
+        let PublishedNode::Function(function) = mapper.node() else {
+            return None;
+        };
+        Some(function.symbol.owner())
+    })();
+    let Some(owner) = mapper else {
+        return ("cargo_owner_operand", Err(WitnessError::Invalid), None, None);
+    };
+    slug_analysis_v2::starlark_rule::observe_canonical_configured_rule_owner_witness(
+        owner, budget, action.context(),
+    )
+}
+
 #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
 pub(super) fn pinned_command_authority(
     action: &ConfiguredAction, ordinal: u32, argv: &[String],
@@ -366,6 +411,33 @@ fn input_binding_slot(
     found.unwrap_or((Disposition::Missing, None))
 }
 
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+#[derive(Clone, Copy)]
+enum OperandStage {
+    Recipe,
+    DeclaredInput,
+    ConfiguredOwner,
+    ProviderSlots,
+    DefinitionScratch,
+    Writer,
+}
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+pub(super) const OPERAND_STAGES: usize = OperandStage::Writer as usize + 1;
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+fn operand_error(error: GraphReceiptError) -> usize {
+    match error {
+        GraphReceiptError::Limit(GraphReceiptLimit::Visits) => 1,
+        GraphReceiptError::Limit(GraphReceiptLimit::Bytes) => 2,
+        GraphReceiptError::Limit(GraphReceiptLimit::Rows) => 3,
+        GraphReceiptError::Limit(GraphReceiptLimit::Depth) => 4,
+        GraphReceiptError::Unsupported(_) => 5,
+        GraphReceiptError::InvalidSection | GraphReceiptError::FieldOrder
+        | GraphReceiptError::SequenceLength => 6,
+    }
+}
+
 // The ordinary authored record binds the other calls and options. This
 // supplement closes only the operand at Args segment 1, call 2, and the raw
 // input and provider paths that denote the same authored File occurrence.
@@ -388,6 +460,7 @@ fn bind_operand<'a>(
     coordinate: &impl Fn(&AnalysisArtifact) -> Option<(u32, u32)>,
     budget: &mut WitnessBudget,
     pass: CargoOperandPass,
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))] stage: &mut OperandStage,
 ) -> Result<BoundOperand<'a>, GraphReceiptError> {
     charge(budget, 6)?;
     let spawn = action
@@ -426,6 +499,10 @@ fn bind_operand<'a>(
     let RetainedArgsInputs::PublishedDepset(mapped) = inputs else {
         return Err(GraphReceiptError::Unsupported("cargo_mapped_original"));
     };
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    {
+        *stage = OperandStage::DeclaredInput;
+    }
     let [ArtifactInputSource::Depset(declared)] = spawn.inputs().sources() else {
         return Err(GraphReceiptError::Unsupported("cargo_action_input_shape"));
     };
@@ -453,6 +530,10 @@ fn bind_operand<'a>(
         (Disposition::SlotLimit, _) => return Err(VISITS),
         _ => return Err(GraphReceiptError::Unsupported("cargo_action_input_binding")),
     }
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    {
+        *stage = OperandStage::ConfiguredOwner;
+    }
     let providers = configured_rule_default_runfiles_pair(
         function.symbol.owner(),
         action.context().owner(),
@@ -463,6 +544,10 @@ fn bind_operand<'a>(
         WitnessError::Limit => VISITS,
         _ => GraphReceiptError::Unsupported("cargo_provider_authority"),
     })?;
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    {
+        *stage = OperandStage::ProviderSlots;
+    }
     let files = providers.map(ConfiguredRunfilesDependency::files);
     let provider_slots = match pass {
         CargoOperandPass::Legacy => {
@@ -790,14 +875,23 @@ fn try_write_operand<'a>(
     ordinal: u32,
     coordinate: &impl Fn(&AnalysisArtifact) -> Option<(u32, u32)>,
     pass: CargoOperandPass,
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))] stage: &mut OperandStage,
 ) -> Result<Result<BoundOperand<'a>, GraphReceiptError>, GraphReceiptError> {
     let mut budget = WitnessBudget::new(remaining.0, remaining.1);
-    let result = bind_operand(action, ordinal, coordinate, &mut budget, pass);
+    let result = bind_operand(
+        action, ordinal, coordinate, &mut budget, pass,
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+        stage,
+    );
     *remaining = budget.remaining();
     let operand = match result {
         Ok(operand) => operand,
         Err(error) => return Ok(Err(error)),
     };
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    {
+        *stage = OperandStage::DefinitionScratch;
+    }
     let (work, bytes) = match if operand.provider_slots == ProviderSlots::LEGACY {
         plain_file_owner::definition_scratch()
     } else {
@@ -814,6 +908,10 @@ fn try_write_operand<'a>(
     }
     remaining.0 -= work;
     remaining.1 -= bytes;
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    {
+        *stage = OperandStage::Writer;
+    }
     let written = writer.try_supplement_within(OPERAND_SUPPLEMENT, remaining, |row| {
         row.field(1, |value| value.u32(ordinal))?;
         row.field(2, |value| {
@@ -970,14 +1068,26 @@ pub(super) fn try_write_operand_with_callback_with_phase(
 ) -> Result<CargoProofOutcome, GraphReceiptError> {
     let coordinate =
         |artifact: &AnalysisArtifact| declared_artifact_coordinate(producers, artifact);
-    let operand = match try_write_operand(writer, remaining, action, ordinal, &coordinate, pass)? {
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    let mut stage = OperandStage::Recipe;
+    let operand = match try_write_operand(
+        writer, remaining, action, ordinal, &coordinate, pass,
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+        &mut stage,
+    )? {
         Ok(operand) => operand,
-        Err(GraphReceiptError::Unsupported("cargo_provider_shape"))
-            if pass == CargoOperandPass::Legacy =>
+        Err(error) if pass == CargoOperandPass::Legacy
+            && error == GraphReceiptError::Unsupported("cargo_provider_shape") =>
         {
-            return Ok(CargoProofOutcome::Deferred);
+            return Ok(CargoProofOutcome::Deferred(
+                #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+                [stage as usize, operand_error(error)],
+            ));
         }
-        Err(_) => return Ok(CargoProofOutcome::Refused),
+        Err(_error) => return Ok(CargoProofOutcome::Refused(
+            #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+            [stage as usize, operand_error(_error)],
+        )),
     };
     let mut budget = WitnessBudget::new(remaining.0, remaining.1);
     let digest = (|| {
@@ -1102,7 +1212,7 @@ pub(super) mod installed {
         let initial = (262_144, 3 * MAX_PROJECTION_SCRATCH);
         let mut budget = WitnessBudget::new(initial.0, initial.1);
         let proof =
-            bind_operand(action, ordinal, coordinate, &mut budget, CargoOperandPass::Legacy).map_err(
+            bind_operand(action, ordinal, coordinate, &mut budget, CargoOperandPass::Legacy, &mut OperandStage::Recipe).map_err(
                 |error| match error {
                     GraphReceiptError::Unsupported(reason) => reason,
                     GraphReceiptError::Limit(GraphReceiptLimit::Visits) => "cargo_operand_visits",
@@ -1139,7 +1249,9 @@ pub(super) mod installed {
         let run = |mut remaining| {
             let mut writer = baseline()?;
             let result =
-                try_write_operand(&mut writer, &mut remaining, action, ordinal, coordinate, CargoOperandPass::Legacy)?;
+                try_write_operand(
+                    &mut writer, &mut remaining, action, ordinal, coordinate, CargoOperandPass::Legacy, &mut OperandStage::Recipe,
+                )?;
             Ok::<_, GraphReceiptError>((writer.finish()?, result.map(|_| ()), remaining))
         };
         let baseline = baseline()
@@ -1168,6 +1280,7 @@ pub(super) mod installed {
         ])
     }
 }
+
 
 #[test]
 fn cargo_canonical_provider_slots_preserve_exact_normalized_occurrences() {
@@ -1261,16 +1374,12 @@ fn cargo_canonical_provider_slots_preserve_exact_normalized_occurrences() {
         let mapped = new(vec![], providers.iter().map(|provider| (*provider).clone()).collect());
         let mut budget = WitnessBudget::new(ample.0, ample.1);
         let slots = join_provider_slots(&seal(&mapped), &mapped, providers, &mut budget).unwrap();
-        let make_writer = || {
-            let mut writer = GraphReceiptWriter::new(
-                GraphReceiptVerb::Aquery, "cargo-canonical-provider-test",
-                GraphReceiptLimits::new(1, 262_144, 1 << 20, 16),
-            ).unwrap();
-            writer.record(1, |row| row.field(1, |value| value.u32(42))).unwrap();
-            writer
-        };
-        let before = make_writer().finish().unwrap();
-        let mut writer = make_writer();
+        let mut writer = GraphReceiptWriter::new(
+            GraphReceiptVerb::Aquery, "cargo-canonical-provider-test",
+            GraphReceiptLimits::new(1, 262_144, 1 << 20, 16),
+        ).unwrap();
+        writer.record(1, |row| row.field(1, |value| value.u32(42))).unwrap();
+        let before = writer.current_digest().unwrap();
         let mut remaining = bounds;
         let outcome = writer.try_supplement_within(OPERAND_SUPPLEMENT, &mut remaining, |row| {
             row.field(5, |value| plain_file_owner::write_joined_definitions(
@@ -1280,7 +1389,7 @@ fn cargo_canonical_provider_slots_preserve_exact_normalized_occurrences() {
             let [first, second] = slots.0;
             row.field(6, |value| value.bytes_parts([&first, &second]))
         }).unwrap();
-        let digest = writer.finish().unwrap();
+        let digest = writer.current_digest().unwrap();
         if outcome.is_err() {
             assert_eq!(digest, before);
         }
@@ -1384,7 +1493,10 @@ fn partial_cargo_callback_keeps_the_recipe_omission() {
             [0; 32],
         ),
         CargoProofOutcome::Operand,
-        CargoProofOutcome::Refused,
+        CargoProofOutcome::Refused(
+            #[cfg(feature = "installed-cquery-diagnostic")]
+            [0, 5],
+        ),
     ] {
         samples.account_cargo_proof(outcome);
     }

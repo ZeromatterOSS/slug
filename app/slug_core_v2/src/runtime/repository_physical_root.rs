@@ -376,6 +376,11 @@ pub(in crate::runtime) enum PhysicalRootError {
     Observation(RootedObservationError),
 }
 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+mod xz_retained_diagnostic;
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+pub(in crate::runtime) use xz_retained_diagnostic::XzArchiveRetainedOpening;
+
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
 pub(in crate::runtime) struct XzArchiveRetainedError {
     pub(in crate::runtime) error: SourceServiceError,
     archive_sha256: [u8; 32],
@@ -383,6 +388,7 @@ pub(in crate::runtime) struct XzArchiveRetainedError {
     compressed_bytes: u64,
     replay: &'static str,
     replay_history: archive::ReplayHistorySnapshot,
+    bank_phases: Option<Box<xz_retained_diagnostic::XzArchiveRetainedPhases>>,
 }
 
 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
@@ -403,7 +409,13 @@ impl std::fmt::Debug for XzArchiveRetainedError {
             ReplayHistorySnapshot::Unseen => f.write_str(" history=unseen"),
             ReplayHistorySnapshot::Saturated => f.write_str(" history=saturated"),
             ReplayHistorySnapshot::Unavailable => f.write_str(" history=unavailable"),
+        }?;
+        if let (Some(phases), SourceServiceError::RetainedBytes { used, .. }) =
+            (&self.bank_phases, self.error)
+        {
+            phases.write(f, used)?;
         }
+        Ok(())
     }
 }
 

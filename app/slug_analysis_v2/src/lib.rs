@@ -37,12 +37,27 @@ pub mod toolchains;
 mod workspace_status;
 
 #[doc(hidden)]
+pub use analysis_value::published::receipt_dependency_target_matches;
+#[doc(hidden)]
 pub use analysis_value::published::ReceiptDirectFileOccurrences;
+#[cfg(feature = "native-probe-observer")]
+#[doc(hidden)]
+pub use analysis_value::published::receipt_direct_file_occurrences;
 #[doc(hidden)]
 pub use analysis_value::published::verified_direct_file_occurrences;
 pub use analysis_value::published::verified_direct_file_occurrences_with_work;
+pub use analysis_value::published::verified_string_dictionary_occurrences;
+pub use analysis_value::published::ReceiptStringDictionaryOccurrences;
 #[doc(hidden)]
-pub use analysis_value::published::receipt_dependency_target_matches;
+pub use analysis_value::published::{FrozenFileDepsetPart, visit_verified_file_depset_occurrences};
+#[doc(hidden)]
+pub use analysis_value::published::visit_verified_file_list_occurrences;
+#[doc(hidden)]
+pub use analysis_value::published::visit_verified_string_dictionary_occurrences;
+#[doc(hidden)]
+pub use analysis_value::published::STREAMED_FILE_LIST_OCCURRENCE_BYTES;
+#[doc(hidden)]
+pub use analysis_value::published::STREAMED_STRING_DICTIONARY_OCCURRENCE_BYTES;
 pub use command_configuration::CommandConfigurationPreparationKey;
 pub use command_configuration::CommandConfigurationPreparationObservationKey;
 pub use command_configuration::CommandConfigurationPreparationOutcome;

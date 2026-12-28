@@ -684,6 +684,14 @@ impl NativeDemandCommand<'_> {
             return;
         };
         let roots = writer.writer_roots_for_probe(target);
+        if roots.ready {
+            observer.observe_writer_retry(WriterRetry::Quiescent {
+                fresh_path_only: needs.only_path_observations().is_some()
+                    && self.has_fresh_path_observations(needs),
+                reservations: !needs.workspace_reservations().is_empty(),
+            });
+            return;
+        }
         if roots.finalized < target || roots.bound + roots.pending == 0 {
             observer.observe_writer_retry(WriterRetry::BelowTarget);
             return;
@@ -1274,6 +1282,10 @@ mod native {
         pub(super) probe: Option<GeneralWorkspaceProbe>,
     }
     impl GeneralWorkspaceRuntime {
+        pub(in crate::runtime::dice) fn archive_retained_bank(&self) -> &Arc<RepositoryRootResources> {
+            &self.resources
+        }
+
         pub(in crate::runtime::dice) fn attach_stage_custody(
             &mut self,
             fd: std::os::fd::OwnedFd,
@@ -1433,7 +1445,12 @@ mod native {
     ) -> NativeDemandSessionError {
         if !matches!(
             error,
-            PhysicalRootError::SourceService(source_service::SourceServiceError::NetworkDisabled)
+            PhysicalRootError::SourceService(
+                source_service::SourceServiceError::NetworkDisabled
+                    | source_service::SourceServiceError::Limit(
+                        source_service::SourceCounter::SourceAttempts,
+                    )
+            )
         ) || scope.installed_cquery_progress().is_none()
         {
             return physical_at(scope, stage, operation, error);
@@ -1953,9 +1970,8 @@ mod native {
                 let request = demand.request();
                 let operation = Some(operation_context(request.operation(), request.index()));
                 let scope = &self.scope;
-                let preflight_error = |error| {
-                    physical_at(scope, "frontier_preflight", operation, error)
-                };
+                let preflight_error =
+                    |error| physical_at(scope, "frontier_preflight", operation, error);
                 self.ticket(demand.request().reservation())?;
                 self.command
                     .as_ref()

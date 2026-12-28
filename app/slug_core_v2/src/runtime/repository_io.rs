@@ -791,6 +791,31 @@ impl RepositoryMaterializer {
         Ok(matching_active(&state, token)?.workspace_lease)
     }
 
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    pub(super) fn accepted_archive_bank_holders(
+        &self,
+        bank: &super::repository_physical_root::RepositoryRootResources,
+    ) -> Option<(usize, usize)> {
+        let state = self.state.lock().ok()?;
+        if state.active.is_some()
+            || state
+                .claim_domain
+                .as_ref()
+                .is_some_and(|domain| !std::ptr::eq(domain.resources().as_ref(), bank))
+        {
+            return None;
+        }
+        let table_bytes = match &state.accepted_roots_credit {
+            Some(credit) => credit.retained_bytes_in(bank)?,
+            None => 0,
+        };
+        Some((state.accepted_roots.len(), table_bytes))
+    }
+
     pub(super) fn begin(&self) -> Result<RepositorySessionToken, RepositorySessionError> {
         self.begin_with_command_scope(self.source_scope.clone())
     }

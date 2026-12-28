@@ -238,22 +238,6 @@ impl GraphReceiptWriter {
         Ok((self.visits, bytes))
     }
 
-    /// Observe the finalized section commitment without consuming its writer.
-    /// The section trailer is checked against the same byte bound as finish.
-    #[doc(hidden)]
-    pub fn current_digest(&self) -> Result<GraphReceiptDigest, GraphReceiptError> {
-        let (visits, encoded_bytes) = self.finished_usage()?;
-        let mut hash = self.hash.clone();
-        hash.update([Wire::EndSection as u8]);
-        hash.update(count_bytes(self.rows));
-        Ok(GraphReceiptDigest {
-            rows: self.rows,
-            visits,
-            encoded_bytes,
-            sha256: hash.finalize().into(),
-        })
-    }
-
     /// Write one optional row if it fits the live section and caller's budget.
     /// Only the fixed-size hash state and counters are copied. The caller
     /// stops the optional sequence on a limit without retrying the row.
@@ -328,6 +312,21 @@ impl GraphReceiptWriter {
             visits: self.visits,
             encoded_bytes: self.encoded_bytes,
             failure: None,
+        })
+    }
+
+    /// Digest the current prefix as a complete section without changing its
+    /// hash, counters, or remaining receipt allowances.
+    pub fn current_digest(&self) -> Result<GraphReceiptDigest, GraphReceiptError> {
+        let (visits, encoded_bytes) = self.finished_usage()?;
+        let mut hash = self.hash.clone();
+        hash.update([Wire::EndSection as u8]);
+        hash.update(count_bytes(self.rows));
+        Ok(GraphReceiptDigest {
+            rows: self.rows,
+            visits,
+            encoded_bytes,
+            sha256: hash.finalize().into(),
         })
     }
 
@@ -654,6 +653,24 @@ impl GraphReceiptValue<'_> {
         self.writer.write(pieces)?;
         Ok(WrittenGraphValue(()))
     }
+}
+
+#[test]
+fn current_digest_commits_the_same_prefix_without_consuming_the_writer() {
+    let build = || {
+        let mut writer = GraphReceiptWriter::new(
+            GraphReceiptVerb::Cquery,
+            "provider_identities",
+            GraphReceiptLimits::new(2, 16, 256, 4),
+        )
+        .unwrap();
+        writer.record(1, |row| row.field(1, |value| value.u32(3))).unwrap();
+        writer
+    };
+    let mut writer = build();
+    assert_eq!(writer.current_digest().unwrap(), build().finish().unwrap());
+    writer.record(1, |row| row.field(1, |value| value.u32(4))).unwrap();
+    assert_ne!(writer.current_digest().unwrap(), build().finish().unwrap());
 }
 
 #[test]

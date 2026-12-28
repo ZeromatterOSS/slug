@@ -3,12 +3,14 @@ use crate::analysis_value::PublicationEqState;
 
 mod occurrences;
 pub(in crate::published_value) use occurrences::ClosedWitnessOccurrences;
+pub use occurrences::IndexedFrozenOrdinalTrial;
+pub use occurrences::InheritedFrozenAliases;
 pub(crate) use occurrences::OriginalComparison;
-pub use occurrences::BorrowedFrozenKeyLookup;
 pub use occurrences::PreparedFrozenOrdinals;
 pub use occurrences::PreparedFrozenPrefixIndex;
 pub use occurrences::SealedOccurrenceOrdinal;
 pub use occurrences::SealedOccurrenceResolver;
+pub use occurrences::BorrowedFrozenKeyLookup;
 pub use occurrences::SourceFrozenOrdinalFrame;
 
 pub(super) fn equal(

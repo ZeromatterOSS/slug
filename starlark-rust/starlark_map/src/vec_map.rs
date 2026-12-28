@@ -131,6 +131,11 @@ impl<K, V> VecMap<K, V> {
         Some((k, v))
     }
 
+    pub(crate) fn get_index_value_mut(&mut self, index: usize) -> Option<&mut V> {
+        let ((_, value), _) = self.buckets.get_mut(index)?;
+        Some(value)
+    }
+
     #[inline]
     pub(crate) unsafe fn get_unchecked(&self, index: usize) -> (Hashed<&K>, &V) {
         unsafe {
@@ -187,6 +192,10 @@ impl<K, V> VecMap<K, V> {
     #[inline]
     pub(crate) fn is_empty(&self) -> bool {
         self.buckets.is_empty()
+    }
+
+    pub(crate) fn truncate(&mut self, keep: usize) {
+        self.buckets.truncate(keep);
     }
 
     pub(crate) fn clear(&mut self) {

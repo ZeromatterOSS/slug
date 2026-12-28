@@ -1,8 +1,12 @@
 //! Bounded canonical preimages for configured owner equality witnesses.
 
+use std::sync::Arc;
+
 use dupe::Dupe;
 use sha2::Digest;
 use sha2::Sha256;
+use slug_configuration_v2::SlugConfiguration;
+use slug_configuration_v2::SlugConfigurationProjection;
 use slug_identity_v2::CanonicalLabel;
 use starlark_map::Hashed;
 use starlark_map::small_map::BoundedMapError;
@@ -33,15 +37,17 @@ use crate::RetainedArgsMapper;
 use crate::RetainedRunfiles;
 use crate::RunfilesConflictPolicy;
 use crate::package_specification::receipt as package_receipt;
+use crate::providers::OwnerProviderWitness;
 use crate::published_value::FunctionEvaluationOwner;
 use crate::published_value::FunctionOwnerDomain;
 use crate::published_value::FunctionSymbolName;
+use crate::published_value::OriginalLocator;
+use crate::published_value::OriginalReplayProgress;
 use crate::published_value::PublishedNode;
 use crate::published_value::PublishedParameterRequirement;
 use crate::published_value::PublishedScalar;
 use crate::published_value::PublishedValueRef;
-use crate::published_value::closed_original_graph_witness;
-use crate::providers::OwnerProviderWitness;
+use crate::published_value::closed_original_graph_witness_at;
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum WitnessError {
@@ -52,15 +58,63 @@ pub enum WitnessError {
 
 type Result<T = ()> = std::result::Result<T, WitnessError>;
 
+/// A phase balance or the exact refused debit from an original-slot lookup.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub enum WitnessObservation<'a> {
+    Phase(&'static str, (usize, usize)),
+    OriginalRefusal(OriginalChargeRefusal),
+    OriginalBodyRefusal { definition: usize, kind: &'static str },
+    OriginalLocator(Option<(&'a OriginalLocator, &'a ProviderIdentity)>),
+}
+
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct OriginalChargeRefusal {
+    pub site: &'static str,
+    pub available: [usize; 2],
+    pub requested: [usize; 2],
+    pub prefix_progress: Option<OriginalReplayProgress>,
+}
+
 /// The optional caller accounts for this debit even when a proof refuses.
 pub struct WitnessBudget {
     work: usize,
     bytes: usize,
+    scratch: Option<usize>,
 }
 
 impl WitnessBudget {
     pub fn new(work: usize, bytes: usize) -> Self {
-        Self { work, bytes }
+        Self { work, bytes, scratch: None }
+    }
+
+    /// Also constrain the native backing allocations charged inside this proof.
+    #[doc(hidden)]
+    pub fn limit_scratch(&mut self, bytes: usize) {
+        self.scratch = Some(self.scratch.map_or(bytes, |existing| existing.min(bytes)));
+    }
+
+    /// A nested complete digest owns no retained scratch after it returns.
+    /// Reclaim only the temporary physical allowance, never work or proof bytes.
+    pub(crate) fn with_scratch_limit(
+        &mut self, bytes: usize, prove: impl FnOnce(&mut Self, usize) -> Result<[u8; 32]>,
+    ) -> Result<[u8; 32]> {
+        let saved = self.scratch;
+        let effective = saved.map_or(bytes, |prior| prior.min(bytes));
+        self.scratch = Some(effective);
+        let result = prove(self, effective);
+        self.scratch = saved;
+        result
+    }
+
+    fn charge_scratch(&mut self, work: usize, bytes: usize) -> Result {
+        let remaining = self.scratch
+            .map(|remaining| remaining.checked_sub(bytes).ok_or(WitnessError::Limit))
+            .transpose()?;
+        self.charge(work, bytes)?;
+        self.scratch = remaining;
+        Ok(())
     }
 
     pub fn remaining(&self) -> (usize, usize) {
@@ -80,6 +134,7 @@ impl WitnessBudget {
 pub struct WitnessWriter<'a> {
     hash: Sha256,
     budget: &'a mut WitnessBudget,
+    compact_native_configurations: bool,
 }
 
 impl<'a> WitnessWriter<'a> {
@@ -87,8 +142,20 @@ impl<'a> WitnessWriter<'a> {
         let mut writer = Self {
             hash: Sha256::new(),
             budget,
+            compact_native_configurations: false,
         };
         writer.bytes(domain)?;
+        Ok(writer)
+    }
+
+    /// Start a versioned proof using exact-byte commitments for native configuration fields.
+    #[doc(hidden)]
+    pub fn new_with_native_configuration_commitments(
+        budget: &'a mut WitnessBudget,
+        domain: &[u8],
+    ) -> Result<Self> {
+        let mut writer = Self::new(budget, domain)?;
+        writer.compact_native_configurations = true;
         Ok(writer)
     }
 
@@ -276,7 +343,7 @@ pub fn write_source_dependency_values<'a>(
     >,
     native_values: &AnalysisValue,
 ) -> Result {
-    write_dependency_values(writer, dependencies, native_values, None)
+    write_dependency_values(writer, dependencies, native_values, None, &mut |_| {})
 }
 
 /// A mixed dependency may contain one user provider original with native
@@ -295,6 +362,41 @@ pub fn write_mixed_source_dependency_values<'a>(
     descriptors: usize,
     scratch_bytes: usize,
 ) -> Result {
+    write_mixed_source_dependency_values_at(
+        writer,
+        dependencies,
+        native_values,
+        count,
+        descriptors,
+        scratch_bytes,
+        false,
+        false,
+        &mut |_| {},
+    )
+}
+
+/// Observe the existing shared budget at the entry to each mixed proof phase.
+#[doc(hidden)]
+pub fn write_mixed_source_dependency_values_at<'a>(
+    writer: &mut WitnessWriter<'_>,
+    dependencies: impl ExactSizeIterator<
+        Item = (
+            &'a OwnerDependencyProviderWitnesses,
+            Option<&'a FilesToRunProvider>,
+        ),
+    >,
+    native_values: &AnalysisValue,
+    count: usize,
+    descriptors: usize,
+    scratch_bytes: usize,
+    locate_refusal: bool,
+    progressive: bool,
+    phase: &mut impl FnMut(WitnessObservation<'_>),
+) -> Result {
+    phase(WitnessObservation::Phase(
+        "mixed_root_table",
+        writer.budget().remaining(),
+    ));
     if count == 0 || count > dependencies.len() {
         return Err(WitnessError::Invalid);
     }
@@ -305,7 +407,7 @@ pub fn write_mixed_source_dependency_values<'a>(
     let graph_bytes = scratch_bytes
         .checked_sub(root_bytes)
         .ok_or(WitnessError::Limit)?;
-    writer.budget().charge(1, root_bytes)?;
+    writer.budget().charge_scratch(1, root_bytes)?;
     let mut roots = Vec::new();
     roots
         .try_reserve_exact(count)
@@ -313,11 +415,27 @@ pub fn write_mixed_source_dependency_values<'a>(
     if roots.capacity() != count {
         return Err(WitnessError::Limit);
     }
-    write_dependency_values(writer, dependencies, native_values, Some(&mut roots))?;
+    let graph_scratch = writer.budget().scratch;
+    let native = write_dependency_values(writer, dependencies, native_values, Some(&mut roots), phase);
+    // The native maps and package scratch are gone. The borrowed roots table
+    // stays live and was already charged when taking this physical mark.
+    writer.budget().scratch = graph_scratch;
+    native?;
     if roots.len() != count {
         return Err(WitnessError::Invalid);
     }
-    writer.child(|budget| closed_original_graph_witness(&roots, budget, descriptors, graph_bytes))
+    writer.child(|budget| {
+        let graph_bytes = budget.scratch.map_or(graph_bytes, |scratch| scratch.min(graph_bytes));
+        let digest =
+            closed_original_graph_witness_at(
+                &roots, budget, descriptors, graph_bytes, locate_refusal, progressive, phase,
+            )?;
+        phase(WitnessObservation::Phase(
+            "parent_digest",
+            budget.remaining(),
+        ));
+        Ok(digest)
+    })
 }
 
 fn write_dependency_values<'a>(
@@ -325,10 +443,16 @@ fn write_dependency_values<'a>(
     dependencies: impl ExactSizeIterator<Item = DependencyRow<'a>>,
     native_values: &AnalysisValue,
     mut roots: Option<&mut Vec<&'a PublishedValueRef>>,
+    phase: &mut impl FnMut(WitnessObservation<'_>),
 ) -> Result {
+    phase(WitnessObservation::Phase(
+        "native_rows",
+        writer.budget().remaining(),
+    ));
     let mut values = SourceValues {
         writer,
         aliases: SmallMap::new(),
+        configuration_hashes: SmallMap::new(),
     };
     let len = dependencies.len();
     values.writer.count(len)?;
@@ -355,6 +479,10 @@ fn write_dependency_values<'a>(
     if seen != len {
         return Err(WitnessError::Invalid);
     }
+    phase(WitnessObservation::Phase(
+        "native_tuple",
+        values.writer.budget().remaining(),
+    ));
     let AnalysisValueData::Tuple(tuple) = native_values.0.as_ref() else {
         return Err(WitnessError::Unsupported);
     };
@@ -367,9 +495,58 @@ fn write_dependency_values<'a>(
     Ok(())
 }
 
+type ConfigurationBacking = (usize, usize);
+type RetainedConfigurationHash = (Arc<[u8]>, [u8; 32]);
+type ConfigurationHashes = SmallMap<ConfigurationBacking, RetainedConfigurationHash>;
+
+/// Fixed storage for exact commitments in a single compact sealed File graph.
+pub(crate) struct CompactFileConfigurations(ConfigurationHashes);
+
+impl CompactFileConfigurations {
+    const ROWS: usize = 16;
+
+    pub(crate) fn reserve(
+        controls: usize,
+        budget: &mut WitnessBudget,
+        scratch: &mut usize,
+    ) -> Result<Self> {
+        let backing = ConfigurationHashes::storage_bytes_for_capacity(Self::ROWS)
+            .ok_or(WitnessError::Limit)?;
+        let quote = backing.checked_add(controls).ok_or(WitnessError::Limit)?;
+        let available = budget.scratch.map_or(*scratch, |limit| limit.min(*scratch));
+        let left = available.checked_sub(quote).ok_or(WitnessError::Limit)?;
+        let hashes = ConfigurationHashes::try_with_capacity_bounded(
+            Self::ROWS,
+            &mut |work, bytes| {
+                if bytes != backing {
+                    return Err(WitnessError::Invalid);
+                }
+                budget.charge(work + 1, quote)
+            },
+        )
+        .map_err(map_error)?;
+        if hashes.capacity() != Self::ROWS {
+            return Err(WitnessError::Limit);
+        }
+        *scratch = left;
+        Ok(Self(hashes))
+    }
+
+    pub(crate) fn write(
+        &mut self,
+        writer: &mut WitnessWriter<'_>,
+        bytes: &Arc<[u8]>,
+        native: Option<&SlugConfiguration>,
+    ) -> Result {
+        SourceValues::write_configuration_commitment(writer, &mut self.0, bytes, native, Some(Self::ROWS))
+    }
+}
+
+
 struct SourceValues<'a, 'b> {
     writer: &'a mut WitnessWriter<'b>,
     aliases: SmallMap<Key, usize>,
+    configuration_hashes: ConfigurationHashes,
 }
 
 impl SourceValues<'_, '_> {
@@ -413,7 +590,7 @@ impl SourceValues<'_, '_> {
         // covers the ordered include body and unordered exact package sets.
         self.writer
             .budget()
-            .charge(1, package_receipt::SCRATCH_BYTES)?;
+            .charge_scratch(1, package_receipt::SCRATCH_BYTES)?;
         let offered = self
             .writer
             .budget()
@@ -524,7 +701,7 @@ impl SourceValues<'_, '_> {
     fn ordinal(&mut self, key: Key) -> Result<bool> {
         self.writer.budget().charge(1, 0)?;
         let key = Hashed::new(key);
-        let mut charge = |work, bytes| self.writer.budget().charge(work, bytes);
+        let mut charge = |work, bytes| self.writer.budget().charge_scratch(work, bytes);
         let prior = self
             .aliases
             .get_hashed_bounded(
@@ -547,12 +724,90 @@ impl SourceValues<'_, '_> {
         Ok(fresh)
     }
 
-    fn configured_key(&mut self, key: &AnalysisConfiguredTargetKey) -> Result {
-        write_file_owner(self.writer, key)
+    fn write_configuration(
+        writer: &mut WitnessWriter<'_>,
+        hashes: &mut ConfigurationHashes,
+        bytes: &Arc<[u8]>,
+        native: Option<&SlugConfiguration>,
+    ) -> Result {
+        if !writer.compact_native_configurations {
+            return writer.bytes(bytes);
+        }
+        Self::write_configuration_commitment(writer, hashes, bytes, native, None)
+    }
+
+    fn write_configuration_commitment(
+        writer: &mut WitnessWriter<'_>,
+        hashes: &mut ConfigurationHashes,
+        bytes: &Arc<[u8]>,
+        native: Option<&SlugConfiguration>,
+        memo_limit: Option<usize>,
+    ) -> Result {
+        let digest = match native {
+            Some(configuration) if Arc::ptr_eq(bytes, configuration.canonical_bytes_backing()) => {
+                *configuration.projection().as_bytes()
+            }
+            _ => Self::hash_configuration(writer, hashes, bytes, memo_limit)?,
+        };
+        let length = u64::try_from(bytes.len()).map_err(|_| WitnessError::Limit)?;
+        let mut commitment = [0; 40];
+        commitment[..8].copy_from_slice(&length.to_be_bytes());
+        commitment[8..].copy_from_slice(&digest);
+        writer.bytes(&commitment)
+    }
+
+    fn hash_configuration(
+        writer: &mut WitnessWriter<'_>,
+        hashes: &mut ConfigurationHashes,
+        bytes: &Arc<[u8]>,
+        memo_limit: Option<usize>,
+    ) -> Result<[u8; 32]> {
+        let key = Hashed::new((bytes.as_ptr() as usize, bytes.len()));
+        let mut charge = |work, bytes| {
+            if memo_limit.is_some() && bytes != 0 {
+                return Err(WitnessError::Limit);
+            }
+            writer.budget().charge_scratch(work, bytes)
+        };
+        charge(1, 0)?;
+        if let Some((_, digest)) = hashes
+            .get_hashed_bounded(
+                key.hash(),
+                |candidate| Ok(candidate == key.key()),
+                &mut charge,
+            )
+            .map_err(map_error)?
+        {
+            return Ok(*digest);
+        }
+        // Read the entire preimage only after paying length-scaled work. Keep
+        // the exact backing live so an address cannot be reused in this proof.
+        charge(1 + bytes.len().div_ceil(256), 0)?;
+        let digest = SlugConfigurationProjection::commitment_for_bytes(bytes);
+        if memo_limit.is_none_or(|limit| hashes.len() < limit) {
+            hashes
+                .try_insert_unique_hashed_bounded(key, (Arc::clone(bytes), digest), charge)
+                .map_err(map_error)?;
+        }
+        Ok(digest)
+    }
+
+    fn configured_key(
+        &mut self,
+        key: &AnalysisConfiguredTargetKey,
+        native: Option<&SlugConfiguration>,
+    ) -> Result {
+        let hashes = &mut self.configuration_hashes;
+        write_file_owner(self.writer, key, |writer, bytes| {
+            Self::write_configuration(writer, hashes, bytes, native)
+        })
     }
 
     fn artifact(&mut self, artifact: &AnalysisArtifact) -> Result {
-        write_file_artifact(self.writer, artifact)
+        let hashes = &mut self.configuration_hashes;
+        write_file_artifact(self.writer, artifact, |writer, bytes, native| {
+            Self::write_configuration(writer, hashes, bytes, native)
+        })
     }
 
     fn optional_artifact(&mut self, artifact: Option<&AnalysisArtifact>) -> Result {
@@ -686,7 +941,7 @@ impl SourceValues<'_, '_> {
                     .configured()
                     .ok_or(WitnessError::Invalid)?;
                 self.writer.tag(6)?;
-                self.configured_key(key)?;
+                self.configured_key(key, None)?;
                 // Use the same native alias domain as the original dependency.
                 self.native_providers(target.providers())
             }
@@ -695,9 +950,13 @@ impl SourceValues<'_, '_> {
     }
 }
 
-fn write_file_owner(writer: &mut WitnessWriter<'_>, key: &AnalysisConfiguredTargetKey) -> Result {
+fn write_file_owner(
+    writer: &mut WitnessWriter<'_>,
+    key: &AnalysisConfiguredTargetKey,
+    configuration: impl FnOnce(&mut WitnessWriter<'_>, &Arc<[u8]>) -> Result,
+) -> Result {
     writer.label(key.label())?;
-    writer.bytes(key.configuration())?;
+    configuration(writer, key.configuration_backing())?;
     let platform = key.toolchain_execution_platform();
     writer.tag(u8::from(platform.is_some()))?;
     if let Some(platform) = platform {
@@ -707,7 +966,15 @@ fn write_file_owner(writer: &mut WitnessWriter<'_>, key: &AnalysisConfiguredTarg
 }
 
 /// Write the exact native File body after its caller binds the occurrence.
-pub(crate) fn write_file_artifact(writer: &mut WitnessWriter<'_>, artifact: &AnalysisArtifact) -> Result {
+pub(crate) fn write_file_artifact(
+    writer: &mut WitnessWriter<'_>,
+    artifact: &AnalysisArtifact,
+    configuration: impl FnMut(
+        &mut WitnessWriter<'_>,
+        &Arc<[u8]>,
+        Option<&SlugConfiguration>,
+    ) -> Result,
+) -> Result {
     match artifact {
         AnalysisArtifact::Source(label) => writer.label(label),
         AnalysisArtifact::Derived { owner, output } => {
@@ -716,19 +983,50 @@ pub(crate) fn write_file_artifact(writer: &mut WitnessWriter<'_>, artifact: &Ana
                 ActionOutputKind::Symlink => 1,
                 _ => return Err(WitnessError::Unsupported),
             };
-            // Source labels begin with a byte frame, distinct from this tag.
-            writer.tag(kind)?;
-            write_file_owner(writer, owner)?;
-            writer.bytes(output.root().configuration().canonical_bytes())?;
-            writer.text(output.root().path())?;
-            writer.text(output.path())?;
-            writer.tag(match output.metadata() {
-                ActionOutputMetadata::Ordinary => 0,
-                ActionOutputMetadata::Constant => 1,
-            })
+            write_derived_file_body(writer, owner, output, kind, configuration)
         }
         AnalysisArtifact::WorkspaceStatus(_) => Err(WitnessError::Unsupported),
     }
+}
+
+/// Write only a previously authenticated typed runfiles-tree role.
+pub(crate) fn write_support_tree_artifact(
+    writer: &mut WitnessWriter<'_>,
+    artifact: &AnalysisArtifact,
+) -> Result {
+    let AnalysisArtifact::Derived { owner, output } = artifact else {
+        return Err(WitnessError::Unsupported);
+    };
+    if output.kind() != ActionOutputKind::RunfilesTree {
+        return Err(WitnessError::Unsupported);
+    }
+    write_derived_file_body(writer, owner, output, 2, |writer, bytes, _| writer.bytes(bytes))
+}
+
+fn write_derived_file_body(
+    writer: &mut WitnessWriter<'_>,
+    owner: &AnalysisConfiguredTargetKey,
+    output: &crate::ActionOutput,
+    kind: u8,
+    mut configuration: impl FnMut(
+        &mut WitnessWriter<'_>,
+        &Arc<[u8]>,
+        Option<&SlugConfiguration>,
+    ) -> Result,
+) -> Result {
+    // Source labels begin with a byte frame, distinct from this tag.
+    writer.tag(kind)?;
+    let native = output.root().configuration();
+    write_file_owner(writer, owner, |writer, bytes| {
+        configuration(writer, bytes, Some(native))
+    })?;
+    configuration(writer, native.canonical_bytes_backing(), Some(native))?;
+    writer.text(output.root().path())?;
+    writer.text(output.path())?;
+    writer.tag(match output.metadata() {
+        ActionOutputMetadata::Ordinary => 0,
+        ActionOutputMetadata::Constant => 1,
+    })
 }
 
 #[cfg(test)]

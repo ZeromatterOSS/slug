@@ -46,7 +46,6 @@ pub(super) fn require_tree_producer<'a>(
     Ok(support)
 }
 
-
 /// Select only the action families whose public Manifest and tree share a
 /// physical replacement. The remaining two manifest writers are ordinary rows.
 pub(in crate::runtime) fn coupled_publication_support(
@@ -395,13 +394,17 @@ fn validate_provider<'a, E>(
     };
     let retained = require_tree_producer(&support.tree, resolve(&support.tree)?).map_err(&error)?;
     if !same_support(support, retained) {
-        return Err(error("FilesToRun support differs from its exact runfiles producer".into()));
+        return Err(error(
+            "FilesToRun support differs from its exact runfiles producer".into(),
+        ));
     }
     let executable = provider
         .executable()
         .ok_or_else(|| error("FilesToRun runfiles support has no executable".into()))?;
     if !contains(support, executable)? {
-        return Err(error("FilesToRun executable is absent from its runfiles support".into()));
+        return Err(error(
+            "FilesToRun executable is absent from its runfiles support".into(),
+        ));
     }
     Ok(())
 }
@@ -428,37 +431,52 @@ pub(super) fn validate_providers<'a>(
     })
 }
 
+#[derive(Clone, Copy)]
+pub(in crate::runtime) enum ProviderDebit {
+    Sources,
+    Occurrence,
+    Membership,
+}
+
 /// Admit already-selected Spawn provider bindings inside a bounded proof.
 /// The ordinary lane still admits structurally equal independent support.
 pub(in crate::runtime) fn validate_providers_charged<'a>(
     spawn: &SpawnSpec,
     resolve: impl Fn(&AnalysisArtifact) -> Result<&'a ConfiguredAction, GraphReceiptError>,
-    mut charge: impl FnMut(usize, usize) -> Result<(), GraphReceiptError>,
+    mut charge: impl FnMut(ProviderDebit, usize, usize) -> Result<(), GraphReceiptError>,
     #[cfg(all(test, feature = "installed-cquery-diagnostic"))] completed: &mut [u32; 2],
 ) -> Result<(), GraphReceiptError> {
-    const SUPPORT: GraphReceiptError = GraphReceiptError::Unsupported("FilesToRun prerequisite support");
-    let shells = spawn.inputs().sources().len()
+    const SUPPORT: GraphReceiptError =
+        GraphReceiptError::Unsupported("FilesToRun prerequisite support");
+    let shells = spawn
+        .inputs()
+        .sources()
+        .len()
         .checked_add(spawn.tools().sources().len())
         .and_then(|sources| sources.checked_add(1))
         .ok_or(GraphReceiptError::Limit(GraphReceiptLimit::Visits))?;
-    charge(shells, 0)?;
+    charge(ProviderDebit::Sources, shells, 0)?;
     visit_files_to_run(spawn, |provider| {
-        charge(1, 0)?;
+        charge(ProviderDebit::Occurrence, 1, 0)?;
         validate_provider(
             provider,
             &resolve,
             Arc::ptr_eq,
             |support, executable| {
-                let inputs =
-                    RetainedArtifactInputs::new(support.runfiles.files.clone()).map_err(|_| SUPPORT)?;
+                let inputs = RetainedArtifactInputs::new(support.runfiles.files.clone())
+                    .map_err(|_| SUPPORT)?;
+                let debit = |work, bytes| charge(ProviderDebit::Membership, work, bytes);
                 #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
                 let mut singleton = false;
                 #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
                 let result = inputs.contains_charged_observing_singleton(
-                    executable, &mut charge, || SUPPORT, || singleton = true,
+                    executable,
+                    debit,
+                    || SUPPORT,
+                    || singleton = true,
                 );
                 #[cfg(not(all(test, feature = "installed-cquery-diagnostic")))]
-                let result = inputs.contains_charged(executable, &mut charge, || SUPPORT);
+                let result = inputs.contains_charged(executable, debit, || SUPPORT);
                 let found = result.map_err(|error| match error {
                     DepsetTraversalError::Operation(error) => error,
                     _ => GraphReceiptError::Limit(GraphReceiptLimit::Bytes),

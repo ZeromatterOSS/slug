@@ -156,8 +156,14 @@ impl Budget {
             .checked_add(std::mem::size_of::<BuildInfoDeps>())
     }
 
+    pub(super) fn synthetic_ordinal_storage_is_live(&self) -> bool {
+        // The table starts with a fixed reservation. Clearing fresh rows
+        // preserves it, and only retirement replaces it with an empty map.
+        self.synthetic.capacity() != 0
+    }
+
     pub(super) fn retire_for_source_targets(&mut self) -> Option<usize> {
-        if self.synthetic.capacity() == 0 {
+        if !self.synthetic_ordinal_storage_is_live() {
             return None;
         }
         let credit = Self::scratch_bytes()?;

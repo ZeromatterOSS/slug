@@ -1,6 +1,7 @@
 //! Run the original evaluator only on a semantic-key miss.
 use super::SemanticBzlEvaluationError as Error;
 use super::*;
+use crate::function_owner::BzlEvaluationSource;
 
 pub(super) fn evaluate(
     inputs: Arc<PreparedSemanticBzlEvaluation>,
@@ -48,9 +49,14 @@ fn evaluate_module(
         StringEncoding::BazelInternal,
     );
     let ast = ast.map_err(|error| Error::Parse(error.to_string().into()))?;
+    let code_map = ast.file_span(ast.statement().span).file;
+    if code_map.source() != source {
+        return Err(Error::Resource("parser retained source differs from prepared UTF-8 source".into()));
+    }
+    let (owner_source, source_digest) = BzlEvaluationSource::bind(code_map);
     let manifest = BzlLoadManifest::new(
         root.key.identity.clone(),
-        digest(std::str::from_utf8(&root.source).expect("prepared UTF-8 source")),
+        source_digest,
         inputs.children.iter().map(|child| &child.module),
     );
     // Actual child contexts include their own environment closures, which raw
@@ -77,7 +83,7 @@ fn evaluate_module(
         crate::starlark_label::PreparedDefiningModuleMetadata::EffectiveContext(&source_context);
     let owner = crate::function_owner::bzl_evaluation_owner(
         metadata,
-        ast.file_span(ast.statement().span).file,
+        owner_source,
         &inputs.environment,
         true,
         inputs.children.iter().map(|child| {

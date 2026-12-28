@@ -2903,9 +2903,21 @@ mod build_info_transform;
 pub(crate) use build_info_transform::pinned_bazel_9_2_cc_renderer;
 mod function_owner;
 #[doc(hidden)]
-pub use function_owner::ConfiguredRunfilesDependency;
 pub use function_owner::configured_rule_default_runfiles_pair;
-pub use function_owner::configured_rule_owner_witness;
+#[doc(hidden)]
+pub use function_owner::ConfiguredRunfilesDependency;
+pub use function_owner::{compact_configured_rule_owner_witness, configured_rule_owner_witness};
+#[doc(hidden)]
+pub use function_owner::{
+    ActionToolchainWitness, observe_action_toolchain_context, observe_action_toolchain_context_with_files,
+    observe_shared_action_toolchain_contexts, observe_shared_action_toolchain_contexts_with_files,
+    observe_shared_action_toolchain_contexts_with_parent_work_and_files,
+};
+#[cfg(feature = "native-probe-observer")]
+pub use function_owner::{
+    CompactConfiguredOwnerStop, TopologyToolchainProbe, observe_canonical_configured_rule_owner_witness,
+    observe_compact_configured_rule_owner_attempt, observe_configured_rule_owner_witness,
+};
 mod resource_set;
 mod source_authorities;
 use args_callbacks::pending::PendingCommandLine;

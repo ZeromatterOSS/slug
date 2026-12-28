@@ -278,6 +278,34 @@ impl<K, V> SmallMap<K, V> {
         Ok(PreparedReservedAppend(self))
     }
 
+    /// Append a known absent key using existing row and index capacity.
+    /// Reserve probe work for the insertion and a possible immediate pop.
+    /// A capacity or work refusal leaves the map unchanged.
+    #[doc(hidden)]
+    pub fn try_push_reversible_reserved<E>(
+        &mut self,
+        key: Hashed<K>,
+        value: V,
+        mut charge: impl FnMut(usize, usize) -> Result<(), E>,
+    ) -> Result<(), BoundedMapError<E>> {
+        let len = self.len();
+        if len == self.entries.capacity() {
+            return Err(BoundedMapError::SizeOverflow);
+        }
+        charge(2, 0).map_err(BoundedMapError::Operation)?;
+        if let Some(index) = &mut self.index {
+            if !index.has_spare_capacity() {
+                return Err(BoundedMapError::SizeOverflow);
+            }
+            index.charge_reserved_pop(&mut charge)?;
+            index.insert_reserved_bounded(key.hash().promote(), len, &mut charge)?;
+        } else if len == NO_INDEX_THRESHOLD {
+            return Err(BoundedMapError::SizeOverflow);
+        }
+        self.entries.insert_hashed_unique_unchecked(key, value);
+        Ok(())
+    }
+
     /// Build an insertion-ordered map from fallible rows with canonical hashes.
     /// An equal key keeps its original slot and key and receives the last value.
     ///
@@ -765,6 +793,12 @@ impl<K, V> SmallMap<K, V> {
     #[inline]
     pub fn get_index(&self, index: usize) -> Option<(&K, &V)> {
         self.entries.get_index(index)
+    }
+
+    /// Borrow a value by its already resolved insertion-order index.
+    #[doc(hidden)]
+    pub fn get_index_value_mut(&mut self, index: usize) -> Option<&mut V> {
+        self.entries.get_index_value_mut(index)
     }
 
     /// The an entry index by a given key.
@@ -1280,6 +1314,47 @@ impl<K, V> SmallMap<K, V> {
         }
     }
 
+    /// Quote an in-place ordered suffix retirement and prove capacity for
+    /// later inserts, including possible deletion tombstones.
+    #[doc(hidden)]
+    pub fn ordered_suffix_retirement_work(
+        &self,
+        keep: usize,
+        append_capacity: usize,
+    ) -> Option<usize> {
+        let removed = self.len().checked_sub(keep)?;
+        if append_capacity > self.entries.capacity() {
+            return None;
+        }
+        let index_work = match &self.index {
+            Some(index) => index.ordered_suffix_retirement_work(removed, append_capacity)?,
+            None if append_capacity <= NO_INDEX_THRESHOLD => 0,
+            None => return None,
+        };
+        index_work.checked_add(removed.checked_mul(2)?)
+    }
+
+    /// Drop only the ordered suffix, retaining its original storage and the
+    /// prefix ordinals. The caller pays the complete work before mutation.
+    #[doc(hidden)]
+    pub fn try_retire_ordered_suffix<E>(
+        &mut self,
+        keep: usize,
+        append_capacity: usize,
+        charge: impl FnOnce(usize) -> Result<(), E>,
+    ) -> Result<(), BoundedMapError<E>> {
+        let work = self.ordered_suffix_retirement_work(keep, append_capacity)
+            .ok_or(BoundedMapError::SizeOverflow)?;
+        charge(work).map_err(BoundedMapError::Operation)?;
+        if keep != self.len() {
+            if let Some(index) = &mut self.index {
+                index.retain(|position| *position < keep);
+            }
+            self.entries.truncate(keep);
+        }
+        Ok(())
+    }
+
     /// Retains only the elements specified by the predicate.
     pub fn retain<F>(&mut self, f: F)
     where
@@ -1658,43 +1733,52 @@ mod tests {
     #[test]
     fn prepaid_indexed_append_charges_only_the_insertion_and_commits_at_original_slot() {
         const COUNT: usize = NO_INDEX_THRESHOLD + 1;
-        let mut map = SmallMap::with_capacity(COUNT + 1);
-        for index in 0..COUNT {
-            map.insert(index, 2 * index);
-        }
+        let make_map = || {
+            let mut map = SmallMap::with_capacity(COUNT + 1);
+            for row in 0..COUNT {
+                map.insert(row, 2 * row);
+            }
+            map
+        };
+        let key = || Hashed::new(COUNT);
+        let mut map = make_map();
         let capacity = map.capacity();
-        let mut insertion_work = 2;
-        map.index
-            .as_ref()
-            .unwrap()
-            .charge_lookup_probe(&mut |work, bytes| {
+        let mut insertion_work = 0;
+        let pending = map
+            .prepare_unique_reserved_append(|work, bytes| {
                 assert_eq!(bytes, 0);
                 insertion_work += work;
                 Ok::<_, ()>(())
             })
             .unwrap();
-
-        let mut remaining = insertion_work - 1;
-        let mut charge = |work, bytes| {
-            assert_eq!(bytes, 0);
-            remaining = remaining.checked_sub(work).ok_or(())?;
-            Ok(())
-        };
-        assert!(matches!(
-            map.prepare_unique_reserved_append(&mut charge),
-            Err(BoundedMapError::Operation(()))
-        ));
+        drop(pending);
         assert_eq!(map.len(), COUNT);
         assert_eq!(map.get_index_of(&COUNT), None);
 
-        let mut exact = insertion_work;
-        let mut charge_exact = |work, bytes| {
+        let mut reference = make_map();
+        let mut rollback_work = 0;
+        reference.index.as_ref().unwrap().charge_reserved_pop(&mut |work, bytes| {
             assert_eq!(bytes, 0);
-            exact = exact.checked_sub(work).ok_or(())?;
-            Ok::<(), ()>(())
-        };
-        drop(map.prepare_unique_reserved_append(&mut charge_exact).unwrap());
-        assert_eq!(exact, 0);
+            rollback_work = work;
+            Ok::<_, ()>(())
+        }).unwrap();
+        let mut reversible_work = 0;
+        reference.try_push_reversible_reserved(key(), COUNT * 2, |work, bytes| {
+            assert_eq!(bytes, 0);
+            reversible_work += work;
+            Ok::<_, ()>(())
+        }).unwrap();
+        assert!(rollback_work > 0);
+        assert_eq!(insertion_work + rollback_work, reversible_work);
+
+        let mut one_short = insertion_work - 1;
+        assert!(matches!(
+            map.prepare_unique_reserved_append(|work, _| {
+                one_short = one_short.checked_sub(work).ok_or(())?;
+                Ok(())
+            }),
+            Err(BoundedMapError::Operation(()))
+        ));
         assert_eq!(map.len(), COUNT);
         assert_eq!(map.get_index_of(&COUNT), None);
 
@@ -1705,15 +1789,11 @@ mod tests {
             Ok::<(), ()>(())
         })
         .unwrap()
-        .commit(Hashed::new(COUNT), COUNT * 2);
+        .commit(key(), COUNT * 2);
         assert_eq!(exact, 0);
         assert_eq!(map.capacity(), capacity);
         assert_eq!(map.get_index_of(&COUNT), Some(COUNT));
-        assert!(
-            map.iter()
-                .map(|(&key, &value)| (key, value))
-                .eq((0..=COUNT).map(|index| (index, 2 * index)))
-        );
+        assert_eq!(map.iter().collect::<Vec<_>>(), reference.iter().collect::<Vec<_>>());
     }
 
     #[test]

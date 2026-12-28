@@ -16,6 +16,7 @@ use crate::runtime::aquery_receipt;
 use crate::runtime::aquery_receipt::RustcCallRangeRequest;
 
 pub(super) const OWNER: &str = "@@//app/slug_cli_v2:slug";
+
 const SOURCE: &str = "app/slug_cli_v2/bootstrap_main.rs";
 const PARAM_LIMIT: usize = 4 << 20;
 const WORD_LIMIT: usize = 4096;
@@ -26,75 +27,92 @@ const ACTION_LIMIT: usize = 8192;
 pub(super) fn pinned_dirname_request(
     evaluation: &BuildCommandEvaluation,
 ) -> Result<RustcCallRangeRequest<'_>, &'static str> {
-    pinned_rustc_range_request(evaluation, false, false)
+    pinned_rustc_dirname_request(evaluation, false, CacheMapper::Dirname)
+}
+
+pub(super) fn pinned_cache_dirname_request(
+    evaluation: &BuildCommandEvaluation,
+) -> Result<RustcCallRangeRequest<'_>, &'static str> {
+    pinned_rustc_dirname_request(evaluation, true, CacheMapper::Dirname)
 }
 
 pub(super) fn pinned_cache_extern_request(
     evaluation: &BuildCommandEvaluation,
 ) -> Result<RustcCallRangeRequest<'_>, &'static str> {
-    pinned_rustc_range_request(evaluation, true, false)
+    pinned_rustc_dirname_request(evaluation, true, CacheMapper::Extern)
 }
 
 pub(super) fn pinned_cache_mapper_pair_request(
     evaluation: &BuildCommandEvaluation,
 ) -> Result<RustcCallRangeRequest<'_>, &'static str> {
-    pinned_rustc_range_request(evaluation, true, true)
+    pinned_rustc_dirname_request(evaluation, true, CacheMapper::Pair)
 }
 
-fn pinned_rustc_range_request(
+enum CacheMapper {
+    Dirname,
+    Extern,
+    Pair,
+}
+
+fn pinned_rustc_dirname_request(
     evaluation: &BuildCommandEvaluation,
-    cache_extern: bool,
-    paired_dirname: bool,
+    cache: bool,
+    mapper: CacheMapper,
 ) -> Result<RustcCallRangeRequest<'_>, &'static str> {
-    let (ordinal, action, node) = pinned_rustc_owner_scope(evaluation, cache_extern)?;
+    let (ordinal, _, action, node) = pinned_rustc_owner_scope(evaluation, cache)?;
     let spawn = ConfiguredSpawnActionView::from_configured_action(action)?;
-    let mut work = if cache_extern { 65_536 } else { usize::MAX };
+    let mut work = if cache { 65_536 } else { usize::MAX };
     let binding = aquery_receipt::bind_crate_dirname(spawn.spec(), node.providers(), &mut work)
         .map_err(|_| "rustc_dirname_call")?;
-    if paired_dirname {
-        RustcCallRangeRequest::cache_pair(action, ordinal, &binding, node.providers())
-    } else if cache_extern {
-        RustcCallRangeRequest::cache_extern(action, ordinal, &binding, node.providers())
+    if cache {
+        match mapper {
+            CacheMapper::Dirname => RustcCallRangeRequest::cache_mapper(action, ordinal, &binding, None),
+            CacheMapper::Extern => RustcCallRangeRequest::cache_mapper(action, ordinal, &binding, Some(node.providers())),
+            CacheMapper::Pair => RustcCallRangeRequest::cache_pair(action, ordinal, &binding, node.providers()),
+        }
     } else {
-        Ok(RustcCallRangeRequest::bootstrap(
-            action,
-            ordinal,
-            binding.call,
-        ))
+        Ok(RustcCallRangeRequest::bootstrap(action, ordinal, binding.call))
     }
+}
+
+pub(super) fn pinned_cache_owner_scope(
+    evaluation: &BuildCommandEvaluation,
+) -> Result<(usize, usize, &slug_analysis_v2::ConfiguredNodeResult), &'static str> {
+    pinned_rustc_owner_scope(evaluation, true).map(|(rustc, first, _, owner)| (first, rustc, owner))
 }
 
 pub(super) fn pinned_cache_wrapper_request(
     evaluation: &BuildCommandEvaluation,
     path_roles: bool,
 ) -> Result<aquery_receipt::rustc_wrapper::Request<'_>, &'static str> {
-    let (ordinal, action, node) = pinned_rustc_owner_scope(evaluation, true)?;
+    let (ordinal, _, action, node) = pinned_rustc_owner_scope(evaluation, true)?;
     aquery_receipt::rustc_wrapper::Request::new(action, ordinal, path_roles.then(|| node.providers()))
 }
 
 fn pinned_rustc_owner_scope(
     evaluation: &BuildCommandEvaluation,
-    cache_extern: bool,
-) -> Result<(usize, &slug_analysis_v2::ConfiguredAction, &slug_analysis_v2::ConfiguredNodeResult), &'static str> {
+    cache: bool,
+) -> Result<(usize, usize, &slug_analysis_v2::ConfiguredAction, &slug_analysis_v2::ConfiguredNodeResult), &'static str> {
     let requested = evaluation.sole_requested_analysis()?;
     let requested_key = requested
         .configured_target_key()
         .ok_or("rustc_requested_owner")?;
     let bootstrap = CanonicalLabel::parse(OWNER).expect("fixed Bootstrap Rustc label");
+    let label = if cache {
+        CanonicalLabel::parse(aquery_receipt::CACHE_RUSTC_OWNER).expect("fixed cache Rustc label")
+    } else {
+        bootstrap.clone()
+    };
     if requested_key.label() != &bootstrap {
         return Err("rustc_requested_owner");
     }
-    let label = if cache_extern {
-        CanonicalLabel::parse(aquery_receipt::CACHE_RUSTC_OWNER).expect("fixed cache Rustc label")
-    } else {
-        bootstrap
-    };
     let mut selected = None;
     let mut ordinal = 0;
     for (owner, node) in evaluation.analyses().enumerate() {
         if owner == ACTION_LIMIT {
             return Err("rustc_owner_bound");
         }
+        let first = ordinal;
         for action in node.actions() {
             if ordinal == ACTION_LIMIT {
                 return Err("rustc_action_bound");
@@ -113,15 +131,15 @@ fn pinned_rustc_owner_scope(
             if node.kind() != &ConfiguredNodeKind::Rule
                 || node.configured_target_key() != Some(key)
                 || node.actual_configured_target() != Some(key)
-                || selected.replace((index, action, node)).is_some()
+                || selected.replace((index, first, action, node)).is_some()
             {
                 return Err("rustc_selected_declaration");
             }
         }
     }
-    let (ordinal, action, node) = selected.ok_or("rustc_selected_declaration")?;
+    let (ordinal, first, action, node) = selected.ok_or("rustc_selected_declaration")?;
     let spawn = ConfiguredSpawnActionView::from_configured_action(action)?;
-    let output_bound = if cache_extern {
+    let output_bound = if cache {
         cache_primary(node.providers(), spawn.owner(), spawn.spec())
     } else {
         spawn.owner() == requested_key
@@ -131,7 +149,7 @@ fn pinned_rustc_owner_scope(
         return Err("rustc_selected_declaration");
     }
 
-    Ok((ordinal, action, node))
+    Ok((ordinal, first, action, node))
 }
 
 fn cache_primary(

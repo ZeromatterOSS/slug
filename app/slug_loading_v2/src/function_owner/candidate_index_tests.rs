@@ -91,6 +91,7 @@ fn cached_variant(row: &Arc<LocalBzlInput>, hash: u64) -> Arc<LocalBzlInput> {
         source_digest: row.source_digest,
         fingerprint: row.fingerprint,
         source: row.source.clone(),
+        source_digest_bound: row.source_digest_bound,
         original_metadata: row.original_metadata,
         children: row.children.clone(),
         shape: row.shape,

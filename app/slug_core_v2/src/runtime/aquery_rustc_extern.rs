@@ -29,7 +29,7 @@ use slug_build_api_v2::published_value::PublishedParameterRequirement;
 use slug_build_api_v2::published_value::PublishedValueRef;
 use slug_build_api_v2::published_value::closed_original_graph_with_bzl_callables;
 use slug_loading_v2::function_owner::configured_callable_source_witness;
-use slug_loading_v2::function_owner::write_configured_bzl_owner;
+use slug_loading_v2::function_owner::write_compact_configured_bzl_owner;
 
 use super::MAX_PATH_BYTES;
 use super::Producers;
@@ -366,8 +366,8 @@ pub(super) fn bind(
         32,
         64 << 10,
         |owner, budget| {
-            let mut wire = WitnessWriter::new(budget, b"slug-rustc-extern-bzl-owner-v1")?;
-            write_configured_bzl_owner(&mut wire, owner)?;
+            let mut wire = WitnessWriter::new(budget, b"slug-rustc-extern-bzl-owner-bound-source-v2")?;
+            write_compact_configured_bzl_owner(&mut wire, owner)?;
             Ok(wire.finish())
         },
         configured_callable_source_witness,

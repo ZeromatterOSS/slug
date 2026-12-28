@@ -236,6 +236,12 @@ impl PublishedProviderNames {
         (bits.get() & field != 0).then(|| (bits.get() & (field - 1)).count_ones() as usize)
     }
 
+    /// Compare exact complete ordered names storage without scanning its text.
+    #[doc(hidden)]
+    pub fn shares_ordered_storage(&self, names: &Arc<[CompactString]>) -> bool {
+        self.selection.is_none() && Arc::ptr_eq(&self.backing, names)
+    }
+
     pub fn backing_len(&self) -> usize {
         self.backing.len()
     }

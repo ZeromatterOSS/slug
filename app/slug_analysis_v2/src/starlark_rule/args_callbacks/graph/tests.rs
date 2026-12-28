@@ -300,6 +300,106 @@ fn regional_empty_list_anchors_preserve_exact_frozen_occurrences() {
 }
 
 #[test]
+fn direct_file_occurrence_probe_distinguishes_equal_independent_files() {
+    use slug_build_api_v2::AnalysisDepsetOccurrence;
+    use slug_build_api_v2::DepsetOrder;
+    use slug_build_api_v2::ProviderId;
+    use slug_identity_v2::CanonicalLabel;
+    use slug_loading_v2::provider::StarlarkDepsetSuccessorGen;
+    use slug_loading_v2::provider::alloc_starlark_depset_parts;
+    use slug_loading_v2::provider::alloc_starlark_user_provider;
+
+    let module = Module::new();
+    let heap = module.frozen_heap();
+    let file = || {
+        heap.alloc(AnalysisArtifactValue::new(AnalysisArtifact::Source(
+            CanonicalLabel::parse("@@//pkg:same").unwrap(),
+        )))
+    };
+    let first = file();
+    let second = file();
+    assert_ne!(first.occurrence_key(), second.occurrence_key());
+    let files = alloc_starlark_depset_parts(
+        heap,
+        DepsetOrder::Default,
+        Some("File".into()),
+        AnalysisDepsetOccurrence::new(),
+        None,
+        1,
+        [first, first, second]
+            .into_iter()
+            .map(StarlarkDepsetSuccessorGen::Direct)
+            .collect(),
+    );
+    let provider = alloc_starlark_user_provider(
+        heap,
+        ProviderId::new("@@//:providers.bzl", "RustLike").unwrap(),
+        true,
+        [("compile_data".into(), files)],
+    );
+    let mut lowerer = AnalysisValueLowerer::default();
+    let mut publisher = super::super::Publisher::new(&module);
+    publisher.track_retention_regions().unwrap();
+    let id = publisher
+        .capture_provider(provider.to_value(), &mut lowerer, 0)
+        .unwrap();
+    let draft = publisher.seal_regions(&mut lowerer, &[&[id]]).unwrap();
+    drop(lowerer);
+    let module = module.freeze().unwrap();
+    let frozen =
+        super::super::FrozenPublisher::from_draft(draft, module.owned_extra_value().unwrap())
+            .unwrap();
+    let provider = frozen.published(id).unwrap();
+    let PublishedNode::Provider(row) = provider.node() else {
+        panic!("expected provider")
+    };
+    let arena = provider.arena();
+    let files = arena
+        .resolve(arena.edges(row.values).unwrap().get(0).unwrap())
+        .unwrap();
+    let probe = crate::analysis_value::published::receipt_direct_file_occurrences(
+        &provider,
+        "compile_data",
+        &files,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(probe.route, 2);
+    assert_eq!(probe.count, 3);
+    assert_eq!(probe.frozen_keys().len(), 4);
+    let keys = probe.frozen_keys();
+    assert!(keys[1] == keys[2] && keys[2] != keys[3]);
+    let PublishedNode::Depset(set) = files.node() else {
+        panic!("expected File depset");
+    };
+    let file_arena = files.arena();
+    let inputs = file_arena.depset_inputs(set).unwrap();
+    let expected = [(first, [0, 0, 0]), (first, [0, 0, 0]), (second, [0, 2, 2])];
+    for ((slot, input), (actual, partition)) in
+        probe.slots[..3].iter().zip(inputs.iter()).zip(expected)
+    {
+        let descriptor = file_arena.resolve(input.edge()).unwrap();
+        let anchored = descriptor
+            .arena()
+            .originals()
+            .anchored_occurrence(descriptor.original_slot().unwrap());
+        if let Some(key) = anchored {
+            assert_eq!(key, actual.occurrence_key());
+        }
+        assert_eq!(slot[..3], partition);
+        assert_eq!(slot[3], u8::from(anchored.is_some()));
+    }
+    assert!(
+        crate::analysis_value::published::receipt_direct_file_occurrences(
+            &provider,
+            "compile_data",
+            &provider
+        )
+        .is_err()
+    );
+}
+
+#[test]
 fn regional_source_members_keep_exact_frozen_anchors() {
     use slug_build_api_v2::AnalysisDepsetOccurrence;
     use slug_build_api_v2::AnalysisTargetIdentity;
@@ -418,9 +518,19 @@ fn regional_source_members_keep_exact_frozen_anchors() {
             .anchored_occurrence(value.original_slot().unwrap())
     };
     let dense = capture(false);
-    assert!(dense.iter().flatten().all(|value| anchored(value).is_none()));
+    assert!(
+        dense
+            .iter()
+            .flatten()
+            .all(|value| anchored(value).is_none())
+    );
     let regional = capture(true);
-    assert!(regional.iter().flatten().all(|value| anchored(value).is_some()));
+    assert!(
+        regional
+            .iter()
+            .flatten()
+            .all(|value| anchored(value).is_some())
+    );
     let mut resolver = SealedOccurrenceResolver::new(8, 6, 16 << 10).unwrap();
     let [a, b, c] =
         regional.map(|pair| pair.map(|value| resolver.identify(&value).unwrap().unwrap()));
@@ -638,6 +748,46 @@ fn a_file_depset_borrows_complete_source_shards_with_exact_occurrences() {
     );
     assert!(source_shard.imports().is_empty());
     let original = sealed.value(id).unwrap();
+    // Exercise the same retained operand after a real regional freeze. Native
+    // and sealed edges both still refer to the checked Source Files.
+    {
+        use slug_build_api_v2::RetainedArgsInputs;
+        use slug_build_api_v2::analysis_value::owner_witness::WitnessBudget;
+        use slug_build_api_v2::analysis_value::owner_witness::WitnessError;
+        use slug_build_api_v2::published_value::AuthoredFileDepset;
+        use slug_build_api_v2::published_value::closed_original_graph_with_file_depsets;
+
+        let RetainedArgsInputs::PublishedDepset(operand) =
+            RetainedArgsInputs::from_projected_depset(original.clone()).unwrap()
+        else {
+            panic!("the captured File depset lost its sealed original");
+        };
+        assert!(operand.original().same_original(&source_root));
+        let expected = ["@@//pkg:first", "@@//pkg:second"]
+            .map(|label| AnalysisArtifact::Source(CanonicalLabel::parse(label).unwrap()));
+        let mut seen = [false; 2];
+        closed_original_graph_with_file_depsets(
+            &[],
+            &[AuthoredFileDepset::Published(&operand)],
+            |actual, budget| {
+                budget.charge(expected.len(), 0)?;
+                let index = expected
+                    .iter()
+                    .position(|artifact| actual == artifact)
+                    .ok_or(WitnessError::Unsupported)?;
+                seen[index] = true;
+                Ok(())
+            },
+            &mut WitnessBudget::new(4096, 64 << 10),
+            64,
+            64,
+            32 << 10,
+            |_, _| Err(WitnessError::Unsupported),
+            |_, _| Err(WitnessError::Unsupported),
+        )
+        .unwrap();
+        assert_eq!(seen, [true, true]);
+    }
     let mut complete_shard_work = None;
 
     for (all_files, same_occurrence, repeated, transitive_prefix) in [

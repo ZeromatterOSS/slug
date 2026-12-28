@@ -1053,6 +1053,30 @@ pub fn indexed_frozen_published_provider_fields<'v>(
     })))
 }
 
+/// ToolchainInfo constructors store parallel fields in sorted order and freeze
+/// retains the names allocation. Borrow numeric slots only for this exact row.
+#[doc(hidden)]
+pub fn ordered_frozen_toolchain_fields<'v>(
+    value: Value<'v>,
+    row: &PublishedProvider,
+) -> Result<Option<&'v [FrozenValue]>, &'static str> {
+    let Some(Either::Right(provider)) = StarlarkToolchainInfo::from_value(value) else {
+        return Ok(None);
+    };
+    if !matches!(
+        row.identity,
+        slug_build_api_v2::published_value::PublishedProviderIdentity::Builtin(
+            PublishedBuiltinProviderId::ToolchainInfo
+        )
+    ) || !row.names.shares_ordered_storage(&provider.names) {
+        return Ok(None);
+    }
+    if row.has_schema || provider.names.len() != provider.values.len() {
+        return Err("original ToolchainInfo fields changed during freeze");
+    }
+    Ok(Some(&provider.values))
+}
+
 /// Borrowed actual provider instance identity and field count.
 pub enum ProviderInstanceIdentityRef<'v> {
     User(&'v ProviderId),

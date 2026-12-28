@@ -199,6 +199,7 @@ fn callback_registry_sources(root: &Path) -> tempfile::TempDir {
         );
         if repo == "rules_cc" {
             paths.insert(PathBuf::from("cc/private/toolchain_proof.bzl"));
+            paths.insert(PathBuf::from("cc/private/receipt_mapper.bzl"));
         } else if repo == "platforms" {
             paths.extend(
                 ["cpu/BUILD.bazel", "os/BUILD.bazel", "host/BUILD.bazel"].map(PathBuf::from),
@@ -286,6 +287,12 @@ fn assemble_callback_base_with_toolchain_proof(
         root,
         "rules_cc/cc/private/toolchain_proof.bzl",
         toolchain_proof,
+    );
+    // Keep the mapper source and its load closure inside the verified archive.
+    callback_write(
+        root,
+        "rules_cc/cc/private/receipt_mapper.bzl",
+        "def owner_alias_name(crate):\n    return crate.name\n",
     );
     callback_write(
         root,

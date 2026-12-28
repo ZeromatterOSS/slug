@@ -20,6 +20,8 @@ use slug_query_v2::receipt::GraphReceiptWriter;
 
 use super::super::CqueryCommandEvaluation;
 use super::super::TerminalSourceWork;
+#[cfg(all(test, feature = "installed-cquery-diagnostic", feature = "native-probe-observer"))]
+use super::super::artifact_depsets::SOURCE_FILE_BATCH;
 use super::super::artifact_depsets::SealedSourceArtifacts;
 use super::super::native_payloads::write_slot_fields;
 use super::DepsetOrdinalSuffix;
@@ -28,12 +30,12 @@ use super::FileNodes;
 use super::Originals;
 use super::SealedCrateFields;
 use super::cc_info;
-use super::depset_ordinal;
 use super::descriptor_error;
 use super::discard_depset_ordinals_after;
 use super::order_tag;
 use super::source_target_file_aliases;
 use super::source_target_parts;
+use super::try_depset_ordinal;
 
 const FRAME_TAG: u16 = 16;
 const NATIVE_TARGET_FRAME_TAG: u16 = 20;
@@ -66,6 +68,7 @@ const UNPROVED_SELECTED_FILE: GraphReceiptError =
 const WORDS: usize = 5;
 const CHUNK: usize = 64;
 const SOURCE_CHUNK_BYTES: usize = std::mem::size_of::<[[[u8; 4]; WORDS]; CHUNK]>();
+
 // A legacy supplement uses 10 visits / 112 bytes before its chunks,
 // which each contain up to CHUNK paid members at 20 bytes/member plus
 // a 9-byte header. A native frame uses 10 visits / at most 176 bytes
@@ -259,6 +262,101 @@ impl NativeTargetContext<'_> {
     }
 }
 
+/// Read the same compact Source target shape as tag 16. This probe only
+/// checks the committed frontier; missing originals never trigger replay.
+#[cfg(all(test, feature = "installed-cquery-diagnostic", feature = "native-probe-observer"))]
+pub(super) fn preview_legacy_source_targets(
+    field: &slug_build_api_v2::AnalysisValue,
+    root: &PublishedValueRef,
+    frozen: &slug_build_api_v2::published_value::InheritedFrozenAliases<'_>,
+    sources: &SealedSourceArtifacts,
+    work: &mut usize,
+) -> [usize; 8] {
+    const WORK: PublishedValueError = PublishedValueError::Limit("legacy Source preview");
+    const SHAPE: PublishedValueError = PublishedValueError::Unsupported("legacy Source preview");
+    const FILE_WORK: PublishedValueError =
+        PublishedValueError::Limit("legacy Source File definition preview");
+    // Status, total members, compact members, sealed File definitions, root
+    // original (3 = unvisited), resolved members, committed members, work.
+    let mut report = [0, 0, 0, 0, 3, 0, 0, 0];
+    let initial = *work;
+    let mut charge = |amount| {
+        *work = work.checked_sub(amount).ok_or(WORK)?;
+        Ok(())
+    };
+    let result = (|| {
+        charge(1)?;
+        if !field.original_origin().is_some_and(|origin| origin.same_original(root)) {
+            return Err(SHAPE);
+        }
+        let PublishedNode::Depset(set) = root.node() else {
+            return Err(SHAPE);
+        };
+        let inputs = root.arena().depset_inputs(set)?;
+        report[1] = inputs.len();
+        if inputs.is_empty() || set.element_type != AnalysisValueType::ConfiguredTarget {
+            return Err(SHAPE);
+        }
+        let (root_resolved, root_ordinal) =
+            frozen.resolved_slot_and_ordinal_with_work(root, &mut charge)?;
+        report[4] = usize::from(root_resolved) + usize::from(root_ordinal.is_some());
+        let mut batch: Option<[slug_build_api_v2::AnalysisDepsetNodeIdentity; SOURCE_FILE_BATCH]> =
+            None;
+        for (position, input) in inputs.iter().enumerate() {
+            charge(1)?;
+            if input.is_transitive() {
+                return Err(SHAPE);
+            }
+            let target = root.arena().resolve(input.edge())?;
+            let (_, files) = source_target_parts(&target).ok_or(SHAPE)?;
+            if inputs.len() <= SOURCE_FILE_BATCH {
+                charge(1).map_err(|_| FILE_WORK)?;
+                let key = files.node_identity();
+                if batch.is_none() {
+                    charge(SOURCE_FILE_BATCH).map_err(|_| FILE_WORK)?;
+                }
+                let ordered = batch.get_or_insert_with(|| std::array::from_fn(|_| key.clone()));
+                ordered[position] = key;
+            }
+            report[2] += 1;
+            let (resolved, ordinal) = frozen.resolved_slot_and_ordinal_with_work(&target, &mut charge)?;
+            report[5] += usize::from(resolved);
+            report[6] += usize::from(ordinal.is_some());
+        }
+        if let Some(batch) = batch {
+            report[3] = sources
+                .selected_source_ids_with_work(&batch[..inputs.len()], |amount| {
+                    charge(amount).map_err(|_| FILE_WORK)
+                })?
+                .into_iter()
+                .flatten()
+                .count();
+            return Ok(());
+        }
+        // Keep the existing bounded lookup for wider field shapes.
+        for input in inputs.iter() {
+            charge(1).map_err(|_| FILE_WORK)?;
+            let target = root.arena().resolve(input.edge())?;
+            let (_, files) = source_target_parts(&target).ok_or(SHAPE)?;
+            report[3] += usize::from(
+                sources.selected_source_with_work(files, &mut |amount| {
+                    charge(amount).map_err(|_| FILE_WORK)
+                })?,
+            );
+        }
+        Ok(())
+    })();
+    report[0] = match result {
+        Ok(()) => 0,
+        Err(PublishedValueError::Unsupported(_)) => 1,
+        Err(PublishedValueError::Limit("legacy Source File definition preview")) => 4,
+        Err(PublishedValueError::Limit(_)) => 2,
+        Err(_) => 3,
+    };
+    report[7] = initial - *work;
+    report
+}
+
 pub(super) fn source_field_root(
     provider: &ProviderOccurrence,
 ) -> Result<Result<(usize, PublishedValueRef), SourceFieldAdmission>, GraphReceiptError> {
@@ -291,6 +389,30 @@ pub(super) fn source_field_root(
     )))
 }
 
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+fn record_source_lookup_stop(
+    stop: Option<&mut Option<[usize; 6]>>,
+    stage: usize,
+    member: usize,
+    gate: SourceOriginalGate,
+    before: Option<[usize; 4]>,
+    work: Option<&TerminalSourceWork>,
+) {
+    if gate == SourceOriginalGate::FrozenWork
+        && let (Some(stop), Some([offered, slot, ordinal, probes]), Some(work)) =
+            (stop, before, work)
+    {
+        *stop = Some([
+            stage,
+            member,
+            offered,
+            work.slot - slot,
+            work.ordinal - ordinal,
+            work.probes - probes,
+        ]);
+    }
+}
+
 impl SealedCrateFields {
     pub(in super::super) fn optional_writer_exhausted(&self) -> bool {
         self.1
@@ -307,7 +429,8 @@ impl SealedCrateFields {
         sources: &SealedSourceArtifacts,
         artifacts_digest: &[u8; 32],
         mut work: Option<&mut TerminalSourceWork>,
-        #[cfg(all(test, feature = "installed-cquery-diagnostic"))] suffix_first: bool,
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+        mut frozen_stop: Option<&mut Option<[usize; 6]>>,
     ) -> Result<SourceFieldAdmission, GraphReceiptError> {
         let terminal = work.is_some();
         let (slot, root) = match source_field_root(provider)? {
@@ -335,26 +458,38 @@ impl SealedCrateFields {
             files: &originals.file_nodes,
         };
         let mut original_gate = SourceOriginalGate::RootOriginal;
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+        let members_before = work.as_ref().map_or(0, |work| work.members);
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+        let lookup_start =
+            |observe: bool, frozen: &SourceFrozenOrdinalFrame<'_>, work: Option<&TerminalSourceWork>| {
+                work.filter(|_| observe).map(|work| [
+                    frozen.remaining_work(), work.slot, work.ordinal, work.probes,
+                ])
+            };
         let write = |row: &mut GraphReceiptRecord<'_>| {
             write_slot_fields(row, node, provider_slot, |value| {
+                #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+                let lookup = lookup_start(frozen_stop.is_some(), &frozen, work.as_deref());
                 let frozen_root = source_frame_ordinal(
                     &mut frozen,
                     &root,
                     SourceOriginalGate::RootOriginal,
                     &mut original_gate,
                     work.as_deref_mut(),
-                    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
-                    suffix_first,
-                )?;
+                );
+                #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+                record_source_lookup_stop(frozen_stop.as_deref_mut(), 1, 0, original_gate, lookup, work.as_deref());
+                let frozen_root = frozen_root?;
                 if let Some(work) = work.as_deref_mut() {
                     work.depset += frozen.remaining_work();
                 }
                 let occurrence =
-                    depset_ordinal(&mut frozen, aliases.depsets, aliases.suffix, &set.occurrence);
+                    try_depset_ordinal(&mut frozen, aliases.depsets, aliases.suffix, &set.occurrence);
                 if let Some(work) = work.as_deref_mut() {
                     work.depset -= frozen.remaining_work();
                 }
-                let Some(occurrence) = occurrence else {
+                let Ok(occurrence) = occurrence else {
                     original_gate = SourceOriginalGate::DepsetOrdinal;
                     return Err(UNPROVED_ORIGINAL);
                 };
@@ -382,6 +517,10 @@ impl SealedCrateFields {
                                 {
                                     if let Some(work) = work.as_deref_mut() {
                                         if frozen.charge_work(1).is_err() {
+                                            #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+                                            if let Some(stop) = frozen_stop.as_deref_mut() {
+                                                *stop = Some([0, work.members - members_before + 1, 0, 0, 0, 0]);
+                                            }
                                             original_gate = SourceOriginalGate::FrozenWork;
                                             return Err(UNPROVED_ORIGINAL);
                                         }
@@ -394,15 +533,22 @@ impl SealedCrateFields {
                                         .arena()
                                         .resolve(input.edge())
                                         .map_err(descriptor_error)?;
+                                    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+                                    let lookup = lookup_start(frozen_stop.is_some(), &frozen, work.as_deref());
                                     let alias = source_frame_ordinal(
                                         &mut frozen,
                                         &target,
                                         SourceOriginalGate::TargetOriginal,
                                         &mut original_gate,
                                         work.as_deref_mut(),
-                                        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
-                                        suffix_first,
-                                    )?;
+                                    );
+                                    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+                                    record_source_lookup_stop(
+                                        frozen_stop.as_deref_mut(), 2,
+                                        work.as_ref().map_or(0, |work| work.members - members_before),
+                                        original_gate, lookup, work.as_deref(),
+                                    );
+                                    let alias = alias?;
                                     let (_, files) =
                                         source_target_parts(&target).ok_or(NATIVE_CANDIDATE)?;
                                     let id =
@@ -661,16 +807,9 @@ fn source_frame_ordinal(
     unavailable: SourceOriginalGate,
     refusal: &mut SourceOriginalGate,
     terminal: Option<&mut TerminalSourceWork>,
-    #[cfg(all(test, feature = "installed-cquery-diagnostic"))] suffix_first: bool,
 ) -> Result<u32, GraphReceiptError> {
     let checkpoint = frozen.checkpoint();
-    #[cfg(not(all(test, feature = "installed-cquery-diagnostic")))]
-    let suffix_first = false;
-    let (result, charge) = if suffix_first {
-        frozen.identify(value)
-    } else {
-        frozen.identify_prefer_terminal(value)
-    };
+    let (result, charge) = frozen.identify_prefer_terminal(value);
     source_ordinal_result(result, unavailable, refusal, terminal.map(|work| (work, checkpoint, charge)))
 }
 

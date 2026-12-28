@@ -11,16 +11,16 @@ use slug_build_api_v2::AnalysisDepsetOccurrence;
 use slug_build_api_v2::AnalysisDepsetSuccessor;
 use slug_build_api_v2::AnalysisValueKind;
 use slug_build_api_v2::AnalysisValueType;
-use slug_build_api_v2::published_value::PublishedValueError;
 use slug_build_api_v2::DepsetOrder;
+use slug_build_api_v2::published_value::PublishedValueError;
 use slug_identity_v2::CanonicalLabel;
 use slug_query_v2::receipt::GraphReceiptDigest;
 use slug_query_v2::receipt::GraphReceiptError;
 use slug_query_v2::receipt::GraphReceiptLimit;
 use slug_query_v2::receipt::GraphReceiptLimits;
 use slug_query_v2::receipt::GraphReceiptValue;
-use starlark_map::Hashed;
 use slug_query_v2::receipt::WrittenGraphValue;
+use starlark_map::Hashed;
 use starlark_map::small_map::BoundedMapError;
 use starlark_map::small_map::SmallMap;
 
@@ -214,11 +214,39 @@ impl SealedSourceArtifacts {
         Ok(found)
     }
 
-
     /// The caller prepays one row access and exact retained-node identity check.
     pub(super) fn committed_root_at(&self, id: u32, root: &AnalysisDepset) -> Option<[u32; 2]> {
         let (key, proof) = self.0.get_index(id as usize)?;
         (proof.height != 0 && key == &root.node_identity()).then_some([id, proof.occurrence])
+    }
+
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    pub(super) fn compile_data_donor(
+        &self,
+        root: &AnalysisDepset,
+        charge: &mut impl FnMut(usize) -> Result<(), slug_build_api_v2::published_value::PublishedValueError>,
+    ) -> Result<Option<[usize; 3]>, slug_build_api_v2::published_value::PublishedValueError> {
+        use slug_build_api_v2::published_value::PublishedValueError;
+
+        let key = starlark_map::Hashed::new(root.node_identity());
+        let index = self.0.find_hashed_bounded(
+            key.hash(),
+            |candidate| Ok(candidate == key.key()),
+            &mut |work, _| charge(work),
+        ).map_err(|error| match error {
+            BoundedMapError::Operation(error) => error,
+            _ => PublishedValueError::Invalid("compile_data artifact definition index"),
+        })?;
+        let Some(index) = index else {
+            return Ok(None);
+        };
+        let (_, proof) = self.0.get_index(index).expect("completed artifact definition");
+        if proof.height == 0 {
+            return Err(PublishedValueError::Invalid("unfinished compile_data artifact definition"));
+        }
+        // 0 is an ordinary definition with deferred native provenance.
+        let native = proof.native_leaves.map_or(0, |native| 1 + usize::from(native));
+        Ok(Some([index, proof.occurrence as usize, native]))
     }
 
     /// Reuse a sealed definition with proved native File provenance.
@@ -237,9 +265,81 @@ impl SealedSourceArtifacts {
         (proof.height != 0 && proof.native_leaves == Some(true)).then_some((index as u32, proof))
     }
 
+    #[cfg(all(test, feature = "installed-cquery-diagnostic", feature = "native-probe-observer"))]
+    pub(super) fn selected_source_with_work(
+        &self,
+        root: &AnalysisDepset,
+        mut charge: impl FnMut(usize) -> Result<(), PublishedValueError>,
+    ) -> Result<bool, PublishedValueError> {
+        let key = root.node_identity();
+        let hash = starlark_map::Hashed::new(&key).hash();
+        let found = self
+            .0
+            .find_hashed_bounded(
+                hash,
+                |candidate| Ok(candidate == &key),
+                &mut |work, _| charge(work),
+            )
+            .map_err(|error| match error {
+                BoundedMapError::Operation(error) => error,
+                _ => PublishedValueError::Invalid("receipt selected source map"),
+            })?;
+        Ok(found
+            .and_then(|index| self.0.get_index(index))
+            .is_some_and(|(_, proof)| selected_source(proof)))
+    }
+
     pub(super) fn selected_id(&self, root: &AnalysisDepset) -> Option<u32> {
         let (index, _, proof) = self.0.get_full(&root.node_identity())?;
-        proof.selected_source.then_some(index as u32)
+        selected_source(proof).then_some(index as u32)
+    }
+
+    /// Resolve ordered File roots against completed selected Source definitions.
+    /// The caller pays setup, every inspected row, and each candidate comparison.
+    pub(super) fn selected_source_ids_with_work(
+        &self,
+        roots: &[AnalysisDepsetNodeIdentity],
+        mut charge: impl FnMut(usize) -> Result<(), PublishedValueError>,
+    ) -> Result<[Option<u32>; SOURCE_FILE_BATCH], PublishedValueError> {
+        if roots.len() > SOURCE_FILE_BATCH {
+            return Err(PublishedValueError::Limit("receipt selected Source File batch"));
+        }
+        let mut found = [None; SOURCE_FILE_BATCH];
+        if roots.is_empty() {
+            return Ok(found);
+        }
+        charge(SOURCE_FILE_BUCKETS + roots.len())?;
+        let mut masks = [0u8; SOURCE_FILE_BUCKETS];
+        let mut hashes = [None; SOURCE_FILE_BATCH];
+        let mut pending = u8::MAX >> (SOURCE_FILE_BATCH - roots.len());
+        for (slot, root) in roots.iter().enumerate() {
+            let hash = Hashed::new(root).hash();
+            hashes[slot] = Some(hash);
+            masks[(hash.get() >> SOURCE_FILE_HASH_SHIFT) as usize] |= 1 << slot;
+        }
+        for (id, (key, proof)) in self.0.iter_hashed().enumerate() {
+            charge(1)?;
+            if !selected_source(proof) {
+                continue;
+            }
+            let hash = key.hash();
+            let bucket = (hash.get() >> SOURCE_FILE_HASH_SHIFT) as usize;
+            let mut candidates = masks[bucket] & pending;
+            while candidates != 0 {
+                charge(1)?;
+                let slot = candidates.trailing_zeros() as usize;
+                let bit = 1u8 << slot;
+                candidates &= !bit;
+                if hashes[slot] == Some(hash) && &roots[slot] == *key.key() {
+                    found[slot] = Some(id as u32);
+                    pending &= !bit;
+                }
+            }
+            if pending == 0 {
+                break;
+            }
+        }
+        Ok(found)
     }
 }
 
@@ -281,9 +381,9 @@ pub(super) struct ArtifactDepsets {
     occurrences: FileOccurrenceOrdinals,
     max_nodes: usize,
     work: usize,
+    selected_source_count: usize,
     // At most MAX_WORK rows, each with a dense u32 successor count.
     bypassed_direct_slots: u64,
-    selected_source_count: usize,
     refusal: Option<GraphReceiptError>,
 }
 
@@ -308,8 +408,8 @@ impl ArtifactDepsets {
             occurrences: FileOccurrenceOrdinals::with_capacity(max_nodes),
             max_nodes,
             work: MAX_WORK,
-            bypassed_direct_slots: 0,
             selected_source_count: 0,
+            bypassed_direct_slots: 0,
             refusal: None,
         })
     }
@@ -1562,6 +1662,74 @@ fn late_native_depset_admission_proves_previously_registered_direct_children() {
     assert_eq!(bad_proof.native_leaves, Some(false));
     assert_eq!(registry.bypassed_direct_slots, 0);
     assert_eq!(registry.register(&other).unwrap(), 3);
+}
+
+#[test]
+fn selected_source_batch_meters_one_scan_and_keeps_exact_ordered_roots() {
+    use slug_build_api_v2::AnalysisValue;
+
+    let make = || {
+        AnalysisDepset::new(
+            DepsetOrder::Default,
+            vec![AnalysisValue::artifact(AnalysisArtifact::Source(
+                CanonicalLabel::parse("@@//pkg:source").unwrap(),
+            ))],
+            Vec::new(),
+        )
+        .unwrap()
+    };
+    let selected = make();
+    let equal_unselected = make();
+    let unfinished = make();
+    let absent = make();
+    let mut nodes = Nodes::with_capacity(3);
+    let admitted = Proof {
+        occurrence: 0,
+        height: 1,
+        native_leaves: Some(true),
+        definition: Definition::SingletonSource,
+        selected_source: true,
+    };
+    nodes.insert(
+        equal_unselected.node_identity(),
+        Proof { selected_source: false, ..admitted },
+    );
+    nodes.insert(selected.node_identity(), admitted);
+    nodes.insert(unfinished.node_identity(), Proof { height: 0, ..admitted });
+    let index = SealedSourceArtifacts(nodes, None);
+    let roots = [
+        absent.node_identity(),
+        selected.node_identity(),
+        unfinished.node_identity(),
+        selected.node_identity(),
+        equal_unselected.node_identity(),
+    ];
+    const LIMIT: PublishedValueError = PublishedValueError::Limit("test selected Source scan");
+    let mut work = 0;
+    let expected = [None, Some(1), None, Some(1), None, None, None, None];
+    let found = index.selected_source_ids_with_work(&roots, |spent| {
+        work += spent;
+        Ok(())
+    });
+    assert_eq!(found, Ok(expected));
+    assert!((SOURCE_FILE_BUCKETS + roots.len() + 3 + 2..=
+        SOURCE_FILE_BUCKETS + roots.len() + 3 + roots.len()).contains(&work));
+    let run = |limit: usize| {
+        let mut remaining = limit;
+        index.selected_source_ids_with_work(&roots, |spent| {
+            remaining = remaining.checked_sub(spent).ok_or(LIMIT)?;
+            Ok(())
+        })
+    };
+    assert_eq!(run(work), Ok(expected));
+    assert_eq!(run(work - 1), Err(LIMIT));
+    assert_eq!(index.selected_id(&selected), Some(1));
+    assert_eq!(index.selected_id(&equal_unselected), None);
+    assert_eq!(index.selected_id(&unfinished), None);
+    assert_eq!(
+        index.selected_source_ids_with_work(&[], |_| Err(LIMIT)),
+        Ok([None; SOURCE_FILE_BATCH]),
+    );
 }
 
 #[test]

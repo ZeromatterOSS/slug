@@ -24,7 +24,13 @@ use super::SealedCrateFields;
 
 #[path = "sealed_crate_compile_pair.rs"]
 mod pair;
-pub(in crate::runtime::configured_receipt) use pair::{PreparedCompileDataPair, PreparedCrateCohort};
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+pub(in crate::runtime::configured_receipt) use pair::{
+    InstalledPairAliasComparison, InstalledPairPreparation, RefusedCompilePair,
+};
+pub(in crate::runtime::configured_receipt) use pair::{
+    CommittedCompilePair, CompilePairRow, PreparedCompileDataPair, PreparedCrateCohort,
+};
 
 const TAG: u16 = 24;
 const FIELD: &str = "compile_data";
@@ -69,7 +75,10 @@ impl PreparedCompileData<'_> {
             )
     }
 
-
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    pub(in crate::runtime::configured_receipt) fn receipt_coordinate(&self) -> [u32; 3] {
+        self.coordinate
+    }
 }
 
 fn write_frame(
@@ -108,7 +117,7 @@ fn write_ordinal_frame(
     let mut members = [[0; 6]; MAX_MEMBERS];
     for (i, row) in members[..raw.count].iter_mut().enumerate() {
         row[..4].copy_from_slice(&ordinals[1 + i].ordinal().to_be_bytes());
-        row[4] = raw.descriptor_leaders[i];
+        row[4] = raw.slots[i][1];
         row[5] = raw.native_leaders()[i];
     }
     write_frame(

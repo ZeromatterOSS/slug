@@ -20,6 +20,20 @@ pub enum BzlWitnessError {
     InvalidOwner,
 }
 
+#[cfg(feature = "native-probe-observer")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct BzlOwnerBudgetRefusal {
+    pub component: &'static str,
+    pub available: [usize; 2],
+    pub requested: [usize; 2],
+}
+
+#[cfg(feature = "native-probe-observer")]
+struct BzlOwnerBudgetProbe {
+    component: &'static str,
+    refusal: Option<BzlOwnerBudgetRefusal>,
+}
+
 const MAPPING_MEMO_ENTRIES: usize = 8;
 const MAX_MEMO_MAPPING_BACKING: usize = 8 << 10;
 type OrderedRepositoryMapping = [(ApparentRepoName, CanonicalRepoName)];
@@ -50,6 +64,8 @@ pub struct BzlWitnessBudget {
     mapping_memo: [Option<MappingWitness>; MAPPING_MEMO_ENTRIES],
     next_mapping: usize,
     mapping_memo_mode: MappingMemo,
+    #[cfg(feature = "native-probe-observer")]
+    probe: Option<BzlOwnerBudgetProbe>,
 }
 
 impl BzlWitnessBudget {
@@ -60,6 +76,8 @@ impl BzlWitnessBudget {
             mapping_memo: std::array::from_fn(|_| None),
             next_mapping: 0,
             mapping_memo_mode: MappingMemo::Bounded,
+            #[cfg(feature = "native-probe-observer")]
+            probe: None,
         }
     }
 
@@ -69,6 +87,30 @@ impl BzlWitnessBudget {
             mapping_memo_mode: MappingMemo::Disabled,
             ..Self::new(fields, bytes)
         }
+    }
+
+    /// Temporarily cap a callable proof to the containing receipt's work.
+    #[doc(hidden)]
+    pub fn within_work<T>(&mut self, allowed: usize, proof: impl FnOnce(&mut Self) -> T) -> (T, usize) {
+        let kept = self.fields.saturating_sub(allowed);
+        self.fields -= kept;
+        let offered = self.fields;
+        let result = proof(self);
+        let spent = offered - self.fields;
+        self.fields += kept;
+        (result, spent)
+    }
+
+    /// Canonical preimage allowance shared by legacy and configured bodies.
+    #[doc(hidden)]
+    pub fn preimage_bytes(&self) -> usize {
+        self.bytes
+    }
+
+    #[doc(hidden)]
+    pub fn charge_preimage_bytes(&mut self, bytes: usize) -> std::result::Result<(), WitnessError> {
+        self.bytes = self.bytes.checked_sub(bytes).ok_or(WitnessError::Limit)?;
+        Ok(())
     }
 
     fn admit_mapping_memo(&mut self, mapping: &OrderedRepositoryMapping) -> bool {
@@ -109,7 +151,18 @@ impl BzlWitnessBudget {
             // Entries fill one contiguous prefix before the replacement ring
             // wraps. Charge each occupied probe through the first exact hit.
             for row in self.mapping_memo.iter().map_while(Option::as_ref) {
-                self.fields = self.fields.checked_sub(1).ok_or(BzlWitnessError::Limit)?;
+                if self.fields == 0 {
+                    #[cfg(feature = "native-probe-observer")]
+                    if let Some(probe) = self.probe.as_mut() {
+                        probe.refusal.get_or_insert(BzlOwnerBudgetRefusal {
+                            component: probe.component,
+                            available: [0, self.bytes],
+                            requested: [1, 0],
+                        });
+                    }
+                    return Err(BzlWitnessError::Limit);
+                }
+                self.fields -= 1;
                 // Weak custody prevents allocation reuse, including after
                 // the last strong owner drops. This is a memo lookup only.
                 if std::ptr::eq(row.mapping.as_ptr(), Arc::as_ptr(mapping)) {
@@ -160,7 +213,34 @@ impl<'a> BzlWitnessWriter<'a> {
         Ok(writer)
     }
 
+    #[cfg(feature = "native-probe-observer")]
+    pub(crate) fn probe_at(&mut self, component: &'static str) -> Option<&'static str> {
+        self.budget
+            .probe
+            .as_mut()
+            .map(|probe| std::mem::replace(&mut probe.component, component))
+    }
+
+    #[cfg(feature = "native-probe-observer")]
+    pub(crate) fn probe_is_at(&self, component: &str) -> bool {
+        self.budget
+            .probe
+            .as_ref()
+            .is_some_and(|probe| probe.component == component)
+    }
+
     fn frame(&mut self, prefix: &[u8], bytes: &[u8]) -> Result {
+        #[cfg(feature = "native-probe-observer")]
+        if let Some(probe) = self.budget.probe.as_mut() {
+            let size = prefix.len().saturating_add(bytes.len());
+            if self.budget.fields == 0 || self.budget.bytes < size {
+                probe.refusal.get_or_insert(BzlOwnerBudgetRefusal {
+                    component: probe.component,
+                    available: [self.budget.fields, self.budget.bytes],
+                    requested: [1, size],
+                });
+            }
+        }
         self.budget.fields = self
             .budget
             .fields
@@ -239,8 +319,14 @@ impl<'a> BzlWitnessWriter<'a> {
             return self.tag(0);
         }
         self.tag(1)?;
-        let mapping = self.budget.mapping_witness(&key.repository_mapping)?;
-        self.bytes(&mapping)
+        #[cfg(feature = "native-probe-observer")]
+        let component = self.probe_at("mapping");
+        let mapping = self.budget.mapping_witness(&key.repository_mapping);
+        #[cfg(feature = "native-probe-observer")]
+        if let Some(component) = component {
+            self.probe_at(component);
+        }
+        self.bytes(&mapping?)
     }
 
     pub(crate) fn semantic_rows(&mut self, rows: &[Arc<LocalFacts>]) -> Result {
@@ -320,6 +406,77 @@ pub fn write_configured_bzl_owner(
     })
 }
 
+/// Commit the same portable owner with producer-bound source hashes.
+#[doc(hidden)]
+pub fn write_compact_configured_bzl_owner(
+    writer: &mut WitnessWriter<'_>,
+    owner: &FunctionEvaluationOwner,
+) -> std::result::Result<(), WitnessError> {
+    // The bound-source encoding still uses the same exact mapping digest
+    // for the root identity, ordered rows, children and reference plan.
+    write_bzl_subdigest(writer, MappingMemo::Scoped, |budget| {
+        portable_bzl_owner_witness_with_source(owner, budget, OwnerSourceFrame::BoundDigest)
+    })
+}
+
+#[cfg(feature = "native-probe-observer")]
+#[doc(hidden)]
+pub fn observe_compact_configured_bzl_owner(
+    writer: &mut WitnessWriter<'_>,
+    owner: &FunctionEvaluationOwner,
+) -> (
+    std::result::Result<(), WitnessError>,
+    Option<BzlOwnerBudgetRefusal>,
+) {
+    observe_configured_bzl_owner(writer, owner, OwnerSourceFrame::BoundDigest)
+}
+
+#[cfg(feature = "native-probe-observer")]
+#[doc(hidden)]
+pub fn observe_canonical_configured_bzl_owner(
+    writer: &mut WitnessWriter<'_>,
+    owner: &FunctionEvaluationOwner,
+) -> (
+    std::result::Result<(), WitnessError>,
+    Option<BzlOwnerBudgetRefusal>,
+) {
+    observe_configured_bzl_owner(writer, owner, OwnerSourceFrame::Text)
+}
+
+#[cfg(feature = "native-probe-observer")]
+fn observe_configured_bzl_owner(
+    writer: &mut WitnessWriter<'_>,
+    owner: &FunctionEvaluationOwner,
+    source_frame: OwnerSourceFrame,
+) -> (
+    std::result::Result<(), WitnessError>,
+    Option<BzlOwnerBudgetRefusal>,
+) {
+    let mut refusal = None;
+    let mut proved = false;
+    let result = write_bzl_subdigest(writer, MappingMemo::Scoped, |budget| {
+        budget.probe = Some(BzlOwnerBudgetProbe {
+            component: "owner_header",
+            refusal: None,
+        });
+        let result = portable_bzl_owner_witness_with_source(owner, budget, source_frame);
+        refusal = budget.probe.take().and_then(|probe| probe.refusal);
+        proved = result.is_ok();
+        result
+    });
+    if proved && result == Err(WitnessError::Limit) {
+        // WitnessWriter::child appends one 32-byte digest in a 9-byte bytes frame.
+        // The rejected outer charge is atomic, so its remaining balance is exact.
+        let (work, bytes) = writer.budget().remaining();
+        refusal = Some(BzlOwnerBudgetRefusal {
+            component: "owner_digest",
+            available: [work, bytes],
+            requested: [1, 41],
+        });
+    }
+    (result, refusal)
+}
+
 pub(crate) fn write_configured_sources(
     writer: &mut WitnessWriter<'_>,
     definition: &BzlModuleIdentity,
@@ -340,10 +497,23 @@ pub(crate) fn write_configured_sources(
     })
 }
 
+enum OwnerSourceFrame {
+    Text,
+    BoundDigest,
+}
+
 /// Read only the two private, producer-authenticated Loading owner parts.
 pub fn portable_bzl_owner_witness(
     owner: &FunctionEvaluationOwner,
     budget: &mut BzlWitnessBudget,
+) -> Result<[u8; 32]> {
+    portable_bzl_owner_witness_with_source(owner, budget, OwnerSourceFrame::Text)
+}
+
+fn portable_bzl_owner_witness_with_source(
+    owner: &FunctionEvaluationOwner,
+    budget: &mut BzlWitnessBudget,
+    source_frame: OwnerSourceFrame,
 ) -> Result<[u8; 32]> {
     if owner.domain() != FunctionOwnerDomain::BzlLoad {
         return Err(BzlWitnessError::InvalidOwner);
@@ -370,24 +540,51 @@ pub fn portable_bzl_owner_witness(
         writer.identity(&key.identity)?;
         writer.tag(u8::from(key.bazel_internal_strings))
     };
-    let mut writer = BzlWitnessWriter::new(budget, b"slug-portable-bzl-owner-v1")?;
+    let domain: &[u8] = match source_frame {
+        OwnerSourceFrame::Text => b"slug-portable-bzl-owner-v1",
+        OwnerSourceFrame::BoundDigest => b"slug-portable-bzl-owner-bound-source-v2",
+    };
+    let mut writer = BzlWitnessWriter::new(budget, domain)?;
     // Stable owner equality includes the full root environment. Validity
     // compares local row fields and the independent ordered reference plan.
+    #[cfg(feature = "native-probe-observer")]
+    writer.probe_at("root_key");
     key(&mut writer, &root.key)?;
+    #[cfg(feature = "native-probe-observer")]
+    writer.probe_at("root_environment");
     root.key
         .environment
         .write_witness_environment(&mut writer)?;
+    #[cfg(feature = "native-probe-observer")]
+    writer.probe_at("row_header");
     writer.count(validity.rows.len())?;
     for row in &*validity.rows {
+        #[cfg(feature = "native-probe-observer")]
+        writer.probe_at("row_fields");
         key(&mut writer, &row.key)?;
         writer.bytes(&row.source_digest)?;
         writer.bytes(&row.fingerprint)?;
-        writer.text(row.source.source())?;
+        #[cfg(feature = "native-probe-observer")]
+        writer.probe_at("row_source");
+        match source_frame {
+            OwnerSourceFrame::Text => writer.text(row.source.source())?,
+            OwnerSourceFrame::BoundDigest => {
+                if !row.source_digest_bound {
+                    return Err(BzlWitnessError::UnsupportedOrigin);
+                }
+                // The SHA frame above covers the exact CodeMap text in this row.
+                writer.count(row.source.source().len())?;
+            }
+        }
+        #[cfg(feature = "native-probe-observer")]
+        writer.probe_at("row_edges");
         writer.count(row.children.len())?;
         for child in &*row.children {
             key(&mut writer, child)?;
         }
     }
+    #[cfg(feature = "native-probe-observer")]
+    writer.probe_at("reference_plan");
     validity.references.write_witness(&mut writer)?;
     Ok(writer.finish())
 }
@@ -420,6 +617,31 @@ pub fn portable_bzl_source_witness(
     Ok(writer.finish())
 }
 
+#[cfg(all(test, feature = "native-probe-observer"))]
+#[test]
+fn portable_owner_budget_probe_reports_the_exact_predebit_refusal() {
+    for (work, bytes, remaining, retired) in [(4, 16, [3, 7], (2, 7)), (1, 64, [0, 55], (0, 55))] {
+        let mut budget = BzlWitnessBudget::without_mapping_memo(work, bytes);
+        budget.probe = Some(BzlOwnerBudgetProbe {
+            component: "owner_header",
+            refusal: None,
+        });
+        let mut writer = BzlWitnessWriter::new(&mut budget, b"x").unwrap();
+        writer.probe_at("row_source");
+        assert_eq!(writer.bytes(&[0; 9]), Err(BzlWitnessError::Limit));
+        drop(writer);
+        assert_eq!((budget.fields, budget.bytes), retired);
+        assert_eq!(
+            budget.probe.unwrap().refusal,
+            Some(BzlOwnerBudgetRefusal {
+                component: "row_source",
+                available: remaining,
+                requested: [1, 17],
+            }),
+        );
+    }
+}
+
 #[test]
 fn portable_bzl_witness_matches_private_equality_fields_and_refuses_workspace() {
     use slug_build_api_v2::ModuleSourceOrigin;
@@ -444,8 +666,157 @@ fn portable_bzl_witness_matches_private_equality_fields_and_refuses_workspace() 
     let first = owner(&manifest, "def f(): return 1", false, []).unwrap();
     let same = owner(&manifest, "def f(): return 1", false, []).unwrap();
     let changed = owner(&manifest, "def f(): return 2", false, []).unwrap();
+    #[cfg(feature = "native-probe-observer")]
+    {
+        let expected = |writer: &mut WitnessWriter<'_>| {
+            write_configured_bzl_owner(writer, &first).unwrap();
+        };
+        let mut plain_budget = WitnessBudget::new(2048, 16 << 10);
+        let mut plain = WitnessWriter::new(&mut plain_budget, b"test").unwrap();
+        expected(&mut plain);
+        let plain = plain.finish();
+        let mut observed_budget = WitnessBudget::new(2048, 16 << 10);
+        let mut observed = WitnessWriter::new(&mut observed_budget, b"test").unwrap();
+        assert_eq!(
+            observe_canonical_configured_bzl_owner(&mut observed, &first),
+            (Ok(()), None)
+        );
+        assert_eq!(observed.finish(), plain);
+        assert_eq!(observed_budget.remaining(), plain_budget.remaining());
+
+        let mut short_budget = WitnessBudget::new(2, 16 << 10);
+        let mut short = WitnessWriter::new(&mut short_budget, b"test").unwrap();
+        let (result, refused) = observe_canonical_configured_bzl_owner(&mut short, &first);
+        assert_eq!(result, Err(WitnessError::Limit));
+        let refused = refused.unwrap();
+        assert_eq!(refused.component, "root_key");
+        assert_eq!(refused.available[0], 0);
+        assert_eq!(refused.requested, [1, 1]);
+    }
     assert_eq!(witness(&first).unwrap(), witness(&same).unwrap());
     assert_ne!(witness(&first).unwrap(), witness(&changed).unwrap());
+    {
+        let compact_with_budget = |value: &FunctionEvaluationOwner, budget: &mut BzlWitnessBudget| {
+            portable_bzl_owner_witness_with_source(value, budget, OwnerSourceFrame::BoundDigest)
+        };
+        let compact = |value| compact_with_budget(value, &mut BzlWitnessBudget::new(2048, 16 << 10));
+        for unbound in [&first, &changed] {
+            assert_eq!(compact(unbound), Err(BzlWitnessError::UnsupportedOrigin));
+        }
+
+        let mut manifest = manifest.clone();
+        manifest.root.repository_mapping = (0..16)
+            .map(|index| {
+                let name = format!("dep_{index:02}");
+                (
+                    ApparentRepoName::new(&name).unwrap(),
+                    CanonicalRepoName::new(&format!("{name}+")).unwrap(),
+                )
+            })
+            .collect::<Vec<_>>()
+            .into();
+        manifest.reachable = Arc::from([crate::BzlModuleSourceProvenance::new(
+            manifest.root.clone(),
+            [0; 32],
+        )]);
+        let bound = |text: &str, correct_digest| {
+            let code_map = CodeMap::new("same.bzl".into(), text.into());
+            let source_id = code_map.id();
+            let (source, digest) = BzlEvaluationSource::bind(code_map);
+            let mut manifest = manifest.clone();
+            if correct_digest {
+                manifest.reachable = Arc::from([crate::BzlModuleSourceProvenance::new(
+                    manifest.root.clone(),
+                    digest,
+                )]);
+            }
+            let environment = crate::bzl_environment::PreparedBzlEnvironment::uninjected(
+                crate::bzl_environment::BzlEnvironmentMode::BzlmodBootstrap,
+            )
+            .unwrap();
+            let context = crate::BzlModuleSourceContext::new(
+                &manifest, &environment, std::iter::empty(),
+            )
+            .unwrap();
+            bzl_evaluation_owner(
+                crate::starlark_label::PreparedDefiningModuleMetadata::RawManifest {
+                    manifest: &manifest,
+                    transient_context: &context,
+                },
+                source,
+                &environment,
+                false,
+                [],
+            )
+            .map(|owner| {
+                let validity = owner
+                    .input_validity()
+                    .as_any()
+                    .downcast_ref::<BzlInputValidity>()
+                    .unwrap();
+                assert_eq!(validity.rows[0].source.id(), source_id);
+                owner
+            })
+        };
+        let a = bound("def f(): return 1", true).unwrap();
+        let b = bound("def f(): return 2", true).unwrap();
+        let restored = bound("def f(): return 1", true).unwrap();
+        assert_eq!(compact(&a).unwrap(), compact(&restored).unwrap());
+        assert_ne!(compact(&a).unwrap(), compact(&b).unwrap());
+        assert_ne!(compact(&a).unwrap(), witness(&a).unwrap());
+        let mut budget = BzlWitnessBudget::new(2048, 16 << 10);
+        let commitment = compact_with_budget(&a, &mut budget).unwrap();
+        let (visits, bytes) = (2048 - budget.fields, (16 << 10) - budget.bytes);
+        assert_eq!(
+            compact_with_budget(&a, &mut BzlWitnessBudget::new(visits, bytes)),
+            Ok(commitment),
+        );
+        for (visits, bytes) in [(visits - 1, bytes), (visits, bytes - 1)] {
+            assert_eq!(
+                compact_with_budget(&a, &mut BzlWitnessBudget::new(visits, bytes)),
+                Err(BzlWitnessError::Limit),
+            );
+        }
+        let mapping = &manifest.root.repository_mapping;
+        let weak = Arc::weak_count(mapping);
+        let proof = |(visits, bytes), memoized| {
+            let mut budget = WitnessBudget::new(visits, bytes);
+            let mut writer = WitnessWriter::new(&mut budget, b"configured").unwrap();
+            let result = if memoized {
+                write_compact_configured_bzl_owner(&mut writer, &a)
+            } else {
+                write_bzl_subdigest(&mut writer, MappingMemo::Disabled, |budget| {
+                    compact_with_budget(&a, budget)
+                })
+            };
+            let digest = writer.finish();
+            let (work_left, bytes_left) = budget.remaining();
+            (result.map(|()| digest), (visits - work_left, bytes - bytes_left))
+        };
+        let quoted = (2048, 16 << 10);
+        let (raw, raw_debit) = proof(quoted, false);
+        let (memoized, paid) = proof(quoted, true);
+        assert!(raw.is_ok());
+        assert_eq!(memoized, raw);
+        assert!(paid.0 < raw_debit.0);
+        assert_eq!(Arc::weak_count(mapping), weak);
+        assert_eq!(proof(paid, true), (raw, paid));
+        assert_eq!(proof((paid.0 - 1, paid.1), true).0, Err(WitnessError::Limit));
+        assert_eq!(proof((paid.0, paid.1 - 1), true).0, Err(WitnessError::Limit));
+        assert_eq!(proof(paid, false).0, Err(WitnessError::Limit));
+
+        #[cfg(feature = "native-probe-observer")]
+        {
+            let mut budget = WitnessBudget::new(paid.0, paid.1);
+            let mut writer = WitnessWriter::new(&mut budget, b"configured").unwrap();
+            assert_eq!(observe_compact_configured_bzl_owner(&mut writer, &a), (Ok(()), None));
+            assert_eq!(writer.finish(), raw.unwrap());
+            assert_eq!(budget.remaining(), (0, 0));
+        }
+
+        let error = bound("def f(): return 2", false).unwrap_err();
+        assert!(error.to_string().contains("differs from its bound CodeMap"));
+    }
     let mut exact = BzlWitnessBudget::new(2048, 16 << 10);
     portable_bzl_owner_witness(&first, &mut exact).unwrap();
     let used = (2048 - exact.fields, (16 << 10) - exact.bytes);

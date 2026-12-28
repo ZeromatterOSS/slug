@@ -187,7 +187,7 @@ fn charged_files_to_run_checks_shared_support_and_its_exact_files() {
                     .find(|action| action.outputs().contains(output))
                     .unwrap())
             },
-            |work, bytes| {
+            |_, work, bytes| {
                 budget.0 = budget.0.checked_sub(work).ok_or(
                     slug_query_v2::receipt::GraphReceiptError::Limit(
                         slug_query_v2::receipt::GraphReceiptLimit::Visits,

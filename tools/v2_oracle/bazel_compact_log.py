@@ -29,6 +29,7 @@ MAX_PATH = 4096
 SHA256 = re.compile(r"[0-9a-f]{64}")
 OWNER = "@@//app/slug_reapi_cache_v2:slug_reapi_cache_v2"
 CLI_OWNER = "@@//app/slug_cli_v2:slug"
+LOADING_TEST_OWNER = "@@//app/slug_loading_v2:slug_loading_v2_test"
 DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 
 
@@ -294,7 +295,7 @@ def validate_selection(selected):
     argument_bytes = 0
     for row in selected:
         if (type(row) is not SelectedRustc
-                or type(row.owner) is not str or row.owner not in (OWNER, CLI_OWNER)
+                or type(row.owner) is not str or row.owner not in (OWNER, CLI_OWNER, LOADING_TEST_OWNER)
                 or type(row.configuration) is not str or SHA256.fullmatch(row.configuration) is None
                 or type(row.action_key) is not str or SHA256.fullmatch(row.action_key) is None
                 or type(row.outputs) is not tuple or not 0 < len(row.outputs) <= 64

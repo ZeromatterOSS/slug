@@ -585,6 +585,18 @@ pub(in crate::runtime) struct ResourceCredit {
 }
 
 impl ResourceCredit {
+    #[cfg(all(
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    pub(in crate::runtime) fn retained_bytes_in(
+        &self,
+        resources: &RepositoryRootResources,
+    ) -> Option<usize> {
+        self.uses_retained_bank(resources)
+            .then(|| self.bytes.charged_bytes())
+    }
+
     pub(super) fn uses_retained_bank(&self, resources: &RepositoryRootResources) -> bool {
         self.bytes.same_budget(&resources.bytes)
     }

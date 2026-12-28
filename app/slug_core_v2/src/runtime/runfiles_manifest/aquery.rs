@@ -51,17 +51,24 @@ impl PreparedAqueryText<'_> {
             None,
             #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
             None,
+            #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+            None,
         )
     }
 
     fn render_terminal_inner<'evaluation>(
         &'evaluation self,
         #[cfg(all(test, feature = "installed-cquery-diagnostic"))] cargo_probe: Option<
-            &'evaluation mut aquery_receipt::CargoCallbackProbe,
+            &mut aquery_receipt::CargoCallbackProbe,
         >,
         #[cfg(all(test, feature = "installed-cquery-diagnostic"))] rustc_probe: Option<(
             aquery_receipt::RustcCallRangeRequest<'evaluation>,
             &mut Result<aquery_receipt::RustcCallRangeObservation, &'static str>,
+        )>,
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+        rust_owner: Option<(
+            Result<(usize, usize, &'evaluation slug_analysis_v2::ConfiguredNodeResult), &'static str>,
+            &mut serde_json::Value,
         )>,
         #[cfg(all(test, feature = "installed-cquery-diagnostic"))] wrapper_probe: Option<(
             aquery_receipt::rustc_wrapper::Request<'evaluation>,
@@ -71,6 +78,7 @@ impl PreparedAqueryText<'_> {
         self.render_terminal_with_family(
             #[cfg(all(test, feature = "installed-cquery-diagnostic"))] cargo_probe,
             #[cfg(all(test, feature = "installed-cquery-diagnostic"))] rustc_probe,
+            #[cfg(all(test, feature = "installed-cquery-diagnostic"))] rust_owner,
             #[cfg(all(test, feature = "installed-cquery-diagnostic"))] wrapper_probe,
             #[cfg(all(test, feature = "installed-cquery-diagnostic"))] None,
         )
@@ -79,11 +87,16 @@ impl PreparedAqueryText<'_> {
     fn render_terminal_with_family<'evaluation>(
         &'evaluation self,
         #[cfg(all(test, feature = "installed-cquery-diagnostic"))] cargo_probe: Option<
-            &'evaluation mut aquery_receipt::CargoCallbackProbe,
+            &mut aquery_receipt::CargoCallbackProbe,
         >,
         #[cfg(all(test, feature = "installed-cquery-diagnostic"))] rustc_probe: Option<(
             aquery_receipt::RustcCallRangeRequest<'evaluation>,
             &mut Result<aquery_receipt::RustcCallRangeObservation, &'static str>,
+        )>,
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+        rust_owner: Option<(
+            Result<(usize, usize, &'evaluation slug_analysis_v2::ConfiguredNodeResult), &'static str>,
+            &mut serde_json::Value,
         )>,
         #[cfg(all(test, feature = "installed-cquery-diagnostic"))] wrapper_probe: Option<(
             aquery_receipt::rustc_wrapper::Request<'evaluation>,
@@ -108,13 +121,6 @@ impl PreparedAqueryText<'_> {
         } else {
             (aquery_receipt::declarations_with_prerequisites(evaluation), None, None)
         };
-        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
-        let receipt = receipt.map(|mut receipt| {
-            if let Some(probe) = cargo_probe {
-                receipt.probe_cargo_callback(probe);
-            }
-            receipt
-        });
         let mut fields = receipt.as_ref().ok().map(|receipt| receipt.action_fields());
         #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
         if let Some(fields) = fields.as_mut() {
@@ -129,10 +135,26 @@ impl PreparedAqueryText<'_> {
             .and_then(|fields| fields.rustc_call_range.take());
         #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
         let wrapper = fields.as_mut().and_then(|fields| fields.rustc_wrapper.take());
+        let receipt = receipt.map_err(BuildCommandError::infrastructure)?;
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+        let rust_owner = rust_owner.map(|(selected, output)| {
+            let observation = selected
+                .map(|(first, rustc, owner)| receipt.inspect_rust_owner(owner, first, rustc))
+                .unwrap_or_else(|reason| serde_json::json!({"result": {"status": "refused", "reason": reason}}));
+            (output, observation)
+        });
         let stderr = receipt
-            .map_err(BuildCommandError::infrastructure)?
-            .terminal_json(fields.expect("admitted declaration receipt"), evaluation)
+            .terminal_json_inner(
+                fields.expect("admitted declaration receipt"),
+                evaluation,
+                #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+                cargo_probe,
+            )
             .map_err(BuildCommandError::infrastructure)?;
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+        if let Some((output, observation)) = rust_owner {
+            *output = observation;
+        }
         #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
         if let Some((_, result)) = rustc_probe
             && let Some(observed) = observed

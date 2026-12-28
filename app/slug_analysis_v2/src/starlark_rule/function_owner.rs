@@ -29,9 +29,20 @@ use super::*;
 mod audit;
 mod audit_inputs;
 mod witness_receipt;
-pub use witness_receipt::ConfiguredRunfilesDependency;
 pub use witness_receipt::configured_rule_default_runfiles_pair;
-pub use witness_receipt::configured_rule_owner_witness;
+pub use witness_receipt::ConfiguredRunfilesDependency;
+pub use witness_receipt::{compact_configured_rule_owner_witness, configured_rule_owner_witness};
+#[doc(hidden)]
+pub use witness_receipt::{
+    ActionToolchainWitness, observe_action_toolchain_context, observe_action_toolchain_context_with_files,
+    observe_shared_action_toolchain_contexts, observe_shared_action_toolchain_contexts_with_files,
+    observe_shared_action_toolchain_contexts_with_parent_work_and_files,
+};
+#[cfg(feature = "native-probe-observer")]
+pub use witness_receipt::{
+    CompactConfiguredOwnerStop, TopologyToolchainProbe, observe_canonical_configured_rule_owner_witness,
+    observe_compact_configured_rule_owner_attempt, observe_configured_rule_owner_witness,
+};
 use audit::Audit;
 
 #[derive(Debug, Allocative)]

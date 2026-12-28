@@ -213,6 +213,34 @@ fn original_blocks_rank_anchors_and_omissions_across_gaps() {
 
 #[cfg(test)]
 #[test]
+fn receipt_slot_words_leave_large_payload_empty() {
+    const OMITTED: usize = 1088;
+    let (work, bytes) = PackedReceiptSlots::quote(OMITTED).unwrap();
+    assert_eq!(work, 272);
+    assert_eq!(
+        bytes,
+        272 * size_of::<u64>() + OMITTED * size_of::<FrozenValue>()
+    );
+    let mut slots = PackedReceiptSlots::try_new(OMITTED).unwrap();
+    assert_eq!(slots.ranks.len(), 272);
+    assert_eq!((slots.values.len(), slots.values.capacity()), (0, OMITTED));
+    assert!(slots.occurrence(OMITTED - 1).is_none());
+    let owned = OwnedFrozenValue::alloc("exact later slot");
+    let frozen = owned.value().unpack_frozen().unwrap();
+    slots.store(OMITTED - 1, frozen).unwrap();
+    slots.store(0, frozen).unwrap();
+    slots.store(OMITTED - 1, frozen).unwrap();
+    assert!(slots.occurrence(OMITTED - 2).is_none());
+    assert_eq!(
+        slots.occurrence(OMITTED - 1).unwrap().occurrence_key(),
+        frozen.occurrence_key()
+    );
+    assert_eq!(slots.values.len(), 2);
+    assert_eq!(PackedReceiptSlots::quote(u16::MAX as usize + 1), None);
+}
+
+#[cfg(test)]
+#[test]
 fn original_prefix_rejects_conflicting_earlier_carriers() {
     use std::sync::Arc;
 
@@ -319,7 +347,11 @@ fn receipt_original_prefix_keeps_paid_rows_on_work_refusal() {
     module.set_extra_value(
         module
             .heap()
-            .alloc(AllocTuple([parent(&early), parent(&late)])),
+            .alloc(AllocTuple([
+                parent(&early),
+                parent(&late),
+                early.owned_value(module.frozen_heap()),
+            ])),
     );
     let roots = module.freeze().unwrap().owned_extra_value().unwrap();
     let bind = || {
@@ -328,6 +360,15 @@ fn receipt_original_prefix_keeps_paid_rows_on_work_refusal() {
         let first_child = graph.reserve().unwrap();
         let second = graph.reserve().unwrap();
         let second_child = graph.reserve().unwrap();
+        let first_anchored = graph.reserve().unwrap();
+        let leaf = graph.string_leaf("first original").unwrap();
+        graph.set_node(first_anchored, leaf).unwrap();
+        graph
+            .set_original_slot(
+                first_anchored,
+                PublishedRootSlot::new(first_anchored.index()).unwrap(),
+            )
+            .unwrap();
         for (parent, child, text) in [
             (first, first_child, "first original"),
             (second, second_child, "later original"),
@@ -353,9 +394,9 @@ fn receipt_original_prefix_keeps_paid_rows_on_work_refusal() {
         let originals =
             super::StarlarkPublishedOriginals::with_layout(roots.clone(), layout, Arc::new([])).unwrap();
         let arena = graph.seal(Arc::new(originals)).unwrap();
-        (arena, first_child, second_child)
+        (arena, first_child, second_child, first_anchored)
     };
-    let (arena, first_child, second_child) = bind();
+    let (arena, first_child, second_child, first_anchored) = bind();
     let foreign_child = bind().0.value(first_child).unwrap();
 
     let charge = |remaining: &mut usize, work| {
@@ -380,7 +421,10 @@ fn receipt_original_prefix_keeps_paid_rows_on_work_refusal() {
         early.value().unpack_frozen().unwrap().occurrence_key()
     );
     assert_eq!(remaining, 4);
-    assert_eq!(prefix.resolved_omitted_occurrence(&first_child), Some(first_key));
+    assert_eq!(
+        prefix.resolved_omitted_occurrence(&first_child),
+        Some(first_key)
+    );
     assert_eq!(prefix.resolved_omitted_occurrence(&foreign_child), None);
     assert_eq!(prefix.resolved_omitted_occurrence(&second_child), None);
 
@@ -400,7 +444,10 @@ fn receipt_original_prefix_keeps_paid_rows_on_work_refusal() {
     ));
     assert_eq!(allowance, 0);
     assert_eq!(remaining, 2);
-    assert_eq!(prefix.resolved_omitted_occurrence(&first_child), Some(first_key));
+    assert_eq!(
+        prefix.resolved_omitted_occurrence(&first_child),
+        Some(first_key)
+    );
     assert_eq!(prefix.resolved_omitted_occurrence(&second_child), None);
     assert_eq!(
         prefix
@@ -430,6 +477,239 @@ fn receipt_original_prefix_keeps_paid_rows_on_work_refusal() {
     assert_eq!(resolver.ordinal_checkpoint(), ordinals);
     resolver.discard_ordinals_after(0);
     assert_eq!(resolver.existing_resolved_ordinal(&first_child), None);
+
+    drop(resolver);
+    drop(prefix);
+
+    // A refused frame can warm a thin descriptor for an already committed
+    // frozen alias. Ordinal rollback leaves that later hit-only lookup ready.
+    {
+        let anchor = arena.value(first_anchored).unwrap();
+        let mut resolver = SealedOccurrenceResolver::new(8, 1024, 16 << 10).unwrap();
+        let alias = resolver.identify(&anchor).unwrap().unwrap();
+        let checkpoint = resolver.ordinal_checkpoint();
+        let work = resolver.remaining_work();
+        assert_eq!(resolver.existing_resolved_ordinal(&first_child), None);
+        assert_eq!(resolver.identify(&first_child).unwrap(), Some(alias));
+        resolver.discard_ordinals_after(checkpoint);
+        assert_eq!(resolver.ordinal_checkpoint(), checkpoint);
+        assert!(resolver.remaining_work() < work);
+        assert_eq!(resolver.existing_resolved_ordinal(&first_child), Some(alias));
+        assert_eq!(resolver.existing_resolved_ordinal(&foreign_child), None);
+    }
+
+    // The terminal fixture borrows a genuinely decoded prefix. Its work
+    // allowance and ordinal rollback are separate from the earlier replay.
+    let mut resolver = SealedOccurrenceResolver::new(1, 1024, 16 << 10).unwrap();
+    resolver.allow_late_ordinal_suffix(1).unwrap();
+    let first_carrier = arena.value(PublishedNodeId::new(0).unwrap()).unwrap();
+    let second_carrier = arena.value(PublishedNodeId::new(2).unwrap()).unwrap();
+    assert_eq!(resolver.identify(&first_child).unwrap().unwrap().ordinal(), 0);
+    assert_eq!(resolver.identify(&first_carrier).unwrap().unwrap().ordinal(), 1);
+    let primary = [resolver.resolved_frozen_key_with_work(&second_carrier, &mut |_| Ok(())).unwrap().unwrap()];
+    let bytes = resolver.prepared_frozen_prefix_index_bytes().unwrap();
+    let (prepared, prefix) = resolver.prepare_indexed_frozen_primary(&primary, &mut 2048, bytes).unwrap();
+    let prefix = prefix.unwrap();
+    resolver.extend_final_ordinals(12, 0, 0).unwrap();
+    resolver.with_prepared_frozen_ordinal_trial(prepared, &primary, &mut 64, |_| Ok::<_, ()>(()))
+        .unwrap().unwrap();
+    let before = resolver.terminal_frontier();
+    let work = resolver.remaining_work();
+    assert!(resolver.resolved_frozen_key_with_work(&second_child, &mut |_| Ok(())).unwrap().is_none());
+    let aliases = resolver.inherited_frozen_aliases_from_prefix(&prefix).unwrap();
+    let (resolved, ordinal, hint) = aliases
+        .resolved_key_ordinal_and_arena_hint(&second_child, |_| Ok(())).unwrap();
+    assert_eq!((resolved, ordinal), (None, None));
+    let hint = hint.unwrap();
+    let replay_refused = resolver.with_indexed_frozen_ordinal_stream(&prefix, |trial| {
+        let mut lookup = 128;
+        let _ = trial.replay_existing_omitted_key_with_work(&first_child, &mut lookup, || {})?;
+        let mut lookup_only = 128 - lookup;
+        let mut entered = false;
+        let result = trial.replay_existing_omitted_key_with_work(&second_child, &mut lookup_only,
+            || entered = true);
+        assert!(entered);
+        assert_eq!(lookup_only, 0);
+        result
+    }, |_| -> Result<(), PublishedValueError> { panic!("unproved slot cannot publish") });
+    assert_eq!(replay_refused, Ok(Err(WORK)));
+    assert_eq!(resolver.terminal_frontier(), before);
+    let refusal = resolver.with_indexed_frozen_ordinal_stream(&prefix, |trial| {
+        let mut terminal_work = 128;
+        assert_eq!(trial.replay_existing_omitted_key_with_work(&foreign_child, &mut terminal_work,
+            || panic!("foreign arena has no retained cursor")), Ok(None));
+        for (value, row) in [(&foreign_child, hint), (&second_child, hint ^ 1)] {
+            let mut exact = 1;
+            assert_eq!(trial.replay_omitted_key_from_arena_hint(value, row, &mut exact,
+                || panic!("foreign arena or row cannot reach the cursor")), Ok(None));
+            assert_eq!(exact, 0);
+        }
+        let first = trial.replay_omitted_key_from_arena_hint(&first_child, hint, &mut terminal_work,
+            || {}).unwrap().unwrap();
+        assert_ne!(first, key);
+        assert_eq!(trial.admit_verified_key(first, &mut terminal_work).unwrap().ordinal(), 0);
+        let mut entered = false;
+        let late = trial.replay_omitted_key_from_arena_hint(&second_child, hint, &mut terminal_work,
+            || entered = true).unwrap().unwrap();
+        assert!(entered);
+        assert_eq!(late, key);
+        let ordinal = trial.admit_verified_key(late, &mut terminal_work).unwrap();
+        assert_eq!(ordinal.ordinal(), 3);
+        assert_eq!(trial.admit_verified_key(late, &mut terminal_work).unwrap(), ordinal);
+        Ok(())
+    }, |()| Err::<(), _>("later wire refusal"));
+    assert_eq!(refusal, Ok(Err("later wire refusal")));
+    assert_eq!(resolver.terminal_frontier(), before);
+    assert_eq!(resolver.remaining_work(), work);
+    assert_eq!(resolver.existing_resolved_ordinal(&second_child), None);
+    resolver.with_indexed_frozen_ordinal_stream(&prefix, |trial| {
+        let mut terminal_work = 128;
+        let late = trial.replay_existing_omitted_key_with_work(&second_child, &mut terminal_work,
+            || {}).unwrap().unwrap();
+        assert_eq!(trial.admit_verified_key(late, &mut terminal_work).unwrap().ordinal(), 3);
+        Ok::<_, ()>(())
+    }, Ok).unwrap().unwrap();
+    assert_eq!(resolver.existing_resolved_ordinal(&second_child).unwrap().ordinal(), 3);
+    assert_eq!(resolver.remaining_work(), work);
+}
+
+#[cfg(test)]
+#[test]
+fn receipt_original_prefix_packs_only_to_rescue_legacy_initialization() {
+    use std::sync::Arc;
+
+    use starlark::environment::Module;
+    use starlark::values::tuple::AllocTuple;
+
+    const OMITTED: usize = 12;
+    const WORK: PublishedValueError =
+        PublishedValueError::Limit("receipt original occurrence work");
+    const BYTES: PublishedValueError =
+        PublishedValueError::Limit("receipt original occurrence bytes");
+    let module = Module::new();
+    let early = OwnedFrozenValue::alloc("first original");
+    let first = module.heap().alloc(AllocTuple([early.owned_value(module.frozen_heap())]));
+    let later = module.heap().alloc(AllocTuple(["later original"; OMITTED - 1]));
+    module.set_extra_value(module.heap().alloc(AllocTuple([first, later])));
+    let roots = module.freeze().unwrap().owned_extra_value().unwrap();
+
+    let mut graph = PublishedValueArenaBuilder::new();
+    let ids: [_; OMITTED + 2] = std::array::from_fn(|_| graph.reserve().unwrap());
+    for (parent, children) in [(ids[0], &ids[1..2]), (ids[2], &ids[3..])] {
+        let edges = children.iter().copied().map(PublishedEdge::Local).collect::<Vec<_>>();
+        let edges = graph.compact_edges(&edges).unwrap();
+        graph.set_node(parent, PublishedNode::Tuple(edges)).unwrap();
+    }
+    let mut blocks = Vec::new();
+    for (id, text) in std::iter::once((ids[1], "first original"))
+        .chain(ids[3..].iter().map(|&id| (id, "later original")))
+    {
+        let leaf = graph.string_leaf(text).unwrap();
+        graph.set_node(id, leaf).unwrap();
+        RootBlock::omit_sparse(&mut blocks, id.index());
+    }
+    for id in ids {
+        graph.set_original_slot(id, PublishedRootSlot::new(id.index()).unwrap()).unwrap();
+    }
+    let layout = RootLayout {
+        omitted: OMITTED,
+        blocks: blocks.into_boxed_slice(),
+        sparse: true,
+    };
+    let originals = super::StarlarkPublishedOriginals::with_layout(roots, layout, Arc::new([])).unwrap();
+    let arena = graph.seal(Arc::new(originals)).unwrap();
+    let original = arena.value(ids[1]).unwrap();
+    let admit = |available: [usize; 2]| {
+        let mut balance = available;
+        let mut quote = None;
+        let prefix = arena.originals().occurrence_prefix_for_closed_witness(
+            &arena,
+            available,
+            &mut |work, bytes| {
+                assert!(quote.replace([work, bytes]).is_none());
+                if bytes > balance[1] {
+                    return Err(BYTES);
+                }
+                balance[0] = balance[0].checked_sub(work).ok_or(WORK)?;
+                balance[1] -= bytes;
+                Ok(())
+            },
+        );
+        (prefix, quote.unwrap(), balance[0])
+    };
+    let expected = early.value().unpack_frozen().unwrap().occurrence_key();
+    let resolve = |prefix: &mut dyn PublishedOccurrencePrefix, work: &mut usize| {
+        prefix.omitted_occurrence(&original, &mut |requested| {
+            *work = work.checked_sub(requested).ok_or(WORK)?;
+            Ok(())
+        })
+    };
+
+    let legacy_bytes =
+        OMITTED * size_of::<Option<FrozenValue>>() + size_of::<ReceiptOccurrencePrefix>();
+    let (words, backing) = PackedReceiptSlots::quote(OMITTED).unwrap();
+    let packed_bytes = backing + size_of::<ReceiptOccurrencePrefix<PackedReceiptSlots>>();
+    assert_eq!(words, 3);
+    assert!(packed_bytes > legacy_bytes);
+
+    // A shared receipt refuses the dense quote, preserving work for a later row.
+    let mut shared = SealedOccurrenceResolver::new(1, words + 4, 16 << 10).unwrap();
+    assert!(matches!(shared.identify(&original), Err(WORK)));
+    assert_eq!(shared.remaining_work(), words + 3);
+    assert_eq!(shared.ordinal_checkpoint(), 0);
+    assert!(shared.identify(&arena.value(ids[0]).unwrap()).unwrap().is_some());
+    assert_eq!(shared.ordinal_checkpoint(), 1);
+
+    // Both representations fit. Preserve the legacy quote and exact row work.
+    let (legacy, quote, mut work) = admit([OMITTED + 2, packed_bytes]);
+    assert_eq!(quote, [OMITTED, legacy_bytes]);
+    assert_eq!(resolve(legacy.unwrap().unwrap().as_mut(), &mut work), Ok(expected));
+    assert_eq!(work, 0);
+    #[cfg(feature = "native-probe-observer")]
+    {
+        let (legacy, quote, mut work) = admit([OMITTED + 1, legacy_bytes]);
+        assert_eq!(quote, [OMITTED, legacy_bytes]);
+        let mut legacy = legacy.unwrap().unwrap();
+        assert_eq!(resolve(legacy.as_mut(), &mut work), Err(WORK));
+        assert_eq!(work, 0);
+        assert_eq!(
+            legacy.refused_replay_progress(&original),
+            Some(OriginalReplayProgress {
+                next_row: 0,
+                requested_row: 1,
+                materialized: None,
+                codec: None,
+            }),
+        );
+        assert_eq!(legacy.resolved_omitted_occurrence(&original), None);
+    }
+    let (one_short, quote, _) = admit([OMITTED + 2, legacy_bytes - 1]);
+    assert_eq!(quote, [OMITTED, legacy_bytes]);
+    assert!(matches!(one_short, Err(BYTES)));
+
+    // Legacy initialization alone cannot fit, but the first packed carrier can.
+    let (packed, quote, mut work) = admit([words + 3, packed_bytes]);
+    assert_eq!(quote, [words, packed_bytes]);
+    assert_eq!(resolve(packed.unwrap().unwrap().as_mut(), &mut work), Ok(expected));
+    assert_eq!(work, 0);
+    let (packed, quote, mut work) = admit([words + 2, packed_bytes]);
+    assert_eq!(quote, [words, packed_bytes]);
+    let mut packed = packed.unwrap().unwrap();
+    assert_eq!(resolve(packed.as_mut(), &mut work), Err(WORK));
+    assert_eq!(packed.resolved_omitted_occurrence(&original), None);
+    #[cfg(feature = "native-probe-observer")]
+    assert_eq!(
+        packed.refused_replay_progress(&original),
+        Some(OriginalReplayProgress {
+            next_row: 0,
+            requested_row: 1,
+            materialized: Some(0),
+            codec: None,
+        }),
+    );
+    let (neither, quote, _) = admit([words + 3, packed_bytes - 1]);
+    assert_eq!(quote, [OMITTED, legacy_bytes]);
+    assert!(matches!(neither, Err(WORK)));
 }
 
 /// Temporary evidence for one logical original slot. Each omitted original has
@@ -687,8 +967,8 @@ pub(crate) struct OriginalReplay {
     map_credit: usize,
 }
 
-struct DecodedOriginals {
-    slots: Box<[Option<FrozenValue>]>,
+struct DecodedOriginals<S = Box<[Option<FrozenValue>]>> {
+    slots: S,
     // None guards against returning slots from a partially decoded row.
     next_row: Option<usize>,
 }
@@ -703,7 +983,9 @@ impl DecodedOriginals {
     ) -> Result<(), ReplayError> {
         let end = rows.end;
         self.next_row = None;
-        decode_rows::<false, false>(arena, binding, &mut rows, &mut self.slots, charge)?;
+        decode_rows::<false, false, false>(
+            arena, binding, &mut rows, &mut self.slots, &mut |work, bytes, _| charge(work, bytes),
+        )?;
         self.next_row = Some(end);
         Ok(())
     }
@@ -791,9 +1073,115 @@ impl OriginalReplay {
     }
 }
 
+// One zeroed machine word initializes four omitted-rank entries. The
+// separately reserved payload has length zero until a carrier proves a slot.
+const RECEIPT_SLOT_GROUP: usize = size_of::<u64>() / size_of::<u16>();
+
+struct PackedReceiptSlots {
+    ranks: Box<[[u16; RECEIPT_SLOT_GROUP]]>,
+    values: Vec<FrozenValue>,
+}
+
+impl PackedReceiptSlots {
+    fn quote(count: usize) -> Option<(usize, usize)> {
+        u16::try_from(count).ok()?;
+        let words = count.div_ceil(RECEIPT_SLOT_GROUP);
+        let bytes = words
+            .checked_mul(size_of::<[u16; RECEIPT_SLOT_GROUP]>())?
+            .checked_add(count.checked_mul(size_of::<FrozenValue>())?)?;
+        Some((words, bytes))
+    }
+
+    fn try_new(count: usize) -> Option<Self> {
+        let (words, _) = Self::quote(count)?;
+        let ranks = try_reserve_slots(words, [0; RECEIPT_SLOT_GROUP])?;
+        let mut values = Vec::new();
+        values.try_reserve_exact(count).ok()?;
+        if values.capacity() != count {
+            return None;
+        }
+        Some(Self {
+            ranks: ranks.into_boxed_slice(),
+            values,
+        })
+    }
+}
+
+fn try_reserve_slots<T: Copy>(count: usize, initial: T) -> Option<Vec<T>> {
+    let mut rows = Vec::new();
+    rows.try_reserve_exact(count).ok()?;
+    if rows.capacity() != count {
+        return None;
+    }
+    rows.resize(count, initial);
+    Some(rows)
+}
+
+trait ReplaySlots {
+    fn occurrence(&self, rank: usize) -> Option<FrozenValue>;
+    fn store(&mut self, rank: usize, value: FrozenValue) -> Result<(), &'static str>;
+    fn extra_child_work(&self) -> usize {
+        0
+    }
+
+    #[cfg(feature = "native-probe-observer")]
+    fn materialized_for_probe(&self) -> Option<usize> {
+        None
+    }
+}
+
+impl ReplaySlots for Box<[Option<FrozenValue>]> {
+    fn occurrence(&self, rank: usize) -> Option<FrozenValue> {
+        self.get(rank).copied().flatten()
+    }
+
+    fn store(&mut self, rank: usize, value: FrozenValue) -> Result<(), &'static str> {
+        *self.get_mut(rank).ok_or("publication original root rank")? = Some(value);
+        Ok(())
+    }
+}
+
+impl ReplaySlots for PackedReceiptSlots {
+    fn occurrence(&self, rank: usize) -> Option<FrozenValue> {
+        let index = self.ranks.get(rank / RECEIPT_SLOT_GROUP)?[rank % RECEIPT_SLOT_GROUP];
+        self.values.get(usize::from(index.checked_sub(1)?)).copied()
+    }
+
+    fn store(&mut self, rank: usize, value: FrozenValue) -> Result<(), &'static str> {
+        const INVALID: &str = "publication original root rank";
+        if rank >= self.values.capacity() {
+            return Err(INVALID);
+        }
+        let index = &mut self.ranks[rank / RECEIPT_SLOT_GROUP][rank % RECEIPT_SLOT_GROUP];
+        if let Some(index) = index.checked_sub(1) {
+            *self.values.get_mut(usize::from(index)).ok_or(INVALID)? = value;
+        } else {
+            if self.values.len() == self.values.capacity() {
+                return Err(INVALID);
+            }
+            let next = u16::try_from(self.values.len() + 1).map_err(|_| INVALID)?;
+            self.values.push(value);
+            *index = next;
+        }
+        Ok(())
+    }
+
+    fn extra_child_work(&self) -> usize {
+        1
+    }
+
+    #[cfg(feature = "native-probe-observer")]
+    fn materialized_for_probe(&self) -> Option<usize> {
+        Some(self.values.len())
+    }
+}
+
 /// The arena guard outlives every FrozenValue retained by this cursor.
-pub(super) struct ReceiptOccurrencePrefix {
-    decoded: DecodedOriginals,
+pub(super) struct ReceiptOccurrencePrefix<
+    S = Box<[Option<FrozenValue>]>,
+    const EXACT_ORDERED: bool = false,
+> {
+    decoded: DecodedOriginals<S>,
     refusal: Option<PublishedValueError>,
     arena: PublishedArenaIdentity,
 }
@@ -802,6 +1190,7 @@ impl ReceiptOccurrencePrefix {
     pub(super) fn admit(
         arena: &PublishedValueArena,
         binding: &super::StarlarkPublishedOriginals,
+        closed_witness_allowance: Option<[usize; 2]>,
         admit: &mut dyn FnMut(usize, usize) -> Result<(), PublishedValueError>,
     ) -> Result<Option<Box<dyn PublishedOccurrencePrefix>>, PublishedValueError> {
         let guarded = arena
@@ -818,26 +1207,57 @@ impl ReceiptOccurrencePrefix {
         if !binding.layout.sparse || omitted == 0 {
             return Ok(None);
         }
+        const BYTES: PublishedValueError =
+            PublishedValueError::Limit("receipt original occurrence bytes");
+        // Only the isolated closed witness can rescue a dense work refusal.
+        // A shared receipt keeps the old quote and its later rows' allowance.
+        if let Some(available) = closed_witness_allowance
+            && omitted > available[0]
+            && let Some((initialized, storage)) = PackedReceiptSlots::quote(omitted)
+            && let Some(bytes) =
+                storage.checked_add(size_of::<ReceiptOccurrencePrefix<PackedReceiptSlots>>())
+            && initialized <= available[0]
+            && bytes <= available[1]
+        {
+            admit(initialized, bytes)?;
+            let slots = PackedReceiptSlots::try_new(omitted).ok_or(BYTES)?;
+            return Ok(Some(Box::new(ReceiptOccurrencePrefix::<_, true>::new(
+                slots,
+                arena.identity(),
+            ))));
+        }
         let bytes = omitted
             .checked_mul(size_of::<Option<FrozenValue>>())
             .and_then(|slots| slots.checked_add(size_of::<Self>()))
-            .ok_or(PublishedValueError::Limit(
-                "receipt original occurrence bytes",
-            ))?;
+            .ok_or(BYTES)?;
         admit(omitted, bytes)?;
-        Ok(Some(Box::new(Self {
-            decoded: DecodedOriginals {
-                slots: vec![None; omitted].into_boxed_slice(),
-                next_row: Some(0),
-            },
-            refusal: None,
-            arena: arena.identity(),
-        })))
+        let slots = vec![None; omitted].into_boxed_slice();
+        let identity = arena.identity();
+        let prefix: Box<dyn PublishedOccurrencePrefix> = if closed_witness_allowance.is_some() {
+            Box::new(ReceiptOccurrencePrefix::<_, true>::new(slots, identity))
+        } else {
+            Box::new(Self::new(slots, identity))
+        };
+        Ok(Some(prefix))
     }
 }
 
-impl ReceiptOccurrencePrefix {
-    fn resolved_omitted_value(&self, value: &PublishedValueRef) -> Option<FrozenValue> {
+impl<S, const EXACT_ORDERED: bool> ReceiptOccurrencePrefix<S, EXACT_ORDERED> {
+    fn new(slots: S, arena: PublishedArenaIdentity) -> Self {
+        Self {
+            decoded: DecodedOriginals {
+                slots,
+                next_row: Some(0),
+            },
+            refusal: None,
+            arena,
+        }
+    }
+
+    fn resolved_omitted_value(&self, value: &PublishedValueRef) -> Option<FrozenValue>
+    where
+        S: ReplaySlots,
+    {
         let arena = value.arena();
         // Knowing a candidate cell is insufficient until all its earlier
         // carriers have been visited, just as for omitted_occurrence.
@@ -851,11 +1271,28 @@ impl ReceiptOccurrencePrefix {
         let RootPosition::Omitted(rank) = binding.layout.position(value.original_slot()?.index()) else {
             return None;
         };
-        self.decoded.slots.get(rank).copied().flatten()
+        self.decoded.slots.occurrence(rank)
     }
 }
 
-impl PublishedOccurrencePrefix for ReceiptOccurrencePrefix {
+impl<S: ReplaySlots + Send + Sync, const EXACT_ORDERED: bool> PublishedOccurrencePrefix
+    for ReceiptOccurrencePrefix<S, EXACT_ORDERED>
+{
+    #[cfg(feature = "native-probe-observer")]
+    fn refused_replay_progress(&self, value: &PublishedValueRef) -> Option<OriginalReplayProgress> {
+        let next_row = self.decoded.next_row?;
+        let requested_row = value.node_id().index();
+        if self.arena != value.arena().identity() || next_row >= requested_row {
+            return None;
+        }
+        Some(OriginalReplayProgress {
+            next_row,
+            requested_row,
+            materialized: self.decoded.slots.materialized_for_probe(),
+            codec: None,
+        })
+    }
+
     fn resolved_omitted_occurrence(
         &self,
         value: &PublishedValueRef,
@@ -878,6 +1315,14 @@ impl PublishedOccurrencePrefix for ReceiptOccurrencePrefix {
         &mut self,
         value: &PublishedValueRef,
         charge_work: &mut dyn FnMut(usize) -> Result<(), PublishedValueError>,
+    ) -> Result<std::num::NonZeroUsize, PublishedValueError> {
+        self.omitted_occurrence_with_codec(value, &mut |work, _| charge_work(work))
+    }
+
+    fn omitted_occurrence_with_codec(
+        &mut self,
+        value: &PublishedValueRef,
+        charge_work: &mut dyn FnMut(usize, &'static str) -> Result<(), PublishedValueError>,
     ) -> Result<std::num::NonZeroUsize, PublishedValueError> {
         const INVALID: PublishedValueError =
             PublishedValueError::Invalid("original occurrence bindings");
@@ -904,13 +1349,13 @@ impl PublishedOccurrencePrefix for ReceiptOccurrencePrefix {
         if start < end {
             let mut rows = start..end;
             let mut refusal = None;
-            let decoded = decode_rows::<false, true>(
+            let decoded = decode_rows::<false, true, EXACT_ORDERED>(
                 arena,
                 binding,
                 &mut rows,
                 &mut self.decoded.slots,
-                &mut |work, _| {
-                    charge_work(work).map_err(|error| {
+                &mut |work, _, codec| {
+                    charge_work(work, codec).map_err(|error| {
                         refusal = Some(error);
                         ReplayError::Limit(ExecutionLimit::Work)
                     })
@@ -934,10 +1379,10 @@ impl PublishedOccurrencePrefix for ReceiptOccurrencePrefix {
                 }
             }
         }
-        self.decoded
-            .slot(rank)
+        self.decoded.slots
+            .occurrence(rank)
             .map(FrozenValue::occurrence_key)
-            .map_err(|_| INVALID)
+            .ok_or(INVALID)
     }
 }
 
@@ -948,27 +1393,30 @@ pub(super) fn decode(
     charge: &mut impl FnMut(usize, usize) -> Result<(), ReplayError>,
 ) -> Result<Box<[Option<FrozenValue>]>, ReplayError> {
     let mut values = vec![None; binding.root_count].into_boxed_slice();
-    decode_rows::<true, false>(
+    decode_rows::<true, false, false>(
         arena,
         binding,
         &mut (0..arena.local_nodes().len()),
         &mut values,
-        charge,
+        &mut |work, bytes, _| charge(work, bytes),
     )?;
     Ok(values)
 }
 
-fn decode_rows<const DENSE: bool, const RECEIPT: bool>(
+fn decode_rows<const DENSE: bool, const RECEIPT: bool, const EXACT_ORDERED: bool>(
     arena: &PublishedValueArena,
     binding: &super::StarlarkPublishedOriginals,
     rows: &mut Range<usize>,
-    values: &mut [Option<FrozenValue>],
-    charge: &mut impl FnMut(usize, usize) -> Result<(), ReplayError>,
+    values: &mut impl ReplaySlots,
+    charge: &mut impl FnMut(usize, usize, &'static str) -> Result<(), ReplayError>,
 ) -> Result<(), ReplayError> {
     let anchors = TupleRef::from_value(binding.roots.value()).expect("checked frozen tuple");
+    // Admit the additional packed index/payload write for every possible
+    // child before entering this row's callbacks.
+    let child_work = 1 + values.extra_child_work();
     for (id, row) in arena.local_nodes().skip(rows.start).take(rows.len()) {
         if RECEIPT {
-            charge(1, 0)?;
+            charge(1, 0, "prefix_replay_row")?;
         }
         let Some(slot) = arena.original_slot(id).map(PublishedRootSlot::index) else {
             if RECEIPT {
@@ -980,7 +1428,8 @@ fn decode_rows<const DENSE: bool, const RECEIPT: bool>(
             RootPosition::Anchor(index) => anchors.content()[index],
             RootPosition::Omitted(rank) => {
                 let index = if DENSE { slot } else { rank };
-                let value = values[index]
+                let value = values
+                    .occurrence(index)
                     .ok_or_else(|| "publication root lacks an earlier owning edge".to_owned())?;
                 FrozenValue::to_value(value)
             }
@@ -989,44 +1438,57 @@ fn decode_rows<const DENSE: bool, const RECEIPT: bool>(
             .unpack_frozen()
             .ok_or_else(|| "publication root is not frozen".to_owned())?;
         if DENSE {
-            values[slot] = Some(frozen);
+            values.store(slot, frozen).map_err(str::to_owned)?;
         }
         // Charges must precede child callbacks for the receipt to leave
         // this row pending without retaining any partial writes.
         let visiting = Cell::new(false);
+        let codec = Cell::new(if child_work == 1 {
+            "prefix_replay_dense_children"
+        } else {
+            "prefix_replay_packed_children"
+        });
         let mut pay_row = |work, bytes| {
             if RECEIPT && visiting.get() {
                 return Err("receipt replay charged after visiting a child"
                     .to_owned()
                     .into());
             }
-            charge(work, bytes)
+            charge(work, bytes, codec.get())
         };
-        visit_children(arena, row, parent, &mut pay_row, |edge, child, _| {
-            if RECEIPT {
-                visiting.set(true);
-            }
-            let PublishedEdge::Local(id) = edge else {
-                return Ok(());
-            };
-            let child_slot = arena.original_slot(id).map(PublishedRootSlot::index);
-            if let Some(child_slot) = child_slot
-                && child_slot > slot
-                && let RootPosition::Omitted(rank) = binding.layout.position(child_slot)
-            {
-                let index = if DENSE { child_slot } else { rank };
-                let child = child
-                    .unpack_frozen()
-                    .ok_or("publication child is not frozen")?;
-                if let Some(prior) = values[index]
-                    && !FrozenValue::to_value(prior).ptr_eq(child.to_value())
-                {
-                    return Err("publication child occurrence changed during freeze".to_owned());
+        visit_children_with_work::<EXACT_ORDERED, _>(
+            arena,
+            row,
+            parent,
+            child_work,
+            &mut pay_row,
+            |name_codec| codec.set(name_codec),
+            |edge, child, _| {
+                if RECEIPT {
+                    visiting.set(true);
                 }
-                values[index] = Some(child);
-            }
-            Ok(())
-        })?;
+                let PublishedEdge::Local(id) = edge else {
+                    return Ok(());
+                };
+                let child_slot = arena.original_slot(id).map(PublishedRootSlot::index);
+                if let Some(child_slot) = child_slot
+                    && child_slot > slot
+                    && let RootPosition::Omitted(rank) = binding.layout.position(child_slot)
+                {
+                    let index = if DENSE { child_slot } else { rank };
+                    let child = child
+                        .unpack_frozen()
+                        .ok_or("publication child is not frozen")?;
+                    if let Some(prior) = values.occurrence(index)
+                        && !FrozenValue::to_value(prior).ptr_eq(child.to_value())
+                    {
+                        return Err("publication child occurrence changed during freeze".to_owned());
+                    }
+                    values.store(index, child)?;
+                }
+                Ok(())
+            },
+        )?;
         if RECEIPT {
             rows.start = id.index() + 1;
         }
@@ -1039,6 +1501,29 @@ pub(crate) fn visit_children<'v, Charge>(
     row: &PublishedNode,
     parent: Value<'v>,
     charge: &mut Charge,
+    visit: impl FnMut(PublishedEdge, Value<'v>, &mut Charge) -> Result<(), String>,
+) -> Result<(), ReplayError>
+where
+    Charge: FnMut(usize, usize) -> Result<(), ReplayError>,
+{
+    visit_children_with_work::<false, _>(arena, row, parent, 1, charge, |_| {}, visit)
+}
+
+fn charge_children(
+    count: usize,
+    per_child: usize,
+    charge: &mut impl FnMut(usize, usize) -> Result<(), ReplayError>,
+) -> Result<(), ReplayError> {
+    charge(count.checked_mul(per_child).ok_or(ExecutionLimit::Work)?, 0)
+}
+
+fn visit_children_with_work<'v, const EXACT_ORDERED: bool, Charge>(
+    arena: &PublishedValueArena,
+    row: &PublishedNode,
+    parent: Value<'v>,
+    per_child: usize,
+    charge: &mut Charge,
+    provider_name_work: impl FnOnce(&'static str),
     mut visit: impl FnMut(PublishedEdge, Value<'v>, &mut Charge) -> Result<(), String>,
 ) -> Result<(), ReplayError>
 where
@@ -1057,6 +1542,7 @@ where
                 edges(*range)?,
                 children.len(),
                 children.iter().copied(),
+                per_child,
                 charge,
                 &mut visit,
             )?;
@@ -1069,6 +1555,7 @@ where
                 edges(*range)?,
                 entries.len() * 2,
                 entries.flat_map(|(key, value)| [key, value]),
+                per_child,
                 charge,
                 &mut visit,
             )?;
@@ -1076,7 +1563,14 @@ where
         PublishedNode::Set(range) => {
             let set = SetRef::unpack_value_opt(parent)
                 .ok_or_else(|| "original set kind changed during freeze".to_owned())?;
-            visit_ordered(edges(*range)?, set.len(), set.iter(), charge, &mut visit)?;
+            visit_ordered(
+                edges(*range)?,
+                set.len(),
+                set.iter(),
+                per_child,
+                charge,
+                &mut visit,
+            )?;
         }
         PublishedNode::Struct { values, .. } => {
             let structure = StructRef::from_value(parent)
@@ -1086,13 +1580,14 @@ where
                 edges(*values)?,
                 fields.len(),
                 fields.map(|(_, value)| value),
+                per_child,
                 charge,
                 &mut visit,
             )?;
         }
         PublishedNode::Provider(provider) => {
             let edges = edges(provider.values)?;
-            charge(edges.len(), 0)?;
+            charge_children(edges.len(), per_child, charge)?;
             if let Some(fields) =
                 slug_loading_v2::provider::indexed_frozen_published_provider_fields(parent, provider)
                     .map_err(str::to_owned)?
@@ -1106,6 +1601,27 @@ where
                 }
                 return Ok(());
             }
+            if EXACT_ORDERED
+                && let Some(fields) =
+                    slug_loading_v2::provider::ordered_frozen_toolchain_fields(parent, provider)
+                        .map_err(str::to_owned)?
+            {
+                if fields.len() != edges.len() {
+                    return Err("original ToolchainInfo edge count changed during freeze".to_owned().into());
+                }
+                for (edge, &child) in edges.iter().zip(fields) {
+                    visit(edge, child.to_value(), charge)?;
+                }
+                return Ok(());
+            }
+            provider_name_work(if matches!(
+                provider.identity,
+                PublishedProviderIdentity::Builtin(PublishedBuiltinProviderId::ToolchainInfo)
+            ) {
+                "prefix_replay_toolchain_names"
+            } else {
+                "prefix_replay_provider_names"
+            });
             let comparisons = 2 + provider.names.backing_len().max(1).ilog2() as usize;
             let work = provider
                 .names
@@ -1136,7 +1652,7 @@ where
                     .to_owned()
                     .into());
             }
-            charge(providers.len(), 0)?;
+            charge_children(providers.len(), per_child, charge)?;
             for (provider, (_, child)) in providers.iter().zip(views.iter()) {
                 visit(provider.view(), child.to_value(), charge)?;
             }
@@ -1150,34 +1666,15 @@ where
                 .filter(|(identity, _)| views.len() == 1 && identity.is_builtin("DefaultInfo"))
                 .ok_or_else(|| "original file target default changed during freeze".to_owned())?;
             if let Some(default) = target.default_view() {
-                charge(1, 0)?;
+                charge_children(1, per_child, charge)?;
                 visit(default.view(), child.to_value(), charge)?;
             }
         }
         PublishedNode::Depset(depset) => {
-            let view = StarlarkDepset::borrow_from_value(parent)
-                .ok_or_else(|| "original depset kind changed during freeze".to_owned())?;
-            let inputs = arena.depset_inputs(depset).map_err(|e| e.to_string())?;
-            if view.successor_count() != inputs.len()
-                || view.order != depset.order
-                || view.depth != depset.depth
-                || !view.occurrence.shares_with(&depset.occurrence)
-            {
-                return Err("original depset metadata changed during freeze"
-                    .to_owned()
-                    .into());
-            }
-            charge(inputs.len(), 0)?;
-            for (index, input) in inputs.iter().enumerate() {
-                let child = match view.successor(index) {
-                    Some(Successor::Direct(value)) if !input.is_transitive() => value,
-                    Some(Successor::Transitive(value)) if input.is_transitive() => value,
-                    _ => {
-                        return Err("original depset relation changed during freeze"
-                            .to_owned()
-                            .into());
-                    }
-                };
+            let children = FrozenDepsetChildren::new(arena, depset, parent)?;
+            charge_children(children.len(), per_child, charge)?;
+            for index in 0..children.len() {
+                let (input, child) = children.get(index)?;
                 visit(input.edge(), child, charge)?;
             }
         }
@@ -1186,10 +1683,54 @@ where
     Ok(())
 }
 
+/// The same ordered descriptor/payload view used during original replay.
+pub(super) struct FrozenDepsetChildren<'arena, 'v> {
+    inputs: PublishedDepsetInputs<'arena>,
+    view: slug_loading_v2::provider::StarlarkDepsetView<'v>,
+}
+
+impl<'arena, 'v> FrozenDepsetChildren<'arena, 'v> {
+    pub(super) fn new(
+        arena: &'arena PublishedValueArena,
+        depset: &'arena PublishedDepset,
+        parent: Value<'v>,
+    ) -> Result<Self, String> {
+        let view = StarlarkDepset::borrow_from_value(parent)
+            .ok_or_else(|| "original depset kind changed during freeze".to_owned())?;
+        let inputs = arena.depset_inputs(depset).map_err(|e| e.to_string())?;
+        if view.successor_count() != inputs.len()
+            || view.order != depset.order
+            || view.depth != depset.depth
+            || !view.occurrence.shares_with(&depset.occurrence)
+        {
+            return Err("original depset metadata changed during freeze".to_owned());
+        }
+        Ok(Self { inputs, view })
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.inputs.len()
+    }
+
+    pub(super) fn get(&self, index: usize) -> Result<(PublishedDepsetInput, Value<'v>), String> {
+        let input = self
+            .inputs
+            .get(index)
+            .expect("checked original depset successor offset");
+        let child = match self.view.successor(index) {
+            Some(Successor::Direct(value)) if !input.is_transitive() => value,
+            Some(Successor::Transitive(value)) if input.is_transitive() => value,
+            _ => return Err("original depset relation changed during freeze".to_owned()),
+        };
+        Ok((input, child))
+    }
+}
+
 fn visit_ordered<'v, Charge>(
     edges: PublishedEdges<'_>,
     count: usize,
     children: impl Iterator<Item = Value<'v>>,
+    per_child: usize,
     charge: &mut Charge,
     visit: &mut impl FnMut(PublishedEdge, Value<'v>, &mut Charge) -> Result<(), String>,
 ) -> Result<(), ReplayError>
@@ -1203,9 +1744,111 @@ where
             .to_owned()
             .into());
     }
-    charge(count, 0)?;
+    charge_children(count, per_child, charge)?;
     for (edge, child) in edges.iter().zip(children) {
         visit(edge, child, charge)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn closed_replay_uses_exact_ordered_toolchain_fields() {
+    use std::sync::Arc;
+
+    use slug_loading_v2::provider::StarlarkToolchainInfo;
+    use slug_loading_v2::provider::provider_instance_header;
+    use starlark::environment::Module;
+    use starlark::values::tuple::AllocTuple;
+
+    const SHORT: PublishedValueError = PublishedValueError::Limit("original work");
+    let module = Module::new();
+    let left = OwnedFrozenValue::alloc("left original");
+    let right = OwnedFrozenValue::alloc("right original");
+    let provider = StarlarkToolchainInfo::alloc_value(
+        module.heap(),
+        [
+            ("right".into(), right.owned_value(module.frozen_heap())),
+            ("left".into(), left.owned_value(module.frozen_heap())),
+        ],
+    );
+    module.set_extra_value(module.heap().alloc(AllocTuple([provider])));
+    let roots = module.freeze().unwrap().owned_extra_value().unwrap();
+    let provider = TupleRef::from_value(roots.value()).unwrap().content()[0];
+    let shared_names = provider_instance_header(provider).unwrap().field_names.unwrap();
+    assert_eq!(shared_names[0].as_str(), "left");
+    assert_eq!(shared_names[1].as_str(), "right");
+    let independent_names = Arc::from(shared_names.as_ref().to_vec());
+    let arena = |names| {
+        let mut builder = PublishedValueArenaBuilder::new();
+        let ids: [_; 3] = std::array::from_fn(|_| builder.reserve().unwrap());
+        let edges = builder.compact_edges(&[PublishedEdge::Local(ids[1]), PublishedEdge::Local(ids[2])]).unwrap();
+        let provider = PublishedProvider {
+            identity: PublishedProviderIdentity::Builtin(PublishedBuiltinProviderId::ToolchainInfo),
+            names: PublishedProviderNames::from(names),
+            values: edges,
+            has_schema: false,
+            files_to_run: None,
+        };
+        builder.set_node(ids[0], PublishedNode::Provider(provider)).unwrap();
+        let mut blocks = Vec::new();
+        for (id, text) in ids[1..].iter().zip(["left original", "right original"]) {
+            let leaf = builder.string_leaf(text).unwrap();
+            builder.set_node(*id, leaf).unwrap();
+            RootBlock::omit_sparse(&mut blocks, id.index());
+        }
+        for id in ids {
+            builder.set_original_slot(id, PublishedRootSlot::new(id.index()).unwrap()).unwrap();
+        }
+        let layout = RootLayout { omitted: 2, blocks: blocks.into_boxed_slice(), sparse: true };
+        let originals = super::StarlarkPublishedOriginals::with_layout(roots.clone(), layout, Arc::new([])).unwrap();
+        let arena = builder.seal(Arc::new(originals)).unwrap();
+        [arena.value(ids[1]).unwrap(), arena.value(ids[2]).unwrap()]
+    };
+    let exact = arena(shared_names.clone());
+    let independent = arena(independent_names);
+    let check = |values: &[PublishedValueRef; 2], closed, mut work| {
+        let arena = values[0].arena();
+        let mut admit = |initialized, _| {
+            assert_eq!(initialized, 2);
+            Ok(())
+        };
+        let header = arena.originals();
+        let mut prefix = if closed {
+            header.occurrence_prefix_for_closed_witness(arena, [64, 16 << 10], &mut admit)
+        } else {
+            header.occurrence_prefix(arena, &mut admit)
+        }.unwrap().unwrap();
+        let mut refused = None;
+        let mut charge = |requested, codec| {
+            let Some(left) = usize::checked_sub(work, requested) else {
+                refused = Some((requested, codec));
+                return Err(SHORT);
+            };
+            work = left;
+            Ok(())
+        };
+        let result = prefix.omitted_occurrence_with_codec(&values[0], &mut charge);
+        let second = if result.is_ok() {
+            Some(prefix.omitted_occurrence_with_codec(&values[1], &mut charge).unwrap())
+        } else {
+            prefix.resolved_omitted_occurrence(&values[1])
+        };
+        assert_eq!(work, 0);
+        (result, second, refused)
+    };
+    let left = left.value().unpack_frozen().unwrap().occurrence_key();
+    let right = right.value().unpack_frozen().unwrap().occurrence_key();
+    assert_eq!(check(&exact, true, 4), (Ok(left), Some(right), None));
+    assert_eq!(
+        check(&exact, true, 1),
+        (Err(SHORT), None, Some((2, "prefix_replay_dense_children")))
+    );
+    for (values, closed) in [(&exact, false), (&independent, true)] {
+        assert_eq!(
+            check(values, closed, 3),
+            (Err(SHORT), None, Some((12, "prefix_replay_toolchain_names")))
+        );
+        assert_eq!(check(values, closed, 16), (Ok(left), Some(right), None));
+    }
 }

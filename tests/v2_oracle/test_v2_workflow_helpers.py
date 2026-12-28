@@ -52,6 +52,11 @@ class PublicBootstrapTest(unittest.TestCase):
             self.assertEqual(diagnostic["prerequisite_capture_phase"], "family")
             self.assertEqual(diagnostic["prerequisite_capture_refusal"], reason)
             self.assertEqual(typed.decode_sections(family, "aquery"), ({}, {}))
+        with self.assertRaises(ValueError):
+            typed.decode_omission_samples(
+                envelope("aquery", [], prerequisite_capture_refusal="residual_unavailable",
+                         prerequisite_capture_phase="family"), "aquery",
+            )
         legacy = envelope("aquery", [], **refusal)
         self.assertEqual(typed.decode_omission_samples(legacy, "aquery")["prerequisite_capture_refusal"],
                          "visit_limit")
@@ -60,6 +65,45 @@ class PublicBootstrapTest(unittest.TestCase):
                 typed.decode_omission_samples(
                     envelope("aquery", [], **refusal, prerequisite_capture_phase=phase), "aquery",
                 )
+
+        for budget in ([42, 5_000, 43, 4_000], [2_000_000, 64 << 20, 2_000_128, (56 << 20) + 1024]):
+            settled = envelope("aquery", [], **refusal, prerequisite_capture_phase="settlement",
+                               prerequisite_capture_settlement=budget)
+            self.assertEqual(typed.decode_omission_samples(settled, "aquery")[
+                "prerequisite_capture_settlement"], budget)
+            self.assertEqual(typed.decode_sections(settled, "aquery"), ({}, {}))
+        for budget in ([True, 5_000, 43, 4_000], [42, 5_000, 42, 4_000], [42, 5_000, 43],
+                       [2_000_000, 64 << 20, 2_000_128, (56 << 20) + 1025]):
+            with self.assertRaises(ValueError):
+                typed.decode_omission_samples(
+                    envelope("aquery", [], **refusal, prerequisite_capture_phase="settlement",
+                             prerequisite_capture_settlement=budget), "aquery",
+                )
+
+        settlement = [193_257, 20_903_422, 104_040, 200_854]
+        walk = [89_217, 20_702_568]
+        balances = [walk, None, None, [0, 20_600_000]]
+        for value in (
+            balances, [walk, None, [0, 1], [0, 0]], [walk, None, None, [89_218, 1]],
+            [[89_216, walk[1]], None, None, [0, 1]], [walk, None, None, [True, 1]],
+        ):
+            observed = envelope(
+                "aquery", [], **refusal, prerequisite_capture_phase="walk",
+                prerequisite_capture_settlement=settlement, prerequisite_capture_balances=value,
+            )
+            if value == balances:
+                self.assertEqual(
+                    typed.decode_omission_samples(observed, "aquery")["prerequisite_capture_balances"], balances,
+                )
+                self.assertEqual(typed.decode_sections(observed, "aquery"), ({}, {}))
+            else:
+                with self.assertRaises(ValueError):
+                    typed.decode_omission_samples(observed, "aquery")
+        completed = [walk, [30_000, 20_000_000], [1_000, 5_000_000], [1, 2_000_000]]
+        observed = envelope("aquery", [], prerequisite_capture_balances=completed)
+        self.assertEqual(
+            typed.decode_omission_samples(observed, "aquery")["prerequisite_capture_balances"], completed,
+        )
 
         provider = {"node": 2, "slot": 40_000, "kind": "user", "name": "DepInfo",
                     "source": "@@//foo\u200b:bar.bzl", "reason": "unadmitted"}
@@ -99,6 +143,28 @@ class PublicBootstrapTest(unittest.TestCase):
             if value == detail:
                 decoded = typed.decode_omission_samples(wire, "cquery")
                 self.assertEqual(decoded["terminal_shapes"]["dep_info"]["other_refusals"], detail)
+            else:
+                with self.assertRaises(ValueError):
+                    typed.decode_omission_samples(wire, "cquery")
+        depset_detail = {"cc_info_depset_occurrence_limit": 3}
+        causes = {"legacy_full": 2, "prefix_append_work": 1, "prefix_append_index": 0}
+        for table, split, good in (
+            (depset_detail, causes, True),
+            (depset_detail, dict(causes, legacy_full=True), False),
+            (depset_detail, dict(causes, legacy_full=3), False),
+            (depset_detail, dict(causes, foreign=0), False),
+            (depset_detail, dict(causes, legacy_full=0, prefix_append_work=0), False),
+            (detail, causes, False),
+        ):
+            wire = envelope("cquery", [provider], oversize_identity_skipped=True,
+                            counts=dep_info_counts, dep_info_refusals=refusals,
+                            terminal_shapes={"dep_info": dict(
+                                dep_turn, other_refusals=table, depset_ordinal_causes=split,
+                            )})
+            if good:
+                decoded = typed.decode_omission_samples(wire, "cquery")
+                self.assertEqual(decoded["terminal_shapes"]["dep_info"]["depset_ordinal_causes"], causes)
+                self.assertEqual(typed.decode_sections(wire, "cquery"), ({}, {}))
             else:
                 with self.assertRaises(ValueError):
                     typed.decode_omission_samples(wire, "cquery")
@@ -297,6 +363,20 @@ class PublicBootstrapTest(unittest.TestCase):
             wire = envelope("aquery", [authored], counts=counts, authored_blocker_groups=invalid)
             with self.assertRaises(ValueError):
                 typed.decode_omission_samples(wire, "aquery")
+        for shapes, valid in (([1, 6, 1, 2, 4], True),
+                              ([0, 2, 0, 0, 3], False),
+                              ([0, 6, 4, 4, 3], False),
+                              ([0, 0, 0, 0, 0], False),
+                              ([0, 5, 0, 0, True], False)):
+            wire = envelope("aquery", [authored], counts=counts,
+                            authored_blocker_groups=groups, rustc_mixed_file_shapes=shapes)
+            if valid:
+                self.assertEqual(typed.decode_omission_samples(wire, "aquery")["rustc_mixed_file_shapes"],
+                                 shapes)
+                self.assertEqual(typed.decode_sections(wire, "aquery"), ({}, {}))
+            else:
+                with self.assertRaises(ValueError):
+                    typed.decode_omission_samples(wire, "aquery")
         census = {"by_family": {"CargoBuildScriptRun": 1}, "other": 1}
         for report, good in ((census, True),
                              (dict(census, other=True), False),
@@ -383,8 +463,19 @@ class PublicBootstrapTest(unittest.TestCase):
             self.assertEqual(typed.decode_omission_samples(wire, "aquery")["cpp_owner"], progress)
             self.assertEqual(typed.decode_sections(wire, "aquery"), ({}, {}))
 
+        function = [12, 46, "owner_domain", "configured_rule", True, 855, 905, 1, 1, 0, 4, "ab" * 32]
+        with_function = dict(partial, first_function=function)
+        self.assertEqual(
+            typed.decode_omission_samples(envelope(with_function), "aquery")["cpp_owner"], with_function,
+        )
+
         for wrong in (
             None, dict(partial, attempted=True), dict(partial, queued=8192),
+            dict(with_function, open=0),
+            dict(with_function, first_function=[524, *function[1:]]),
+            dict(with_function, first_function=[*function[:3], "bzl_load", *function[4:]]),
+            dict(with_function, first_function=[*function[:-1], "not-a-digest"]),
+            dict(with_function, first_function=function[:-1]),
             dict(partial, closed=2), dict(partial, attempted=8), dict(partial, first_refusal=None),
             dict(partial, first_refusal=dict(refusal, ordinal=1)),
             dict(partial, first_refusal=dict(refusal, ordinal=8192)),

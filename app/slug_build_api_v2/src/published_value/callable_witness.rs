@@ -1,5 +1,7 @@
 //! Ordered body projection for a sealed callable graph.
 
+use compact_str::CompactString;
+
 use crate::CallableGlobalAccess;
 use crate::CallableParameterMode;
 use crate::CallableSourceAuthority;
@@ -34,11 +36,47 @@ pub(super) fn write_bzl_callable_definition(
     source_witness: impl FnOnce(&CallableSourceAuthority, &mut WitnessBudget) -> Result<[u8; 32]>,
     ordinal: &mut dyn FnMut(&PublishedValueRef, &mut WitnessBudget) -> Result<u32>,
 ) -> Result {
+    write_callable_definition(
+        writer, original, FunctionOwnerDomain::BzlLoad, owner_witness, source_witness, ordinal,
+    )
+}
+
+/// Write an exact local configured-rule Def using the same sealed descriptor
+/// codec. The supplied authorities and child ordinals are independently paid.
+#[doc(hidden)]
+pub fn write_configured_callable_definition(
+    writer: &mut WitnessWriter<'_>,
+    original: &PublishedValueRef,
+    owner_witness: impl FnOnce(&FunctionEvaluationOwner, &mut WitnessBudget) -> Result<[u8; 32]>,
+    source_witness: impl FnOnce(&CallableSourceAuthority, &mut WitnessBudget) -> Result<[u8; 32]>,
+    ordinal: &mut dyn FnMut(&PublishedValueRef, &mut WitnessBudget) -> Result<u32>,
+) -> Result {
+    let PublishedNode::Function(function) = original.node() else {
+        return Err(WitnessError::Unsupported);
+    };
+    if original.original_slot().is_none()
+        || !matches!(function.symbol.name(), FunctionSymbolName::Local(_))
+    {
+        return Err(WitnessError::Unsupported);
+    }
+    write_callable_definition(
+        writer, original, FunctionOwnerDomain::ConfiguredRule, owner_witness, source_witness, ordinal,
+    )
+}
+
+fn write_callable_definition(
+    writer: &mut WitnessWriter<'_>,
+    original: &PublishedValueRef,
+    domain: FunctionOwnerDomain,
+    owner_witness: impl FnOnce(&FunctionEvaluationOwner, &mut WitnessBudget) -> Result<[u8; 32]>,
+    source_witness: impl FnOnce(&CallableSourceAuthority, &mut WitnessBudget) -> Result<[u8; 32]>,
+    ordinal: &mut dyn FnMut(&PublishedValueRef, &mut WitnessBudget) -> Result<u32>,
+) -> Result {
     writer.budget().charge(1, 0)?;
     let mut edges = Edges { original, ordinal };
     match original.node() {
         PublishedNode::Function(function) => {
-            if function.symbol.owner().domain() != FunctionOwnerDomain::BzlLoad {
+            if function.symbol.owner().domain() != domain {
                 return Err(WitnessError::Unsupported);
             }
             writer.tag(24)?;
@@ -93,11 +131,7 @@ pub(super) fn write_bzl_callable_definition(
             {
                 return Err(WitnessError::Invalid);
             }
-            writer.tag(27)?;
-            writer.count(names.len())?;
-            for name in &**names {
-                writer.text(name)?;
-            }
+            write_struct_fields(writer, names)?;
             edges.range(writer, *values)
         }
         PublishedNode::Cell { contents } => {
@@ -110,6 +144,16 @@ pub(super) fn write_bzl_callable_definition(
         }
         _ => Err(WitnessError::Unsupported),
     }
+}
+
+/// Write the ordered field header of a checked sealed Struct descriptor.
+pub(super) fn write_struct_fields(writer: &mut WitnessWriter<'_>, names: &[CompactString]) -> Result {
+    writer.tag(27)?;
+    writer.count(names.len())?;
+    for name in names {
+        writer.text(name)?;
+    }
+    Ok(())
 }
 
 struct Edges<'a, 'b> {

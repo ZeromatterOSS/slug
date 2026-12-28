@@ -31,6 +31,25 @@ pub(in crate::runtime) use replay::ArchiveReplay;
 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
 pub(super) use replay::ReplayHistorySnapshot;
 
+#[cfg(all(
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+pub(super) fn xz_archive_retained_sample(
+    request: &RepositoryWorkspaceRequest,
+    resources: &Arc<RepositoryRootResources>,
+    scope: &SourceServiceScope,
+) -> Option<usize> {
+    let bank = scope.bootstrap_graph_archive_bank()?;
+    let RepositoryWorkspaceOperation::Archive(archive) = request.operation() else {
+        return None;
+    };
+    (Arc::ptr_eq(bank, resources)
+        && archive.format() == slug_bzlmod_v2::GeneratedRepositoryArchiveFormat::TarXz
+        && archive.expected_sha256().is_some())
+        .then(|| bank.retained_descriptor_budget().used_bytes())
+}
+
 const CAPTURE_BYTES: u64 = CAPTURE_LIMIT;
 const CHUNK_BYTES: usize = 64 * 1024;
 const MAX_URLS: usize = 8;
@@ -585,6 +604,11 @@ impl<'request> VerifiedWorkspaceArchiveCapture<'request> {
         let watched_hit = tar.is_some_and(|(_, watched, _)| watched);
         let running = || active() && scope.check().is_ok();
         let mut writer = None;
+        #[cfg(all(
+            target_arch = "x86_64",
+            target_pointer_width = "64"
+        ))]
+        let mut before_extract = None;
         let result = if let Some((tar, _, admission)) = tar {
             generated::extract_replayed_archive_at(
                 tar.reader(admission)?,
@@ -609,6 +633,13 @@ impl<'request> VerifiedWorkspaceArchiveCapture<'request> {
                     writer.record(bytes);
                 }
             };
+            #[cfg(all(
+                target_arch = "x86_64",
+                target_pointer_width = "64"
+            ))]
+            {
+                before_extract = xz_archive_retained_sample(self.request, &self.resources, scope);
+            }
             generated::extract_generated_archive_at(
                 file.expect("the decoder requires a verified compressed capture"),
                 root,
@@ -649,6 +680,9 @@ impl<'request> VerifiedWorkspaceArchiveCapture<'request> {
                     compressed_bytes: capture.len(),
                     replay,
                     replay_history,
+                    bank_phases: before_extract.map(|bytes| {
+                        Box::new(xz_retained_diagnostic::XzArchiveRetainedPhases::new(bytes))
+                    }),
                 });
             }
             error

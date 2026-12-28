@@ -14,6 +14,12 @@ use crate::runtime::repository_physical_root::ResourceCredit;
 #[derive(Clone, Copy)]
 pub(in crate::runtime) struct SourceWorkBudget([u64; SourceCounter::ALL.len()]);
 
+impl InstalledCommandClock {
+    pub(in crate::runtime) fn reports_archive_retained_bank(self) -> bool {
+        matches!(self, Self::BootstrapGraph | Self::BootstrapConfiguredGraph)
+    }
+}
+
 impl From<SourceServiceLimits> for SourceWorkBudget {
     fn from(limits: SourceServiceLimits) -> Self {
         Self(SourceCounter::ALL.map(|counter| limits.maximum(counter)))
@@ -205,6 +211,18 @@ impl SourceServiceScope {
                 profile.uses_terminal_clock() || cfg!(feature = "installed-cquery-diagnostic")
             }
             _ => false,
+        }
+    }
+
+    pub(in crate::runtime) fn bootstrap_graph_archive_bank(
+        &self,
+    ) -> Option<&Arc<RepositoryRootResources>> {
+        let command = self.command.as_ref()?;
+        match command.clock {
+            SourceCommandClock::Installed(clock) if clock.reports_archive_retained_bank() => {
+                Some(&command.resources)
+            }
+            _ => None,
         }
     }
 

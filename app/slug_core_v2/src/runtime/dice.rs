@@ -1562,6 +1562,12 @@ struct NativeDemandCommand<'a> {
     runtime: &'a WorkspaceRuntime,
     command_scope: Option<Arc<source_service::SourceServiceScope>>,
     owns_command_scope: bool,
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    xz_archive_opening: Option<super::repository_physical_root::XzArchiveRetainedOpening>,
     #[cfg(all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"))]
     query_path_census: Option<Box<anchored_file_reads::QueryPathCensus>>,
     #[cfg(all(
@@ -3646,6 +3652,24 @@ impl NativeDemandSessionOwner {
             repository: None,
         };
         Ok((lease, state.accepted.clone()))
+    }
+
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    fn xz_archive_restored_bytes(
+        &self,
+        lease: NativeDemandLeaseToken,
+        bank: &super::repository_physical_root::RepositoryRootResources,
+    ) -> Option<usize> {
+        let state = self.state.lock().ok()?;
+        // A new command can acquire as soon as restoration closes the old
+        // lease. Omit this read if another command has acquired in between.
+        (matches!(state.phase, NativeDemandLeasePhase::Idle)
+            && lease.0.checked_add(1) == Some(state.next_lease))
+        .then(|| bank.retained_descriptor_budget().used_bytes())
     }
 
     fn attach_repository(
@@ -7872,6 +7896,28 @@ impl WorkspaceRuntime {
             self.validate_selected_command_scope(scope)?;
         }
         let (lease, prior) = self.native_demand_sessions.acquire()?;
+        #[cfg(all(
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_pointer_width = "64"
+        ))]
+        let xz_archive_opening = (|| {
+            let NativeDemandSourceScope::Installed(clock) = &source else {
+                return None;
+            };
+            if !clock.reports_archive_retained_bank() {
+                return None;
+            }
+            let bank = self.general_workspaces.as_ref()?.archive_retained_bank();
+            let (accepted_roots, accepted_table_bytes) =
+                self.repository_materializer.accepted_archive_bank_holders(bank)?;
+            super::repository_physical_root::XzArchiveRetainedOpening::capture(
+                bank,
+                prior._command_paths_credit.as_deref(),
+                accepted_roots,
+                accepted_table_bytes,
+            )
+        })();
         let scope = match source {
             NativeDemandSourceScope::Shared(scope) => Ok((Some(scope.clone()), false)),
             NativeDemandSourceScope::Default => self.new_command_source_scope(Default::default()),
@@ -8013,6 +8059,12 @@ impl WorkspaceRuntime {
                 runtime: self,
                 command_scope,
                 owns_command_scope,
+                #[cfg(all(
+                    target_os = "linux",
+                    target_arch = "x86_64",
+                    target_pointer_width = "64"
+                ))]
+                xz_archive_opening,
                 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"))]
                 query_path_census,
                 #[cfg(all(
@@ -12136,6 +12188,32 @@ impl<'a> NativeDemandAbortGuard<'a> {
         } else {
             original.with_retained_source_reservation_site(self.command().command_scope.as_deref())
         };
+        #[cfg(all(
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_pointer_width = "64"
+        ))]
+        let xz_archive_context = (|| {
+            use super::repository_physical_root::PhysicalRootError;
+            let NativeDemandSessionError::RepositoryWorkspaceAt {
+                error: PhysicalRootError::XzArchiveRetained(_),
+                ..
+            } = &original
+            else {
+                return None;
+            };
+            let command = self.command();
+            let runtime = command.runtime;
+            let active = command
+                .command_scope
+                .as_ref()?
+                .bootstrap_graph_archive_bank()?;
+            let bank = runtime.general_workspaces.as_ref()?.archive_retained_bank();
+            if !Arc::ptr_eq(active, bank) {
+                return None;
+            }
+            Some((runtime, bank, command.lease, command.xz_archive_opening?))
+        })();
         let suppression = self.suppress_attempt();
         let restoration = self
             .command
@@ -12152,6 +12230,33 @@ impl<'a> NativeDemandAbortGuard<'a> {
                 self.command = None;
                 suppression.err()
             }
+        };
+        #[cfg(all(
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_pointer_width = "64"
+        ))]
+        let original = {
+            use super::repository_physical_root::PhysicalRootError;
+            let mut original = original;
+            if let (
+                Some((runtime, bank, lease, opening)),
+                NativeDemandSessionError::RepositoryWorkspaceAt {
+                    error: PhysicalRootError::XzArchiveRetained(error),
+                    ..
+                },
+            ) = (xz_archive_context, &mut original)
+            {
+                let restored = if replacement.is_none() {
+                    runtime
+                        .native_demand_sessions
+                        .xz_archive_restored_bytes(lease, bank)
+                } else {
+                    None
+                };
+                error.record_bank_opening(opening, restored);
+            }
+            original
         };
         match replacement {
             None => Err(original),

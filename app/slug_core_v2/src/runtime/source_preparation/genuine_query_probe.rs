@@ -1,4 +1,4 @@
-//! Supervised private checkpoint on the unchanged Slug crate-universe source.
+//! Supervised locked Query and Generate on the unchanged Slug crate-universe source.
 use std::num::NonZeroU64;
 use std::num::NonZeroUsize;
 use std::path::Path;
@@ -12,10 +12,13 @@ use slug_bzlmod_v2::RepositoryEnvironmentEntry;
 use slug_bzlmod_v2::RepositoryEnvironmentSnapshot;
 use slug_bzlmod_v2::RepositoryWorkspaceRetentionLimits;
 use slug_bzlmod_v2::RuntimeSourceDeclarationPolicy;
+use slug_bzlmod_v2::SelectedToolOperand;
 use slug_bzlmod_v2::SelectedToolRole;
+use slug_bzlmod_v2::SelectedToolSourcesPolicy;
 use slug_loading_v2::RuntimeSourceProfileKey;
 use slug_loading_v2::SelectedExtensionToolSourceRequestsKey;
 use slug_loading_v2::SelectedGuestNamespaceFactsKey;
+use slug_workspace_v2::ElfMetadataPolicy;
 
 use super::*;
 use crate::runtime::ProcessHostOwner;
@@ -67,17 +70,42 @@ impl Drop for GenuineWorkspaceProfile {
 
 #[test]
 #[ignore = "requires the supervised checkout, pinned distdir and installed native helper"]
-fn actual_slug_crates_executes_locked_query() {
-    pinned_first_checkpoint(false);
+fn actual_slug_crates_executes_locked_query_and_generate() {
+    execute_genuine_extension(GenuineTerminal::Capture);
+}
+
+#[test]
+#[ignore = "requires the supervised checkout, pinned distdir and installed native helper"]
+fn actual_slug_crates_publishes_locked_generate() {
+    execute_genuine_extension(GenuineTerminal::HubQuery);
+}
+
+#[test]
+#[ignore = "requires the supervised checkout, pinned distdir and installed native helper"]
+fn actual_slug_cquery_consumes_crate_universe_replay() {
+    execute_genuine_extension(GenuineTerminal::SelfCquery { general: false });
+}
+
+#[test]
+#[ignore = "requires the supervised checkout, pinned distdir and installed native helper"]
+fn actual_slug_cquery_consumes_crate_replay_with_general_runner() {
+    execute_genuine_extension(GenuineTerminal::SelfCquery { general: true });
 }
 
 #[test]
 #[ignore = "requires the supervised checkout, pinned distdir and installed native helper"]
 fn actual_slug_selected_tool_views_renew_without_copying_the_tree() {
-    pinned_first_checkpoint(true);
+    execute_genuine_extension(GenuineTerminal::NativeToolViews);
 }
 
-fn pinned_first_checkpoint(attach_native: bool) {
+enum GenuineTerminal {
+    NativeToolViews,
+    Capture,
+    HubQuery,
+    SelfCquery { general: bool },
+}
+
+fn execute_genuine_extension(terminal: GenuineTerminal) {
     let workspace = std::env::current_dir().unwrap();
     #[cfg(feature = "native-probe-observer")]
     let profile = std::env::var_os("SLUG_GENUINE_QUERY_WORKSPACE_PROFILE").map(|_| {
@@ -167,7 +195,11 @@ fn pinned_first_checkpoint(attach_native: bool) {
         writer_stage.is_none() || !count_charges,
         "the source-charge census requires the single-scope probe",
     );
-    if attach_native || writer_stage.is_some() {
+    if matches!(
+        terminal,
+        GenuineTerminal::SelfCquery { general: true } | GenuineTerminal::NativeToolViews
+    ) || writer_stage.is_some()
+    {
         runtime
             .enable_general_repository_workspaces_for_test(
                 resources.clone(),
@@ -248,6 +280,7 @@ fn pinned_first_checkpoint(attach_native: bool) {
         owner.owner().dupe(),
         SelectedScratchPolicy::plain(),
     );
+    let next_checkpoint = checkpoint.after_process().unwrap();
     let query = RootQueryCommandObservationKey::new(
         normalized,
         "@slug_crates//:all",
@@ -268,7 +301,7 @@ fn pinned_first_checkpoint(attach_native: bool) {
         runtime.prepare_selected_extension_first_active(request, query.clone(), key, &scope)
     }
     .expect("prepare the unchanged pinned extension's first process");
-    if attach_native {
+    if matches!(terminal, GenuineTerminal::NativeToolViews) {
         let facts = active.view().facts();
         let tools = facts.profile().tool_sources();
         let rustc = tools
@@ -393,8 +426,23 @@ fn pinned_first_checkpoint(attach_native: bool) {
     )
     .unwrap();
     let prepared_at = started.elapsed();
-    let mut observation = execute_probe::execute_selected_view(&runtime, &command, view, None)
-        .expect("execute the prepared pinned extension's first process");
+    let native = matches!(terminal, GenuineTerminal::SelfCquery { general: true });
+    let writes_before_query = scope.snapshot().written_bytes;
+    let mut observation = if native {
+        active
+            .execute_native_selected_view(None, true)
+            .map_err(|error| format!("{error:?}"))
+    } else {
+        runtime
+            .runtime
+            .block_on(command.execute_selected_view(view, None, true))
+            .map_err(|error| format!("{error:?}"))
+    }
+    .expect("execute the prepared pinned extension's first process");
+    println!(
+        "PINNED_QUERY writes={}",
+        scope.snapshot().written_bytes - writes_before_query
+    );
     let result = observation.result();
     assert_eq!(
         result.return_code(),
@@ -404,7 +452,7 @@ fn pinned_first_checkpoint(attach_native: bool) {
     );
     assert!(result.stdout().is_empty());
     assert!(result.stderr().is_empty());
-    let replay = command
+    let mut replay = command
         .authorize_selected_process_replay(
             &mut observation,
             None,
@@ -419,6 +467,242 @@ fn pinned_first_checkpoint(attach_native: bool) {
         started.elapsed().as_millis(),
         prepared_at.as_millis(),
     );
+    let tools = SelectedToolSourcesPolicy::new(
+        &[
+            SelectedToolOperand {
+                role: SelectedToolRole::Generator,
+                argument_index: 0,
+            },
+            SelectedToolOperand {
+                role: SelectedToolRole::Cargo,
+                argument_index: 21,
+            },
+            SelectedToolOperand {
+                role: SelectedToolRole::Rustc,
+                argument_index: 23,
+            },
+        ],
+        ElfMetadataPolicy::default(),
+    )
+    .unwrap();
+    let next = SelectedGuestNamespaceFactsKey::new(RuntimeSourceProfileKey::new(
+        SelectedExtensionToolSourceRequestsKey::new(next_checkpoint, tools),
+    ));
+    let first_body = active
+        .view()
+        .sources()
+        .tools()
+        .captured_images()
+        .into_iter()
+        .flatten()
+        .next()
+        .expect("first certified tool image")
+        .test_path()
+        .to_owned();
+    let mut active = active
+        .prepare_next(next, &replay)
+        .expect("prepare genuine Generate");
+    let second_body = active
+        .view()
+        .sources()
+        .tools()
+        .captured_images()
+        .into_iter()
+        .flatten()
+        .next()
+        .expect("Generate certified tool image");
+    assert_eq!(second_body.test_path(), first_body);
+    drop(second_body);
+    let generate_view = active.view().dupe();
+    let prefix = generate_view
+        .facts()
+        .profile()
+        .tool_sources()
+        .prefix()
+        .prefix();
+    assert_eq!(prefix.process_index(), 1);
+    assert_eq!(prefix.predecessor(), Some(observation.result()));
+    let argv = prefix.process().arguments();
+    assert_eq!(argv.len(), 24);
+    assert_eq!(argv[1].spelling(), "generate");
+    assert_eq!(argv[8].spelling(), "--repository-dir");
+    assert_eq!(argv[20].spelling(), "--cargo");
+    assert_eq!(argv[22].spelling(), "--rustc");
+    let output_dir = argv[9].scratch_path().unwrap().relative().to_owned();
+    println!("PINNED_GENERATE ready_ms={}", started.elapsed().as_millis());
+
+    let writes_before_generate = scope.snapshot().written_bytes;
+    let mut generated = if native {
+        active
+            .execute_native_selected_view(Some(&mut replay), false)
+            .map_err(|error| format!("{error:?}"))
+    } else {
+        runtime
+            .runtime
+            .block_on(command.execute_selected_view(generate_view.dupe(), Some(&mut replay), false))
+            .map_err(|error| format!("{error:?}"))
+    }
+    .expect("execute genuine Generate");
+    let generate_writes = scope.snapshot().written_bytes - writes_before_generate;
+    println!("PINNED_GENERATE writes={generate_writes}");
+    let output = generated.result().dupe();
+    assert_eq!(
+        output.return_code(),
+        0,
+        "{}",
+        String::from_utf8_lossy(output.stderr())
+    );
+    assert!(output.stdout().is_empty());
+    assert!(output.stderr().is_empty());
+    let body = |relative: &str| {
+        output
+            .entry(relative)
+            .and_then(|entry| entry.blob())
+            .unwrap_or_else(|| panic!("missing generated file {relative}"))
+            .bytes()
+    };
+    let mut hub_files = ["BUILD.bazel", "alias_rules.bzl", "crates.bzl", "defs.bzl"]
+        .map(String::from)
+        .to_vec();
+    for (flag, pos) in [
+        ("--paths-to-track", 12),
+        ("--warnings-output-path", 14),
+        ("--hub-packages-output-path", 16),
+    ] {
+        assert_eq!(argv[pos].spelling(), flag);
+        let relative = argv[pos + 1].scratch_path().unwrap().relative();
+        let values: Vec<String> =
+            serde_json::from_slice(body(relative)).expect("generated metadata");
+        if flag == "--hub-packages-output-path" {
+            assert!(!values.is_empty());
+            hub_files.extend(
+                values
+                    .into_iter()
+                    .map(|package| format!("{package}/BUILD.bazel")),
+            );
+        }
+    }
+    let captured_hub_file = |file: &str| body(&format!("{output_dir}/slug_crates/{file}"));
+    for file in &hub_files {
+        assert!(!captured_hub_file(file).is_empty());
+    }
+    let entries = output.entries().len();
+    let completed = command
+        .authorize_selected_process_replay(
+            &mut generated,
+            Some(&replay),
+            &runtime.scratch_resources,
+            &|| true,
+        )
+        .expect("authorize the captured Generate result");
+    assert_eq!(completed.records().unwrap().completed(), 2);
+    assert!(started.elapsed() < Duration::from_secs(27));
+    println!(
+        "PINNED_GENERATE exit=0 entries={} elapsed_ms={}",
+        entries,
+        started.elapsed().as_millis()
+    );
+    if matches!(terminal, GenuineTerminal::SelfCquery { .. }) {
+        const LABEL: &str = "//app/slug_cli_v2:slug";
+        let host = runtime.process_host.default_configuration_inputs().unwrap();
+        let root = CqueryCommandRoot {
+            expression: QueryExpression::parse(LABEL).unwrap(),
+            workspace: scope.workspace().dupe(),
+            base_configuration: ConfigurationKey::from_slug(
+                SlugConfiguration::default_target(&host).unwrap(),
+            ),
+            configuration_overlay: CommandConfigurationOverlay::from(vec![
+                slug_configuration_v2::CommandConfigurationOccurrence::starlark(
+                    "@rules_rust//rust/toolchain/channel",
+                    Some("nightly"),
+                    false,
+                ),
+            ]),
+            roots: Arc::from([CqueryRootTarget {
+                requested: Arc::from(LABEL),
+                canonical: CanonicalLabel::parse(&format!("@@{LABEL}")).unwrap(),
+            }]),
+            literal_roots: Arc::from([(Arc::from(LABEL), 0)]),
+            include_implicit: true,
+            include_tool: true,
+        };
+        let accepted = active
+            .finish(root, &completed)
+            .expect("accept configured self-query through the original command");
+        let output = accepted
+            .accepted
+            .terminal_for_test()
+            .as_ref()
+            .as_ref()
+            .expect("analyze Slug using the published crate-universe repositories");
+        assert_eq!(output.starlark_label_stdout(), format!("@@{LABEL}\n"));
+        assert!(started.elapsed() < Duration::from_secs(27));
+        println!(
+            "PINNED_SELF_CQUERY elapsed_ms={}",
+            started.elapsed().as_millis()
+        );
+        return;
+    }
+    if matches!(terminal, GenuineTerminal::HubQuery) {
+        let published = active
+            .finish(query, &completed)
+            .expect("accept terminal replay through the original command");
+        let query_result = published
+            .accepted
+            .terminal_for_test()
+            .result()
+            .as_ref()
+            .as_ref()
+            .expect("load the published aliases through the normal query");
+        assert!(!query_result.labels.is_empty());
+        assert!(
+            query_result
+                .labels
+                .iter()
+                .all(|label| label.starts_with("@slug_crates//:"))
+        );
+        let hub = runtime
+            .native_demand_sessions
+            .state
+            .lock()
+            .unwrap()
+            .accepted
+            .repository_results
+            .borrowed_entries(scope.workspace(), 128)
+            .unwrap()
+            .find_map(|entry| {
+                if &entry.request.id.canonical_repo != owner.requested() {
+                    return None;
+                }
+                match (&entry.request.kind, &entry.result) {
+                    (
+                        slug_bzlmod_v2::RepositoryMaterializationKind::GeneratedFileEffects(_),
+                        slug_bzlmod_v2::RepositoryMaterializationResult::Success(
+                            slug_bzlmod_v2::RepositoryMaterializationSuccess::Immutable {
+                                generation_root,
+                                ..
+                            },
+                        ),
+                    ) => Some(generation_root.clone()),
+                    _ => None,
+                }
+            })
+            .expect("the accepted snapshot owns the immutable generated hub");
+        for file in &hub_files {
+            assert_eq!(
+                std::fs::read(hub.join(file)).unwrap(),
+                captured_hub_file(file)
+            );
+        }
+        println!(
+            "PINNED_PUBLICATION hub_files={} query_labels={} elapsed_ms={}",
+            hub_files.len(),
+            query_result.labels.len(),
+            started.elapsed().as_millis()
+        );
+        assert!(started.elapsed() < Duration::from_secs(27));
+        return;
+    }
     active.discard().unwrap();
     let preflight = runtime.begin_native_demand_command().unwrap();
     assert!(preflight.path_observations().observations().is_empty());

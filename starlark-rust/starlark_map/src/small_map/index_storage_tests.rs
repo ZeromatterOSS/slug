@@ -429,3 +429,74 @@ fn reserved_append_recovers_empty_tombstone_index_at_exact_work() {
     assert_eq!(map.retained_storage_bytes_upper_bound(), bytes);
     map.assert_invariants();
 }
+
+#[test]
+fn ordered_suffix_retirement_keeps_colliding_prefix_without_growing() {
+    let make = || {
+        let mut map = SmallMap::<u32, ()>::with_capacity(64);
+        for key in 0..12 {
+            // Deliberately collide every stored key; the index must retain
+            // only exact numeric prefix positions even with tombstones.
+            map.insert_hashed_unique_unchecked(
+                Hashed::new_unchecked(StarlarkHashValue::new_unchecked(0), key), (),
+            );
+        }
+        map
+    };
+    let mut map = make();
+    let quote = map.ordered_suffix_retirement_work(5, 64).unwrap();
+    let physical = map.retained_storage_bytes_upper_bound();
+    assert_eq!(
+        map.try_retire_ordered_suffix(5, 64, |work| {
+            assert_eq!(work, quote);
+            (work < quote).then_some(()).ok_or("one short")
+        }),
+        Err(BoundedMapError::Operation("one short"))
+    );
+    assert_eq!(map.len(), 12);
+    assert!(map.ordered_suffix_retirement_work(13, 64).is_none());
+    assert!(map.ordered_suffix_retirement_work(5, 65).is_none());
+    map.try_retire_ordered_suffix(5, 64, |work| {
+        assert_eq!(work, quote);
+        Ok::<(), ()>(())
+    }).unwrap();
+    assert_eq!(map.len(), 5);
+    let hash = StarlarkHashValue::new_unchecked(0);
+    let lookup = |map: &SmallMap<u32, ()>, key| {
+        map.get_index_of_hashed_raw(hash, |candidate| *candidate == key)
+    };
+    for key in 0..12 {
+        assert_eq!(lookup(&map, key), (key < 5).then_some(key as usize));
+    }
+    for key in 12..71 {
+        map.insert_hashed_unique_unchecked(Hashed::new_unchecked(hash, key), ());
+    }
+    assert_eq!(map.len(), 64);
+    assert_eq!(lookup(&map, 12), Some(5));
+    assert_eq!(lookup(&map, 70), Some(63));
+    assert_eq!(map.retained_storage_bytes_upper_bound(), physical);
+
+    // Target the middle of a 64-bucket contiguous occupied region so the
+    // retirement really leaves tombstones on each supported group geometry.
+    let hashes = hashes_for_contiguous_index();
+    let mut map = SmallMap::<u32, ()>::with_capacity(64);
+    for key in 0..64u32 {
+        let bucket = (key % 2 * 32 + key / 2) as usize;
+        map.insert_hashed_unique_unchecked(Hashed::new_unchecked(hashes[bucket], key), ());
+    }
+    let before = map.index.as_ref().unwrap().table.capacity();
+    let layout = map.retained_storage_bytes_upper_bound();
+    map.try_retire_ordered_suffix(56, 64, |_| Ok::<(), ()>(())).unwrap();
+    assert!(map.index.as_ref().unwrap().table.capacity() < before);
+    for key in 0..56u32 {
+        let bucket = (key % 2 * 32 + key / 2) as usize;
+        assert_eq!(map.get_index_of_hashed(Hashed::new_unchecked(hashes[bucket], &key)),
+                   Some(key as usize));
+    }
+    for (offset, hash) in hashes[64..72].iter().copied().enumerate() {
+        map.insert_hashed_unique_unchecked(Hashed::new_unchecked(hash, 64 + offset as u32), ());
+    }
+    assert_eq!(map.len(), 64);
+    assert_eq!(map.retained_storage_bytes_upper_bound(), layout);
+    map.assert_invariants();
+}

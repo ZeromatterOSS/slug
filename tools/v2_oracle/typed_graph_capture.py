@@ -480,13 +480,16 @@ _AQUERY_CARGO_MANIFEST_DISPOSITIONS = (
 
 def _validate_cpp_owner_progress(progress):
     counts = ("primary", "queued", "attempted", "closed", "open")
-    if (not isinstance(progress, dict) or set(progress) != {*counts, "first_refusal"}
+    keys = {*counts, "first_refusal"}
+    if (not isinstance(progress, dict) or set(progress) - {"first_function"} != keys
             or any(type(progress[key]) is not int or not 0 <= progress[key] <= 8192 for key in counts)):
         raise ValueError("invalid C++ owner progress")
     primary, queued, attempted, closed, open_rows = (progress[key] for key in counts)
     if not 0 < primary + queued <= 8192 or not closed + open_rows <= attempted <= queued:
         raise ValueError("invalid C++ owner progress counts")
     refusal = progress["first_refusal"]
+    if "first_function" in progress:
+        _validate_cpp_function_refusal(progress["first_function"], open_rows, refusal)
     completed = closed + open_rows
     if refusal is None:
         if not completed == attempted == queued:
@@ -511,6 +514,101 @@ def _validate_cpp_owner_progress(progress):
         )
     if not valid:
         raise ValueError("invalid C++ owner refusal phase or counts")
+
+
+def _validate_cpp_function_refusal(trace, open_rows, frame_refusal):
+    if not open_rows or type(trace) is not list or len(trace) != 12:
+        raise ValueError("invalid C++ function refusal")
+    ordinal, definition, reason, domain, original, start, end, params, captures, globals_, deps, source = trace
+    reasons = {
+        "signature", "original_slot", "owner_domain", "definition", "environment", "source_pin",
+        "dependencies", "owner_limit", "owner_witness", "source_limit", "source_witness",
+    }
+    domains = {"bzl_load", "configured_rule", "configured_aspect"}
+    if (type(ordinal) is not int or not 0 <= ordinal < 8192
+            or type(definition) is not int or not 0 <= definition < 4096
+            or not isinstance(reason, str) or reason not in reasons
+            or not isinstance(domain, str) or domain not in domains
+            or type(original) is not bool
+            or any(type(n) is not int or not 0 <= n < 2**32 for n in (start, end, params, captures, globals_))
+            or end < start
+            or deps is not None and (type(deps) is not int or not 0 <= deps < 2**32)
+            or source is not None and (not isinstance(source, str) or not re.fullmatch(r"[0-9a-f]{64}", source))
+            or frame_refusal is not None and (
+                not isinstance(frame_refusal, dict)
+                or type(frame_refusal.get("ordinal")) is not int
+                or ordinal >= frame_refusal["ordinal"]
+            )):
+        raise ValueError("invalid C++ function refusal")
+    if (reason == "original_slot" and original
+            or reason not in {"signature", "original_slot"} and not original
+            or reason == "owner_domain" and domain == "bzl_load"
+            or reason not in {"signature", "original_slot", "owner_domain"} and domain != "bzl_load"):
+        raise ValueError("inconsistent C++ function refusal")
+
+
+def _validate_prerequisite_balances(record):
+    balances = record["prerequisite_capture_balances"]
+    phase = record.get("prerequisite_capture_phase")
+    entered = {None: 3, "walk": 1, "fingerprint": 2, "family": 2, "provider": 2,
+               "sort": 3, "envelope": 3}.get(phase) if isinstance(phase, str) or phase is None else None
+    if (entered is None or type(balances) is not list or len(balances) != 4
+            or any(row is not None for row in balances[entered:3])
+            or (phase is None) != ("prerequisite_capture_refusal" not in record)):
+        raise ValueError("invalid prerequisite phase balances")
+    previous = (8_000_000, 64 << 20)
+    for row in (*balances[:entered], balances[3]):
+        if (type(row) is not list or len(row) != 2
+                or any(type(value) is not int or not 0 <= value <= limit
+                       for value, limit in zip(row, previous))):
+            raise ValueError("invalid prerequisite phase balances")
+        previous = row
+    if phase is not None:
+        settlement = record.get("prerequisite_capture_settlement")
+        if settlement is None:
+            raise ValueError("missing prerequisite settlement budget")
+        offered_visits, offered_bytes, required_visits, required_bytes = settlement
+        if balances[0] != [offered_visits - required_visits, offered_bytes - required_bytes]:
+            raise ValueError("inconsistent prerequisite walk entry balance")
+
+
+def _validate_build_info_terminal_reference(progress, refusals):
+    counts = ("eligible", "attempted", "written", "exact_descriptor_hits", "exact_descriptor_refusals")
+    limits = {"work": 2_000_000, "first_refused_body_work": 262_144}
+    if type(progress) is not dict or set(progress) != {*counts, *limits}:
+        raise ValueError("invalid BuildInfo terminal reference schema")
+    if any(type(progress[key]) is not int or not 0 <= progress[key] <= 512 for key in counts):
+        raise ValueError("invalid BuildInfo terminal reference counts")
+    for key, limit in limits.items():
+        row = progress[key]
+        if (type(row) is not list or len(row) != 2
+                or any(type(value) is not int or not 0 <= value <= limit for value in row)):
+            raise ValueError("invalid BuildInfo terminal reference work")
+    eligible, attempted, written, hits, exact_refusals = (progress[key] for key in counts)
+    offered, charged = progress["work"]
+    before, after = progress["first_refused_body_work"]
+    if (not eligible or attempted > eligible or max(written, hits) > attempted
+            or exact_refusals > min(hits, attempted - written)
+            or hits - exact_refusals > written
+            or not 2 * attempted <= charged <= offered or bool(charged) != bool(attempted)
+            or after > before or eligible - written > refusals.get("build_info_original_budget", 0)):
+        raise ValueError("inconsistent BuildInfo terminal reference")
+
+
+def decode_cquery_build_info_terminal_reference_marker(stdout):
+    marker = b"SLUG_CQUERY_BUILD_INFO_TERMINAL_REFERENCE "
+    rows = [line[len(marker):] for line in stdout.splitlines() if line.startswith(marker)]
+    if len(rows) != 1 or len(rows[0]) > 224:
+        raise ValueError("expected one bounded ordinary BuildInfo terminal reference")
+    row = json.loads(rows[0])
+    if row is None:
+        return None
+    if (type(row) is not list or len(row) != 2
+            or type(row[0]) is not int or not 0 <= row[0] <= 32_768):
+        raise ValueError("invalid ordinary BuildInfo terminal reference")
+    omitted, progress = row
+    _validate_build_info_terminal_reference(progress, {"build_info_original_budget": omitted})
+    return {"remaining_original_budget": omitted, "terminal_reference": progress}
 
 
 def decode_omission_samples(stderr, verb):
@@ -546,6 +644,31 @@ def decode_omission_samples(stderr, verb):
                     "fingerprint", "family", "provider", "sort", "envelope",
                 } or (phase == "residual") != (reason == "residual_unavailable")):
                     raise ValueError("invalid prerequisite capture phase")
+        if verb == "aquery" and isinstance(record, dict) and "prerequisite_capture_settlement" in record:
+            keys.add("prerequisite_capture_settlement")
+            settlement = record["prerequisite_capture_settlement"]
+            phase = record.get("prerequisite_capture_phase")
+            reason = record.get("prerequisite_capture_refusal")
+            # Two million receipt visits plus the 128 seed words on the quote.
+            limits = (8_000_000, 64 << 20, 2_000_128, (56 << 20) + 1024)
+            if (type(settlement) is not list or len(settlement) != len(limits)
+                    or any(type(value) is not int or not 0 <= value <= limit
+                           for value, limit in zip(settlement, limits))
+                    or phase in (None, "capture", "residual", "seeds")):
+                raise ValueError("invalid prerequisite settlement budget")
+            offered_visits, offered_bytes, required_visits, required_bytes = settlement
+            if phase == "settlement":
+                consistent = (reason == "unsupported_field"
+                              or reason == "visit_limit" and required_visits > offered_visits
+                              or reason == "byte_limit" and required_visits <= offered_visits
+                              and required_bytes > offered_bytes)
+            else:
+                consistent = required_visits <= offered_visits and required_bytes <= offered_bytes
+            if not consistent:
+                raise ValueError("inconsistent prerequisite settlement budget")
+        if verb == "aquery" and isinstance(record, dict) and "prerequisite_capture_balances" in record:
+            keys.add("prerequisite_capture_balances")
+            _validate_prerequisite_balances(record)
         if verb == "aquery" and isinstance(record, dict) and "prerequisite_provider_membership" in record:
             keys.add("prerequisite_provider_membership")
             membership = record["prerequisite_provider_membership"]
@@ -558,7 +681,7 @@ def decode_omission_samples(stderr, verb):
             if isinstance(record, dict):
                 keys |= {
                     "proof_work", "late_rust_shape", "build_info_original_budget_causes",
-                    "terminal_shapes",
+                    "build_info_terminal_reference", "terminal_shapes",
                     *_CONFIGURED_PROVIDER_REFUSALS,
                 } & record.keys()
         if isinstance(record, dict) and "counts" in record:
@@ -567,6 +690,8 @@ def decode_omission_samples(stderr, verb):
                 keys.add("authored_blocker_groups")
                 if "map_each_depset_only" in record:
                     keys.add("map_each_depset_only")
+                if "rustc_mixed_file_shapes" in record:
+                    keys.add("rustc_mixed_file_shapes")
         if (not isinstance(record, dict) or set(record) != keys
                 or type(record.get("version")) is not int or record["version"] != 1
                 or record.get("verb") != verb or verb not in ("cquery", "aquery")):
@@ -613,6 +738,10 @@ def decode_omission_samples(stderr, verb):
                         or any(type(count) is not int or not 0 <= count <= total for count in causes)
                         or not any(causes) or sum(causes[:4]) > total or sum(causes[4:]) > total):
                     raise ValueError("invalid BuildInfo original budget causes")
+            if "build_info_terminal_reference" in record:
+                _validate_build_info_terminal_reference(
+                    record["build_info_terminal_reference"], record.get("build_info_refusals", {}),
+                )
         for row in samples:
             if (not isinstance(row.get("reason"), str)
                     or not re.fullmatch(r"[a-z][a-z0-9_]{0,47}", row["reason"])):
@@ -646,6 +775,15 @@ def decode_omission_samples(stderr, verb):
                         or type(mixed) is not int or not 0 <= mixed <= 8192
                         or sum(single) + mixed != sum(counts.values())):
                     raise ValueError("authored recipe blocker groups disagree with first counts")
+                if "rustc_mixed_file_shapes" in record:
+                    # Neither, evaluator only, raw only, both, evaluator-only
+                    # subset with a published mapped depset and no other shapes.
+                    shapes = record["rustc_mixed_file_shapes"]
+                    if (not isinstance(shapes, list) or len(shapes) != 5
+                            or any(type(n) is not int or not 0 <= n <= 8192 for n in shapes)
+                            or not 0 < sum(shapes[:4]) <= mixed
+                            or shapes[4] > shapes[1]):
+                        raise ValueError("invalid mixed Rustc File operand census")
                 if "map_each_depset_only" in record:
                     census = record["map_each_depset_only"]
                     expected = single[_AQUERY_AUTHORED_COUNT_KEYS.index("map_each_depset")]
@@ -1044,7 +1182,7 @@ def _validate_terminal_shapes(shapes, dep_other):
         if family not in shapes:
             continue
         row = shapes[family]
-        optional = {"other_refusals"} if family == "dep_info" else set()
+        optional = {"other_refusals", "depset_ordinal_causes"} if family == "dep_info" else set()
         if not isinstance(row, dict) or set(row) - optional != {
             "opened", "candidates", "attempted", "written", "work", "definitions",
         }:
@@ -1063,6 +1201,14 @@ def _validate_terminal_shapes(shapes, dep_other):
                     or any(type(count) is not int or count <= 0 for count in detail.values())
                     or sum(detail.values()) > min(attempted - written, dep_other)):
                 raise ValueError("invalid terminal DepInfo other refusals")
+        if "depset_ordinal_causes" in row:
+            causes = row["depset_ordinal_causes"]
+            total = row.get("other_refusals", {}).get("cc_info_depset_occurrence_limit", 0)
+            if (not isinstance(causes, dict)
+                    or set(causes) != {"legacy_full", "prefix_append_work", "prefix_append_index"}
+                    or any(type(count) is not int or not 0 <= count <= total for count in causes.values())
+                    or not 0 < sum(causes.values()) <= total):
+                raise ValueError("invalid terminal DepInfo depset ordinal causes")
         work = row["work"]
         if (not isinstance(work, list) or len(work) != 2
                 or any(type(count) is not int for count in work)):

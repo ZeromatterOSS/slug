@@ -12,6 +12,8 @@ use crate::CallableSourceAuthority;
 use crate::analysis_value::PublicationEqState;
 mod builder;
 mod callable_witness;
+#[doc(hidden)]
+pub use callable_witness::write_configured_callable_definition;
 mod capture_regions;
 mod closed_original;
 mod depset_backing;
@@ -63,6 +65,24 @@ pub use builder::PublishedValueArenaBuilder;
 pub use builder::RegionRootSlots;
 #[doc(hidden)]
 pub use builder::region_body_accounting::PublishedProjectionStorage;
+#[doc(hidden)]
+pub use closed_original::closed_original_graph_witness;
+#[doc(hidden)]
+pub use closed_original::closed_original_graph_with_bzl_callables;
+#[doc(hidden)]
+pub use closed_original::AuthoredFileDepset;
+#[doc(hidden)]
+pub use closed_original::closed_original_graph_with_file_depsets;
+#[doc(hidden)]
+pub use closed_original::ClosedRecipeWorkspace;
+#[doc(hidden)]
+pub use closed_original::locator::OriginalLocator;
+pub(crate) use closed_original::closed_original_graph_witness_at;
+pub use closed_original::observe_closed_original_graph_witness;
+pub use closed_original::observe_closed_original_graph_with_sealed_file_depsets;
+pub use closed_original::observe_compact_closed_original_graph_with_sealed_file_depsets;
+pub use closed_original::observe_compact_sealed_file_graph_with_bzl_callables;
+pub use closed_original::observe_compact_sealed_file_graph_with_configured_callables;
 pub use depset_backing::PublishedDepsetInput;
 pub use depset_backing::PublishedDepsetInputs;
 use depset_backing::PublishedDepsetRange;
@@ -71,18 +91,19 @@ use edge_backing::ArenaEdges;
 pub use edge_backing::PackedEdgeStorage;
 pub use edge_backing::PublishedEdges;
 #[doc(hidden)]
-pub use closed_original::closed_original_graph_witness;
+pub use equality::IndexedFrozenOrdinalTrial;
 #[doc(hidden)]
-pub use closed_original::closed_original_graph_with_bzl_callables;
+pub use equality::InheritedFrozenAliases;
 pub(crate) use equality::OriginalComparison;
 #[doc(hidden)]
-pub use equality::BorrowedFrozenKeyLookup;
 pub use equality::PreparedFrozenOrdinals;
+#[doc(hidden)]
 pub use equality::PreparedFrozenPrefixIndex;
 #[doc(hidden)]
 pub use equality::SealedOccurrenceOrdinal;
 #[doc(hidden)]
 pub use equality::SealedOccurrenceResolver;
+pub use equality::BorrowedFrozenKeyLookup;
 #[doc(hidden)]
 pub use equality::SourceFrozenOrdinalFrame;
 pub use ids::*;
@@ -226,10 +247,28 @@ impl std::error::Error for PublishedValueError {
         }
     }
 }
+/// Cursor position after a refused original-occurrence debit.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct OriginalReplayProgress {
+    pub next_row: usize,
+    pub requested_row: usize,
+    /// Only an append-only payload reports this count without scanning.
+    pub materialized: Option<usize>,
+    /// Static code for the exact charge that refused.
+    pub codec: Option<&'static str>,
+}
+
 /// Paid phase-local replay of omitted frozen occurrences in one arena.
 /// The cursor owns the arena that guards its values.
 #[doc(hidden)]
 pub trait PublishedOccurrencePrefix: Send + Sync {
+    /// Bounded diagnostic for a refused prefix, when the owner can supply it.
+    #[doc(hidden)]
+    fn refused_replay_progress(&self, _value: &PublishedValueRef) -> Option<OriginalReplayProgress> {
+        None
+    }
+
     /// Return the omitted slot only if its exact carrier prefix already completed.
     fn resolved_omitted_occurrence(&self, _value: &PublishedValueRef) -> Option<NonZeroUsize> {
         None
@@ -249,6 +288,15 @@ pub trait PublishedOccurrencePrefix: Send + Sync {
         value: &PublishedValueRef,
         charge_work: &mut dyn FnMut(usize) -> Result<(), PublishedValueError>,
     ) -> Result<NonZeroUsize, PublishedValueError>;
+
+    #[doc(hidden)]
+    fn omitted_occurrence_with_codec(
+        &mut self,
+        value: &PublishedValueRef,
+        charge_work: &mut dyn FnMut(usize, &'static str) -> Result<(), PublishedValueError>,
+    ) -> Result<NonZeroUsize, PublishedValueError> {
+        self.omitted_occurrence(value, &mut |work| charge_work(work, "prefix_replay"))
+    }
 }
 
 pub trait PublishedOriginalBinding: Any + fmt::Debug + Send + Sync {
@@ -273,6 +321,18 @@ pub trait PublishedOriginalBinding: Any + fmt::Debug + Send + Sync {
         _admit: &mut dyn FnMut(usize, usize) -> Result<(), PublishedValueError>,
     ) -> Result<Option<Box<dyn PublishedOccurrencePrefix>>, PublishedValueError> {
         Ok(None)
+    }
+
+    /// A closed-original witness may admit a different cursor within its
+    /// local work and retained byte allowance.
+    #[doc(hidden)]
+    fn occurrence_prefix_for_closed_witness(
+        &self,
+        arena: &PublishedValueArena,
+        _available: [usize; 2],
+        admit: &mut dyn FnMut(usize, usize) -> Result<(), PublishedValueError>,
+    ) -> Result<Option<Box<dyn PublishedOccurrencePrefix>>, PublishedValueError> {
+        self.occurrence_prefix(arena, admit)
     }
 
     /// Peak temporary plus output bytes for one dense occurrence decode.

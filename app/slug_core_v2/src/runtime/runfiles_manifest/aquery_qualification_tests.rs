@@ -572,6 +572,9 @@ fn compare_installed_edges(
                     .as_bool()
                     .expect("inspect_pinned_cargo_provider_join must be a boolean")
             });
+    let inspect_cache_owner = fixture
+        .get("inspect_cache_rustc_owner")
+        .and_then(serde_json::Value::as_bool) == Some(true);
     let crate_root = fixture
         .get("rustc_crate_root")
         .map(rustc_crate_root::Fixture::read)
@@ -691,7 +694,7 @@ fn compare_installed_edges(
     let mut rustc_inputs = None;
     let slug_graph = slug_edges::collect_slug_edges_with_roles(
         evaluation, bootstrap.then_some(&mut slug_tokens),
-        request.as_ref().ok().map(|request| (request.ordinal, &mut rustc_inputs)),
+        request.as_ref().ok().map(|request| (request.ordinal(), &mut rustc_inputs)),
     ).unwrap();
     assert!(
         slug_graph.has_owner(ROOT_OWNER),
@@ -794,6 +797,7 @@ fn compare_installed_edges(
     });
     let mut family_rendered = false;
     let mut wrapper_observed = Err("rustc_wrapper_existing_terminal_unavailable");
+    let mut cache_owner = serde_json::Value::Null;
     let mut stage1_cache_projection = None;
     if let Some(capture) = bazel_dirnames {
         let proof = (|| {
@@ -805,21 +809,50 @@ fn compare_installed_edges(
             }
             let request = request?;
             let input_roles = rustc_inputs.as_deref().ok_or("rustc_dirname_slug_input_role")?;
+            use crate::runtime::aquery_receipt::CargoCallbackProbe;
+            use crate::runtime::aquery_receipt::check_cargo_callback_for_test;
+
+            let cargo = pinned_cargo_action(evaluation).ok();
+            let expected_callback = cargo.and_then(|(ordinal, action)| {
+                let (_, (callback, _)) =
+                    check_cargo_callback_for_test(evaluation, action, ordinal).ok()?;
+                Some((ordinal, callback.ok()?.witness))
+            });
+            let mut cargo_probe = cargo.map(|(ordinal, _)| CargoCallbackProbe::new(ordinal));
             let mut slug = Err("rustc_dirname_render_unavailable");
             let wrapper = wrapper_request.as_ref().and_then(|request| request.as_ref().ok().copied())
                 .map(|request| (request, &mut wrapper_observed));
+            let owner_probe = if inspect_cache_owner && bootstrap {
+                Some((rustc_crate_root::pinned_cache_owner_scope(evaluation), &mut cache_owner))
+            } else {
+                None
+            };
             let family=family_comparison.as_ref().and_then(|value|value.as_ref().ok())
                 .map(|observer| -> std::rc::Rc<std::cell::RefCell<dyn crate::runtime::aquery_receipt::FamilyCommandObserver + '_>> { observer.clone() });
-            family_rendered=family.is_some();
-            let rendered = root_terminal.observe(accepted.terminal().render_terminal_with_family(
-                None,
-                Some((request, &mut slug)),
-                wrapper,
-                family,
-            ));
-            if rendered.is_err() && family_rendered {family_comparison=Some(Err("family_command_render_unavailable"));}
-            let (stdout, stderr) = rendered.map_err(|_| "rustc_dirname_render_unavailable")?;
-            drop(stdout);
+            family_rendered = family.is_some();
+            let rendered = root_terminal
+                .observe(accepted.terminal().render_terminal_with_family(
+                    cargo_probe.as_mut(),
+                    Some((request, &mut slug)),
+                    owner_probe,
+                    wrapper,
+                    family,
+                ))
+                .map(|(_, stderr)| stderr);
+            if rendered.is_err() && family_rendered {
+                family_comparison = Some(Err("family_command_render_unavailable"));
+            }
+            report["selected_aquery_terminal"] =
+                cargo_build_script_qualification::paired_terminal_diagnostics(
+                    evaluation,
+                    rendered.as_deref().ok(),
+                    expected_callback,
+                    cargo_probe.as_ref(),
+                    request.ordinal(),
+                    #[cfg(feature = "native-probe-observer")]
+                    cargo.map(|(_, action)| action),
+                );
+            let stderr = rendered.map_err(|_| "rustc_dirname_render_unavailable")?;
             if inspect_parameter_execution_link {
                 stage1_cache_projection = Some(cache_rustc_stage1_projection_packet(&stderr));
             }
@@ -827,7 +860,7 @@ fn compare_installed_edges(
             report["rustc_dirname_slug_local"] = slug.report;
             rustc_dirname_pair::compare(
                 evaluation, &bazel_graph, &slug_graph, &counterparts,
-                &bazel, request.ordinal, input_roles, &slug.contributors?,
+                &bazel, request.ordinal(), input_roles, &slug.contributors?,
             )
         })();
         report["rustc_dirname_pair"] = proof.unwrap_or_else(|reason|
@@ -842,6 +875,7 @@ fn compare_installed_edges(
             .map(|observer| -> std::rc::Rc<std::cell::RefCell<dyn crate::runtime::aquery_receipt::FamilyCommandObserver + '_>> { observer.clone() });
         family_rendered=family.is_some();
         match root_terminal.observe(accepted.terminal().render_terminal_with_family(
+            None,
             None,
             None,
             Some((*wrapper, &mut wrapper_observed)),
@@ -864,6 +898,7 @@ fn compare_installed_edges(
             let observer: std::rc::Rc<std::cell::RefCell<dyn crate::runtime::aquery_receipt::FamilyCommandObserver + '_>> = observer.clone();
             if root_terminal
                 .observe(accepted.terminal().render_terminal_with_family(
+                    None,
                     None,
                     None,
                     None,
@@ -937,7 +972,7 @@ fn compare_installed_edges(
                 let result = (|| {
                     let request = rustc_crate_root::pinned_cache_mapper_pair_request(evaluation)?.with_contributor_words();
                     let mut observed = Err("rustc_cache_contributor_render");
-                    drop(accepted.terminal().render_terminal_inner(None, Some((request, &mut observed)), None)
+                    drop(accepted.terminal().render_terminal_inner(None, Some((request, &mut observed)), None, None)
                         .map_err(|_| "rustc_cache_contributor_render")?);
                     observed
                 })();
@@ -966,6 +1001,9 @@ fn compare_installed_edges(
         if let Some(stdlib) = proof.as_object_mut().and_then(|row| row.remove("stdlib_search")) {
             report["cache_rustc_stdlib_search"] = stdlib;
         }
+        if let Some(registration) = proof.as_object_mut().and_then(|row| row.remove("bound_source_graph")) {
+            report["cache_rustc_bound_source_graph"] = registration;
+        }
         if let Some(grammar) = proof.as_object_mut().and_then(|row| row.remove("logical_open_grammar")) {
             report["cache_rustc_open_word_grammar"] = grammar;
         }
@@ -982,6 +1020,36 @@ fn compare_installed_edges(
                 .unwrap_or_else(|| serde_json::json!({"matched": false, "reason": contributor_status.and_then(Result::err).unwrap_or("rustc_cache_contributor_pair")}));
         }
         report["cache_rustc_wrapper_arg_files"] = proof;
+    }
+    if inspect_cache_owner {
+        use serde_json::json;
+
+        let terminal = &report["selected_aquery_terminal"];
+        let paired = &report["rustc_dirname_pair"];
+        report["cache_rustc_toolchains"] = if !bootstrap || paired["matched"].as_bool() != Some(true) {
+            json!({"status": "open", "reason": "paired_dirname"})
+        } else if terminal["status"] != "observed"
+            || terminal["cargo_callback"]["matched"].as_bool() != Some(true)
+            || terminal["build_membership"]["matched"].as_bool() != Some(true)
+            || terminal["rustc_dirname_binding"]["matched"].as_bool() != Some(true)
+            || terminal["rustc_dirname_binding"]["ordinal"] != paired["slug_action"]
+        {
+            json!({"status": "open", "reason": "terminal_prerequisites"})
+        } else if cache_owner["scope"] != "retained_owner_publication"
+            || cache_owner["actions"] != json!(["rustc", "symlink"])
+            || !cache_owner["toolchains"].as_array().is_some_and(|rows| rows.len() == 2)
+        {
+            json!({"status": "open", "reason": "owner_observation"})
+        } else {
+            json!({
+                "status": "observed",
+                "scope": "retained_action_toolchains",
+                "declarations_sha256": cache_owner["declarations_sha256"].take(),
+                "first_ordinal": cache_owner["first_ordinal"].take(),
+                "rustc_ordinal": cache_owner["rustc_ordinal"].take(),
+                "toolchains": cache_owner["toolchains"].take(),
+            })
+        };
     }
     if inspect_parameter_execution_link && report.get("cache_rustc_parameter_execution_link").is_none() {
         report["cache_rustc_parameter_execution_link"] = serde_json::json!({

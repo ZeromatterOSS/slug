@@ -10,6 +10,7 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use compact_str::CompactString;
+use slug_build_api_v2::AnalysisValue;
 use slug_build_api_v2::AnalysisValueType;
 use slug_build_api_v2::published_value::ArenaFileRows;
 use slug_build_api_v2::published_value::PublishedArenaIdentity;
@@ -34,6 +35,7 @@ use slug_loading_v2::provider::StarlarkDepsetSuccessorGen;
 use starlark::values::FrozenHeap;
 use starlark::values::FrozenValue;
 use starlark::values::OwnedFrozenValue;
+use starlark::values::Value;
 use starlark::values::ValueLike;
 use starlark::values::tuple::TupleRef;
 use starlark_map::unordered_map::UnorderedMap;
@@ -1072,7 +1074,16 @@ impl PublishedOriginalBinding for StarlarkPublishedOriginals {
         arena: &PublishedValueArena,
         admit: &mut dyn FnMut(usize, usize) -> Result<(), PublishedValueError>,
     ) -> Result<Option<Box<dyn PublishedOccurrencePrefix>>, PublishedValueError> {
-        original_roots::ReceiptOccurrencePrefix::admit(arena, self, admit)
+        original_roots::ReceiptOccurrencePrefix::admit(arena, self, None, admit)
+    }
+
+    fn occurrence_prefix_for_closed_witness(
+        &self,
+        arena: &PublishedValueArena,
+        available: [usize; 2],
+        admit: &mut dyn FnMut(usize, usize) -> Result<(), PublishedValueError>,
+    ) -> Result<Option<Box<dyn PublishedOccurrencePrefix>>, PublishedValueError> {
+        original_roots::ReceiptOccurrencePrefix::admit(arena, self, Some(available), admit)
     }
 
     fn occurrence_decode_peak_bytes(&self) -> Option<usize> {
@@ -1110,11 +1121,14 @@ impl PublishedOriginalBinding for StarlarkPublishedOriginals {
     }
 }
 
-/// Ordered File occurrences joined to their exact retained native storage.
+/// Test-only census of the actual frozen occurrences of a small direct File depset.
+/// Row slots record File class, descriptor leader, frozen leader, anchored and
+/// identical typed storage. Neither leader is a shared receipt ordinal.
 pub struct ReceiptDirectFileOccurrences {
+    pub route: u8,
     pub work: usize,
     pub count: usize,
-    pub descriptor_leaders: [u8; 8],
+    pub slots: [[u8; 5]; 8],
     frozen_keys: [NonZeroUsize; 9],
     native_leaders: [u8; 8],
 }
@@ -1133,6 +1147,16 @@ impl ReceiptDirectFileOccurrences {
     pub const WORK_LIMIT: usize = 1024;
 }
 
+#[cfg(any(test, feature = "native-probe-observer"))]
+pub fn receipt_direct_file_occurrences(
+    provider: &PublishedValueRef,
+    field: &str,
+    wrapper: &PublishedValueRef,
+) -> Result<Option<ReceiptDirectFileOccurrences>, PublishedValueError> {
+    let mut work = ReceiptDirectFileOccurrences::WORK_LIMIT;
+    direct_file_occurrences(provider, field, wrapper, None, &mut work)
+}
+
 /// Join an authenticated frozen provider field to the exact ordered native
 /// direct File row already admitted from that provider's projection.
 pub fn verified_direct_file_occurrences(
@@ -1145,8 +1169,8 @@ pub fn verified_direct_file_occurrences(
     verified_direct_file_occurrences_with_work(provider, field, wrapper, projected, &mut work)
 }
 
-/// Spend actual verifier work, including any partial proof on refusal, within
-/// the original local ceiling and the caller's live allowance.
+/// Spend actual direct File verifier work on every outcome, while preserving
+/// its original local ceiling even when the caller has a smaller allowance.
 #[doc(hidden)]
 pub fn verified_direct_file_occurrences_with_work(
     provider: &PublishedValueRef,
@@ -1155,46 +1179,734 @@ pub fn verified_direct_file_occurrences_with_work(
     projected: &slug_build_api_v2::AnalysisDepset,
     work: &mut usize,
 ) -> Result<Option<ReceiptDirectFileOccurrences>, PublishedValueError> {
+    direct_file_occurrences(provider, field, wrapper, Some(projected), work)
+}
+
+fn captured_frozen_anchor(value: &PublishedValueRef) -> Option<OwnedFrozenValue> {
+    let binding = value.arena().originals().as_any().downcast_ref::<StarlarkPublishedOriginals>()?;
+    let anchor = binding.layout.anchor_index(value.original_slot()?.index())?;
+    Some(binding.owned_anchor(anchor))
+}
+
+fn captured_frozen_provider_child(
+    provider: &PublishedValueRef,
+    anchor: &OwnedFrozenValue,
+    field: PublishedEdge,
+    charge: &mut impl FnMut(usize, usize) -> Result<(), ReplayError>,
+) -> Result<FrozenValue, ReplayError> {
+    let mut found = None;
+    original_roots::visit_children(
+        provider.arena(),
+        provider.node(),
+        anchor.value(),
+        charge,
+        |edge, value, _| {
+            if edge == field {
+                let value = value.unpack_frozen().ok_or("non-frozen provider child")?;
+                if found.is_some_and(|prior: FrozenValue| prior.occurrence_key() != value.occurrence_key()) {
+                    return Err("conflicting frozen provider child".into());
+                }
+                found = Some(value);
+            }
+            Ok(())
+        },
+    )?;
+    found.ok_or_else(|| "missing frozen provider child".to_owned().into())
+}
+
+const STRING_DICTIONARY_KEYS: usize = 15;
+
+/// Checked raw keys for a frozen string dictionary and its ordered members.
+/// The borrowed provider must remain owned while these keys are used.
+pub struct ReceiptStringDictionaryOccurrences {
+    keys: [NonZeroUsize; STRING_DICTIONARY_KEYS],
+    len: usize,
+}
+
+impl ReceiptStringDictionaryOccurrences {
+    pub const CAPACITY: usize = STRING_DICTIONARY_KEYS;
+    pub const CONTROL_BYTES: usize = 2 * std::mem::size_of::<Self>()
+        + std::mem::size_of::<[Option<PublishedValueRef>; STRING_DICTIONARY_KEYS]>()
+        + std::mem::size_of::<OwnedFrozenValue>()
+        + std::mem::size_of::<[usize; 32]>();
+
+    pub fn keys(&self) -> &[NonZeroUsize] {
+        &self.keys[..self.len]
+    }
+}
+
+/// Borrow the frozen provider's exact named dictionary, and check that each
+/// raw key and value still matches its ordered published descriptor.
+pub fn verified_string_dictionary_occurrences(
+    provider: &PublishedValueRef,
+    field_name: &str,
+    original: &PublishedValueRef,
+    work: &mut usize,
+) -> Result<Option<ReceiptStringDictionaryOccurrences>, PublishedValueError> {
+    use slug_build_api_v2::published_value::PublishedScalar;
+    use starlark::eval::ExecutionLimit;
+
+    const INVALID: PublishedValueError = PublishedValueError::Invalid("frozen string dictionary field");
+    const WORK: PublishedValueError = PublishedValueError::Limit("frozen string dictionary work");
+    let PublishedNode::Provider(row) = provider.node() else {
+        return Err(INVALID);
+    };
+    let PublishedNode::Dictionary(range) = original.node() else {
+        return Ok(None);
+    };
+    let edges = original.arena().edges(*range)?;
+    if row.names.len() > 32 || edges.len() >= ReceiptStringDictionaryOccurrences::CAPACITY {
+        return Ok(None);
+    }
+    let mut charge = |visits: usize, _| {
+        *work = work.checked_sub(visits).ok_or(ExecutionLimit::Work)?;
+        Ok(())
+    };
+    let map_replay = |error| match error {
+        ReplayError::Limit(_) => WORK,
+        ReplayError::Invalid(_) => INVALID,
+    };
+    charge(1 + row.names.len(), 0).map_err(map_replay)?;
+    let slot = row.names.field_index(field_name).ok_or(INVALID)?;
+    let edge = provider.arena().edges(row.values)?.get(slot).ok_or(INVALID)?;
+    if !provider.arena().resolve(edge)?.same_original(original) {
+        return Err(INVALID);
+    }
+    let Some(anchor) = captured_frozen_anchor(provider) else {
+        return Ok(None);
+    };
+    let raw = captured_frozen_provider_child(provider, &anchor, edge, &mut charge).map_err(map_replay)?;
+    let check_anchor = |node: &PublishedValueRef, key| {
+        !node.original_slot().and_then(|slot| node.arena().originals().anchored_occurrence(slot))
+            .is_some_and(|anchor| anchor != key)
+    };
+    let key = raw.occurrence_key();
+    if original.original_slot().is_none() || !check_anchor(original, key) {
+        return Err(INVALID);
+    }
+    let mut result = ReceiptStringDictionaryOccurrences {
+        keys: [key; ReceiptStringDictionaryOccurrences::CAPACITY],
+        len: 1,
+    };
+    for edge in edges.iter() {
+        charge(1, 0).map_err(map_replay)?;
+        let child = original.arena().resolve(edge)?;
+        let PublishedNode::Leaf(leaf) = child.node() else {
+            return Ok(None);
+        };
+        let Some(PublishedScalar::String(text)) = leaf.scalar() else {
+            return Ok(None);
+        };
+        charge(text.len(), 0).map_err(map_replay)?;
+    }
+    // One exact descriptor occurrence must still borrow one raw object.
+    let rows = edges.len();
+    charge(rows * rows.saturating_sub(1) / 2, 0).map_err(map_replay)?;
+    let mut members: [Option<PublishedValueRef>; STRING_DICTIONARY_KEYS] =
+        std::array::from_fn(|_| None);
+    original_roots::visit_children(
+        original.arena(),
+        original.node(),
+        raw.to_value(),
+        &mut charge,
+        |edge, value, _| {
+            let child = original.arena().resolve(edge).map_err(|error| error.to_string())?;
+            let PublishedNode::Leaf(leaf) = child.node() else {
+                return Err("non-scalar frozen dictionary member".into());
+            };
+            let Some(PublishedScalar::String(expected)) = leaf.scalar() else {
+                return Err("non-string frozen dictionary member".into());
+            };
+            let text = value.unpack_str().ok_or("non-string raw dictionary member")?;
+            if expected.len() != text.len() {
+                return Err("changed frozen dictionary member length".into());
+            }
+            let key = value.unpack_frozen().ok_or("non-frozen dictionary member")?.occurrence_key();
+            if child.original_slot().is_none() || !check_anchor(&child, key) || expected != text {
+                return Err("changed frozen dictionary member".into());
+            }
+            let prior_count = result.len - 1;
+            for (prior, &prior_key) in members[..prior_count].iter().zip(&result.keys[1..result.len]) {
+                if prior.as_ref().is_some_and(|prior| prior.same_original(&child)) && prior_key != key {
+                    return Err("changed frozen dictionary member alias".into());
+                }
+            }
+            let next = result.keys.get_mut(result.len).ok_or("frozen dictionary member limit")?;
+            *next = key;
+            members[prior_count] = Some(child);
+            result.len += 1;
+            Ok(())
+        },
+    ).map_err(map_replay)?;
+    if result.len != edges.len() + 1 {
+        return Err(INVALID);
+    }
+    Ok(Some(result))
+}
+
+/// Temporary controls for a borrowed dictionary walk. No member table is kept.
+#[doc(hidden)]
+pub const STREAMED_STRING_DICTIONARY_OCCURRENCE_BYTES: usize =
+    std::mem::size_of::<OwnedFrozenValue>()
+        + std::mem::size_of::<starlark::values::dict::DictRef<'static>>()
+        + 2 * std::mem::size_of::<slug_build_api_v2::published_value::PublishedEdges<'static>>()
+        + 3 * std::mem::size_of::<PublishedValueRef>()
+        + std::mem::size_of::<[usize; 32]>();
+const _: () = assert!(
+    STREAMED_STRING_DICTIONARY_OCCURRENCE_BYTES
+        <= ReceiptStringDictionaryOccurrences::CONTROL_BYTES
+);
+
+/// Visit the frozen wrapper followed by its exact ordered key/value occurrences.
+///
+/// `Ok(false)` supplies no occurrences. The callback can have seen a prefix on
+/// error, so all callback effects must remain provisional until `Ok(true)`.
+/// The provider and its original heap stay borrowed throughout the walk.
+#[doc(hidden)]
+pub fn visit_verified_string_dictionary_occurrences(
+    provider: &PublishedValueRef,
+    field_name: &str,
+    original: &PublishedValueRef,
+    work: &mut usize,
+    mut visit: impl FnMut(
+        &PublishedValueRef,
+        NonZeroUsize,
+        &mut usize,
+    ) -> Result<(), PublishedValueError>,
+) -> Result<bool, PublishedValueError> {
+    use slug_build_api_v2::published_value::PublishedScalar;
+    use starlark::eval::ExecutionLimit;
+    use starlark::values::dict::DictRef;
+
+    const INVALID: PublishedValueError =
+        PublishedValueError::Invalid("frozen string dictionary field");
+    const WORK: PublishedValueError = PublishedValueError::Limit("frozen string dictionary work");
+    const UNSUPPORTED: PublishedValueError =
+        PublishedValueError::Unsupported("frozen string dictionary member");
+    let spend = |work: &mut usize, visits| {
+        *work = work.checked_sub(visits).ok_or(WORK)?;
+        Ok::<(), PublishedValueError>(())
+    };
+    let anchored = |value: &PublishedValueRef, key| {
+        value.original_slot().is_some_and(|slot| {
+            value
+                .arena()
+                .originals()
+                .anchored_occurrence(slot)
+                .is_none_or(|prior| prior == key)
+        })
+    };
+    let PublishedNode::Provider(row) = provider.node() else {
+        return Err(INVALID);
+    };
+    let PublishedNode::Dictionary(range) = original.node() else {
+        return Ok(false);
+    };
+    if row.names.len() > 32 {
+        return Ok(false);
+    }
+    spend(work, 1 + row.names.len())?;
+    let slot = row.names.field_index(field_name).ok_or(INVALID)?;
+    let edge = provider
+        .arena()
+        .edges(row.values)?
+        .get(slot)
+        .ok_or(INVALID)?;
+    if !provider.arena().resolve(edge)?.same_original(original) {
+        return Err(INVALID);
+    }
+    let Some(anchor) = captured_frozen_anchor(provider) else {
+        return Ok(false);
+    };
+    let raw = captured_frozen_provider_child(provider, &anchor, edge, &mut |visits, _| {
+        spend(work, visits).map_err(|_| ExecutionLimit::Work.into())
+    })
+    .map_err(|error| match error {
+        ReplayError::Limit(_) => WORK,
+        ReplayError::Invalid(_) => INVALID,
+    })?;
+    let wrapper = raw.occurrence_key();
+    if !anchored(original, wrapper) {
+        return Err(INVALID);
+    }
+    let dict = DictRef::from_value(raw.to_value()).ok_or(INVALID)?;
+    let arena = original.arena();
+    let edges = arena.edges(*range)?;
+    if dict.len().checked_mul(2) != Some(edges.len()) {
+        return Err(INVALID);
+    }
+    spend(work, edges.len().checked_add(1).ok_or(WORK)?)?;
+    let members = || dict.iter().flat_map(|(key, value)| [key, value]);
+    visit(original, wrapper, work)?;
+    for (position, (edge, member)) in edges.iter().zip(members()).enumerate() {
+        let child = arena.resolve(edge)?;
+        let PublishedNode::Leaf(leaf) = child.node() else {
+            return Err(UNSUPPORTED);
+        };
+        let Some(PublishedScalar::String(expected)) = leaf.scalar() else {
+            return Err(UNSUPPORTED);
+        };
+        let text = member.unpack_str().ok_or(INVALID)?;
+        let key = member.unpack_frozen().ok_or(INVALID)?.occurrence_key();
+        if text.len() != expected.len() || !anchored(&child, key) {
+            return Err(INVALID);
+        }
+
+        // Replay the ordered immutable prefix in place. A matching pair was
+        // already checked for text and for conflicts with every earlier row.
+        let mut repeated = false;
+        for (prior, prior_raw) in edges.iter().zip(members()).take(position) {
+            spend(work, 1)?;
+            if arena.resolve(prior)?.same_original(&child) {
+                if prior_raw.unpack_frozen().ok_or(INVALID)?.occurrence_key() != key {
+                    return Err(INVALID);
+                }
+                repeated = true;
+                break;
+            }
+        }
+        if !repeated {
+            spend(work, text.len())?;
+            if text != expected {
+                return Err(INVALID);
+            }
+        }
+        visit(&child, key, work)?;
+    }
+    Ok(true)
+}
+
+fn captured_frozen_file_field(
+    provider: &PublishedValueRef,
+    field_name: &str,
+    original: &PublishedValueRef,
+    work: &mut usize,
+    invalid: PublishedValueError,
+    work_limit: PublishedValueError,
+) -> Result<Option<(OwnedFrozenValue, FrozenValue)>, PublishedValueError> {
+    use starlark::eval::ExecutionLimit;
+
+    let PublishedNode::Provider(row) = provider.node() else {
+        return Err(invalid);
+    };
+    if row.names.len() > 32 {
+        return Ok(None);
+    }
+    *work = work
+        .checked_sub(1 + row.names.len())
+        .ok_or_else(|| work_limit.clone())?;
+    let slot = row
+        .names
+        .field_index(field_name)
+        .ok_or_else(|| invalid.clone())?;
+    let edge = provider
+        .arena()
+        .edges(row.values)?
+        .get(slot)
+        .ok_or_else(|| invalid.clone())?;
+    if !provider.arena().resolve(edge)?.same_original(original) {
+        return Err(invalid);
+    }
+    let Some(anchor) = captured_frozen_anchor(provider) else {
+        return Ok(None);
+    };
+    let raw = captured_frozen_provider_child(provider, &anchor, edge, &mut |visits, _| {
+        *work = work.checked_sub(visits).ok_or(ExecutionLimit::Work)?;
+        Ok(())
+    })
+    .map_err(|error| match error {
+        ReplayError::Limit(_) => work_limit,
+        ReplayError::Invalid(_) => invalid,
+    })?;
+    Ok(Some((anchor, raw)))
+}
+
+/// Temporary controls for a borrowed File list walk with no member table.
+#[doc(hidden)]
+pub const STREAMED_FILE_LIST_OCCURRENCE_BYTES: usize =
+    std::mem::size_of::<OwnedFrozenValue>()
+        + 2 * std::mem::size_of::<slug_build_api_v2::published_value::PublishedEdges<'static>>()
+        + 3 * std::mem::size_of::<PublishedValueRef>()
+        + std::mem::size_of::<FrozenFileMember<'static>>()
+        + std::mem::size_of::<[usize; 32]>();
+
+/// Visit the exact frozen List wrapper and each regular File in authored order.
+///
+/// Missing original authority returns `Ok(false)` before the first callback.
+/// The owned provider and projected field must outlive every use of the keys.
+/// The caller keeps callback effects provisional until the visitor succeeds.
+#[doc(hidden)]
+pub fn visit_verified_file_list_occurrences(
+    provider: &PublishedValueRef,
+    field_name: &str,
+    projected: &AnalysisValue,
+    work: &mut usize,
+    mut visit: impl FnMut(
+        &PublishedValueRef,
+        NonZeroUsize,
+        &mut usize,
+    ) -> Result<(), PublishedValueError>,
+) -> Result<bool, PublishedValueError> {
+    use slug_build_api_v2::AnalysisValueKind;
+    use starlark::values::list::ListRef;
+
+    const INVALID: PublishedValueError = PublishedValueError::Invalid("frozen File list field");
+    const WORK: PublishedValueError = PublishedValueError::Limit("frozen File list work");
+    const UNSUPPORTED: PublishedValueError =
+        PublishedValueError::Unsupported("frozen File list member");
+    let spend = |work: &mut usize, visits| {
+        *work = work.checked_sub(visits).ok_or(WORK)?;
+        Ok::<(), PublishedValueError>(())
+    };
+    let (Some(original), AnalysisValueKind::List(projected)) =
+        (projected.original_origin(), projected.kind())
+    else {
+        return Ok(false);
+    };
+    let PublishedNode::List(range) = original.node() else {
+        return Err(INVALID);
+    };
+    let Some((_anchor, raw)) = captured_frozen_file_field(
+        provider, field_name, original, work, INVALID, WORK,
+    )? else {
+        return Ok(false);
+    };
+    let wrapper = raw.occurrence_key();
+    let wrapper_slot = original.original_slot().ok_or(INVALID)?;
+    let arena = original.arena();
+    if arena
+        .originals()
+        .anchored_occurrence(wrapper_slot)
+        .is_some_and(|key| key != wrapper)
+    {
+        return Err(INVALID);
+    }
+    let edges = arena.edges(*range)?;
+    let members = ListRef::from_value(raw.to_value())
+        .ok_or(INVALID)?
+        .content();
+    if members.len() != edges.len() || members.len() != projected.len() {
+        return Err(INVALID);
+    }
+    spend(work, members.len().checked_add(1).ok_or(WORK)?)?;
+    visit(original, wrapper, work)?;
+    for (position, ((edge, &raw_file), expected)) in
+        edges.iter().zip(members).zip(projected).enumerate()
+    {
+        let descriptor = arena.resolve(edge)?;
+        let member = frozen_file_member(&descriptor, raw_file)?;
+        if member.class > 1 {
+            return Err(UNSUPPORTED);
+        }
+        if !member.raw_matches
+            || !member.native.shares_storage_with(expected)
+            || expected
+                .original_origin()
+                .is_some_and(|prior| !prior.same_original(&descriptor))
+        {
+            return Err(INVALID);
+        }
+        if !member.anchored {
+            // Earlier accepted occurrences of this descriptor must use the
+            // same raw key. Resolved edges also cover imported descriptor aliases.
+            for (index, &prior_raw) in members[..position].iter().enumerate() {
+                spend(work, 1)?;
+                let prior = arena.resolve(edges.get(index).ok_or(INVALID)?)?;
+                if prior.same_original(&descriptor) {
+                    if prior_raw.unpack_frozen().ok_or(INVALID)?.occurrence_key() != member.key {
+                        return Err(INVALID);
+                    }
+                    break;
+                }
+            }
+        }
+        visit(&descriptor, member.key, work)?;
+    }
+    Ok(true)
+}
+
+struct FrozenFileMember<'a> {
+    native: &'a AnalysisValue,
+    key: NonZeroUsize,
+    class: u8,
+    anchored: bool,
+    raw_matches: bool,
+}
+
+fn frozen_file_member<'a>(
+    descriptor: &'a PublishedValueRef,
+    value: Value<'_>,
+) -> Result<FrozenFileMember<'a>, PublishedValueError> {
+    use slug_build_api_v2::ActionOutputKind;
+    use slug_build_api_v2::AnalysisArtifact;
+    use slug_loading_v2::subrule_invocation::AnalysisArtifactValue;
+
+    const INVALID: PublishedValueError = PublishedValueError::Invalid("frozen File occurrence");
+    let file = AnalysisArtifactValue::from_starlark(value).ok_or(INVALID)?;
+    let key = value.unpack_frozen().ok_or(INVALID)?.occurrence_key();
+    let native = match descriptor.node() {
+        PublishedNode::SourceArtifact(file) => descriptor.arena().source_artifact(file)?,
+        PublishedNode::Native(atom) if atom.value().value_type() == AnalysisValueType::Artifact => {
+            atom.value()
+        }
+        _ => return Err(INVALID),
+    };
+    let class = match file.artifact() {
+        AnalysisArtifact::Source(_) => 0,
+        AnalysisArtifact::Derived { output, .. } => match output.kind() {
+            ActionOutputKind::File => 1,
+            ActionOutputKind::Directory => 2,
+            _ => 3,
+        },
+        AnalysisArtifact::WorkspaceStatus(_) => 3,
+    };
+    let slot = descriptor.original_slot().ok_or(INVALID)?;
+    let anchored = descriptor.arena().originals().anchored_occurrence(slot);
+    if anchored.is_some_and(|prior| prior != key) {
+        return Err(INVALID);
+    }
+    Ok(FrozenFileMember {
+        native,
+        key,
+        class,
+        anchored: anchored.is_some(),
+        raw_matches: native.shares_storage_with(file.analysis_value()),
+    })
+}
+
+/// Kind and size in the authored frozen walk. A set is emitted before its
+/// ordered successors, so a sink can retain the full topology in a digest.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FrozenFileDepsetPart {
+    Set(usize),
+    File,
+}
+
+struct FileDepsetFrame {
+    original: PublishedValueRef,
+    raw: FrozenValue,
+    next: usize,
+    count: usize,
+}
+
+const FILE_DEPSET_CONTROL_BYTES: usize = std::mem::size_of::<OwnedFrozenValue>()
+    + std::mem::size_of::<Vec<FileDepsetFrame>>()
+    + 3 * std::mem::size_of::<PublishedValueRef>()
+    + std::mem::size_of::<original_roots::FrozenDepsetChildren<'static, 'static>>()
+    + std::mem::size_of::<FrozenFileMember<'static>>()
+    + std::mem::size_of::<[usize; 32]>();
+
+/// Borrow one exact named frozen File depset. The attached projection already
+/// validated the typed native DAG, including a lawful order rewrap whose native
+/// successor view elides the wrapper. Walk the explicit frozen edges here.
+///
+/// `resolved` supplies an already-authenticated descriptor slot, without
+/// replaying or creating its raw binding. Every occurrence is checked against
+/// that authority or its frozen anchor before it reaches `visit`. Effects of
+/// `visit` must remain provisional until this function and the consumer's
+/// enclosing writer both succeed. Raw keys never outlive their original owners.
+#[doc(hidden)]
+pub fn visit_verified_file_depset_occurrences<S>(
+    provider: &PublishedValueRef,
+    field_name: &str,
+    projected: &AnalysisValue,
+    work: &mut usize,
+    scratch_bytes: usize,
+    state: &mut S,
+    mut resolved: impl FnMut(
+        &S,
+        &PublishedValueRef,
+        &mut usize,
+    ) -> Result<Option<NonZeroUsize>, PublishedValueError>,
+    mut visit: impl FnMut(
+        &mut S,
+        &PublishedValueRef,
+        NonZeroUsize,
+        FrozenFileDepsetPart,
+        &mut usize,
+    ) -> Result<(), PublishedValueError>,
+) -> Result<bool, PublishedValueError> {
+    use original_roots::FrozenDepsetChildren;
+    use slug_build_api_v2::AnalysisArtifact;
+    use slug_build_api_v2::AnalysisValueKind;
+
+    const INVALID: PublishedValueError = PublishedValueError::Invalid("frozen File depset");
+    const UNRESOLVED: PublishedValueError =
+        PublishedValueError::Unsupported("unresolved frozen File depset occurrence");
+    const WORK: PublishedValueError = PublishedValueError::Limit("frozen File depset work");
+    const SCRATCH: PublishedValueError =
+        PublishedValueError::Limit("frozen File depset depth scratch");
+
+    let AnalysisValueKind::Depset(set) = projected.kind() else {
+        return Ok(false);
+    };
+    if !matches!(
+        set.element_type(),
+        AnalysisValueType::Artifact | AnalysisValueType::Empty
+    ) {
+        return Ok(false);
+    }
+    let original = projected.original_origin().ok_or(UNRESOLVED)?;
+    if !matches!(original.node(), PublishedNode::Depset(_)) {
+        return Err(UNRESOLVED);
+    }
+    let capacity = (scratch_bytes.saturating_sub(FILE_DEPSET_CONTROL_BYTES)
+        / std::mem::size_of::<FileDepsetFrame>())
+    .min(slug_build_api_v2::published_value::DEPTH_LIMIT);
+    if capacity == 0 {
+        return Err(SCRATCH);
+    }
+    let spend = |work: &mut usize, count| {
+        *work = work.checked_sub(count).ok_or(WORK)?;
+        Ok::<(), PublishedValueError>(())
+    };
+    let Some((_anchor, raw)) =
+        captured_frozen_file_field(provider, field_name, original, work, INVALID, WORK)?
+    else {
+        return Err(UNRESOLVED);
+    };
+    spend(work, 1)?;
+    let mut frames = Vec::new();
+    frames.try_reserve_exact(capacity).map_err(|_| SCRATCH)?;
+    if frames.capacity() != capacity {
+        return Err(SCRATCH);
+    }
+    let mut verified = |state: &mut S, desc: &PublishedValueRef, key, part, work: &mut usize| {
+        spend(work, 1)?;
+        let slot = desc.original_slot().ok_or(UNRESOLVED)?;
+        let exact = match desc.arena().originals().anchored_occurrence(slot) {
+            Some(anchor) => anchor,
+            None => resolved(state, desc, work)?.ok_or(UNRESOLVED)?,
+        };
+        if exact != key {
+            return Err(INVALID);
+        }
+        visit(state, desc, key, part, work)
+    };
+    let frame = |original: PublishedValueRef, raw: FrozenValue, work: &mut usize| {
+        // Charge frame entry/retirement and the initial borrowed row check.
+        spend(work, 2)?;
+        let set = match original.node() {
+            PublishedNode::Depset(set) => set,
+            PublishedNode::Native(atom)
+                if atom.value().value_type() == AnalysisValueType::Depset =>
+            {
+                return Err(UNRESOLVED);
+            }
+            _ => return Err(INVALID),
+        };
+        let element = match set.element_type {
+            AnalysisValueType::Artifact => Some(AnalysisValueType::Artifact.as_str()),
+            AnalysisValueType::Empty => None,
+            _ => return Err(INVALID),
+        };
+        let matches =
+            StarlarkDepset::visit_metadata_from_value(raw.to_value(), &mut |kind, _, _| {
+                if kind == element {
+                    Ok(())
+                } else {
+                    Err("changed File depset element type".into())
+                }
+            })
+            .map_err(|_| INVALID)?;
+        if !matches {
+            return Err(INVALID);
+        }
+        let count = FrozenDepsetChildren::new(original.arena(), set, raw.to_value())
+            .map_err(|_| INVALID)?
+            .len();
+        Ok(FileDepsetFrame {
+            original,
+            raw,
+            next: 0,
+            count,
+        })
+    };
+    let root = frame(original.clone(), raw, work)?;
+    verified(
+        state,
+        &root.original,
+        root.raw.occurrence_key(),
+        FrozenFileDepsetPart::Set(root.count),
+        work,
+    )?;
+    frames.push(root);
+    while let Some(parent) = frames.last_mut() {
+        if parent.next == parent.count {
+            frames.pop();
+            continue;
+        }
+        spend(work, 1)?;
+        let PublishedNode::Depset(set) = parent.original.node() else {
+            return Err(INVALID);
+        };
+        let children =
+            FrozenDepsetChildren::new(parent.original.arena(), set, parent.raw.to_value())
+                .map_err(|_| INVALID)?;
+        let (input, raw) = children.get(parent.next).map_err(|_| INVALID)?;
+        let child = parent.original.arena().resolve(input.edge())?;
+        parent.next += 1;
+        if input.is_transitive() {
+            if frames.len() == capacity {
+                return Err(SCRATCH);
+            }
+            let child = frame(child, raw.unpack_frozen().ok_or(INVALID)?, work)?;
+            verified(
+                state,
+                &child.original,
+                child.raw.occurrence_key(),
+                FrozenFileDepsetPart::Set(child.count),
+                work,
+            )?;
+            frames.push(child);
+        } else {
+            let leaf = frozen_file_member(&child, raw)?;
+            if !leaf.raw_matches
+                || !matches!(
+                    leaf.native.kind(),
+                    AnalysisValueKind::Artifact(
+                        AnalysisArtifact::Source(_) | AnalysisArtifact::Derived { .. },
+                    )
+                )
+            {
+                return Err(INVALID);
+            }
+            verified(state, &child, leaf.key, FrozenFileDepsetPart::File, work)?;
+        }
+    }
+    Ok(true)
+}
+
+fn direct_file_occurrences(
+    provider: &PublishedValueRef,
+    field: &str,
+    wrapper: &PublishedValueRef,
+    projected: Option<&slug_build_api_v2::AnalysisDepset>,
+    work: &mut usize,
+) -> Result<Option<ReceiptDirectFileOccurrences>, PublishedValueError> {
     let offered = (*work).min(ReceiptDirectFileOccurrences::WORK_LIMIT);
     let mut remaining = offered;
-    let result = verified_direct_file_occurrences_bounded(
-        provider, field, wrapper, projected, offered, &mut remaining,
-    );
+    let result = direct_file_occurrences_bounded(provider, field, wrapper, projected, offered, &mut remaining);
     *work -= offered - remaining;
     result
 }
 
-fn verified_direct_file_occurrences_bounded(
+fn direct_file_occurrences_bounded(
     provider: &PublishedValueRef,
     field: &str,
     wrapper: &PublishedValueRef,
-    projected: &slug_build_api_v2::AnalysisDepset,
+    projected: Option<&slug_build_api_v2::AnalysisDepset>,
     offered: usize,
     remaining: &mut usize,
 ) -> Result<Option<ReceiptDirectFileOccurrences>, PublishedValueError> {
     use original_roots::visit_children;
-    use slug_build_api_v2::ActionOutputKind;
-    use slug_build_api_v2::AnalysisArtifact;
     use slug_build_api_v2::AnalysisDepsetSuccessor;
-    use slug_build_api_v2::AnalysisValue;
-    use slug_loading_v2::subrule_invocation::AnalysisArtifactValue;
     use starlark::eval::ExecutionLimit;
 
     const INVALID: PublishedValueError =
         PublishedValueError::Invalid("direct File occurrence probe");
     const MAX: usize = 8;
-
-    fn anchor(value: &PublishedValueRef) -> Option<OwnedFrozenValue> {
-        let binding = value
-            .arena()
-            .originals()
-            .as_any()
-            .downcast_ref::<StarlarkPublishedOriginals>()?;
-        let anchor = binding
-            .layout
-            .anchor_index(value.original_slot()?.index())?;
-        Some(binding.owned_anchor(anchor))
-    }
 
     fn map_replay(error: ReplayError) -> PublishedValueError {
         match error {
@@ -1229,58 +1941,47 @@ fn verified_direct_file_occurrences_bounded(
             "direct File occurrence shape",
         ));
     }
-    if projected.element_type() != set.element_type
-        || projected.order() != set.order
-        || projected.depth() != set.depth
-        || !projected.occurrence().shares_with(&set.occurrence)
-        || projected.successors().len() != count
-    {
+    if projected.is_some_and(|projected| {
+        projected.element_type() != set.element_type
+            || projected.order() != set.order
+            || projected.depth() != set.depth
+            || !projected.occurrence().shares_with(&set.occurrence)
+            || projected.successors().len() != count
+    }) {
         return Err(INVALID);
     }
-    // Ordered native association and local File identity comparisons.
-    *remaining = remaining.checked_sub(3 * count * count + 2 * count)
+    // Prepay local alias comparisons and the ordered projection join.
+    let verify_native = projected.is_some();
+    let native = usize::from(verify_native);
+    *remaining = remaining.checked_sub((2 + native) * count * count + (1 + native) * count)
         .ok_or(PublishedValueError::Limit("direct File occurrence probe"))?;
-    let mut projected = projected.successors();
+    let mut projected = projected.map(|root| root.successors());
     let mut charge = |work: usize, _bytes| {
         *remaining = remaining.checked_sub(work).ok_or(ExecutionLimit::Work)?;
         Ok(())
     };
-    let Some(provider_anchor) = anchor(provider) else {
+    let provider_anchor = captured_frozen_anchor(provider);
+    if verify_native && provider_anchor.is_none() {
         return Ok(None);
-    };
-    let wrapper_anchor = anchor(wrapper);
+    }
+    let wrapper_anchor = captured_frozen_anchor(wrapper);
+    let route = u8::from(wrapper_anchor.is_some()) | (u8::from(provider_anchor.is_some()) << 1);
     let mut raw = wrapper_anchor
         .as_ref()
         .map(|anchor| anchor.value().unpack_frozen().expect("owned frozen anchor"));
-    {
-        let mut found = false;
-        visit_children(
-            arena,
-            provider.node(),
-            provider_anchor.value(),
-            &mut charge,
-            |actual, value, _| {
-                if actual == edge {
-                    let value = value.unpack_frozen().ok_or("non-frozen provider child")?;
-                    if raw.is_some_and(|raw| raw.occurrence_key() != value.occurrence_key()) {
-                        return Err("conflicting frozen provider child".into());
-                    }
-                    raw = Some(value);
-                    found = true;
-                }
-                Ok(())
-            },
-        )
-        .map_err(map_replay)?;
-        if !found {
+    if let Some(provider_anchor) = &provider_anchor {
+        let child = captured_frozen_provider_child(provider, provider_anchor, edge, &mut charge)
+            .map_err(map_replay)?;
+        if raw.is_some_and(|raw| raw.occurrence_key() != child.occurrence_key()) {
             return Err(INVALID);
         }
+        raw = Some(child);
     }
     let Some(raw) = raw else { return Ok(None) };
 
     let mut descriptors: [Option<PublishedValueRef>; MAX] = std::array::from_fn(|_| None);
     let mut frozen_keys = [raw.occurrence_key(); MAX + 1];
-    let mut descriptor_leaders = [0; MAX];
+    let mut slots = [[0; 5]; MAX];
     let mut native_leaders = [0; MAX];
     let mut native_members: [Option<&AnalysisValue>; MAX] = [None; MAX];
     let mut i = 0;
@@ -1291,39 +1992,19 @@ fn verified_direct_file_occurrences_bounded(
         &mut charge,
         |edge, value, _| {
             let descriptor = wrapper.arena().resolve(edge).map_err(|e| e.to_string())?;
-            let file =
-                AnalysisArtifactValue::from_starlark(value).ok_or("non-File depset child")?;
-            let key = value
-                .unpack_frozen()
-                .ok_or("non-frozen File child")?
-                .occurrence_key();
-            let native = match descriptor.node() {
-                PublishedNode::SourceArtifact(file) => descriptor
-                    .arena()
-                    .source_artifact(file)
-                    .map_err(|e| e.to_string())?,
-                PublishedNode::Native(atom)
-                    if atom.value().value_type() == AnalysisValueType::Artifact =>
-                {
-                    atom.value()
-                }
-                _ => return Err("non-File descriptor child".into()),
-            };
-            let class = match file.artifact() {
-                AnalysisArtifact::Source(_) => 0,
-                AnalysisArtifact::Derived { output, .. } => match output.kind() {
-                    ActionOutputKind::File => 1,
-                    ActionOutputKind::Directory => 2,
-                    _ => 3,
-                },
-                AnalysisArtifact::WorkspaceStatus(_) => 3,
-            };
-            {
+            let FrozenFileMember {
+                native,
+                key,
+                class,
+                anchored,
+                raw_matches,
+            } = frozen_file_member(&descriptor, value).map_err(|e| e.to_string())?;
+            if let Some(projected) = projected.as_mut() {
                 let Some(AnalysisDepsetSuccessor::Direct(member)) = projected.next() else {
                     return Err("projected File depset has a non-direct member".into());
                 };
                 if class > 1
-                    || !native.shares_storage_with(file.analysis_value())
+                    || !raw_matches
                     || !native.shares_storage_with(member)
                 {
                     return Err("projected File has different frozen descriptor storage".into());
@@ -1333,16 +2014,6 @@ fn verified_direct_file_occurrences_bounded(
                     .position(|prior| prior.is_some_and(|prior| prior.shares_storage_with(member)))
                     .unwrap_or(i) as u8;
                 native_members[i] = Some(member);
-            }
-            let original_slot = descriptor
-                .original_slot()
-                .ok_or("File descriptor lacks original slot")?;
-            let anchored = descriptor
-                .arena()
-                .originals()
-                .anchored_occurrence(original_slot);
-            if anchored.is_some_and(|anchored| anchored != key) {
-                return Err("conflicting frozen File child".into());
             }
             let descriptor_first = descriptors[..i]
                 .iter()
@@ -1355,7 +2026,17 @@ fn verified_direct_file_occurrences_bounded(
             if descriptor_first != i && frozen_keys[1 + descriptor_first] != key {
                 return Err("conflicting frozen File descriptor".into());
             }
-            descriptor_leaders[i] = descriptor_first as u8;
+            let frozen_first = frozen_keys[1..1 + i]
+                .iter()
+                .position(|prior| *prior == key)
+                .unwrap_or(i);
+            slots[i] = [
+                class,
+                descriptor_first as u8,
+                frozen_first as u8,
+                u8::from(anchored),
+                u8::from(raw_matches),
+            ];
             descriptors[i] = Some(descriptor);
             frozen_keys[1 + i] = key;
             i += 1;
@@ -1367,128 +2048,13 @@ fn verified_direct_file_occurrences_bounded(
         return Err(INVALID);
     }
     Ok(Some(ReceiptDirectFileOccurrences {
+        route,
         work: offered - *remaining,
         count,
-        descriptor_leaders,
+        slots,
         frozen_keys,
         native_leaders,
     }))
-}
-
-#[cfg(test)]
-#[test]
-fn verified_direct_file_occurrences_refuse_equal_replacement_storage() {
-    use slug_build_api_v2::AnalysisArtifact;
-    use slug_build_api_v2::AnalysisDepset;
-    use slug_build_api_v2::AnalysisValue;
-    use slug_build_api_v2::DepsetOrder;
-    use slug_build_api_v2::ProviderId;
-    use slug_build_api_v2::ProviderIdentity;
-    use slug_build_api_v2::published_value::PublishedDepsetInput;
-    use slug_build_api_v2::published_value::PublishedProvider;
-    use slug_identity_v2::CanonicalLabel;
-    use slug_loading_v2::provider::alloc_starlark_depset;
-    use slug_loading_v2::provider::alloc_starlark_user_provider;
-    use slug_loading_v2::subrule_invocation::AnalysisArtifactValue;
-    use starlark::environment::Module;
-    use starlark::values::tuple::AllocTuple;
-
-    let module = Module::new();
-    let heap = module.frozen_heap();
-    let id = ProviderId::new("@@//pkg:defs.bzl", "CrateInfo").unwrap();
-    let artifact = AnalysisArtifact::Source(CanonicalLabel::parse("@@//pkg:compile_data").unwrap());
-    let native = AnalysisValue::artifact(artifact.clone());
-    let raw_file = heap.alloc(AnalysisArtifactValue::from_analysis_value(&native).unwrap());
-    let projected =
-        AnalysisDepset::new(DepsetOrder::Default, vec![native.clone()], vec![]).unwrap();
-    let raw_set = alloc_starlark_depset(
-        heap,
-        projected.clone(),
-        vec![StarlarkDepsetSuccessorGen::Direct(raw_file)],
-    );
-    let raw_owner =
-        alloc_starlark_user_provider(heap, id.clone(), true, [("compile_data".into(), raw_set)]);
-    module.set_extra_value(module.heap().alloc(AllocTuple([
-        raw_owner.to_value(),
-        raw_set.to_value(),
-        raw_file.to_value(),
-    ])));
-    let frozen = module.freeze().unwrap();
-
-    let mut draft = PublishedValueArenaBuilder::new();
-    let provider = draft.reserve().unwrap();
-    let set = draft.reserve().unwrap();
-    let file = draft.reserve().unwrap();
-    draft.set_source_artifact(file, &native).unwrap();
-    draft
-        .set_depset(
-            set,
-            projected.order(),
-            AnalysisValueType::Artifact,
-            projected.depth(),
-            projected.occurrence(),
-            &[PublishedDepsetInput::direct(PublishedEdge::Local(file))],
-        )
-        .unwrap();
-    let values = draft.compact_edges(&[PublishedEdge::Local(set)]).unwrap();
-    draft
-        .set_node(
-            provider,
-            PublishedNode::Provider(PublishedProvider {
-                identity: PublishedProviderIdentity::Dynamic(ProviderIdentity::user(id)),
-                has_schema: true,
-                names: ["compile_data".into()].into(),
-                values,
-                files_to_run: None,
-            }),
-        )
-        .unwrap();
-    for (slot, node) in [provider, set, file].into_iter().enumerate() {
-        draft
-            .set_original_slot(node, PublishedRootSlot::new(slot).unwrap())
-            .unwrap();
-    }
-    let originals =
-        StarlarkPublishedOriginals::new(frozen.owned_extra_value().unwrap(), Arc::new([])).unwrap();
-    let arena = draft.seal(Arc::new(originals)).unwrap();
-    let provider = arena.value(provider).unwrap();
-    let set = arena.value(set).unwrap();
-    let raw = verified_direct_file_occurrences(&provider, "compile_data", &set, &projected)
-        .unwrap()
-        .unwrap();
-    assert_eq!((raw.count, raw.native_leaders()), (1, &[0][..]));
-    assert_eq!(
-        raw.frozen_keys(),
-        &[raw_set.occurrence_key(), raw_file.occurrence_key()]
-    );
-    let mut exact = raw.work;
-    let measured = verified_direct_file_occurrences_with_work(
-        &provider, "compile_data", &set, &projected, &mut exact,
-    ).unwrap().unwrap();
-    assert_eq!(exact, 0);
-    assert_eq!(measured.frozen_keys(), raw.frozen_keys());
-    assert_eq!(measured.native_leaders(), raw.native_leaders());
-    let mut one_short = raw.work - 1;
-    assert!(matches!(
-        verified_direct_file_occurrences_with_work(
-            &provider, "compile_data", &set, &projected, &mut one_short,
-        ),
-        Err(PublishedValueError::Limit("direct File occurrence probe"))
-    ));
-    assert!(one_short < raw.work - 1);
-
-    let replacement = AnalysisDepset::new_with_occurrence(
-        projected.occurrence(),
-        projected.order(),
-        vec![AnalysisValue::artifact(artifact)],
-        vec![],
-    )
-    .unwrap();
-    assert_eq!(projected, replacement);
-    assert!(
-        verified_direct_file_occurrences(&provider, "compile_data", &set, &replacement).is_err()
-    );
-    assert!(verified_direct_file_occurrences(&provider, "other_field", &set, &projected).is_err());
 }
 
 #[cfg(test)]
@@ -1665,6 +2231,864 @@ pub(crate) fn visit_original_provider_fields<'v>(
 
 #[cfg(test)]
 mod runfiles_tests;
+
+#[cfg(test)]
+#[test]
+fn verified_direct_file_occurrences_refuse_equal_replacement_storage() {
+    use slug_build_api_v2::AnalysisArtifact;
+    use slug_build_api_v2::AnalysisDepset;
+    use slug_build_api_v2::AnalysisValue;
+    use slug_build_api_v2::DepsetOrder;
+    use slug_build_api_v2::ProviderId;
+    use slug_build_api_v2::ProviderIdentity;
+    use slug_build_api_v2::published_value::PublishedDepsetInput;
+    use slug_build_api_v2::published_value::PublishedProvider;
+    use slug_identity_v2::CanonicalLabel;
+    use slug_loading_v2::provider::alloc_starlark_depset;
+    use slug_loading_v2::provider::alloc_starlark_user_provider;
+    use slug_loading_v2::subrule_invocation::AnalysisArtifactValue;
+    use starlark::environment::Module;
+    use starlark::values::tuple::AllocTuple;
+
+    let module = Module::new();
+    let heap = module.frozen_heap();
+    let id = ProviderId::new("@@//pkg:defs.bzl", "CrateInfo").unwrap();
+    let artifact = AnalysisArtifact::Source(CanonicalLabel::parse("@@//pkg:compile_data").unwrap());
+    let native = AnalysisValue::artifact(artifact.clone());
+    let raw_file = heap.alloc(AnalysisArtifactValue::from_analysis_value(&native).unwrap());
+    let projected =
+        AnalysisDepset::new(DepsetOrder::Default, vec![native.clone()], vec![]).unwrap();
+    let raw_set = alloc_starlark_depset(
+        heap,
+        projected.clone(),
+        vec![StarlarkDepsetSuccessorGen::Direct(raw_file)],
+    );
+    let raw_owner =
+        alloc_starlark_user_provider(heap, id.clone(), true, [("compile_data".into(), raw_set)]);
+    module.set_extra_value(module.heap().alloc(AllocTuple([
+        raw_owner.to_value(),
+        raw_set.to_value(),
+        raw_file.to_value(),
+    ])));
+    let frozen = module.freeze().unwrap();
+
+    let mut draft = PublishedValueArenaBuilder::new();
+    let provider = draft.reserve().unwrap();
+    let set = draft.reserve().unwrap();
+    let file = draft.reserve().unwrap();
+    draft.set_source_artifact(file, &native).unwrap();
+    draft
+        .set_depset(
+            set,
+            projected.order(),
+            AnalysisValueType::Artifact,
+            projected.depth(),
+            projected.occurrence(),
+            &[PublishedDepsetInput::direct(PublishedEdge::Local(file))],
+        )
+        .unwrap();
+    let values = draft.compact_edges(&[PublishedEdge::Local(set)]).unwrap();
+    draft
+        .set_node(
+            provider,
+            PublishedNode::Provider(PublishedProvider {
+                identity: PublishedProviderIdentity::Dynamic(ProviderIdentity::user(id)),
+                has_schema: true,
+                names: ["compile_data".into()].into(),
+                values,
+                files_to_run: None,
+            }),
+        )
+        .unwrap();
+    for (slot, node) in [provider, set, file].into_iter().enumerate() {
+        draft
+            .set_original_slot(node, PublishedRootSlot::new(slot).unwrap())
+            .unwrap();
+    }
+    let originals =
+        StarlarkPublishedOriginals::new(frozen.owned_extra_value().unwrap(), Arc::new([])).unwrap();
+    let arena = draft.seal(Arc::new(originals)).unwrap();
+    let provider = arena.value(provider).unwrap();
+    let set = arena.value(set).unwrap();
+    let raw = verified_direct_file_occurrences(&provider, "compile_data", &set, &projected)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (raw.count, raw.route, raw.native_leaders()),
+        (1, 3, &[0][..])
+    );
+    assert_eq!(
+        raw.frozen_keys(),
+        &[raw_set.occurrence_key(), raw_file.occurrence_key()]
+    );
+
+    let mut exact = raw.work;
+    let paid = verified_direct_file_occurrences_with_work(&provider, "compile_data", &set, &projected, &mut exact)
+        .unwrap().unwrap();
+    assert_eq!(exact, 0);
+    assert_eq!(paid.work, raw.work);
+    assert_eq!(paid.frozen_keys(), raw.frozen_keys());
+    let offered = raw.work - 1;
+    let mut short = offered;
+    assert!(matches!(
+        verified_direct_file_occurrences_with_work(&provider, "compile_data", &set, &projected, &mut short),
+        Err(PublishedValueError::Limit("direct File occurrence probe"))
+    ));
+    assert!(short < offered);
+
+    let replacement = AnalysisDepset::new_with_occurrence(
+        projected.occurrence(),
+        projected.order(),
+        vec![AnalysisValue::artifact(artifact)],
+        vec![],
+    )
+    .unwrap();
+    assert_eq!(projected, replacement);
+    assert!(
+        verified_direct_file_occurrences(&provider, "compile_data", &set, &replacement).is_err()
+    );
+    assert!(verified_direct_file_occurrences(&provider, "other_field", &set, &projected).is_err());
+}
+
+#[cfg(test)]
+#[test]
+fn streamed_file_depset_occurrences_keep_ordered_diamond_and_rewrap_aliases() {
+    use FrozenFileDepsetPart::File;
+    use FrozenFileDepsetPart::Set;
+    use original_roots::RootBlock;
+    use slug_build_api_v2::AnalysisArtifact;
+    use slug_build_api_v2::AnalysisDepset;
+    use slug_build_api_v2::AnalysisDepsetInput;
+    use slug_build_api_v2::AnalysisDepsetOccurrence;
+    use slug_build_api_v2::DepsetOrder;
+    use slug_build_api_v2::ProviderId;
+    use slug_build_api_v2::ProviderIdentity;
+    use slug_build_api_v2::published_value::PublishedDepsetInput;
+    use slug_build_api_v2::published_value::PublishedProvider;
+    use slug_build_api_v2::published_value::SealedOccurrenceResolver;
+    use slug_identity_v2::CanonicalLabel;
+    use slug_loading_v2::provider::alloc_starlark_depset;
+    use slug_loading_v2::provider::alloc_starlark_user_provider;
+    use slug_loading_v2::subrule_invocation::AnalysisArtifactValue;
+    use starlark::environment::Module;
+    use starlark::values::tuple::AllocTuple;
+
+    const FIELD: &str = "srcs";
+    const SCRATCH: usize = FILE_DEPSET_CONTROL_BYTES + 3 * std::mem::size_of::<FileDepsetFrame>();
+    const WORK: usize = 1024;
+    for conflicting in [false, true] {
+        let module = Module::new();
+        let heap = module.frozen_heap();
+        let id = ProviderId::new("@@//pkg:defs.bzl", "CrateInfo").unwrap();
+        let file = AnalysisValue::artifact(AnalysisArtifact::Source(
+            CanonicalLabel::parse("@@//pkg:input.rs").unwrap(),
+        ));
+        let leaf = AnalysisDepset::new(DepsetOrder::Default, vec![file.clone()], vec![]).unwrap();
+        let wrap = |order| {
+            AnalysisDepset::from_dereferenced_child(AnalysisDepsetOccurrence::new(), order, &leaf)
+                .unwrap()
+        };
+        let left = wrap(DepsetOrder::Preorder);
+        let right = wrap(DepsetOrder::Postorder);
+        let root = AnalysisDepset::from_canonical_successors(
+            AnalysisDepsetOccurrence::new(),
+            DepsetOrder::Default,
+            left.depth() + 1,
+            vec![
+                AnalysisDepsetInput::Transitive(left.clone()),
+                AnalysisDepsetInput::Transitive(right.clone()),
+            ],
+        )
+        .unwrap();
+        let raw_file = heap.alloc(AnalysisArtifactValue::from_analysis_value(&file).unwrap());
+        let alloc =
+            |set: &AnalysisDepset, successors| alloc_starlark_depset(heap, set.clone(), successors);
+        let raw_leaf = alloc(&leaf, vec![StarlarkDepsetSuccessorGen::Direct(raw_file)]);
+        let alternate = if conflicting {
+            let alternate = alloc(&leaf, vec![StarlarkDepsetSuccessorGen::Direct(raw_file)]);
+            assert_ne!(alternate.occurrence_key(), raw_leaf.occurrence_key());
+            alternate
+        } else {
+            raw_leaf
+        };
+        let raw_left = alloc(
+            &left,
+            vec![StarlarkDepsetSuccessorGen::Transitive(raw_leaf)],
+        );
+        let raw_right = alloc(
+            &right,
+            vec![StarlarkDepsetSuccessorGen::Transitive(alternate)],
+        );
+        let raw_root = alloc(
+            &root,
+            vec![
+                StarlarkDepsetSuccessorGen::Transitive(raw_left),
+                StarlarkDepsetSuccessorGen::Transitive(raw_right),
+            ],
+        );
+        let raw_provider =
+            alloc_starlark_user_provider(heap, id.clone(), true, [(FIELD.into(), raw_root)]);
+        let mut draft = PublishedValueArenaBuilder::new();
+        let ids: [_; 6] = std::array::from_fn(|_| draft.reserve().unwrap());
+        let [p, r, l, q, child, f] = ids;
+        let transitive = |node| PublishedDepsetInput::transitive(PublishedEdge::Local(node));
+        let mut set = |node, set: &AnalysisDepset, inputs: &[PublishedDepsetInput]| {
+            draft
+                .set_depset(
+                    node,
+                    set.order(),
+                    set.element_type(),
+                    set.depth(),
+                    set.occurrence(),
+                    inputs,
+                )
+                .unwrap();
+        };
+        set(r, &root, &[transitive(l), transitive(q)]);
+        set(l, &left, &[transitive(child)]);
+        set(q, &right, &[transitive(child)]);
+        set(
+            child,
+            &leaf,
+            &[PublishedDepsetInput::direct(PublishedEdge::Local(f))],
+        );
+        draft.set_source_artifact(f, &file).unwrap();
+        let fields = draft.compact_edges(&[PublishedEdge::Local(r)]).unwrap();
+        draft
+            .set_node(
+                p,
+                PublishedNode::Provider(PublishedProvider {
+                    identity: PublishedProviderIdentity::Dynamic(ProviderIdentity::user(id)),
+                    has_schema: true,
+                    names: [FIELD.into()].into(),
+                    values: fields,
+                    files_to_run: None,
+                }),
+            )
+            .unwrap();
+        let mut roots = [
+            raw_provider,
+            raw_root,
+            raw_left,
+            raw_right,
+            raw_leaf,
+            raw_file,
+        ]
+        .map(FrozenValue::to_value)
+        .to_vec();
+        let mut blocks = Vec::new();
+        for (slot, node) in ids.into_iter().enumerate() {
+            draft
+                .set_original_slot(node, PublishedRootSlot::new(slot).unwrap())
+                .unwrap();
+            if !conflicting && (3..=5).contains(&slot) {
+                RootBlock::omit(&mut blocks, slot);
+            }
+        }
+        let layout = RootLayout::pack(blocks, &mut roots, &mut draft).unwrap();
+        assert_eq!(roots.len(), if conflicting { 6 } else { 3 });
+        module.set_extra_value(module.heap().alloc(AllocTuple(roots)));
+        let frozen = module.freeze().unwrap();
+        let originals = StarlarkPublishedOriginals::with_layout(
+            frozen.owned_extra_value().unwrap(),
+            layout,
+            Arc::new([]),
+        )
+        .unwrap();
+        let arena = draft.seal(Arc::new(originals)).unwrap();
+        let provider = arena.value(p).unwrap();
+        let projected = AnalysisValue::with_depset_original_origin_budgeted(
+            root,
+            arena.value(r).unwrap(),
+            |_| Ok(()),
+        )
+        .unwrap();
+        let omitted = arena.value(child).unwrap();
+        let mut state = (
+            SealedOccurrenceResolver::new(8, 1024, 1 << 20).unwrap(),
+            Vec::new(),
+        );
+        let capture = |state: &mut (
+            SealedOccurrenceResolver,
+            Vec<(FrozenFileDepsetPart, NonZeroUsize)>,
+        ),
+                       mut work,
+                       scratch| {
+            state.1.clear();
+            let result = visit_verified_file_depset_occurrences(
+                &provider,
+                FIELD,
+                &projected,
+                &mut work,
+                scratch,
+                state,
+                |(resolver, _), desc, work| {
+                    resolver.resolved_frozen_key_with_work(desc, &mut |n| {
+                        *work = work
+                            .checked_sub(n)
+                            .ok_or(PublishedValueError::Limit("test frozen slot work"))?;
+                        Ok(())
+                    })
+                },
+                |(_, visits), _, key, part, _| {
+                    visits.push((part, key));
+                    Ok(())
+                },
+            );
+            (result, work)
+        };
+        if conflicting {
+            let (result, _) = capture(&mut state, WORK, SCRATCH);
+            assert_eq!(
+                result,
+                Err(PublishedValueError::Invalid("frozen File depset"))
+            );
+            assert_eq!(state.1.len(), 5);
+            continue;
+        }
+        assert_eq!(
+            capture(&mut state, WORK, SCRATCH).0,
+            Err(PublishedValueError::Unsupported(
+                "unresolved frozen File depset occurrence"
+            ))
+        );
+        assert_eq!(state.1.len(), 2);
+        assert!(captured_frozen_anchor(&omitted).is_none());
+        for node in [q, child, f] {
+            assert!(state.0.identify(&arena.value(node).unwrap()).unwrap().is_some());
+        }
+        let (result, left_work) = capture(&mut state, WORK, SCRATCH);
+        assert_eq!(result, Ok(true));
+        let expected = [
+            (Set(2), raw_root),
+            (Set(1), raw_left),
+            (Set(1), raw_leaf),
+            (File, raw_file),
+            (Set(1), raw_right),
+            (Set(1), raw_leaf),
+            (File, raw_file),
+        ]
+        .map(|(kind, raw)| (kind, raw.occurrence_key()));
+        assert_eq!(state.1, expected);
+        let exact = WORK - left_work;
+        assert_eq!(capture(&mut state, exact, SCRATCH), (Ok(true), 0));
+        assert_eq!(state.1, expected);
+        assert_eq!(
+            capture(&mut state, exact - 1, SCRATCH).0,
+            Err(PublishedValueError::Limit("test frozen slot work"))
+        );
+        assert!(state.1.len() < expected.len());
+        assert_eq!(
+            capture(&mut state, exact, SCRATCH - 1).0,
+            Err(PublishedValueError::Limit(
+                "frozen File depset depth scratch"
+            ))
+        );
+        assert_eq!(state.1.len(), 2);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn verified_file_list_occurrences_preserve_order_and_exact_originals() {
+    use original_roots::RootBlock;
+    use slug_build_api_v2::ActionOutput;
+    use slug_build_api_v2::ActionOutputKind;
+    use slug_build_api_v2::AnalysisArtifact;
+    use slug_build_api_v2::AnalysisConfiguredTargetKey;
+    use slug_build_api_v2::AnalysisValueKind;
+    use slug_build_api_v2::DerivedArtifactRoot;
+    use slug_build_api_v2::ProviderId;
+    use slug_build_api_v2::ProviderIdentity;
+    use slug_build_api_v2::published_value::PublishedProvider;
+    use slug_configuration_v2::HostPathFlavor;
+    use slug_configuration_v2::SlugConfiguration;
+    use slug_configuration_v2::native::host::AutoCpuToken;
+    use slug_configuration_v2::native::host::HostConversionInputs;
+    use slug_identity_v2::CanonicalLabel;
+    use slug_loading_v2::provider::alloc_starlark_user_provider;
+    use slug_loading_v2::subrule_invocation::AnalysisArtifactValue;
+    use starlark::environment::Module;
+    use starlark::values::list::AllocList;
+    use starlark::values::tuple::AllocTuple;
+
+    const FIELD: &str = "rustc_env_files";
+    // Two independent File backings with the same path, and a third raw
+    // wrapper with the first backing, distinguish each kind of alias.
+    let fixture = |files: &[AnalysisValue; 2], raw_order: &[usize], order: &[usize]| {
+        let module = Module::new();
+        let heap = module.frozen_heap();
+        let id = ProviderId::new("@@//pkg:defs.bzl", "CrateInfo").unwrap();
+        let raw_files = [0, 1, 0]
+            .map(|i| heap.alloc(AnalysisArtifactValue::from_analysis_value(&files[i]).unwrap()));
+        let list = heap.alloc(AllocList(raw_order.iter().map(|&i| raw_files[i])));
+        let raw_provider =
+            alloc_starlark_user_provider(heap, id.clone(), true, [(FIELD.into(), list)]);
+        let mut draft = PublishedValueArenaBuilder::new();
+        let provider = draft.reserve().unwrap();
+        let wrapper = draft.reserve().unwrap();
+        let file_rows = if order.is_empty() {
+            None
+        } else {
+            Some(files.each_ref().map(|file| {
+                let node = draft.reserve().unwrap();
+                if matches!(
+                    file.kind(),
+                    AnalysisValueKind::Artifact(AnalysisArtifact::Source(_))
+                ) {
+                    draft.set_source_artifact(node, file).unwrap();
+                } else {
+                    let atom = draft.native_atom(file.clone()).unwrap();
+                    draft.set_node(node, PublishedNode::Native(atom)).unwrap();
+                }
+                node
+            }))
+        };
+        let members: Vec<_> = order
+            .iter()
+            .map(|&i| PublishedEdge::Local(file_rows.unwrap()[i]))
+            .collect();
+        let members = draft.compact_edges(&members).unwrap();
+        draft
+            .set_node(wrapper, PublishedNode::List(members))
+            .unwrap();
+        let fields = draft
+            .compact_edges(&[PublishedEdge::Local(wrapper)])
+            .unwrap();
+        draft
+            .set_node(
+                provider,
+                PublishedNode::Provider(PublishedProvider {
+                    identity: PublishedProviderIdentity::Dynamic(ProviderIdentity::user(id)),
+                    has_schema: true,
+                    names: [FIELD.into()].into(),
+                    values: fields,
+                    files_to_run: None,
+                }),
+            )
+            .unwrap();
+        let mut roots = Vec::new();
+        let mut blocks = Vec::new();
+        for (slot, (node, raw)) in [(provider, raw_provider), (wrapper, list)]
+            .into_iter()
+            .chain(file_rows.into_iter().flatten().zip(raw_files))
+            .enumerate()
+        {
+            draft
+                .set_original_slot(node, PublishedRootSlot::new(slot).unwrap())
+                .unwrap();
+            roots.push(raw.to_value());
+            if slot != 0 {
+                RootBlock::omit(&mut blocks, slot);
+            }
+        }
+        let layout = RootLayout::pack(blocks, &mut roots, &mut draft).unwrap();
+        module.set_extra_value(module.heap().alloc(AllocTuple(roots)));
+        let frozen = module.freeze().unwrap();
+        let originals = StarlarkPublishedOriginals::with_layout(
+            frozen.owned_extra_value().unwrap(),
+            layout,
+            Arc::new([]),
+        )
+        .unwrap();
+        let arena = draft.seal(Arc::new(originals)).unwrap();
+        let original = arena.value(wrapper).unwrap();
+        let values =
+            AnalysisValue::list(order.iter().map(|&i| files[i].clone()).collect::<Vec<_>>());
+        let projected = AnalysisValue::with_original_origin(values, original).unwrap();
+        let expected: Vec<_> = std::iter::once(list)
+            .chain(raw_order.iter().map(|&i| raw_files[i]))
+            .map(FrozenValue::occurrence_key)
+            .collect();
+        (arena.value(provider).unwrap(), projected, expected)
+    };
+    let capture = |provider: &PublishedValueRef, projected: &AnalysisValue, mut work| {
+        let mut keys = Vec::new();
+        let result = visit_verified_file_list_occurrences(
+            provider,
+            FIELD,
+            projected,
+            &mut work,
+            |_, key, _| {
+                keys.push(key);
+                Ok(())
+            },
+        );
+        (result, keys, work)
+    };
+
+    let artifact = AnalysisArtifact::Source(CanonicalLabel::parse("@@//pkg:environment").unwrap());
+    let sources = std::array::from_fn(|_| AnalysisValue::artifact(artifact.clone()));
+    let order = [0, 1, 0, 1, 0, 1, 0, 1, 0, 1];
+    let (provider, projected, expected) = fixture(&sources, &order, &order);
+    assert_eq!(expected[1], expected[3]);
+    assert_ne!(expected[1], expected[2]);
+    for (provider, projected, expected) in [
+        (provider.clone(), projected.clone(), expected),
+        fixture(&sources, &[], &[]),
+    ] {
+        let (result, keys, left) = capture(&provider, &projected, 1_024);
+        assert_eq!((result, keys), (Ok(true), expected.clone()));
+        let exact = 1_024 - left;
+        let count = expected.len();
+        assert_eq!(
+            capture(&provider, &projected, exact),
+            (Ok(true), expected, 0)
+        );
+        let (short, provisional, _) = capture(&provider, &projected, exact - 1);
+        assert_eq!(
+            short,
+            Err(PublishedValueError::Limit("frozen File list work"))
+        );
+        assert!(provisional.len() < count);
+    }
+    let (_, foreign, _) = fixture(&sources, &order, &order);
+    let (result, keys, _) = capture(&provider, &foreign, 1_024);
+    assert!(matches!(result, Err(PublishedValueError::Invalid(_))));
+    assert!(keys.is_empty());
+    let missing = AnalysisValue::list(Vec::new());
+    let (result, keys, _) = capture(&provider, &missing, 1_024);
+    assert_eq!(result, Ok(false));
+    assert!(keys.is_empty());
+    for raw_order in [[1, 0, 0], [0, 1, 2]] {
+        let (provider, projected, _) = fixture(&sources, &raw_order, &[0, 1, 0]);
+        let (result, keys, _) = capture(&provider, &projected, 1_024);
+        assert!(matches!(result, Err(PublishedValueError::Invalid(_))));
+        assert!(keys.len() < 4);
+    }
+
+    let inputs = HostConversionInputs::new(
+        Some(AutoCpuToken::K8),
+        Some(HostPathFlavor::Unix),
+        None,
+        Arc::from([]),
+        Arc::from([]),
+    )
+    .unwrap();
+    let root =
+        DerivedArtifactRoot::bin(SlugConfiguration::default_target(&inputs).unwrap()).unwrap();
+    let output = ActionOutput::new(root, "pkg/environment", ActionOutputKind::File);
+    let generated = ["@@//pkg:owner", "@@//pkg:foreign"].map(|label| {
+        AnalysisValue::artifact(AnalysisArtifact::Derived {
+            owner: AnalysisConfiguredTargetKey::new(
+                CanonicalLabel::parse(label).unwrap(),
+                output
+                    .root()
+                    .configuration()
+                    .canonical_bytes_backing()
+                    .clone(),
+            ),
+            output: output.clone(),
+        })
+    });
+    let (provider, projected, expected) = fixture(&generated, &[0, 1, 0], &[0, 1, 0]);
+    let (result, keys, _) = capture(&provider, &projected, 1_024);
+    assert_eq!((result, keys), (Ok(true), expected));
+    // Both generated Files use the identical path. The first raw File
+    // has the foreign configured owner and must not satisfy the descriptor.
+    let (provider, projected, _) = fixture(&generated, &[1, 1, 0], &[0, 1, 0]);
+    let (result, keys, _) = capture(&provider, &projected, 1_024);
+    assert!(matches!(result, Err(PublishedValueError::Invalid(_))));
+    assert_eq!(keys.len(), 1);
+}
+
+#[cfg(test)]
+#[test]
+fn verified_string_dictionary_occurrences_borrow_omitted_wrapper_and_members() {
+    use original_roots::RootBlock;
+    use slug_build_api_v2::ProviderId;
+    use slug_build_api_v2::ProviderIdentity;
+    use slug_build_api_v2::published_value::PublishedProvider;
+    use slug_loading_v2::provider::alloc_starlark_user_provider;
+    use starlark::environment::Module;
+    use starlark::values::dict::AllocDict;
+    use starlark::values::tuple::AllocTuple;
+
+    let module = Module::new();
+    let heap = module.frozen_heap();
+    let id = ProviderId::new("@@//pkg:defs.bzl", "CrateInfo").unwrap();
+    let a = heap.alloc_str("A").to_frozen_value();
+    let b = heap.alloc_str("B").to_frozen_value();
+    let value = heap.alloc_str("a shared string value").to_frozen_value();
+    let dictionary = heap.alloc(AllocDict([(a, value), (b, value)]));
+    let owner = alloc_starlark_user_provider(heap, id.clone(), true, [("rustc_env".into(), dictionary)]);
+    let mut draft = PublishedValueArenaBuilder::new();
+    let provider = draft.reserve().unwrap();
+    let dict = draft.reserve().unwrap();
+    let a_row = draft.reserve().unwrap();
+    let value_row = draft.reserve().unwrap();
+    let b_row = draft.reserve().unwrap();
+    for (node, text) in [(a_row, "A"), (value_row, "a shared string value"), (b_row, "B")] {
+        let leaf = draft.string_leaf(text).unwrap();
+        draft.set_node(node, leaf).unwrap();
+    }
+    let members = draft.append_edges(&[a_row, value_row, b_row, value_row].map(PublishedEdge::Local)).unwrap();
+    draft.set_node(dict, PublishedNode::Dictionary(members)).unwrap();
+    let values = draft.compact_edges(&[PublishedEdge::Local(dict)]).unwrap();
+    draft.set_node(provider, PublishedNode::Provider(PublishedProvider {
+        identity: PublishedProviderIdentity::Dynamic(ProviderIdentity::user(id)),
+        has_schema: true,
+        names: ["rustc_env".into()].into(),
+        values,
+        files_to_run: None,
+    })).unwrap();
+    let mut roots = [owner, dictionary, a, value, b].map(FrozenValue::to_value).to_vec();
+    let mut blocks = Vec::new();
+    for (slot, node) in [provider, dict, a_row, value_row, b_row].into_iter().enumerate() {
+        draft.set_original_slot(node, PublishedRootSlot::new(slot).unwrap()).unwrap();
+        if slot != 0 {
+            RootBlock::omit(&mut blocks, slot);
+        }
+    }
+    let layout = RootLayout::pack(blocks, &mut roots, &mut draft).unwrap();
+    assert_eq!(roots.len(), 1);
+    module.set_extra_value(module.heap().alloc(AllocTuple(roots)));
+    let frozen = module.freeze().unwrap();
+    let originals = StarlarkPublishedOriginals::with_layout(
+        frozen.owned_extra_value().unwrap(), layout, Arc::new([]),
+    ).unwrap();
+    let arena = draft.seal(Arc::new(originals)).unwrap();
+    let provider = arena.value(provider).unwrap();
+    let dict = arena.value(dict).unwrap();
+    assert!(captured_frozen_anchor(&dict).is_none());
+    let mut work = 1_024;
+    let result = verified_string_dictionary_occurrences(&provider, "rustc_env", &dict, &mut work)
+        .unwrap().unwrap();
+    assert_eq!(result.keys(), &[dictionary, a, value, b, value].map(FrozenValue::occurrence_key));
+    let mut exact = 1_024 - work;
+    let mut short = exact - 1;
+    assert!(matches!(
+        verified_string_dictionary_occurrences(&provider, "rustc_env", &dict, &mut short),
+        Err(PublishedValueError::Limit(_)),
+    ));
+    assert!(verified_string_dictionary_occurrences(&provider, "rustc_env", &dict, &mut exact).unwrap().is_some());
+    assert_eq!(exact, 0);
+    assert!(verified_string_dictionary_occurrences(&provider, "aliases", &dict, &mut 1_024).is_err());
+}
+
+#[cfg(test)]
+#[test]
+fn streamed_string_dictionary_occurrences_check_full_cargo_environment_order_and_aliases() {
+    use original_roots::RootBlock;
+    use slug_build_api_v2::ProviderId;
+    use slug_build_api_v2::ProviderIdentity;
+    use slug_build_api_v2::published_value::PublishedProvider;
+    use slug_loading_v2::provider::alloc_starlark_user_provider;
+    use starlark::environment::Module;
+    use starlark::values::dict::AllocDict;
+    use starlark::values::tuple::AllocTuple;
+
+    // Pinned rules_rust publishes twelve Cargo keys plus the manifest
+    // directory and repository name. Include authored keys and share a value across
+    // the two halves of the ordered stream.
+    const NAMES: [&str; 16] = [
+        "CARGO_CFG_TARGET_ARCH",
+        "CARGO_CFG_TARGET_OS",
+        "CARGO_CRATE_NAME",
+        "CARGO_PKG_AUTHORS",
+        "CARGO_PKG_DESCRIPTION",
+        "CARGO_PKG_HOMEPAGE",
+        "CARGO_PKG_NAME",
+        "CARGO_PKG_VERSION",
+        "CARGO_PKG_VERSION_MAJOR",
+        "CARGO_PKG_VERSION_MINOR",
+        "CARGO_PKG_VERSION_PATCH",
+        "CARGO_PKG_VERSION_PRE",
+        "CARGO_MANIFEST_DIR",
+        "REPOSITORY_NAME",
+        "AUTHORED_OPTION",
+        "AUTHORED_LAST",
+    ];
+    const VALUE: &str = "same text in two independent frozen allocations";
+    #[derive(Clone, Copy)]
+    enum Scenario {
+        Shared,
+        Independent,
+        Conflicting,
+        Reordered,
+    }
+    use Scenario::*;
+
+    for scenario in [Shared, Independent, Conflicting, Reordered] {
+        let module = Module::new();
+        let heap = module.frozen_heap();
+        let id = ProviderId::new("@@//pkg:defs.bzl", "CrateInfo").unwrap();
+        let keys = NAMES.map(|name| heap.alloc_str(name).to_frozen_value());
+        let common = heap.alloc_str(VALUE).to_frozen_value();
+        let budget = starlark::eval::ExecutionBudget::new(128, 4096, 1);
+        let independent = heap
+            .alloc_budgeted_str(&budget, VALUE)
+            .unwrap()
+            .to_frozen_value();
+        assert_ne!(common.occurrence_key(), independent.occurrence_key());
+        let mut values = [common; NAMES.len()];
+        if matches!(scenario, Independent | Conflicting) {
+            values[NAMES.len() - 1] = independent;
+        }
+        let dictionary = heap.alloc(AllocDict(std::array::from_fn::<_, { NAMES.len() }, _>(
+            |i| (keys[i], values[i]),
+        )));
+        let owner = alloc_starlark_user_provider(
+            heap,
+            id.clone(),
+            true,
+            [("rustc_env".into(), dictionary)],
+        );
+        let mut draft = PublishedValueArenaBuilder::new();
+        let provider = draft.reserve().unwrap();
+        let dict = draft.reserve().unwrap();
+        let mut leaf = |text| {
+            let node = draft.reserve().unwrap();
+            let value = draft.string_leaf(text).unwrap();
+            draft.set_node(node, value).unwrap();
+            node
+        };
+        let common_row = leaf(VALUE);
+        let split_row = matches!(scenario, Independent).then(|| leaf(VALUE));
+        let key_rows = NAMES.map(leaf);
+        let mut edges = [PublishedEdge::Local(common_row); 2 * NAMES.len()];
+        for (i, key) in key_rows.into_iter().enumerate() {
+            edges[2 * i] = PublishedEdge::Local(key);
+        }
+        if let Some(split_row) = split_row {
+            *edges.last_mut().unwrap() = PublishedEdge::Local(split_row);
+        }
+        if matches!(scenario, Reordered) {
+            edges.swap(16, 18);
+        }
+        let members = draft.append_edges(&edges).unwrap();
+        draft
+            .set_node(dict, PublishedNode::Dictionary(members))
+            .unwrap();
+        let fields = draft.compact_edges(&[PublishedEdge::Local(dict)]).unwrap();
+        draft
+            .set_node(
+                provider,
+                PublishedNode::Provider(PublishedProvider {
+                    identity: PublishedProviderIdentity::Dynamic(ProviderIdentity::user(id)),
+                    has_schema: true,
+                    names: ["rustc_env".into()].into(),
+                    values: fields,
+                    files_to_run: None,
+                }),
+            )
+            .unwrap();
+        let mut roots = Vec::new();
+        let mut blocks = Vec::new();
+        for (slot, (node, raw)) in [(provider, owner), (dict, dictionary), (common_row, common)]
+            .into_iter()
+            .chain(split_row.map(|row| (row, independent)))
+            .chain(key_rows.into_iter().zip(keys))
+            .enumerate()
+        {
+            draft
+                .set_original_slot(node, PublishedRootSlot::new(slot).unwrap())
+                .unwrap();
+            roots.push(raw.to_value());
+            if slot != 0 {
+                RootBlock::omit(&mut blocks, slot);
+            }
+        }
+        let layout = RootLayout::pack(blocks, &mut roots, &mut draft).unwrap();
+        assert_eq!(roots.len(), 1);
+        module.set_extra_value(module.heap().alloc(AllocTuple(roots)));
+        let frozen = module.freeze().unwrap();
+        let originals = StarlarkPublishedOriginals::with_layout(
+            frozen.owned_extra_value().unwrap(),
+            layout,
+            Arc::new([]),
+        )
+        .unwrap();
+        let arena = draft.seal(Arc::new(originals)).unwrap();
+        let provider = arena.value(provider).unwrap();
+        let dictionary_ref = arena.value(dict).unwrap();
+        assert!(captured_frozen_anchor(&dictionary_ref).is_none());
+        let capture = |mut work| {
+            let mut seen = Vec::new();
+            let result = visit_verified_string_dictionary_occurrences(
+                &provider,
+                "rustc_env",
+                &dictionary_ref,
+                &mut work,
+                |value, key, _| {
+                    seen.push((value.node_id(), key));
+                    Ok(())
+                },
+            );
+            (result, work, seen)
+        };
+        let (result, left, seen) = capture(4096);
+        let expected_prefix = match scenario {
+            Conflicting => Some(2 * NAMES.len()),
+            Reordered => Some(17),
+            Shared | Independent => None,
+        };
+        if let Some(prefix) = expected_prefix {
+            assert!(matches!(result, Err(PublishedValueError::Invalid(_))));
+            assert_eq!(seen.len(), prefix);
+            continue;
+        }
+        assert_eq!(result, Ok(true));
+        let expected = [(dict, dictionary.occurrence_key())]
+            .into_iter()
+            .chain(
+                key_rows
+                    .into_iter()
+                    .zip(keys)
+                    .zip(values)
+                    .enumerate()
+                    .flat_map(|(i, ((id, key), value))| {
+                        let value_row = if i == NAMES.len() - 1 {
+                            split_row.unwrap_or(common_row)
+                        } else {
+                            common_row
+                        };
+                        [
+                            (id, key.occurrence_key()),
+                            (value_row, value.occurrence_key()),
+                        ]
+                    }),
+            )
+            .collect::<Vec<_>>();
+        assert_eq!(seen, expected);
+        let used = 4096 - left;
+        assert_eq!(capture(used), (Ok(true), 0, expected));
+        let (short, _, partial) = capture(used - 1);
+        assert!(matches!(short, Err(PublishedValueError::Limit(_))));
+        assert_eq!(partial.len(), 2 * NAMES.len());
+        let mut calls = 0;
+        let refusal = PublishedValueError::Limit("test provisional ordinal fold");
+        let result = visit_verified_string_dictionary_occurrences(
+            &provider,
+            "rustc_env",
+            &dictionary_ref,
+            &mut 4096,
+            |_, _, _| {
+                calls += 1;
+                if calls == 17 {
+                    Err(refusal.clone())
+                } else {
+                    Ok(())
+                }
+            },
+        );
+        assert_eq!(result, Err(refusal));
+        assert_eq!(calls, 17);
+        // The old fixed capture still refuses the wider shape without charging it.
+        let mut original_work = 4096;
+        assert!(
+            verified_string_dictionary_occurrences(
+                &provider,
+                "rustc_env",
+                &dictionary_ref,
+                &mut original_work,
+            )
+            .unwrap()
+            .is_none()
+        );
+        assert_eq!(original_work, 4096);
+    }
+}
 
 #[cfg(test)]
 #[test]

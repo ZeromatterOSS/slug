@@ -27,12 +27,12 @@ use slug_query_v2::receipt::GraphReceiptLimits;
 use slug_query_v2::receipt::GraphReceiptVerb;
 use slug_query_v2::receipt::GraphReceiptWriter;
 
-use super::DeclaredSpawnRole;
 use super::MAX_ACTIONS;
 use super::MAX_OUTPUTS;
 use super::MAX_PATH_BYTES;
 use super::Producer;
 use super::Producers;
+use super::DeclaredSpawnRole;
 
 // This optional fixture proof has its own bounded scratch. The ordinary
 // declarations and render receipt never borrow from this observation.
@@ -83,10 +83,7 @@ impl InputRoles {
         Ok(())
     }
 
-    fn key(
-        role: DeclaredSpawnRole,
-        [producer, output]: [u16; 2],
-    ) -> Result<[u16; 2], &'static str> {
+    fn key(role: DeclaredSpawnRole, [producer, output]: [u16; 2]) -> Result<[u16; 2], &'static str> {
         const ROLE_SHIFT: u32 = 14;
         const _: () = assert!(MAX_ACTIONS <= 1 << ROLE_SHIFT);
         if usize::from(producer) >= MAX_ACTIONS || usize::from(output) >= MAX_OUTPUTS {
@@ -131,9 +128,7 @@ impl InputRoles {
         Self::charge(&mut self.work, 1)?;
         let key = Self::key(role, coordinate)?;
         self.coordinates
-            .find(Hashed::new(key).as_ref(), || {
-                Self::charge(&mut self.work, 1)
-            })
+            .find(Hashed::new(key).as_ref(), || Self::charge(&mut self.work, 1))
             .map(|position| position.is_some())
     }
 
@@ -144,14 +139,9 @@ impl InputRoles {
     ) -> Result<bool, &'static str> {
         let ([repo, package, target], mapping) =
             super::super::configured_receipt::label_components(expected);
-        let bytes = [repo, package, target]
-            .into_iter()
-            .chain(mapping)
-            .try_fold(0usize, |bytes, part| {
-                bytes
-                    .checked_add(part.len())
-                    .filter(|&sum| sum <= MAX_PATH_BYTES)
-            })
+        let bytes = [repo, package, target].into_iter().chain(mapping)
+            .try_fold(0usize, |bytes, part| bytes.checked_add(part.len())
+                .filter(|&sum| sum <= MAX_PATH_BYTES))
             .ok_or(Self::LIMIT)?;
         // A comparison cannot inspect more text than the length of the expected
         // key. The label borrows the same immutable pieces the writer consumed.
@@ -266,10 +256,7 @@ fn cache_rustc_role_index_checks_exact_output_slot_and_refuses_atomically() {
     let key = [42, 2];
     assert!(InputRoles::with_limits(1, setup + 4, bytes - 1).is_err());
     let mut unfilled = InputRoles::with_limits(1, setup + 3, bytes).unwrap();
-    assert_eq!(
-        unfilled.record(DeclaredSpawnRole::Input, key),
-        Err(InputRoles::LIMIT)
-    );
+    assert_eq!(unfilled.record(DeclaredSpawnRole::Input, key), Err(InputRoles::LIMIT));
     assert_eq!(unfilled.coordinates.len(), 0);
     let mut exact = InputRoles::with_limits(1, setup + 4 + 2, bytes).unwrap();
     exact.record(DeclaredSpawnRole::Input, key).unwrap();
@@ -278,10 +265,7 @@ fn cache_rustc_role_index_checks_exact_output_slot_and_refuses_atomically() {
     let mut roles = InputRoles::with_limits(1, setup + 64, bytes).unwrap();
     roles.record(DeclaredSpawnRole::Input, key).unwrap();
     roles.record(DeclaredSpawnRole::Input, key).unwrap();
-    assert_eq!(
-        roles.record(DeclaredSpawnRole::Input, [42, 3]),
-        Err(InputRoles::LIMIT)
-    );
+    assert_eq!(roles.record(DeclaredSpawnRole::Input, [42, 3]), Err(InputRoles::LIMIT));
     assert_eq!(roles.coordinates.len(), 1);
     assert_eq!(
         roles.require([42, 3]),
@@ -296,14 +280,8 @@ fn declared_rustc_roles_preserve_packed_role_and_output_slot() {
     let key = [(MAX_ACTIONS - 1) as u16, (MAX_OUTPUTS - 1) as u16];
     roles.record(DeclaredSpawnRole::Tool, key).unwrap();
     assert_eq!(roles.contains(DeclaredSpawnRole::Tool, key), Ok(true));
-    assert_eq!(
-        roles.contains(DeclaredSpawnRole::Executable, key),
-        Ok(false)
-    );
-    assert_eq!(
-        roles.require(key),
-        Err("rustc_cache_contributor_missing_spawn_input")
-    );
+    assert_eq!(roles.contains(DeclaredSpawnRole::Executable, key), Ok(false));
+    assert_eq!(roles.require(key), Err("rustc_cache_contributor_missing_spawn_input"));
     assert_eq!(
         roles.record(DeclaredSpawnRole::Input, [u16::MAX, key[1]]),
         Err("rustc_cache_input_declaration"),
@@ -315,10 +293,7 @@ fn declared_rustc_roles_preserve_packed_role_and_output_slot() {
     let other_slot = [key[0], key[1] - 1];
     roles.record(DeclaredSpawnRole::Input, other_slot).unwrap();
     assert_eq!(roles.require(other_slot), Ok(()));
-    assert_eq!(
-        roles.require(key),
-        Err("rustc_cache_contributor_missing_spawn_input")
-    );
+    assert_eq!(roles.require(key), Err("rustc_cache_contributor_missing_spawn_input"));
     roles.record(DeclaredSpawnRole::Input, key).unwrap();
     assert_eq!(roles.require(key), Ok(()));
 }
@@ -529,22 +504,12 @@ fn cache_metadata_cooutput_requires_its_exact_declared_input() {
     };
     let mut rejected = capture(None);
     assert!(rejected.begin(ordinal as usize + 1, action).is_none());
-    assert!(
-        rejected
-            .begin(ordinal as usize, &(*action).clone())
-            .is_none()
-    );
-    assert!(matches!(
-        rejected.finish(),
-        Err("rustc_cache_input_declaration")
-    ));
+    assert!(rejected.begin(ordinal as usize, &(*action).clone()).is_none());
+    assert!(matches!(rejected.finish(), Err("rustc_cache_input_declaration")));
     let mut unfinished = capture(None);
     let claimed = unfinished.begin(ordinal as usize, action).unwrap();
     claimed.record(ordinal, 1);
-    assert!(matches!(
-        unfinished.finish(),
-        Err("rustc_cache_input_declaration")
-    ));
+    assert!(matches!(unfinished.finish(), Err("rustc_cache_input_declaration")));
 
     let source = CanonicalLabel::parse("@@//pkg:sub/root.rs").unwrap();
     let equal_path = CanonicalLabel::parse("@@//pkg/sub:root.rs").unwrap();
@@ -564,13 +529,7 @@ fn cache_metadata_cooutput_requires_its_exact_declared_input() {
     };
     let input = super::ActionInputRole::SpawnInput;
     let tool = super::ActionInputRole::SpawnTool;
-    assert!(
-        observe_source(&[(
-            input,
-            &CanonicalLabel::parse("@@//pkg:sub/root.rs").unwrap()
-        )])
-        .is_ok()
-    );
+    assert!(observe_source(&[(input, &CanonicalLabel::parse("@@//pkg:sub/root.rs").unwrap())]).is_ok());
     assert!(matches!(
         observe_source(&[(input, &equal_path), (tool, &source)]),
         Err("rustc_cache_crate_root_missing_declared_source"),
@@ -579,33 +538,18 @@ fn cache_metadata_cooutput_requires_its_exact_declared_input() {
         observe_source(&[]),
         Err("rustc_cache_crate_root_missing_declared_source"),
     ));
-    let producers: Producers<'_> = action
-        .outputs()
-        .iter()
-        .enumerate()
-        .map(|(slot, artifact)| {
-            (
-                (owner.clone(), artifact),
-                Producer {
-                    declaration: action,
-                    ordinal,
-                    slot: slot as u32,
-                },
-            )
-        })
-        .collect();
+    let producers: Producers<'_> = action.outputs().iter().enumerate().map(|(slot, artifact)| {
+        ((owner.clone(), artifact), Producer { declaration: action, ordinal, slot: slot as u32 })
+    }).collect();
     let crate_info = |selected| {
         ProviderOccurrence::new(
             ProviderIdentity::user(
                 ProviderId::new("@@rules_rust+//rust/private:providers.bzl", "CrateInfo").unwrap(),
             ),
-            [(
-                "metadata",
-                AnalysisValue::artifact(AnalysisArtifact::Derived {
-                    owner: owner.clone(),
-                    output: selected,
-                }),
-            )],
+            [("metadata", AnalysisValue::artifact(AnalysisArtifact::Derived {
+                owner: owner.clone(),
+                output: selected,
+            }))],
         )
     };
     let provider = crate_info(metadata.clone());
@@ -686,14 +630,7 @@ fn cache_metadata_cooutput_requires_its_exact_declared_input() {
         Ok((path, [37, 1], CrateInputRole::MetadataCooutput)) if path == metadata.path(),
     ));
     assert!(matches!(
-        cache_metadata_input(
-            &crate_info(output),
-            &owner,
-            object,
-            &producers,
-            &mut roles,
-            &mut work
-        ),
+        cache_metadata_input(&crate_info(output), &owner, object, &producers, &mut roles, &mut work),
         Err("rustc_cache_metadata_producer"),
     ));
 }

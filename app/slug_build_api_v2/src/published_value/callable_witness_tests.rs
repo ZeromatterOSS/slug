@@ -386,3 +386,248 @@ fn bzl_callable_registry_checks_global_namespace_and_alternate_aliases() {
         Err(WitnessError::Unsupported)
     );
 }
+
+#[test]
+fn closed_callable_refusal_distinguishes_definitions_and_authorities() {
+    use crate::analysis_value::owner_witness::WitnessObservation;
+    use crate::published_value::observe_compact_sealed_file_graph_with_bzl_callables;
+
+    let shape = Shape {
+        domain: FunctionOwnerDomain::BzlLoad,
+        owner: 1,
+        source: 1,
+        access: CallableGlobalAccess::Read,
+        exported: false,
+        repeated: true,
+        reverse_names: false,
+        defaulted: false,
+        intrinsic_version: 1,
+        frozen_capture: true,
+    };
+    let root = fixture(shape.clone());
+    let wrong_domain = fixture(Shape {
+        domain: FunctionOwnerDomain::ConfiguredRule,
+        ..shape.clone()
+    });
+    let wrong_aspect = fixture(Shape {
+        domain: FunctionOwnerDomain::ConfiguredAspect,
+        ..shape.clone()
+    });
+    let alternate = fixture(shape);
+    let observe = |roots: &[&PublishedValueRef], owner_limit, source_limit| {
+        let mut owner_calls = 0;
+        let mut source_calls = 0;
+        let mut refused = Vec::new();
+        let result = observe_compact_sealed_file_graph_with_bzl_callables(
+            roots,
+            &mut WitnessBudget::new(1 << 16, 1 << 20),
+            32,
+            32,
+            256 << 10,
+            |_, _| panic!("the callable-only body has no Files"),
+            |_, _| {
+                owner_calls += 1;
+                if Some(owner_calls) == owner_limit {
+                    Err(WitnessError::Unsupported)
+                } else {
+                    Ok([1; 32])
+                }
+            },
+            |_, _| {
+                source_calls += 1;
+                if Some(source_calls) == source_limit {
+                    Err(WitnessError::Limit)
+                } else {
+                    Ok([2; 32])
+                }
+            },
+            &mut |event| {
+                if let WitnessObservation::OriginalBodyRefusal { definition, kind } = event {
+                    refused.push((definition, kind));
+                }
+            },
+        );
+        (result, refused)
+    };
+    let (ordinary, no_refusal) = observe(&[&root, &root], None, None);
+    assert!(ordinary.is_ok());
+    assert!(no_refusal.is_empty());
+    assert_eq!(
+        observe(&[&wrong_domain], None, None),
+        (Err(WitnessError::Unsupported), vec![(0, "callable_configured_rule")])
+    );
+    assert_eq!(
+        observe(&[&wrong_aspect], None, None),
+        (Err(WitnessError::Unsupported), vec![(0, "callable_configured_aspect")])
+    );
+    assert_eq!(
+        observe(&[&root, &alternate], None, None),
+        (ordinary, Vec::new())
+    );
+    assert_eq!(
+        observe(&[&root], Some(1), None),
+        (Err(WitnessError::Unsupported), vec![(0, "callable_owner")])
+    );
+    assert_eq!(
+        observe(&[&root], None, Some(1)),
+        (Err(WitnessError::Limit), vec![(0, "callable_source")])
+    );
+    assert_eq!(
+        observe(&[&root, &alternate], Some(2), None),
+        (
+            Err(WitnessError::Unsupported),
+            vec![(0, "alternate_callable_owner")]
+        )
+    );
+    assert_eq!(
+        observe(&[&root, &alternate], None, Some(2)),
+        (
+            Err(WitnessError::Limit),
+            vec![(0, "alternate_callable_source")]
+        )
+    );
+}
+
+#[test]
+fn configured_callable_graph_requires_owner_source_and_exact_alternates() {
+    use crate::published_value::{
+        observe_compact_sealed_file_graph_with_bzl_callables,
+        observe_compact_sealed_file_graph_with_configured_callables,
+    };
+
+    fn prove_owner(owner: &FunctionEvaluationOwner, budget: &mut WitnessBudget) -> Result<[u8; 32]> {
+        let mut wire = WitnessWriter::new(budget, b"test-exact-callable-owner")?;
+        wire.tag(match owner.domain() {
+            FunctionOwnerDomain::BzlLoad => 0,
+            FunctionOwnerDomain::ConfiguredRule => 1,
+            FunctionOwnerDomain::ConfiguredAspect => return Err(WitnessError::Unsupported),
+        })?;
+        for part in [owner.stable_key(), owner.input_validity()] {
+            wire.tag(part.as_any().downcast_ref::<Owner>().ok_or(WitnessError::Invalid)?.0)?;
+        }
+        Ok(wire.finish())
+    }
+    fn prove_source(source: &CallableSourceAuthority, budget: &mut WitnessBudget) -> Result<[u8; 32]> {
+        let mut wire = WitnessWriter::new(budget, b"test-exact-callable-source")?;
+        wire.label(&source.data().root.label)?;
+        wire.bytes(&source.data().reachable[0].source_digest)?;
+        Ok(wire.finish())
+    }
+    let shape = Shape {
+        domain: FunctionOwnerDomain::ConfiguredRule, owner: 1, source: 1,
+        access: CallableGlobalAccess::Read, exported: false, repeated: true,
+        reverse_names: false, defaulted: false, intrinsic_version: 1, frozen_capture: true,
+    };
+    let root = fixture(shape.clone());
+    let equal = fixture(shape.clone());
+    let foreign = fixture(Shape { owner: 2, ..shape.clone() });
+    let changed_source = fixture(Shape { source: 2, ..shape.clone() });
+    let changed_alias = fixture(Shape { repeated: false, ..shape.clone() });
+    let exported = fixture(Shape { exported: true, ..shape.clone() });
+    let aspect = fixture(Shape { domain: FunctionOwnerDomain::ConfiguredAspect, ..shape.clone() });
+    let bzl = fixture(Shape { domain: FunctionOwnerDomain::BzlLoad, ..shape });
+    let ample = (1 << 16, 1 << 20);
+    let mut configured_calls = 0usize;
+    let mut run = |roots: &[&PublishedValueRef], offer: (usize, usize), owner_refusal: bool, source_refusal: bool| {
+        let mut budget = WitnessBudget::new(offer.0, offer.1);
+        let result = observe_compact_sealed_file_graph_with_configured_callables(
+            roots, &mut budget, 32, 32, 256 << 10,
+            |_, _| panic!("no File in callable fixture"),
+            |owner, budget, scratch| {
+                if owner.domain() == FunctionOwnerDomain::ConfiguredRule {
+                    configured_calls += 1;
+                    assert!(scratch > 0 && scratch < 256 << 10);
+                    if owner_refusal { return Err(WitnessError::Invalid); }
+                }
+                prove_owner(owner, budget)
+            },
+            |source, budget| {
+                if source_refusal { return Err(WitnessError::Unsupported); }
+                prove_source(source, budget)
+            },
+            &mut |_| {},
+        );
+        let left = budget.remaining();
+        (result, (offer.0 - left.0, offer.1 - left.1))
+    };
+    let mut old_budget = WitnessBudget::new(ample.0, ample.1);
+    let old = observe_compact_sealed_file_graph_with_bzl_callables(
+        &[&bzl], &mut old_budget, 32, 32, 256 << 10,
+        |_, _| panic!("no File in callable fixture"), prove_owner, prove_source, &mut |_| {},
+    );
+    let old_left = old_budget.remaining();
+    assert_eq!(run(&[&bzl], ample, false, false), (old, (ample.0-old_left.0, ample.1-old_left.1)));
+    assert!(old.is_ok());
+    let (same, _) = run(&[&root, &root], ample, false, false);
+    let (same_alternate, spent) = run(&[&root, &equal], ample, false, false);
+    assert!(same.is_ok());
+    assert_eq!(same, same_alternate);
+    assert_eq!(run(&[&root, &equal], spent, false, false).0, same);
+    for offer in [(spent.0 - 1, spent.1), (spent.0, spent.1 - 1)] {
+        assert_eq!(run(&[&root, &equal], offer, false, false).0, Err(WitnessError::Limit));
+    }
+    for wrong in [&foreign, &changed_source, &changed_alias] {
+        assert_eq!(run(&[&root, wrong], ample, false, false).0, Err(WitnessError::Unsupported));
+    }
+    assert_eq!(run(&[&root], ample, true, false).0, Err(WitnessError::Invalid));
+    assert_eq!(run(&[&root], ample, false, true).0, Err(WitnessError::Unsupported));
+    assert_eq!(run(&[&exported], ample, false, false).0, Err(WitnessError::Unsupported));
+    assert_eq!(run(&[&aspect], ample, false, false).0, Err(WitnessError::Unsupported));
+    drop(run);
+    assert!(configured_calls > 0);
+
+    use crate::published_value::{AuthoredFileDepset, ClosedRecipeWorkspace};
+    use crate::{AnalysisValue, ArgsDirectoryContext, ArgsExpansionError, RetainedArgsInputs,
+        RetainedArgsMapper, RetainedArgCall, RetainedVectorArg, RetainedVectorOptions,
+        RetainedVectorSource, RuntimeMapper};
+    #[derive(Debug)]
+    struct NoEvaluation;
+    impl RuntimeMapper for NoEvaluation {
+        fn map_batch(&self, _: &[AnalysisValue], _: &dyn ArgsDirectoryContext)
+            -> std::result::Result<Vec<compact_str::CompactString>, ArgsExpansionError> {
+            panic!("retained callable proof must not evaluate the mapper")
+        }
+    }
+    let mapped = |value: &PublishedValueRef| RetainedArgCall::AddAll(RetainedVectorArg::new(
+        RetainedVectorSource::Mapped {
+            inputs: RetainedArgsInputs::Sequence(Arc::from([AnalysisValue::string("operand")])),
+            mapper: RetainedArgsMapper::from_published(value.clone(), Arc::new(NoEvaluation)).unwrap(),
+            registration_location: Some("exact.bzl:3".into()),
+        },
+        RetainedVectorOptions {
+            arg_name: None, format_each: None, before_each: None, join_with: None,
+            format_joined: None, omit_if_empty: true, uniquify: false,
+            expand_directories: false, terminate_with: None,
+        },
+    ));
+    let trial = |value: &PublishedValueRef, offer: (usize, usize)| {
+        let call = mapped(value);
+        let mut budget = WitnessBudget::new(offer.0, offer.1);
+        let result = (|| {
+            let mut workspace = ClosedRecipeWorkspace::new(&mut budget, 32, 32, 256 << 10)?;
+            let result = workspace.prove_observed_with_configured_callables(
+                &[&root], &[AuthoredFileDepset::MappedCall(&call)],
+                |_, _| panic!("no File in callable fixture"),
+                |owner, budget, scratch| {
+                    assert!(scratch > 0 && scratch < 256 << 10);
+                    prove_owner(owner, budget)
+                }, prove_source, &mut |_| {},
+            );
+            assert!(workspace.registry_empty_for_test());
+            result
+        })();
+        let left = budget.remaining();
+        (result, (offer.0 - left.0, offer.1 - left.1))
+    };
+    let (same, _) = trial(&root, ample);
+    let (alternate, spent) = trial(&equal, ample);
+    assert!(same.is_ok());
+    assert_eq!(same, alternate);
+    assert_eq!(trial(&equal, spent).0, alternate);
+    for offer in [(spent.0 - 1, spent.1), (spent.0, spent.1 - 1)] {
+        assert_eq!(trial(&equal, offer).0, Err(WitnessError::Limit));
+    }
+    for wrong in [&foreign, &changed_source, &changed_alias] {
+        assert_eq!(trial(wrong, ample).0, Err(WitnessError::Unsupported));
+    }
+}

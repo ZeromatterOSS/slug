@@ -11,6 +11,7 @@ use slug_build_api_v2::AnalysisValueType;
 use slug_build_api_v2::DepsetOrder;
 use slug_build_api_v2::ProviderIdentity;
 use slug_build_api_v2::ProviderOccurrence;
+use slug_build_api_v2::published_value::InheritedFrozenAliases;
 use slug_build_api_v2::published_value::PublishedNode;
 use slug_build_api_v2::published_value::PublishedValueError;
 use slug_build_api_v2::published_value::PublishedValueRef;
@@ -33,11 +34,28 @@ pub(super) use build_info::BuildInfoRefusal;
 pub(super) const BUILD_INFO_TERMINAL_WORK_LIMIT: &str = "build_info_terminal_work_limit";
 #[path = "sealed_cc_info.rs"]
 mod cc_info;
+#[cfg(all(
+    test,
+    feature = "installed-cquery-diagnostic",
+    feature = "native-probe-observer"
+))]
+pub(super) use cc_info::ConfirmedCompileData;
 pub(super) use cc_info::DEFINITION_LIMIT;
 pub(super) use cc_info::WALK_WORK as SHAPE_WORK_LIMIT;
 #[path = "sealed_crate_compile_data.rs"]
 mod compile_data;
-pub(super) use compile_data::{PreparedCompileData, PreparedCompileDataPair, PreparedCrateCohort};
+pub(super) use compile_data::PreparedCompileData;
+pub(super) use cc_info::{InheritedDefinitionPass, PreparedCompleteCrate};
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+pub(super) use cc_info::PairedCrateProbe;
+pub(super) use compile_data::CommittedCompilePair;
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+pub(super) use compile_data::{
+    InstalledPairAliasComparison, InstalledPairPreparation, RefusedCompilePair,
+};
+pub(super) use compile_data::CompilePairRow;
+pub(super) use compile_data::PreparedCompileDataPair;
+pub(super) use compile_data::PreparedCrateCohort;
 #[path = "sealed_crate_source_targets.rs"]
 mod source_targets;
 pub(super) use source_targets::NativeTargetContext;
@@ -61,6 +79,39 @@ enum DepsetOrdinalSuffix {
     Ready,
     Refused,
     Open(Depsets),
+}
+
+pub(super) const DEPSET_OCCURRENCE_LIMIT: &str = "cc_info_depset_occurrence_limit";
+pub(super) const TERMINAL_DEP_INFO_DEPSET_REASONS: [&str; 3] = [
+    "dep_info_depset_legacy_full",
+    "dep_info_depset_prefix_append_work",
+    "dep_info_depset_prefix_append_index",
+];
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum DepsetOrdinalRefusal {
+    LegacyFull,
+    PrefixAppendWork,
+    PrefixAppendIndex,
+    Suffix,
+}
+
+impl DepsetOrdinalRefusal {
+    fn from_prefix_append(error: PublishedValueError) -> Self {
+        match error {
+            PublishedValueError::Limit("receipt original occurrence work") => Self::PrefixAppendWork,
+            _ => Self::PrefixAppendIndex,
+        }
+    }
+
+    fn terminal_dep_info_reason(self) -> &'static str {
+        match self {
+            Self::LegacyFull => TERMINAL_DEP_INFO_DEPSET_REASONS[0],
+            Self::PrefixAppendWork => TERMINAL_DEP_INFO_DEPSET_REASONS[1],
+            Self::PrefixAppendIndex => TERMINAL_DEP_INFO_DEPSET_REASONS[2],
+            Self::Suffix => DEPSET_OCCURRENCE_LIMIT,
+        }
+    }
 }
 type FileNodes = SmallMap<AnalysisDepsetNodeIdentity, ()>;
 const MAX_SOURCE_MEMBERS_PER_FIELD: usize = 256;
@@ -101,10 +152,223 @@ pub(super) const NATIVE_TARGET_RETRY_ROWS: usize = (MAX_SOURCE_FRAME_BYTES
     / std::mem::size_of::<u16>();
 const _: () = assert!(NATIVE_TARGET_RETRY_ROWS > 0);
 
+/// Borrowed paid prefix and bounded work census for a retained provider turn.
+pub(super) struct RetainedSuffixPrefix<'a> {
+    pub(super) index: &'a slug_build_api_v2::published_value::PreparedFrozenPrefixIndex,
+    pub(super) attempts: std::cell::Cell<usize>,
+    pub(super) work: std::cell::Cell<usize>,
+}
+
+const _: () = assert!(std::mem::size_of::<RetainedSuffixPrefix<'_>>() <=
+    std::mem::size_of::<slug_build_api_v2::published_value::PreparedFrozenPrefixIndex>());
+
 #[derive(Default)]
 pub(super) struct SealedCrateFields(Option<Originals>, Option<cc_info::CcInfos>);
 
+#[derive(Clone, Copy, Debug)]
+pub(super) enum InheritedCrateUnavailable {
+    Originals,
+    Definitions,
+    Prefix,
+}
+
+pub(super) struct InheritedCrates<'a> {
+    joint: &'a cc_info::CcInfos,
+    indexed: Option<&'a cc_info::InheritedDefinitions<'a>>,
+    originals: InheritedFrozenAliases<'a>,
+}
+
+#[cfg(all(
+    test,
+    feature = "installed-cquery-diagnostic",
+    feature = "native-probe-observer"
+))]
+pub(super) struct CompileDataPrefix {
+    owner: PublishedValueRef,
+    raw: [std::num::NonZeroUsize; 9],
+    len: usize,
+    prior: [Option<u32>; 9],
+    pub(super) counts: [usize; 3],
+    pub(super) work: [usize; 3],
+    pub(super) at_source_entry: bool,
+}
+
+enum PairedOriginals<'a> {
+    HitOnly(InheritedFrozenAliases<'a>),
+    Indexed {
+        resolver: &'a mut SealedOccurrenceResolver,
+        prefix: &'a slug_build_api_v2::published_value::PreparedFrozenPrefixIndex,
+    },
+}
+
+pub(super) struct PairedCrates<'a> {
+    joint: &'a cc_info::CcInfos,
+    indexed: Option<&'a cc_info::InheritedDefinitions<'a>>,
+    originals: PairedOriginals<'a>,
+}
+
+pub(super) use cc_info::TerminalEnvOrdinals;
+
+impl PairedCrates<'_> {
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    pub(super) fn shared_definition_probes(&self) -> usize {
+        self.indexed.map_or(0, cc_info::InheritedDefinitions::probes)
+    }
+
+    pub(super) fn prepare_complete_crate<'a>(
+        &self,
+        remaining: &mut (usize, usize),
+        pair: CompilePairRow<'a>,
+        selected: &super::SelectedCrateLinks<'_>,
+        required_digest: &[u8; 32],
+        env: &mut TerminalEnvOrdinals,
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))] probe: &mut PairedCrateProbe,
+    ) -> Result<Result<PreparedCompleteCrate<'a>, cc_info::CrateOverlayRefusal>, GraphReceiptError> {
+        let current;
+        let (originals, env) = match &self.originals {
+            PairedOriginals::HitOnly(originals) => (originals, None),
+            PairedOriginals::Indexed { resolver, prefix } => {
+                current = resolver.inherited_frozen_aliases_from_prefix(prefix)
+                    .ok_or(GraphReceiptError::Unsupported("changed paired CrateInfo original prefix"))?;
+                (&current, Some(env))
+            }
+        };
+        self.joint.prepare_complete_crate(
+            self.indexed, originals, remaining, pair, selected, required_digest, env,
+            #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+            probe,
+        )
+    }
+
+    pub(super) fn write_complete_crate(
+        &mut self,
+        prepared: PreparedCompleteCrate<'_>,
+        ticket: CommittedCompilePair<'_, '_>,
+        residual: &mut (usize, usize),
+        work: &mut usize,
+        env: TerminalEnvOrdinals,
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))] probe: &mut PairedCrateProbe,
+    ) -> Result<bool, GraphReceiptError> {
+        if prepared.has_deferred_aliases() {
+            let PairedOriginals::Indexed { resolver, prefix } = &mut self.originals else {
+                return Ok(false);
+            };
+            return prepared.write_with_streamed_collections(
+                ticket, residual, work, resolver, prefix, env,
+                #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+                probe,
+            );
+        }
+        if env.is_empty() {
+            return prepared.write(ticket, residual);
+        }
+        let PairedOriginals::Indexed { resolver, prefix } = &mut self.originals else {
+            return Ok(false);
+        };
+        prepared.write_with_env_ordinals(ticket, residual, work, resolver, prefix, env)
+    }
+}
+
+impl InheritedCrates<'_> {
+    #[cfg(all(
+        test,
+        feature = "installed-cquery-diagnostic",
+        feature = "native-probe-observer"
+    ))]
+    pub(super) fn capture_compile_data_prefix(
+        &self,
+        provider: &ProviderOccurrence,
+        work: &mut usize,
+    ) -> Option<CompileDataPrefix> {
+        // Paid linear coordinate lookup and the existing closed raw walk.
+        let setup = provider.fields().len() + 1;
+        if *work < setup + 1024 {
+            return None;
+        }
+        let resolver = self.originals.resolver();
+        let counts = resolver.committed_frozen_counts();
+        if counts[2] != 0 {
+            return None;
+        }
+        let initial = *work;
+        *work -= setup;
+        let raw = (|| {
+            let owner = provider.original_origin()?;
+            let (_, field) = provider
+                .fields()
+                .iter()
+                .find(|(name, _)| name.as_str() == "compile_data")?;
+            let wrapper = field.original_origin()?;
+            let probe =
+                slug_analysis_v2::receipt_direct_file_occurrences(owner, "compile_data", wrapper)
+                    .ok()??;
+            Some((owner, probe))
+        })();
+        let Some((owner, probe)) = raw else {
+            *work -= 1024;
+            return None;
+        };
+        *work -= probe.work;
+        let after_raw = *work;
+        let keys = probe.frozen_keys();
+        let found = resolver.probe_committed_frozen_batch(keys, work).ok()?;
+        let mut raw = [keys[0]; 9];
+        let mut prior = [None; 9];
+        raw[..keys.len()].copy_from_slice(keys);
+        for (prior, found) in prior.iter_mut().zip(found) {
+            *prior = found.map(|slot| slot.ordinal());
+        }
+        Some(CompileDataPrefix {
+            owner: owner.clone(),
+            raw,
+            len: keys.len(),
+            prior,
+            counts,
+            work: [initial, initial - after_raw, after_raw - *work],
+            at_source_entry: false,
+        })
+    }
+
+    pub(super) fn write_from_residual(
+        &mut self,
+        writer: &mut GraphReceiptWriter,
+        residual: &mut (usize, usize),
+        source_reserve: (usize, usize),
+        required_body_digest: &[u8; 32],
+        selected: &super::SelectedCrateLinks<'_>,
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))] census: Option<
+            &mut CrateOverlayCensus,
+        >,
+        #[cfg(all(
+            test,
+            feature = "installed-cquery-diagnostic",
+            feature = "native-probe-observer"
+        ))]
+        continuation: Option<&mut ConfirmedCompileData<'_>>,
+    ) -> Result<Result<(), cc_info::CrateOverlayRefusal>, GraphReceiptError> {
+        self.joint.write_inherited_crate_from_residual(
+            self.indexed,
+            &self.originals,
+            writer,
+            residual,
+            source_reserve,
+            required_body_digest,
+            selected,
+            #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+            census,
+            #[cfg(all(
+                test,
+                feature = "installed-cquery-diagnostic",
+                feature = "native-probe-observer"
+            ))]
+            continuation,
+        )
+    }
+}
+
 pub(super) use build_info::{BuildInfoRetry, MAX_PENDING_BUILD_INFOS, is_build_info};
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+pub(super) use cc_info::{CrateOverlayCensus, CrateOverlayRefusal, DepInfoDepsetCutoffRows};
 pub(super) use cc_info::{
     CC_INFO_REFUSALS, DEP_INFO_REFUSALS, LateIndexWork, is_cc_info, is_late_candidate,
     is_selected_link_payload, selected_rust_payload_kind,
@@ -274,6 +538,83 @@ impl AllocatorArchive {
 }
 
 impl SealedCrateFields {
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    pub(super) fn compile_data_donor_probe(
+        &self,
+        provider: &ProviderOccurrence,
+        artifacts: Option<&super::artifact_depsets::SealedSourceArtifacts>,
+    ) -> Option<serde_json::Value> {
+        const LOOKUP_WORK: usize = 16_384;
+        let origin = provider.original_origin()?;
+        let PublishedNode::Provider(row) = origin.node() else { return None };
+        let slot = row.names.field_index("compile_data")?;
+        if row.identity.as_ref() != provider.identity()
+            || !row.has_schema
+            || row.files_to_run.is_some()
+            || provider.fields().get_index_of("compile_data") != Some(slot)
+        {
+            return None;
+        }
+        let field = provider.field("compile_data")?;
+        let AnalysisValueKind::Depset(projected) = field.kind() else { return None };
+        let edge = origin.arena().edges(row.values).ok()?.get(slot)?;
+        let raw = origin.arena().resolve(edge).ok()?;
+        let PublishedNode::Depset(set) = raw.node() else { return None };
+        if !field.original_origin().is_some_and(|field| field.same_original(&raw))
+            || set.element_type != AnalysisValueType::Artifact
+            || projected.element_type() != set.element_type
+            || projected.order() != set.order
+            || projected.depth() != set.depth
+            || !projected.occurrence().shares_with(&set.occurrence)
+        {
+            return None;
+        }
+        // Projection admission already compared the ordered body or an admitted
+        // canonical rewrap. Distinguish the immediate rewrap without walking children.
+        let inputs = raw.arena().depset_inputs(set).ok()?;
+        let root_rewrap = if inputs.len() == 1
+            && let Some(input) = inputs.get(0).filter(|input| input.is_transitive())
+        {
+            let inner = raw.arena().resolve(input.edge()).ok()?;
+            let PublishedNode::Depset(inner) = inner.node() else { return None };
+            inner.order != set.order
+        } else {
+            false
+        };
+
+        let mut work = LOOKUP_WORK;
+        let mut charge = |spent| {
+            work = work.checked_sub(spent)
+                .ok_or(PublishedValueError::Limit("compile_data donor diagnostic"))?;
+            Ok(())
+        };
+        let artifact = artifacts.map(|artifacts| artifacts.compile_data_donor(projected, &mut charge));
+        let frozen = self.0.as_ref().map(|originals| {
+            originals.resolver.existing_resolved_ordinal_with_work(&raw, &mut charge)
+        });
+        let (artifact, artifact_status) = match artifact {
+            Some(Ok(Some(row))) => (Some(row), 0),
+            Some(Ok(None)) => (None, 1),
+            None => (None, 2),
+            Some(Err(PublishedValueError::Limit(_))) => (None, 3),
+            Some(Err(_)) => (None, 4),
+        };
+        let (frozen, frozen_status) = match frozen {
+            Some(Ok(Some(ordinal))) => (Some(ordinal.ordinal()), 0),
+            Some(Ok(None)) => (None, 1),
+            None => (None, 2),
+            Some(Err(PublishedValueError::Limit(_))) => (None, 3),
+            Some(Err(_)) => (None, 4),
+        };
+        Some(serde_json::json!({
+            "artifact": artifact,
+            "frozen": frozen,
+            "status": [artifact_status, frozen_status],
+            "root": [inputs.len(), projected.successors().len(), usize::from(root_rewrap)],
+            "work": LOOKUP_WORK - work,
+        }))
+    }
+
     pub(super) fn reserve_selected_rust_shape_work(&mut self) -> Result<(), GraphReceiptError> {
         if self.1.is_none() {
             self.1 = Some(cc_info::CcInfos::with_reserved_rust_definitions()?);
@@ -323,6 +664,152 @@ impl SealedCrateFields {
         Ok((result, used))
     }
 
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    pub(super) fn with_retained_cc_shape_work<T>(
+        &mut self,
+        allowance: usize,
+        run: impl FnOnce(&mut Self, bool) -> T,
+    ) -> (T, usize) {
+        let ready = self.0.as_ref().is_some_and(|originals| {
+            originals.late_ordinals && !originals.build_info.synthetic_ordinal_storage_is_live()
+        }) && self
+            .1
+            .as_ref()
+            .is_some_and(cc_info::CcInfos::retained_cc_shape_ready);
+        if allowance == 0 || !ready {
+            return (run(self, false), 0);
+        }
+        let originals = self.0.as_ref().expect("retained Cc originals");
+        let checkpoint = originals.ordinal_checkpoint();
+        let frontier = originals.resolver.terminal_frontier();
+        let previous = self
+            .1
+            .as_mut()
+            .expect("retained Cc shape")
+            .begin_terminal_shape_work(allowance);
+        let result = run(self, true);
+        let used = self
+            .1
+            .as_mut()
+            .expect("retained Cc shape")
+            .finish_terminal_shape_work(allowance, previous);
+        let originals = self.0.as_ref().expect("retained Cc originals");
+        assert_eq!(originals.ordinal_checkpoint(), checkpoint);
+        assert_eq!(originals.resolver.terminal_frontier(), frontier);
+        assert!(!originals.build_info.synthetic_ordinal_storage_is_live());
+        (result, used)
+    }
+
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    pub(super) fn write_retained_cc_link_payload(
+        &mut self,
+        writer: &mut GraphReceiptWriter,
+        node: u32,
+        slot: usize,
+        provider: &ProviderOccurrence,
+        configurations: &mut ReceiptConfigurations,
+        budget: &mut (usize, usize),
+    ) -> Result<Result<(), &'static str>, GraphReceiptError> {
+        let Some(origin) = provider.original_origin() else {
+            return Ok(Err("cc_info_original_unavailable"));
+        };
+        let (Some(originals), Some(joint)) = (&mut self.0, &mut self.1) else {
+            return Err(GraphReceiptError::Unsupported(
+                "missing retained Cc proof owner",
+            ));
+        };
+        joint.write_retained_cc(
+            originals,
+            writer,
+            configurations,
+            budget,
+            (node, slot),
+            origin,
+        )
+    }
+
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    pub(super) fn with_retained_suffix_shape_work<T>(
+        &mut self, allowance: usize, run: impl FnOnce(&mut Self, bool) -> T,
+    ) -> (T, usize) {
+        let ready = self.0.as_ref().is_some_and(|originals| {
+            originals.late_ordinals && !originals.build_info.synthetic_ordinal_storage_is_live()
+        }) && self.1.as_ref().is_some_and(cc_info::CcInfos::retained_cc_shape_ready);
+        if allowance == 0 || !ready {
+            return (run(self, false), 0);
+        }
+        let originals = self.0.as_ref().expect("retained suffix originals");
+        let before = originals.ordinal_checkpoint();
+        let frontier = originals.resolver.terminal_frontier();
+        let joint = self.1.as_mut().expect("retained suffix definitions");
+        joint.retire_shared_definition_index();
+        let previous = joint.begin_terminal_shape_work(allowance);
+        let result = run(self, true);
+        let used = self.1.as_mut().expect("retained suffix definitions")
+            .finish_terminal_shape_work(allowance, previous);
+        let originals = self.0.as_ref().expect("retained suffix originals");
+        let after = originals.ordinal_checkpoint();
+        let next_frontier = originals.resolver.terminal_frontier();
+        assert_eq!((next_frontier[1], next_frontier[2]), (frontier[1], frontier[2]));
+        assert!(next_frontier[3] <= frontier[3]);
+        assert!((before.frozen..=frontier[1]).contains(&after.frozen));
+        assert_eq!((after.synthetic, after.file_nodes), (before.synthetic, before.file_nodes));
+        assert!((before.depsets..=cc_info::PACKED_DEPSET_OCCURRENCES).contains(&after.depsets));
+        assert!(!originals.build_info.synthetic_ordinal_storage_is_live());
+        (result, used)
+    }
+
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    pub(super) fn charge_retained_suffix(&self, work: usize) -> bool {
+        self.1.as_ref().is_some_and(|joint| joint.charge_retained_suffix(work))
+    }
+
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    pub(super) const RETAINED_BODY_INITIAL_WORK: usize = cc_info::CcInfos::RETAINED_BODY_INITIAL_WORK;
+
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    pub(super) fn retained_suffix_work(&self) -> usize {
+        self.1.as_ref().expect("retained suffix definitions").retained_suffix_work()
+    }
+
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    pub(super) fn with_retained_body_work<T>(
+        &mut self, offer: usize, run: impl FnOnce(&mut Self) -> T,
+    ) -> (T, usize) {
+        let before = self.1.as_ref().expect("retained suffix definitions")
+            .begin_retained_body_work(offer);
+        let result = run(self);
+        let spent = self.1.as_ref().expect("retained suffix definitions")
+            .finish_retained_body_work(before, offer);
+        (result, spent)
+    }
+
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    pub(super) fn retained_frozen_prefix_ready(
+        &self, prefix: &slug_build_api_v2::published_value::PreparedFrozenPrefixIndex,
+    ) -> bool {
+        self.0.as_ref().is_some_and(|originals| originals.resolver.retained_frozen_prefix_ready(prefix))
+    }
+
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    pub(super) fn write_retained_suffix(
+        &mut self,
+        writer: &mut GraphReceiptWriter,
+        coordinate: (u32, usize),
+        provider: &ProviderOccurrence,
+        configurations: &mut ReceiptConfigurations,
+        budget: &mut (usize, usize),
+        prefix: Option<&RetainedSuffixPrefix<'_>>,
+    ) -> Result<Result<(), &'static str>, GraphReceiptError> {
+        let Some(root) = provider.original_origin() else {
+            return Ok(Err("cc_info_original_unavailable"));
+        };
+        let (Some(originals), Some(joint)) = (&mut self.0, &mut self.1) else {
+            return Ok(Err(cc_info::DEFINITION_LIMIT));
+        };
+        joint.write_retained_suffix(originals, writer, configurations, budget, coordinate, root, prefix)
+    }
+
     pub(super) fn allow_terminal_depsets(&mut self) {
         if let Some(originals) = &mut self.0 {
             originals.allow_terminal_depsets();
@@ -369,12 +856,17 @@ impl SealedCrateFields {
     pub(super) fn begin_terminal_source_targets(
         &mut self,
         artifact_work: super::artifact_depsets::SealedArtifactWork,
+        keep_pair_definitions: bool,
     ) -> Result<(bool, [usize; 2]), GraphReceiptError> {
         self.open_late_ordinals()?;
         let originals = self.0.as_mut().expect("admitted original proof");
         let credit = originals.build_info.retire_for_source_targets()
             .expect("terminal source phase entered once");
-        drop(self.1.take());
+        if !keep_pair_definitions {
+            drop(self.1.take());
+        }
+        // Retained Cc definitions stay within their existing scratch cap.
+        // Only retired BuildInfo storage is transferred to Source.
         let before = originals.resolver.remaining_work();
         let unused = artifact_work.into_remaining();
         let ready = match originals.resolver.extend_final_ordinals(
@@ -389,8 +881,102 @@ impl SealedCrateFields {
         Ok((ready, [before, unused]))
     }
 
+    #[cfg(all(
+        test,
+        feature = "installed-cquery-diagnostic",
+        feature = "native-probe-observer"
+    ))]
+    pub(super) fn probe_compile_data_frozen_batch(
+        &self,
+        keys: &[std::num::NonZeroUsize],
+        work: &mut usize,
+    ) -> Option<(
+        [usize; 3],
+        Result<[Option<u32>; SealedOccurrenceResolver::MAX_FROZEN_BATCH], PublishedValueError>,
+    )> {
+        let resolver = &self.0.as_ref()?.resolver;
+        let counts = resolver.committed_frozen_counts();
+        let result = resolver
+            .probe_committed_frozen_batch(keys, work)
+            .map(|ordinals| ordinals.map(|ordinal| ordinal.map(|ordinal| ordinal.ordinal())));
+        Some((counts, result))
+    }
+
+    #[cfg(all(
+        test,
+        feature = "installed-cquery-diagnostic",
+        feature = "native-probe-observer"
+    ))]
+    pub(super) fn compile_data_prefix_still_live(&self, prefix: &CompileDataPrefix) -> bool {
+        self.0
+            .as_ref()
+            .is_some_and(|originals| originals.resolver.committed_frozen_counts() == prefix.counts)
+    }
+
+    #[cfg(all(
+        test,
+        feature = "installed-cquery-diagnostic",
+        feature = "native-probe-observer"
+    ))]
+    pub(super) fn probe_compile_data_carried_tail(
+        &self,
+        prefix: &CompileDataPrefix,
+        owner: &PublishedValueRef,
+        keys: &[std::num::NonZeroUsize],
+        work: &mut usize,
+    ) -> Option<(
+        [usize; 3],
+        Result<[Option<u32>; SealedOccurrenceResolver::MAX_FROZEN_BATCH], PublishedValueError>,
+    )> {
+        let resolver = &self.0.as_ref()?.resolver;
+        let counts = resolver.committed_frozen_counts();
+        let result = if *work < keys.len() + 1 {
+            Err(PublishedValueError::Limit(
+                "receipt original occurrence work",
+            ))
+        } else {
+            *work -= keys.len() + 1;
+            if !prefix.at_source_entry
+                || !prefix.owner.same_original(owner)
+                || keys != &prefix.raw[..prefix.len]
+            {
+                Err(PublishedValueError::Invalid(
+                    "receipt frozen prefix owner changed",
+                ))
+            } else {
+                // Only the Source pass intervenes after the checked entry.
+                // Its writer trials rollback their own checkpoints, keeping
+                // the previously committed base/suffix prefix intact.
+                resolver.probe_frozen_tail_after_committed_prefix(
+                    [prefix.counts[0], prefix.counts[1]],
+                    keys,
+                    &prefix.prior[..prefix.len],
+                    work,
+                )
+            }
+        };
+        Some((counts, result))
+    }
+
     pub(super) fn terminal_source_frontier(&self) -> [usize; 4] {
         self.0.as_ref().expect("admitted original proof").resolver.terminal_frontier()
+    }
+
+    pub(super) fn prepare_shared_definition_index(&mut self, available: &mut usize) {
+        if let Some(joint) = &mut self.1 {
+            joint.prepare_shared_definition_index(available);
+        }
+    }
+
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    pub(super) fn retire_shared_definition_index(&mut self) {
+        if let Some(joint) = &mut self.1 {
+            joint.retire_shared_definition_index();
+        }
+    }
+
+    pub(super) fn retire_pair_definitions(&mut self) {
+        drop(self.1.take());
     }
 
     pub(super) fn terminal_source_depset_frontier(&self) -> [usize; 2] {
@@ -424,6 +1010,23 @@ impl SealedCrateFields {
         [original, walk, committed]
     }
 
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    pub(super) fn enable_dep_info_root_cutoff(&mut self) {
+        if let Some(joint) = &mut self.1 {
+            joint.enable_dep_info_root_cutoff();
+        }
+    }
+
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    pub(super) fn used_dep_info_root_cutoff(&self) -> bool {
+        self.1.as_ref().is_some_and(cc_info::CcInfos::used_dep_info_root_cutoff)
+    }
+
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    pub(super) fn dep_info_depset_cutoff(&self) -> Option<DepInfoDepsetCutoffRows> {
+        self.1.as_ref().and_then(cc_info::CcInfos::dep_info_depset_cutoff)
+    }
+
     pub(super) fn late_rust_shape(&self) -> Option<([usize; 2], LateIndexWork)> {
         self.1.as_ref().and_then(cc_info::CcInfos::late_rust_shape)
     }
@@ -453,6 +1056,19 @@ impl SealedCrateFields {
             .open_reserved_ordinal_prefix(CC_ORIGINALS)
             .map_err(descriptor_error)?;
         joint.write_selected(originals, writer, configurations, budget, (node, slot), origin)
+    }
+
+    pub(super) fn write_committed_provider_reference(
+        &self,
+        writer: &mut GraphReceiptWriter,
+        budget: &mut (usize, usize),
+        coordinate: (u32, usize),
+        provider: &ProviderOccurrence,
+    ) -> Result<bool, GraphReceiptError> {
+        let (Some(joint), Some(root)) = (&self.1, provider.original_origin()) else {
+            return Ok(false);
+        };
+        joint.write_committed_provider_reference(writer, budget, coordinate, root)
     }
 
     pub(super) fn write_committed_crate(
@@ -513,6 +1129,50 @@ impl SealedCrateFields {
             required_body_digest,
             selected_links,
         )
+    }
+
+    pub(super) fn with_inherited_crate<T>(
+        &mut self,
+        residual: &mut (usize, usize),
+        prefix: Option<&slug_build_api_v2::published_value::PreparedFrozenPrefixIndex>,
+        pass: InheritedDefinitionPass,
+        run: impl FnOnce(InheritedCrates<'_>, &mut (usize, usize)) -> T,
+    ) -> Result<T, InheritedCrateUnavailable> {
+        let originals = self.0.as_mut().ok_or(InheritedCrateUnavailable::Originals)?;
+        let joint = self.1.as_mut().ok_or(InheritedCrateUnavailable::Definitions)?;
+        if let Some(prefix) = prefix {
+            // Validate the carried lease before spending work on a second index.
+            let originals = originals.resolver.inherited_frozen_aliases_from_prefix(prefix)
+                .ok_or(InheritedCrateUnavailable::Prefix)?;
+            return Ok(joint.with_inherited_definitions(residual, pass, |joint, indexed, residual| {
+                run(InheritedCrates { joint, indexed, originals }, residual)
+            }));
+        }
+        Ok(joint.with_inherited_definitions(residual, pass, |joint, indexed, residual| {
+            let originals = originals.resolver.inherited_frozen_aliases(&mut residual.0);
+            run(InheritedCrates { joint, indexed, originals }, residual)
+        }))
+    }
+
+    pub(super) fn with_paired_crates<T>(
+        &mut self,
+        residual: &mut (usize, usize),
+        prefix: Option<&slug_build_api_v2::published_value::PreparedFrozenPrefixIndex>,
+        run: impl FnOnce(PairedCrates<'_>, &mut (usize, usize)) -> T,
+    ) -> Result<T, InheritedCrateUnavailable> {
+        let originals = self.0.as_mut().ok_or(InheritedCrateUnavailable::Originals)?;
+        let joint = self.1.as_mut().ok_or(InheritedCrateUnavailable::Definitions)?;
+        let resolver = &mut originals.resolver;
+        let originals = if let Some(prefix) = prefix {
+            resolver.inherited_frozen_aliases_from_prefix(prefix)
+                .ok_or(InheritedCrateUnavailable::Prefix)?;
+            PairedOriginals::Indexed { resolver, prefix }
+        } else {
+            PairedOriginals::HitOnly(resolver.inherited_frozen_aliases(&mut residual.0))
+        };
+        Ok(joint.with_inherited_definitions(residual, InheritedDefinitionPass::CompletePair, |joint, indexed, residual| {
+            run(PairedCrates { joint, indexed, originals }, residual)
+        }))
     }
 
     pub(super) fn write_selected_build_info(
@@ -656,6 +1316,10 @@ impl SealedCrateFields {
             .unwrap();
     }
 
+    pub(super) fn build_info_original_work_remaining(&self) -> usize {
+        self.0.as_ref().map_or(0, |state| state.resolver.remaining_work())
+    }
+
     pub(super) fn write_terminal_build_info_reference(
         &mut self,
         writer: &mut GraphReceiptWriter,
@@ -663,6 +1327,7 @@ impl SealedCrateFields {
         (node, slot): (u32, usize),
         provider: &ProviderOccurrence,
         probe_residual: Option<&mut usize>,
+        exact_descriptor_hit: Option<&mut bool>,
     ) -> Result<bool, GraphReceiptError> {
         const FRAME: u16 = 19;
         const VISITS: usize = 5;
@@ -684,11 +1349,11 @@ impl SealedCrateFields {
             // This lookup reads admitted identities only. It can spend the
             // final shape residual without opening a frozen ordinal.
             originals.build_info.exchange_probe_work(work);
-            let result = joint.committed_build_info(originals, root, true);
+            let result = joint.committed_build_info(originals, root, true, exact_descriptor_hit);
             originals.build_info.exchange_probe_work(work);
             result
         } else {
-            joint.committed_build_info(originals, root, false)
+            joint.committed_build_info(originals, root, false, exact_descriptor_hit)
         };
         let Some(definition) = definition? else {
             return Ok(false);
@@ -903,9 +1568,7 @@ impl SealedCrateFields {
 trait DepsetOrdinalBank {
     fn reserve(&mut self, count: usize) -> Result<Depsets, PublishedValueError>;
     fn append(
-        &mut self,
-        index: &mut Depsets,
-        key: AnalysisDepsetOccurrence,
+        &mut self, index: &mut Depsets, key: AnalysisDepsetOccurrence,
     ) -> Result<usize, PublishedValueError>;
 }
 
@@ -915,9 +1578,7 @@ impl DepsetOrdinalBank for SealedOccurrenceResolver {
     }
 
     fn append(
-        &mut self,
-        index: &mut Depsets,
-        key: AnalysisDepsetOccurrence,
+        &mut self, index: &mut Depsets, key: AnalysisDepsetOccurrence,
     ) -> Result<usize, PublishedValueError> {
         self.append_sibling_ordinal(index, key)
     }
@@ -929,9 +1590,7 @@ impl DepsetOrdinalBank for slug_build_api_v2::published_value::SourceFrozenOrdin
     }
 
     fn append(
-        &mut self,
-        index: &mut Depsets,
-        key: AnalysisDepsetOccurrence,
+        &mut self, index: &mut Depsets, key: AnalysisDepsetOccurrence,
     ) -> Result<usize, PublishedValueError> {
         self.append_sibling(index, key)
     }
@@ -954,9 +1613,7 @@ fn discard_depset_ordinals_after(
 }
 
 fn existing_depset_ordinal(
-    depsets: &Depsets,
-    depset_suffix: &DepsetOrdinalSuffix,
-    key: &AnalysisDepsetOccurrence,
+    depsets: &Depsets, depset_suffix: &DepsetOrdinalSuffix, key: &AnalysisDepsetOccurrence,
 ) -> Option<u32> {
     if let Some(ordinal) = depsets.get_index_of(key) {
         return Some(ordinal as u32);
@@ -964,60 +1621,52 @@ fn existing_depset_ordinal(
     let DepsetOrdinalSuffix::Open(suffix) = depset_suffix else {
         return None;
     };
-    suffix
-        .get_index_of(key)
-        .map(|ordinal| (MAX_DEPSET_OCCURRENCES + ordinal) as u32)
+    suffix.get_index_of(key).map(|ordinal| (MAX_DEPSET_OCCURRENCES + ordinal) as u32)
 }
 
 fn source_target_file_aliases(
-    depsets: &Depsets,
-    depset_suffix: &DepsetOrdinalSuffix,
-    file_nodes: &FileNodes,
+    depsets: &Depsets, depset_suffix: &DepsetOrdinalSuffix, file_nodes: &FileNodes,
     files: &slug_build_api_v2::AnalysisDepset,
 ) -> [u32; 2] {
     [
         existing_depset_ordinal(depsets, depset_suffix, &files.occurrence()).unwrap_or(u32::MAX),
-        file_nodes
-            .get_index_of(&files.node_identity())
-            .map_or(u32::MAX, |index| index as u32),
+        file_nodes.get_index_of(&files.node_identity()).map_or(u32::MAX, |index| index as u32),
     ]
 }
 
-fn depset_ordinal(
-    bank: &mut impl DepsetOrdinalBank,
-    depsets: &mut Depsets,
-    depset_suffix: &mut DepsetOrdinalSuffix,
-    key: &AnalysisDepsetOccurrence,
-) -> Option<u32> {
+fn try_depset_ordinal(
+    bank: &mut impl DepsetOrdinalBank, depsets: &mut Depsets,
+    depset_suffix: &mut DepsetOrdinalSuffix, key: &AnalysisDepsetOccurrence,
+) -> Result<u32, DepsetOrdinalRefusal> {
     if let Some(id) = depsets.get_index_of(key) {
-        return Some(id as u32);
+        return Ok(id as u32);
     }
-    let id = depsets.len();
-    if id < MAX_DEPSET_OCCURRENCES {
-        return bank
-            .append(depsets, key.clone())
-            .ok()
-            .map(|index| index as u32);
+    if depsets.len() < MAX_DEPSET_OCCURRENCES {
+        return bank.append(depsets, key.clone())
+            .map(|index| index as u32)
+            .map_err(DepsetOrdinalRefusal::from_prefix_append);
     }
-    if matches!(*depset_suffix, DepsetOrdinalSuffix::Ready) {
+    if matches!(depset_suffix, DepsetOrdinalSuffix::Closed) {
+        return Err(DepsetOrdinalRefusal::LegacyFull);
+    }
+    if matches!(depset_suffix, DepsetOrdinalSuffix::Ready) {
         *depset_suffix = match bank.reserve(LATE_DEPSET_OCCURRENCES) {
             Ok(suffix) => DepsetOrdinalSuffix::Open(suffix),
             Err(_) => DepsetOrdinalSuffix::Refused,
         };
     }
     let DepsetOrdinalSuffix::Open(suffix) = depset_suffix else {
-        return None;
+        return Err(DepsetOrdinalRefusal::Suffix);
     };
     if let Some(ordinal) = suffix.get_index_of(key) {
-        return Some((MAX_DEPSET_OCCURRENCES + ordinal) as u32);
+        return Ok((MAX_DEPSET_OCCURRENCES + ordinal) as u32);
     }
-    let ordinal = suffix.len();
-    if ordinal == LATE_DEPSET_OCCURRENCES {
-        return None;
+    if suffix.len() == LATE_DEPSET_OCCURRENCES {
+        return Err(DepsetOrdinalRefusal::Suffix);
     }
     bank.append(suffix, key.clone())
-        .ok()
         .map(|index| (MAX_DEPSET_OCCURRENCES + index) as u32)
+        .map_err(|_| DepsetOrdinalRefusal::Suffix)
 }
 
 impl Originals {
@@ -1161,12 +1810,83 @@ impl Originals {
         existing_depset_ordinal(&self.depsets, &self.depset_suffix, key)
     }
 
+    // The prefix cannot acquire a new ordinal during this turn, even if
+    // an optional frame appends and rolls back other kinds of ordinals.
+    fn closed_depset_prefix_full(&self) -> bool {
+        self.depsets.len() == MAX_DEPSET_OCCURRENCES
+            && matches!(self.depset_suffix, DepsetOrdinalSuffix::Closed)
+    }
+
+    fn existing_depset_ordinal_charged(
+        &self,
+        key: &AnalysisDepsetOccurrence,
+        mut charge: impl FnMut(usize) -> Result<(), &'static str>,
+    ) -> Result<Option<u32>, &'static str> {
+        let hash = starlark_map::Hashed::new(key).hash();
+        let mut find = |map: &Depsets| {
+            map.find_hashed_bounded(hash, |candidate| Ok(candidate == key), &mut |work, _| {
+                charge(work)
+            })
+            .map_err(|error| match error {
+                starlark_map::small_map::BoundedMapError::Operation(reason) => reason,
+                _ => DEPSET_OCCURRENCE_LIMIT,
+            })
+        };
+        if let Some(ordinal) = find(&self.depsets)? {
+            return Ok(Some(ordinal as u32));
+        }
+        let DepsetOrdinalSuffix::Open(suffix) = &self.depset_suffix else {
+            return Ok(None);
+        };
+        Ok(find(suffix)?.map(|ordinal| (MAX_DEPSET_OCCURRENCES + ordinal) as u32))
+    }
+
+    fn retained_suffix_depset_ordinal(
+        &mut self,
+        key: &AnalysisDepsetOccurrence,
+        mut charge: impl FnMut(usize) -> Result<(), &'static str>,
+    ) -> Result<u32, &'static str> {
+        if let Some(id) = self.existing_depset_ordinal_charged(key, &mut charge)? {
+            return Ok(id);
+        }
+        // Use only the already paid packed suffix. Prepay reversal.
+        if self.depsets.len() != MAX_DEPSET_OCCURRENCES {
+            return Err(DEPSET_OCCURRENCE_LIMIT);
+        }
+        let DepsetOrdinalSuffix::Open(suffix) = &mut self.depset_suffix else {
+            return Err(DEPSET_OCCURRENCE_LIMIT);
+        };
+        if suffix.len() >= LATE_DEPSET_OCCURRENCES {
+            return Err(DEPSET_OCCURRENCE_LIMIT);
+        }
+        let map_error = |error| match error {
+            starlark_map::small_map::BoundedMapError::Operation(reason) => reason,
+            _ => DEPSET_OCCURRENCE_LIMIT,
+        };
+        suffix.prepare_reserved_append(&mut charge).map_err(map_error)?;
+        let index = suffix.len();
+        suffix.try_push_reversible_reserved(starlark_map::Hashed::new(key.clone()), (), |visits, bytes| {
+            if bytes != 0 {
+                return Err(DEPSET_OCCURRENCE_LIMIT);
+            }
+            charge(visits)
+        }).map_err(map_error)?;
+        Ok((MAX_DEPSET_OCCURRENCES + index) as u32)
+    }
+
     fn source_target_file_aliases(&self, files: &slug_build_api_v2::AnalysisDepset) -> [u32; 2] {
         source_target_file_aliases(&self.depsets, &self.depset_suffix, &self.file_nodes, files)
     }
 
     fn depset_ordinal(&mut self, key: &AnalysisDepsetOccurrence) -> Option<u32> {
-        depset_ordinal(&mut self.resolver, &mut self.depsets, &mut self.depset_suffix, key)
+        self.try_depset_ordinal(key).ok()
+    }
+
+    fn try_depset_ordinal(
+        &mut self,
+        key: &AnalysisDepsetOccurrence,
+    ) -> Result<u32, DepsetOrdinalRefusal> {
+        try_depset_ordinal(&mut self.resolver, &mut self.depsets, &mut self.depset_suffix, key)
     }
 
     fn file_node_ordinal(&mut self, key: AnalysisDepsetNodeIdentity) -> Option<u32> {
@@ -1993,7 +2713,21 @@ mod tests {
             assert_eq!(originals.depset_ordinal(&AnalysisDepsetOccurrence::new()), Some(index as u32));
         }
         let rejected = AnalysisDepsetOccurrence::new();
-        assert_eq!(originals.depset_ordinal(&rejected), None);
+        assert_eq!(
+            originals.try_depset_ordinal(&rejected),
+            Err(DepsetOrdinalRefusal::LegacyFull),
+        );
+        let rebuild_refusal = PublishedValueError::Limit("receipt original occurrence work");
+        assert_eq!(
+            DepsetOrdinalRefusal::from_prefix_append(rebuild_refusal),
+            DepsetOrdinalRefusal::PrefixAppendWork,
+        );
+        assert_eq!(
+            DepsetOrdinalRefusal::from_prefix_append(PublishedValueError::Invalid(
+                "receipt original occurrence index",
+            )),
+            DepsetOrdinalRefusal::PrefixAppendIndex,
+        );
 
         fields.with_terminal_shape_work(1, |fields, opened| {
             assert!(opened);
@@ -2506,4 +3240,47 @@ mod tests {
         let unresolved = capture([7, 8, 0, 9], DepsetOrder::Default, true);
         assert_eq!(unresolved.0, 0b011);
     }
+}
+
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+#[test]
+fn retained_suffix_depsets_pay_append_and_rollback_without_new_storage() {
+    let mut originals = Originals::new().unwrap();
+    let first = AnalysisDepsetOccurrence::new();
+    assert_eq!(originals.depset_ordinal(&first), Some(0));
+    for index in 1..MAX_DEPSET_OCCURRENCES {
+        assert_eq!(originals.depset_ordinal(&AnalysisDepsetOccurrence::new()), Some(index as u32));
+    }
+    let missing = AnalysisDepsetOccurrence::new();
+    assert!(originals.retained_suffix_depset_ordinal(&missing, |_| Ok(())).is_err());
+    originals.allow_terminal_depsets();
+    // A tiny independently paid nonindexed suffix gives identical probe
+    // geometry before and after rollback.
+    originals.depset_suffix = DepsetOrdinalSuffix::Open(
+        originals.resolver.reserve_sibling_index(2).unwrap());
+    let prior = AnalysisDepsetOccurrence::new();
+    assert_eq!(originals.depset_ordinal(&prior), Some(MAX_DEPSET_OCCURRENCES as u32));
+    originals.build_info.retire_for_source_targets().unwrap();
+    let before = originals.ordinal_checkpoint();
+    let frontier = originals.resolver.terminal_frontier();
+    let attempt = |originals: &mut Originals, work: &mut usize| {
+        originals.retained_suffix_depset_ordinal(&missing, |visits| {
+            *work = work.checked_sub(visits).ok_or(cc_info::WALK_WORK)?;
+            Ok(())
+        })
+    };
+    let mut available = 65_536;
+    assert_eq!(attempt(&mut originals, &mut available), Ok(MAX_DEPSET_OCCURRENCES as u32 + 1));
+    let exact = 65_536 - available;
+    originals.discard_ordinals_after(before);
+    assert!(attempt(&mut originals, &mut (exact - 1)).is_err());
+    assert_eq!(originals.ordinal_checkpoint(), before);
+    let mut exact_retry = exact;
+    assert_eq!(attempt(&mut originals, &mut exact_retry), Ok(MAX_DEPSET_OCCURRENCES as u32 + 1));
+    assert_eq!(exact_retry, 0);
+    originals.discard_ordinals_after(before);
+    assert_eq!(originals.existing_depset_ordinal(&first), Some(0));
+    assert_eq!(originals.existing_depset_ordinal(&prior), Some(MAX_DEPSET_OCCURRENCES as u32));
+    assert_eq!(originals.resolver.terminal_frontier(), frontier);
 }

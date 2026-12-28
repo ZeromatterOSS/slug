@@ -348,6 +348,15 @@ impl RepositoryWorkspaceProgress {
         }
         self.builder
             .check_archive_write_capacity(incoming.request.operation())?;
+        #[cfg(all(
+            target_arch = "x86_64",
+            target_pointer_width = "64"
+        ))]
+        let before_capture = archive::xz_archive_retained_sample(
+            &incoming.request,
+            &self.builder.resources,
+            scope,
+        );
         let capture = archive::VerifiedWorkspaceArchiveCapture::capture(
             &incoming.request,
             &self.builder.resources,
@@ -356,14 +365,21 @@ impl RepositoryWorkspaceProgress {
             scope,
             active,
         )?;
-        let (result, writes) = capture.extract(
+        let extracted = capture.extract(
             &self.builder,
             &mut self.decoded,
             scope,
             active,
             write_origin,
             accepted.as_deref(),
-        )?;
+        );
+        #[cfg(all(
+            target_arch = "x86_64",
+            target_pointer_width = "64"
+        ))]
+        let extracted =
+            extracted.map_err(|error| error.with_xz_archive_before_capture(before_capture));
+        let (result, writes) = extracted?;
         self.complete_snapshot(
             incoming,
             result,

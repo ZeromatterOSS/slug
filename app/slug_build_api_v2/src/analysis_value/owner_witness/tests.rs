@@ -252,3 +252,130 @@ fn source_witness_accounts_for_frames_and_alias_scratch() {
         );
     }
 }
+
+#[test]
+fn compact_native_configuration_commits_exact_bytes_across_backing_routes() {
+    use slug_configuration_v2::native::host::AutoCpuToken;
+    use slug_configuration_v2::native::host::HostConversionInputs;
+    use slug_configuration_v2::native::host::HostPathFlavor;
+
+    let host = HostConversionInputs::new(
+        Some(AutoCpuToken::K8),
+        Some(HostPathFlavor::Unix),
+        None,
+        Arc::from([]),
+        Arc::from([]),
+    )
+    .unwrap();
+    let native = SlugConfiguration::default_target(&host).unwrap();
+    let root = crate::DerivedArtifactRoot::bin(native.clone()).unwrap();
+    let output = crate::ActionOutput::new(root, "out", ActionOutputKind::File);
+    let label = CanonicalLabel::parse("@@//:builder").unwrap();
+    let shared = native.shared_canonical_bytes();
+    let copied: Arc<[u8]> = Arc::from(&*shared);
+    let second_copy: Arc<[u8]> = Arc::from(&*shared);
+    let mut changed = shared.to_vec();
+    changed[0] ^= 1;
+    let changed: Arc<[u8]> = changed.into();
+
+    let prove = |backings: [&Arc<[u8]>; 2], offered: (usize, usize), compact| {
+        let mut budget = WitnessBudget::new(offered.0, offered.1);
+        let domain = b"native-configuration-test-v1";
+        let mut writer = if compact {
+            WitnessWriter::new_with_native_configuration_commitments(&mut budget, domain)?
+        } else {
+            WitnessWriter::new(&mut budget, domain)?
+        };
+        let mut values = SourceValues {
+            writer: &mut writer,
+            aliases: SmallMap::new(),
+            configuration_hashes: SmallMap::new(),
+        };
+        for backing in backings {
+            values.artifact(&AnalysisArtifact::Derived {
+                owner: AnalysisConfiguredTargetKey::new(label.clone(), Arc::clone(backing)),
+                output: output.clone(),
+            })?;
+        }
+        drop(values);
+        let digest = writer.finish();
+        let (work, bytes) = budget.remaining();
+        Ok::<_, WitnessError>((digest, (offered.0 - work, offered.1 - bytes)))
+    };
+
+    let ample = (4096, 1 << 20);
+    let (digest, native_cost) = prove([&shared, &shared], ample, true).unwrap();
+    let (same, copied_cost) = prove([&copied, &copied], ample, true).unwrap();
+    let (equal, two_backings_cost) = prove([&copied, &second_copy], ample, true).unwrap();
+    assert!(!Arc::ptr_eq(&shared, &copied));
+    assert!(!Arc::ptr_eq(&copied, &second_copy));
+    assert_eq!(digest, same);
+    assert_eq!(digest, equal);
+    assert!(copied_cost.0 - native_cost.0 >= shared.len().div_ceil(256));
+    assert!(two_backings_cost.0 - copied_cost.0 >= shared.len().div_ceil(256));
+    assert_ne!(prove([&shared, &changed], ample, true).unwrap().0, digest);
+    let (ordinary, ordinary_cost) = prove([&shared, &shared], ample, false).unwrap();
+    assert_eq!(
+        prove([&copied, &second_copy], ample, false),
+        Ok((ordinary, ordinary_cost))
+    );
+    assert_eq!(ordinary_cost.1 - native_cost.1, 4 * (shared.len() - 40));
+
+    let (work, bytes) = copied_cost;
+    assert_eq!(
+        prove([&copied, &copied], (work, bytes), true),
+        Ok((digest, copied_cost))
+    );
+    for budget in [(work - 1, bytes), (work, bytes - 1)] {
+        assert_eq!(
+            prove([&copied, &copied], budget, true),
+            Err(WitnessError::Limit)
+        );
+    }
+}
+
+#[test]
+fn nested_owner_scratch_is_temporary_but_work_and_bytes_are_sticky() {
+    let mut budget = WitnessBudget::new(8, 100);
+    budget.limit_scratch(20);
+    let result = budget.with_scratch_limit(6, |budget, effective| {
+        assert_eq!(effective, 6);
+        budget.charge_scratch(1, 6)?;
+        budget.charge_scratch(1, 1)?;
+        Ok([0; 32])
+    });
+    assert_eq!(result, Err(WitnessError::Limit));
+    assert_eq!(budget.remaining(), (7, 94));
+    assert_eq!(budget.scratch, Some(20));
+    assert_eq!(budget.with_scratch_limit(30, |budget, effective| {
+        assert_eq!(effective, 20);
+        budget.charge_scratch(1, 20)?;
+        Ok([7; 32])
+    }), Ok([7; 32]));
+    assert_eq!(budget.remaining(), (6, 74));
+    assert_eq!(budget.scratch, Some(20));
+
+    // The owner reserves its co-live controls from the effective cap, not
+    // from the larger nominal resolver headroom. One byte short must refuse.
+    let prove = |budget: &mut WitnessBudget| {
+        budget.with_scratch_limit(30, |budget, effective| {
+            let payload = effective.checked_sub(6).ok_or(WitnessError::Limit)?;
+            budget.charge(1, 6)?;
+            budget.limit_scratch(payload);
+            budget.charge_scratch(1, 14)?;
+            Ok([9; 32])
+        })
+    };
+    for cap in [19, 20] {
+        let mut nested = WitnessBudget::new(8, 100);
+        nested.limit_scratch(cap);
+        if cap == 19 {
+            assert_eq!(prove(&mut nested), Err(WitnessError::Limit));
+            assert_eq!(nested.remaining(), (7, 94));
+        } else {
+            assert_eq!(prove(&mut nested), Ok([9; 32]));
+            assert_eq!(nested.remaining(), (6, 80));
+        }
+        assert_eq!(nested.scratch, Some(cap));
+    }
+}

@@ -175,6 +175,59 @@ fn aquery_spawn_preserves_owned_args_callback_diagnostic() {
             && error.contains("deliberate args callback failure"),
         "{error}"
     );
+
+    #[cfg(feature = "installed-cquery-diagnostic")]
+    {
+        // Even a callback with no rendered words owns its authored call slot.
+        let RetainedCommandLineSegment::ArgsSnapshot(args) =
+            &view.spec().command_line().segments()[0]
+        else {
+            panic!("expected retained callback");
+        };
+        let [RetainedArgCall::AddAll(vector)] = args.recipe().calls() else {
+            panic!("expected one vector");
+        };
+        let RetainedVectorSource::Mapped { mapper, .. } = vector.source() else {
+            panic!("expected mapper");
+        };
+        let empty = RetainedArgCall::AddAll(RetainedVectorArg::new(
+            RetainedVectorSource::Mapped {
+                inputs: RetainedArgsInputs::Sequence(Arc::from([])),
+                mapper: mapper.clone(),
+                registration_location: None,
+            },
+            vector.options().clone(),
+        ));
+        let recipe = RetainedArgsRecipe::new(
+            vec![args.recipe().calls()[0].clone(), empty],
+            RetainedParamFileFormat::Multiline,
+        );
+        let command = RetainedCommandLine::new(vec![
+            RetainedCommandLineSegment::LiteralRun(vec!["marker".into()].into()),
+            RetainedCommandLineSegment::ArgsSnapshot(RetainedSpawnArgsSnapshot::new(recipe, None)),
+        ]);
+        let report = super::super::aquery_receipt::retained_mapped_roster(&command, &[]).unwrap();
+        assert_eq!(
+            report["rows"],
+            serde_json::json!([
+                [[1, 0], "add_all", "sequence", 1, "unknown", "unproved", true],
+                [[1, 1], "add_all", "sequence", 0, "unknown", "unproved", false],
+            ]),
+        );
+        let over_limit = RetainedCommandLine::new(vec![
+            RetainedCommandLineSegment::ArgsSnapshot(RetainedSpawnArgsSnapshot::new(
+                RetainedArgsRecipe::new(
+                    vec![args.recipe().calls()[0].clone(); 9],
+                    RetainedParamFileFormat::Multiline,
+                ),
+                None,
+            )),
+        ]);
+        assert_eq!(
+            super::super::aquery_receipt::retained_mapped_roster(&over_limit, &[]),
+            Err("rustc_mapped_roster_limit"),
+        );
+    }
 }
 
 #[derive(Debug)]

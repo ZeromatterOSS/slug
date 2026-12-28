@@ -302,6 +302,15 @@ impl Ord for StarlarkOptions {
 pub struct SlugConfigurationProjection([u8; 32]);
 
 impl SlugConfigurationProjection {
+    /// Commit the supplied bytes in the native configuration projection domain.
+    /// Returns the digest only; callers own any validation of the byte format.
+    #[doc(hidden)]
+    pub fn commitment_for_bytes(bytes: &[u8]) -> [u8; 32] {
+        let mut hasher = blake3::Hasher::new_derive_key(PROJECTION_CONTEXT);
+        hasher.update(bytes);
+        *hasher.finalize().as_bytes()
+    }
+
     pub fn as_bytes(&self) -> &[u8; 32] {
         &self.0
     }
@@ -1808,9 +1817,9 @@ fn finish_configuration(
         projection: SlugConfigurationProjection([0; 32]),
     };
     let canonical_bytes: Arc<[u8]> = Arc::from(canonical_bytes(&provisional));
-    let mut hasher = blake3::Hasher::new_derive_key(PROJECTION_CONTEXT);
-    hasher.update(&canonical_bytes);
-    let projection = SlugConfigurationProjection(*hasher.finalize().as_bytes());
+    let projection = SlugConfigurationProjection(
+        SlugConfigurationProjection::commitment_for_bytes(&canonical_bytes),
+    );
     SlugConfiguration(Arc::new(SlugConfigurationData {
         kind,
         options,

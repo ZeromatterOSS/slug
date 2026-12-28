@@ -252,6 +252,7 @@ impl SealedArchiveLower {
         archive::first_pinned_archive(request)?;
         // Acquire before entering the async mount owner. Scoped HTTPS uses this
         // same runtime to drive transport and cannot run inside block_on.
+        let before_capture = archive::xz_archive_retained_sample(request, resources, scope);
         let capture = archive::VerifiedWorkspaceArchiveCapture::capture(
             request, resources, runtime, distdirs, scope, active,
         )?;
@@ -268,8 +269,11 @@ impl SealedArchiveLower {
             launcher,
             active,
             |seed| {
-                projection =
-                    Some(capture.project_first_archive(seed, replay.as_deref(), scope, active)?);
+                projection = Some(
+                    capture
+                        .project_first_archive(seed, replay.as_deref(), scope, active)
+                        .map_err(|error| error.with_xz_archive_before_capture(before_capture))?,
+                );
                 Ok(())
             },
         ));

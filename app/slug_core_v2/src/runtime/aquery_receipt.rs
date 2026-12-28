@@ -43,6 +43,7 @@ use slug_query_v2::receipt::GraphReceiptDigest;
 use slug_query_v2::receipt::GraphReceiptError;
 use slug_query_v2::receipt::GraphReceiptLimit;
 use slug_query_v2::receipt::GraphReceiptLimits;
+use slug_query_v2::receipt::GraphReceiptRecord;
 use slug_query_v2::receipt::GraphReceiptValue;
 use slug_query_v2::receipt::GraphReceiptVerb;
 use slug_query_v2::receipt::GraphReceiptWriter;
@@ -73,6 +74,10 @@ use super::spawn_query_inputs::visit_declared_spawn_inputs;
 use super::symlink_action_equivalence::admitted_artifact_symlink;
 use super::symlink_action_equivalence::equivalent_artifact_symlinks;
 
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+#[path = "aquery_rust_owner.rs"]
+mod rust_owner;
+
 #[path = "aquery_authored_args.rs"]
 mod authored_args;
 #[path = "aquery_cache_rustc.rs"]
@@ -98,6 +103,7 @@ pub(in crate::runtime) fn check_cargo_provider_file_join(
         |artifact: &AnalysisArtifact| declared_artifact_coordinate(&producers, artifact);
     cargo_manifest_inputs::installed::check_provider_file_join(action, ordinal, &coordinate)
 }
+
 #[cfg(all(
     test,
     feature = "installed-cquery-diagnostic",
@@ -157,9 +163,15 @@ mod rust_dirname_owner;
     target_arch = "x86_64",
     target_pointer_width = "64"
 ))]
-pub(in crate::runtime) use rust_dirname_owner::{
-    pinned_stdlib_declared_input, same_pinned_stdlib_file_slots,
-};
+pub(in crate::runtime) use rust_dirname_owner::pinned_stdlib_declared_input;
+#[cfg(all(
+    test,
+    feature = "installed-cquery-diagnostic",
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+pub(in crate::runtime) use rust_dirname_owner::same_pinned_stdlib_file_slots;
 pub(super) use rust_dirname_owner::selected_bootstrap_rustc;
 #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
 pub(in crate::runtime) use rust_dirname_owner::selected_rust_toolchain;
@@ -182,24 +194,39 @@ pub(in crate::runtime) use rustc_mapper::bind_crate_dirname;
     target_arch = "x86_64",
     target_pointer_width = "64"
 ))]
-pub(in crate::runtime) use rustc_mapper::{
-    PinnedFileMapper, pinned_crate_dirname_mapper, pinned_file_mapper,
-};
+pub(in crate::runtime) use rustc_mapper::PinnedFileMapper;
+#[cfg(all(
+    test,
+    feature = "installed-cquery-diagnostic",
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+pub(in crate::runtime) use rustc_mapper::pinned_crate_dirname_mapper;
+#[cfg(all(
+    test,
+    feature = "installed-cquery-diagnostic",
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+pub(in crate::runtime) use rustc_mapper::pinned_file_mapper;
 #[path = "aquery_spawn_resource_witness.rs"]
 mod resource_witness;
 
 const MAX_ACTIONS: usize = 8_192;
 const MAX_OUTPUTS: usize = 32_768;
-const MAX_VISITS: usize = 2_000_000;
+pub(super) const MAX_VISITS: usize = 2_000_000;
 // The declaration and primary rendered-field limits remain unchanged. Only
 // the post-required authored/owner traversal shares this larger allowance.
 pub(in crate::runtime) const TERMINAL_VISITS: usize = 8_000_000;
+pub(super) const MAX_BYTES: usize = 64 << 20;
 // Keep the original logical row ceiling when a member no longer owns a
 // separate wire row. Every member still pays one typed scalar visit.
 const MIN_DECLARATION_ROW_VISITS: usize = 3;
 const MAX_DECLARATION_ROWS: usize = MAX_VISITS / MIN_DECLARATION_ROW_VISITS;
 const MAX_PATH_BYTES: usize = 4_096;
-const MAX_DECLARATION_BYTES: usize = (64 << 20) - CONFIGURATION_BYTES;
+const MAX_DECLARATION_BYTES: usize = MAX_BYTES - CONFIGURATION_BYTES;
 type Producers<'a> = HashMap<(AnalysisConfiguredTargetKey, &'a ActionOutput), Producer<'a>>;
 type CppFragments<'a> = SmallMap<&'a RetainedCppFragment, ()>;
 
@@ -242,8 +269,6 @@ pub(super) struct AqueryDeclarationReceipt<'a> {
     action_count: usize,
     input_roles_unprojected: usize,
     prerequisites: Option<Result<PrerequisiteCapture<'a>, GraphReceiptError>>,
-    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
-    cargo_callback_probe: Option<&'a mut CargoCallbackProbe>,
 }
 
 #[cfg(test)]
@@ -253,6 +278,69 @@ pub(super) fn prerequisite_commitment_for_test(
     let commitment =
         prerequisite_membership::Commitment::from_fingerprints(members, &mut (200_000, 64 << 20))?;
     Ok((commitment.count, commitment.digest))
+}
+
+// Visits and bytes left entering walk, fingerprint and sort, then at return.
+type PrerequisiteBalances = [Option<[usize; 2]>; 4];
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+type PrerequisiteFamilyRefusal = (usize, &'static str, usize, [usize; 4]);
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+#[derive(Default)]
+struct PrerequisiteFamilyWork {
+    refusal: Option<PrerequisiteFamilyRefusal>,
+    coupled_hits: u32,
+}
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+fn prerequisite_family_refusal(
+    ordinal: usize,
+    available: usize,
+    action: &ConfiguredAction,
+) -> Option<PrerequisiteFamilyRefusal> {
+    let path_len = |artifact: Option<&AnalysisArtifact>| match artifact {
+        Some(AnalysisArtifact::Derived { output, .. }) => output.path().len(),
+        _ => 0,
+    };
+    let (family, lengths) = if let Some(spec) = action.runfiles_support_spec() {
+        let family = match spec {
+            RunfilesSupportActionSpec::SymlinkTree { .. } => "symlink_tree",
+            RunfilesSupportActionSpec::RunfilesTree { .. } => "runfiles_tree",
+            RunfilesSupportActionSpec::SourceSymlinkManifest { .. } => "source_symlink_manifest",
+            RunfilesSupportActionSpec::RepoMappingManifest { .. } => "repo_mapping_manifest",
+        };
+        let support = spec.support();
+        (
+            family,
+            [
+                path_len(Some(&support.input_manifest)),
+                path_len(Some(&support.tree)),
+                path_len(support.manifest.as_ref()),
+                path_len(support.repo_mapping_manifest.as_ref()),
+            ],
+        )
+    } else {
+        let spec = action.symlink_spec()?;
+        let target = match spec.target() {
+            SymlinkTarget::Artifact { input, .. } => path_len(Some(input)),
+            SymlinkTarget::AbsolutePath { .. } => 0,
+        };
+        (
+            "artifact_symlink",
+            [spec.output().path().len(), target, 0, 0],
+        )
+    };
+    Some((ordinal, family, available, lengths))
+}
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+#[derive(Default)]
+struct PrerequisiteProviderWork {
+    spent: [[usize; 2]; 3],
+    refusal: Option<(usize, usize, usize, usize)>,
+    // Completed membership tests [exact direct singleton, full traversal].
+    membership: [u32; 2],
 }
 
 struct PrerequisiteCapture<'a> {
@@ -281,6 +369,13 @@ impl<'a> PrerequisiteCapture<'a> {
         })
     }
 
+    fn settlement_cost(&self, seeds: &PendingActions) -> (usize, usize) {
+        (
+            Self::BUDGET.0 - self.allowance.0 + seeds.0.len(),
+            Self::BUDGET.1 - self.allowance.1 + std::mem::size_of::<PendingActions>(),
+        )
+    }
+
     fn close(
         &self,
         evaluation: &BuildCommandEvaluation,
@@ -288,8 +383,14 @@ impl<'a> PrerequisiteCapture<'a> {
         seeds: PendingActions,
         budget: &mut (usize, usize),
         cache_ordinal: Option<u32>,
+        balances: &mut PrerequisiteBalances,
         #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
-        provider_membership: &mut [u32; 2],
+        family_work: &mut PrerequisiteFamilyWork,
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))] walk_work: &mut Option<
+            [usize; 2],
+        >,
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+        provider_work: &mut PrerequisiteProviderWork,
     ) -> Result<
         (prerequisite_membership::Commitment, Option<cache_rustc::Binding<'a>>),
         (&'static str, GraphReceiptError),
@@ -302,93 +403,121 @@ impl<'a> PrerequisiteCapture<'a> {
         if !std::ptr::eq(self.evaluation, evaluation) {
             return Err(("settlement", SCOPE));
         }
-        charge(
-            budget,
-            Self::BUDGET.0 - self.allowance.0 + seeds.0.len(),
-            Self::BUDGET.1 - self.allowance.1 + std::mem::size_of::<PendingActions>(),
-        )
-        .map_err(|error| ("settlement", error))?;
+        let (visits, bytes) = self.settlement_cost(&seeds);
+        charge(budget, visits, bytes).map_err(|error| ("settlement", error))?;
+        balances[0] = Some([budget.0, budget.1]);
         let (membership, mut structural) = self
             .graph
             .select_receipt(
                 &seeds,
                 budget,
                 #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
-                &mut None,
+                walk_work,
             )
             .map_err(|error| ("walk", error))?;
+        balances[1] = Some([budget.0, budget.1]);
         let selected_evaluation: &'a BuildCommandEvaluation = self.evaluation;
         let mut owners = selected_evaluation.analyses();
         let mut owner = owners.next().ok_or(("fingerprint", SCOPE))?;
         let mut start = 0;
         let mut end = owner.actions().len();
         let mut phase = "fingerprint";
+        // The selected coupled actions can be adjacent. Retain one borrowed
+        // peer from the exact immutable producer table used below.
         let mut coupled_peer = None;
         let mut cache_binding = None;
-        let fingerprint = |global: usize,
-                           budget: &mut (usize, usize),
-                           structural: &mut prerequisite_membership::StructuralVisits| {
-            while global >= end {
-                structural.visit_declarations(budget, 1)?;
-                owner = owners.next().ok_or(SCOPE)?;
-                start = end;
-                end += owner.actions().len();
-            }
-            let ordinal = global.checked_sub(start).ok_or(SCOPE)?;
-            let actions = owner.actions();
-            let action = actions.get(ordinal).ok_or(SCOPE)?;
-            let owner = owner.configured_target_key().ok_or(SCOPE)?;
-            structural.visit_declarations(budget, 1 + action.outputs().len())?;
-            validate_prerequisite_execution_family(
-                action,
-                producers,
-                &mut coupled_peer,
-                Some((actions, ordinal)),
-                budget,
-            )
-            .inspect_err(|_| phase = "family")?;
-            if let Some(spawn) = action.spawn_spec() {
-                super::action_prerequisites::runfiles::validate_providers_charged(
-                    spawn,
-                    |artifact| {
-                        let missing =
-                            GraphReceiptError::Unsupported("FilesToRun prerequisite producer");
-                        let AnalysisArtifact::Derived { owner, output } = artifact else {
-                            return Err(missing);
-                        };
-                        producers
-                            .get(&(owner.clone(), output))
-                            .map(|producer| producer.declaration)
-                            .ok_or(missing)
-                    },
-                    |work, bytes| charge(budget, work, bytes),
-                    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
-                    provider_membership,
-                )
-                .inspect_err(|_| phase = "provider")?;
-            }
-            let (fingerprint, bytes) = crate::runtime::PlannedAction::bootstrap_producer_digest(
-                owner, ordinal, action, budget.1,
-            )
-            .map_err(|error| match error {
-                "bootstrap producer encoding exceeds 512 KiB" => {
-                    GraphReceiptError::Limit(GraphReceiptLimit::Bytes)
+        let fingerprint =
+            |global: usize,
+             budget: &mut (usize, usize),
+             structural: &mut prerequisite_membership::StructuralVisits| {
+                while global >= end {
+                    structural.visit_declarations(budget, 1)?;
+                    owner = owners.next().ok_or(SCOPE)?;
+                    start = end;
+                    end += owner.actions().len();
                 }
-                _ => SCOPE,
-            })?;
-            charge(budget, 0, bytes)?;
-            if cache_ordinal.is_some_and(|selected| selected as usize == global) {
-                cache_binding = cache_rustc::Binding::new(action, owner, global, ordinal, fingerprint);
-            }
-            Ok(fingerprint)
-        };
-        let mut members = Commitment::fingerprint_membership(
-            membership,
-            budget,
-            &mut structural,
-            fingerprint,
-        )
-        .map_err(|error| (phase, error))?;
+                let ordinal = global.checked_sub(start).ok_or(SCOPE)?;
+                let actions = owner.actions();
+                let action = actions.get(ordinal).ok_or(SCOPE)?;
+                let owner = owner.configured_target_key().ok_or(SCOPE)?;
+                // Cover the action dispatch and the cold or reused family's
+                // independent declared-output check.
+                structural.visit_declarations(budget, 1 + action.outputs().len())?;
+                let _reused_peer = validate_prerequisite_execution_family(
+                    action,
+                    producers,
+                    &mut coupled_peer,
+                    Some((actions, ordinal)),
+                    budget,
+                )
+                .inspect_err(|_| {
+                    phase = "family";
+                    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+                    {
+                        family_work.refusal = prerequisite_family_refusal(global, budget.0, action);
+                    }
+                })?;
+                #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+                {
+                    family_work.coupled_hits += u32::from(_reused_peer);
+                }
+                if let Some(spawn) = action.spawn_spec() {
+                    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+                    let PrerequisiteProviderWork {
+                        spent,
+                        refusal,
+                        membership,
+                    } = &mut *provider_work;
+                    super::action_prerequisites::runfiles::validate_providers_charged(
+                        spawn,
+                        |artifact| {
+                            let missing =
+                                GraphReceiptError::Unsupported("FilesToRun prerequisite producer");
+                            let AnalysisArtifact::Derived { owner, output } = artifact else {
+                                return Err(missing);
+                            };
+                            producers
+                                .get(&(owner.clone(), output))
+                                .map(|producer| producer.declaration)
+                                .ok_or(missing)
+                        },
+                        |_debit, work, bytes| {
+                            let result = charge(budget, work, bytes);
+                            #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+                            if result.is_ok() {
+                                let paid = &mut spent[_debit as usize];
+                                paid[0] += work;
+                                paid[1] += bytes;
+                            } else {
+                                *refusal = Some((global, _debit as usize, work, bytes));
+                            }
+                            result
+                        },
+                        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+                        membership,
+                    )
+                    .inspect_err(|_| phase = "provider")?;
+                }
+                let (fingerprint, bytes) =
+                    crate::runtime::PlannedAction::bootstrap_producer_digest(
+                        owner, ordinal, action, budget.1,
+                    )
+                    .map_err(|error| match error {
+                        "bootstrap producer encoding exceeds 512 KiB" => {
+                            GraphReceiptError::Limit(GraphReceiptLimit::Bytes)
+                        }
+                        _ => SCOPE,
+                    })?;
+                charge(budget, 0, bytes)?;
+                if cache_ordinal.is_some_and(|selected| selected as usize == global) {
+                    cache_binding = cache_rustc::Binding::new(action, owner, global, ordinal, fingerprint);
+                }
+                Ok(fingerprint)
+            };
+        let mut members =
+            Commitment::fingerprint_membership(membership, budget, &mut structural, fingerprint)
+                .map_err(|error| (phase, error))?;
+        balances[2] = Some([budget.0, budget.1]);
         let result = structural
             .finish_commitment(&mut members, budget)
             .map_err(|error| ("sort", error))?;
@@ -431,11 +560,22 @@ impl<'a> AqueryDeclarationReceipt<'a> {
                 seeds.insert(ordinal);
             }
         })?;
-        let (commitment, _) = capture.close(
-            evaluation, &self.producers, seeds, budget, None,
-            #[cfg(feature = "installed-cquery-diagnostic")]
-            &mut [0; 2],
-        ).map_err(|(_, error)| error)?;
+        let (commitment, _) = capture
+            .close(
+                evaluation,
+                &self.producers,
+                seeds,
+                budget,
+                None,
+                &mut [None; 4],
+                #[cfg(feature = "installed-cquery-diagnostic")]
+                &mut PrerequisiteFamilyWork::default(),
+                #[cfg(feature = "installed-cquery-diagnostic")]
+                &mut None,
+                #[cfg(feature = "installed-cquery-diagnostic")]
+                &mut PrerequisiteProviderWork::default(),
+            )
+            .map_err(|(_, error)| error)?;
         Ok((commitment.count, commitment.digest))
     }
 
@@ -543,9 +683,13 @@ impl<'a> AqueryDeclarationReceipt<'a> {
             return Ok((false, None));
         }
         let owner = action.context().owner().artifact_owner();
-        if !self.producers.get(&(owner.clone(), primary)).is_some_and(|producer| {
-            producer.ordinal == ordinal && std::ptr::eq(producer.declaration, action)
-        }) {
+        if !self
+            .producers
+            .get(&(owner.clone(), primary))
+            .is_some_and(|producer| {
+                producer.ordinal == ordinal && std::ptr::eq(producer.declaration, action)
+            })
+        {
             return Ok((false, None));
         }
         let Ok(view) = slug_analysis_v2::ConfiguredSpawnActionView::from_configured_action(action)
@@ -583,9 +727,13 @@ impl<'a> AqueryDeclarationReceipt<'a> {
         let evidence = (|| {
             let owner = action.context().owner().artifact_owner();
             let output = action.outputs().first().ok_or(SCOPE)?;
-            if !self.producers.get(&(owner, output)).is_some_and(|producer| {
-                producer.ordinal == ordinal && std::ptr::eq(producer.declaration, action)
-            }) {
+            if !self
+                .producers
+                .get(&(owner, output))
+                .is_some_and(|producer| {
+                    producer.ordinal == ordinal && std::ptr::eq(producer.declaration, action)
+                })
+            {
                 return Err(SCOPE);
             }
             let spawn = action.spawn_spec().ok_or(SCOPE)?;
@@ -600,22 +748,31 @@ impl<'a> AqueryDeclarationReceipt<'a> {
                     for (call, arg) in args.recipe().calls().iter().enumerate() {
                         budget.charge(1, 0)?;
                         let vector = match arg {
-                            RetainedArgCall::AddAll(vector) | RetainedArgCall::AddJoined(vector) => vector,
+                            RetainedArgCall::AddAll(vector)
+                            | RetainedArgCall::AddJoined(vector) => vector,
                             RetainedArgCall::Scalar(_) => continue,
                         };
-                        let RetainedVectorSource::Mapped { inputs, mapper, registration_location } =
-                            vector.source()
+                        let RetainedVectorSource::Mapped {
+                            inputs,
+                            mapper,
+                            registration_location,
+                        } = vector.source()
                         else {
                             continue;
                         };
                         let position = [segment as u32, call as u32];
-                        if candidate.replace((position, inputs, mapper, registration_location.as_deref())).is_some() {
+                        if candidate
+                            .replace((position, inputs, mapper, registration_location.as_deref()))
+                            .is_some()
+                        {
                             return Err(WitnessError::Unsupported);
                         }
                     }
                 }
-                let (position, inputs, mapper, registration) = candidate.ok_or(WitnessError::Unsupported)?;
-                let mut writer = WitnessWriter::new(&mut budget, b"slug-configured-args-mapper-v1")?;
+                let (position, inputs, mapper, registration) =
+                    candidate.ok_or(WitnessError::Unsupported)?;
+                let mut writer =
+                    WitnessWriter::new(&mut budget, b"slug-configured-args-mapper-v1")?;
                 write_closed_sequence_mapper(
                     &mut writer,
                     inputs,
@@ -627,8 +784,12 @@ impl<'a> AqueryDeclarationReceipt<'a> {
             })();
             *remaining = budget.remaining();
             result.map_err(|error| match error {
-                WitnessError::Limit => GraphReceiptError::Unsupported("configured_mapper_proof_limit"),
-                WitnessError::Invalid => GraphReceiptError::Unsupported("configured_mapper_invalid_proof"),
+                WitnessError::Limit => {
+                    GraphReceiptError::Unsupported("configured_mapper_proof_limit")
+                }
+                WitnessError::Invalid => {
+                    GraphReceiptError::Unsupported("configured_mapper_invalid_proof")
+                }
                 WitnessError::Unsupported => SCOPE,
             })
         })();
@@ -650,17 +811,34 @@ impl<'a> AqueryDeclarationReceipt<'a> {
     }
 
     #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
-    pub(super) fn probe_cargo_callback(&mut self, probe: &'a mut CargoCallbackProbe) {
-        self.cargo_callback_probe = Some(probe);
+    pub(in crate::runtime) fn inspect_rust_owner(
+        &self, owner: &slug_analysis_v2::ConfiguredNodeResult, first_ordinal: usize, rustc_ordinal: usize,
+    ) -> serde_json::Value {
+        rust_owner::inspect(owner, first_ordinal, rustc_ordinal, &self.declarations.sha256, &self.producers)
     }
 
+    #[cfg(test)]
     pub(super) fn terminal_json(
-        mut self,
+        self,
         fields: ActionFields<'_>,
         evaluation: &BuildCommandEvaluation,
     ) -> Result<String, GraphReceiptError> {
-        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
-        let mut cargo_probe = self.cargo_callback_probe.take();
+        self.terminal_json_inner(
+            fields,
+            evaluation,
+            #[cfg(feature = "installed-cquery-diagnostic")]
+            None,
+        )
+    }
+
+    pub(super) fn terminal_json_inner(
+        mut self,
+        fields: ActionFields<'_>,
+        evaluation: &BuildCommandEvaluation,
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))] mut cargo_probe: Option<
+            &mut CargoCallbackProbe,
+        >,
+    ) -> Result<String, GraphReceiptError> {
         if !Arc::ptr_eq(&self.producers, &fields.producers) {
             return Err(GraphReceiptError::Unsupported(
                 "Aquery fields from a different declaration owner",
@@ -697,16 +875,18 @@ impl<'a> AqueryDeclarationReceipt<'a> {
             #[cfg(not(all(test, feature = "installed-cquery-diagnostic")))]
             let visit_limit = TERMINAL_VISITS;
             #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
-            if let Some(work) = cargo_probe.as_deref_mut().and_then(|probe| probe.terminal_work.as_mut()) {
-                work.required = Some([self.configurations, self.declarations, fields.current_digest()?]);
+            if let Some(probe) = cargo_probe.as_deref_mut().and_then(|probe| probe.terminal_work.as_mut()) {
+                probe.required = Some([
+                    self.configurations,
+                    self.declarations,
+                    fields.current_digest()?,
+                ]);
             }
             let visits = visit_limit.saturating_sub(
                 self.configurations.visits + self.declarations.visits + field_visits,
             );
-            let bytes = (64usize << 20).saturating_sub(
-                self.configurations.encoded_bytes
-                    + self.declarations.encoded_bytes
-                    + field_bytes,
+            let bytes = MAX_BYTES.saturating_sub(
+                self.configurations.encoded_bytes + self.declarations.encoded_bytes + field_bytes,
             );
             let mut completed = 0;
             let mut first_partial = None;
@@ -716,11 +896,15 @@ impl<'a> AqueryDeclarationReceipt<'a> {
             let mut selected_mapper_owner = None;
             let mut duplicate_mapper_owner = false;
             let file_blocker = authored_args::BlockedRecipe::FileDepset as usize;
+            let mut rustc_mixed_file_shapes = [0; 5];
+            #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+            let mut first_mixed_recipe = None;
             let mapped_sequence = authored_args::BlockedRecipe::MappedSequence as usize;
             let mut blocked = [0; authored_args::BLOCKED_RECIPE_KEYS.len()];
             let mut blocker_groups = [0; authored_args::BLOCKER_GROUPS];
-            let coordinate =
-                |artifact: &AnalysisArtifact| declared_artifact_coordinate(&self.producers, artifact);
+            let coordinate = |artifact: &AnalysisArtifact| {
+                declared_artifact_coordinate(&self.producers, artifact)
+            };
             let authored = authored_args::capture(
                 evaluation,
                 visits,
@@ -731,7 +915,8 @@ impl<'a> AqueryDeclarationReceipt<'a> {
                         action.context().owner(),
                         action.spawn_spec().expect("authored Spawn"),
                     ) {
-                        duplicate_mapper_owner |= selected_mapper_owner.replace((ordinal, action)).is_some();
+                        duplicate_mapper_owner |=
+                            selected_mapper_owner.replace((ordinal, action)).is_some();
                     }
                     if coverage.pending_authored.contains(ordinal) {
                         let blocker = omission.blocked();
@@ -741,6 +926,17 @@ impl<'a> AqueryDeclarationReceipt<'a> {
                         if let Some((reason, group)) = blocker {
                             blocked[reason as usize] += 1;
                             blocker_groups[group] += 1;
+                            if group == authored_args::BLOCKER_GROUPS - 1
+                                && text_mnemonic(action) == "Rustc"
+                            {
+                                let (file_origins, subset) = omission.mixed_rustc_file_shape();
+                                rustc_mixed_file_shapes[file_origins] += 1;
+                                rustc_mixed_file_shapes[4] += u32::from(subset);
+                                #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+                                if subset && first_mixed_recipe.is_none() {
+                                    first_mixed_recipe = Some((ordinal, action));
+                                }
+                            }
                             if group == MAPPED_DEPSET_BLOCKER {
                                 let family = text_mnemonic(action);
                                 let in_census = samples.note_single_mapped_depset(family);
@@ -765,8 +961,8 @@ impl<'a> AqueryDeclarationReceipt<'a> {
                         } else {
                             completed += 1;
                             #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
-                            if let Some(work) = cargo_probe.as_deref_mut().and_then(|probe| probe.terminal_work.as_mut()) {
-                                work.whole_recipes.insert(ordinal);
+                            if let Some(probe) = cargo_probe.as_deref_mut().and_then(|probe| probe.terminal_work.as_mut()) {
+                                probe.whole_recipes.insert(ordinal);
                             }
                         }
                     }
@@ -779,6 +975,7 @@ impl<'a> AqueryDeclarationReceipt<'a> {
                     coverage.spawn_recipe -= completed;
                     samples.authored_counts = blocked;
                     samples.authored_blocker_groups = blocker_groups;
+                    samples.rustc_mixed_file_shapes = rustc_mixed_file_shapes;
                     if let Some((ordinal, reason)) = first_partial {
                         samples.note(Omission::SpawnRecipe, Some(ordinal), reason);
                     }
@@ -786,8 +983,8 @@ impl<'a> AqueryDeclarationReceipt<'a> {
                 }
                 Err((ordinal, error)) => {
                     #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
-                    if let Some(work) = cargo_probe.as_deref_mut().and_then(|probe| probe.terminal_work.as_mut()) {
-                        work.whole_recipes = PendingActions::default();
+                    if let Some(probe) = cargo_probe.as_deref_mut().and_then(|probe| probe.terminal_work.as_mut()) {
+                        probe.whole_recipes = PendingActions::default();
                     }
                     samples.note(Omission::AuthoredRefusal, ordinal, refusal_reason(error));
                     if let Some(first) = first_pending {
@@ -800,21 +997,32 @@ impl<'a> AqueryDeclarationReceipt<'a> {
                     None
                 }
             };
-            let authored_usage = authored.as_ref().map(GraphReceiptWriter::finished_usage).transpose()?;
+            let authored_usage = authored
+                .as_ref()
+                .map(GraphReceiptWriter::finished_usage)
+                .transpose()?;
             let old_authored_cost = saved_authored.total();
-            let mut remaining = authored_usage.map(|(authored_visits, authored_bytes)| (
-                visits - authored_visits - old_authored_cost.0,
-                bytes - authored_bytes - old_authored_cost.1,
-            ));
-            let fields = self.finish_fields(fields, remaining.as_mut(), evaluation, &mut coverage, &mut samples,
+            let mut remaining = authored_usage.map(|(authored_visits, authored_bytes)| {
+                (
+                    visits - authored_visits - old_authored_cost.0,
+                    bytes - authored_bytes - old_authored_cost.1,
+                )
+            });
+            let mut fields = self.finish_fields(
+                fields,
+                remaining.as_mut(),
+                evaluation,
+                &mut coverage,
+                &mut samples,
+                saved_authored.literals != (0, 0),
                 #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
                 cargo_probe.as_deref_mut().and_then(|probe| probe.terminal_work.as_mut()),
             )?;
+            let fields_marker = output.len();
+            let mut cpp_completion = None;
+            let mut cpp_refusal = None;
             #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
-            if let Some(work) = cargo_probe.as_deref_mut().and_then(|probe| probe.terminal_work.as_mut()) {
-                work.final_fields = Some(fields);
-            }
-            output.push_str(&fields.terminal_json(GraphReceiptVerb::Aquery, FIELD_SECTION)?);
+            let mut mixed_recipe_report = None;
             if let Some(mut authored) = authored {
                 let mut remaining = remaining.expect("checked authored writer");
                 if file_owners.first().is_some() {
@@ -822,27 +1030,37 @@ impl<'a> AqueryDeclarationReceipt<'a> {
                     let mut first_refusal = None;
                     for owner in evaluation.analyses() {
                         let start = ordinal;
-                        ordinal += u32::try_from(owner.actions().len()).expect("bounded declarations");
+                        ordinal +=
+                            u32::try_from(owner.actions().len()).expect("bounded declarations");
                         for action_ordinal in start..ordinal {
-                            if remaining.0 == 0 || remaining.1 == 0 || !file_owners.contains(action_ordinal) {
+                            if remaining.0 == 0
+                                || remaining.1 == 0
+                                || !file_owners.contains(action_ordinal)
+                            {
                                 continue;
                             }
                             let frame = (|| {
-                                    let action = &owner.actions()[(action_ordinal - start) as usize];
-                                    let id = action.context().owner().artifact_owner();
-                                    let Some(output) = action.outputs().first() else {
-                                        return Err(GraphReceiptError::Unsupported("unbound File depset owner"));
-                                    };
-                                    if !self.producers.get(&(id, output)).is_some_and(|producer|
-                                        producer.ordinal == action_ordinal && std::ptr::eq(producer.declaration, action)
-                                    ) {
-                                        return Err(GraphReceiptError::Unsupported("unbound File depset owner"));
-                                    }
+                                let action = &owner.actions()[(action_ordinal - start) as usize];
+                                let id = action.context().owner().artifact_owner();
+                                let Some(output) = action.outputs().first() else {
+                                    return Err(GraphReceiptError::Unsupported(
+                                        "unbound File depset owner",
+                                    ));
+                                };
+                                if !self.producers.get(&(id, output)).is_some_and(|producer| {
+                                    producer.ordinal == action_ordinal
+                                        && std::ptr::eq(producer.declaration, action)
+                                }) {
+                                    return Err(GraphReceiptError::Unsupported(
+                                        "unbound File depset owner",
+                                    ));
+                                }
                                 plain_file_owner::admit(owner, &mut remaining.0)
                             })();
                             let committed = match frame {
                                 Ok(frame) => authored.try_supplement_within(
-                                    plain_file_owner::SUPPLEMENT, &mut remaining,
+                                    plain_file_owner::SUPPLEMENT,
+                                    &mut remaining,
                                     |row| frame.write(row, action_ordinal, &coordinate),
                                 )?,
                                 Err(error) => Err(error),
@@ -852,14 +1070,17 @@ impl<'a> AqueryDeclarationReceipt<'a> {
                                     file_owners.remove(action_ordinal);
                                     coverage.spawn_recipe -= 1;
                                     #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
-                                    if let Some(work) = cargo_probe.as_deref_mut().and_then(|probe| probe.terminal_work.as_mut()) {
-                                        work.whole_recipes.insert(action_ordinal);
+                                    if let Some(probe) = cargo_probe.as_deref_mut().and_then(|probe| probe.terminal_work.as_mut()) {
+                                        probe.whole_recipes.insert(action_ordinal);
                                     }
                                     samples.authored_counts[file_blocker] -= 1;
                                     samples.authored_blocker_groups[file_blocker] -= 1;
                                 }
                                 Err(error) => {
-                                    first_refusal.get_or_insert((action_ordinal, plain_file_owner::refusal(error)));
+                                    first_refusal.get_or_insert((
+                                        action_ordinal,
+                                        plain_file_owner::refusal(error),
+                                    ));
                                 }
                             }
                         }
@@ -868,17 +1089,21 @@ impl<'a> AqueryDeclarationReceipt<'a> {
                         }
                     }
                     if let Some(ordinal) = file_owners.first() {
-                        let reason = first_refusal.filter(|site| site.0 == ordinal)
+                        let reason = first_refusal
+                            .filter(|site| site.0 == ordinal)
                             .map_or("file_depset_owner_residual", |site| site.1);
                         samples.note(Omission::SpawnRecipe, Some(ordinal), reason);
                     }
                 }
-                if !duplicate_mapper_owner
-                    && let Some((ordinal, action)) = selected_mapper_owner
-                {
+                if !duplicate_mapper_owner && let Some((ordinal, action)) = selected_mapper_owner {
                     // The selected mapper operand is partial evidence. Other
                     // callbacks and owner slots still require independent proof.
-                    let mapper = self.try_rust_file_mapper_owner(&mut authored, &mut remaining, ordinal, action)?;
+                    let mapper = self.try_rust_file_mapper_owner(
+                        &mut authored,
+                        &mut remaining,
+                        ordinal,
+                        action,
+                    )?;
                     #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
                     if mapper.0 && let Some(work) = cargo_probe.as_deref_mut().and_then(|probe| probe.terminal_work.as_mut()) {
                         work.mapper = Some((ordinal, mapper.1));
@@ -900,27 +1125,37 @@ impl<'a> AqueryDeclarationReceipt<'a> {
                         }
                         remaining.0 -= 1;
                         let actions = owner.actions();
-                        let end = start + u32::try_from(actions.len()).expect("bounded declarations");
+                        let end =
+                            start + u32::try_from(actions.len()).expect("bounded declarations");
                         while let Some(ordinal) = candidate.filter(|&ordinal| ordinal < end) {
                             if remaining.0 == 0 || remaining.1 == 0 {
                                 break 'owners;
                             }
                             remaining.0 -= 1;
                             let action = &actions[(ordinal - start) as usize];
-                            match self.try_configured_sequence_mapper(&mut authored, &mut remaining, ordinal, action)? {
+                            match self.try_configured_sequence_mapper(
+                                &mut authored,
+                                &mut remaining,
+                                ordinal,
+                                action,
+                            )? {
                                 Ok(()) => {
                                     coverage.spawn_recipe -= 1;
                                     #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
-                                    if let Some(work) = cargo_probe.as_deref_mut().and_then(|probe| probe.terminal_work.as_mut()) {
-                                        work.whole_recipes.insert(ordinal);
+                                    if let Some(probe) = cargo_probe.as_deref_mut().and_then(|probe| probe.terminal_work.as_mut()) {
+                                        probe.whole_recipes.insert(ordinal);
                                     }
                                     samples.authored_counts[mapped_sequence] -= 1;
                                     samples.authored_blocker_groups[mapped_sequence] -= 1;
                                 }
                                 Err(error) => {
                                     let reason = match error {
-                                        GraphReceiptError::Unsupported("configured_mapper_proof_limit") => "configured_mapper_proof_limit",
-                                        GraphReceiptError::Unsupported("configured_mapper_invalid_proof") => "configured_mapper_invalid_proof",
+                                        GraphReceiptError::Unsupported(
+                                            "configured_mapper_proof_limit",
+                                        ) => "configured_mapper_proof_limit",
+                                        GraphReceiptError::Unsupported(
+                                            "configured_mapper_invalid_proof",
+                                        ) => "configured_mapper_invalid_proof",
                                         _ => refusal_reason(error),
                                     };
                                     first_refusal.get_or_insert((ordinal, reason));
@@ -932,7 +1167,9 @@ impl<'a> AqueryDeclarationReceipt<'a> {
                         start = end;
                     }
                     if let Some((ordinal, reason)) = first_refusal.or_else(|| {
-                        pending.first().map(|ordinal| (ordinal, "configured_mapper_residual"))
+                        pending
+                            .first()
+                            .map(|ordinal| (ordinal, "configured_mapper_residual"))
                     }) {
                         samples.note(Omission::SpawnRecipe, Some(ordinal), reason);
                     }
@@ -958,19 +1195,38 @@ impl<'a> AqueryDeclarationReceipt<'a> {
                 prerequisites = prerequisite_capture.take().map(|capture| {
                     let capture = capture.map_err(|error| ("capture", error))?;
                     if !seeds_complete {
-                        return Err(("seeds", GraphReceiptError::Unsupported(
-                            "requested prerequisite seeds",
-                        )));
+                        return Err((
+                            "seeds",
+                            GraphReceiptError::Unsupported("requested prerequisite seeds"),
+                        ));
                     }
-                    capture.close(
+                    let seeds = seeds.expect("capture owns seed table");
+                    let offered = remaining;
+                    let required = capture.settlement_cost(&seeds);
+                    let mut balances = [None; 4];
+                    let result = capture.close(
                         evaluation,
                         &self.producers,
-                        seeds.expect("capture owns seed table"),
+                        seeds,
                         &mut remaining,
                         cache_rustc.ordinal(),
+                        &mut balances,
                         #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
-                        &mut samples.prerequisite_provider_membership,
-                    )
+                        &mut samples.prerequisite_family_work,
+                        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+                        &mut samples.prerequisite_walk_work,
+                        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+                        &mut samples.prerequisite_provider_work,
+                    );
+                    if balances[0].is_some() {
+                        balances[3] = Some([remaining.0, remaining.1]);
+                        samples.prerequisite_capture_balances = Some(balances);
+                    }
+                    if result.is_err() {
+                        samples.prerequisite_capture_settlement =
+                            Some([offered.0, offered.1, required.0, required.1]);
+                    }
+                    result
                 });
                 // Tag 5/6 are partial proofs. Preserve the first ordinary
                 // omission before consuming this bitmap as a retry roster.
@@ -1026,12 +1282,123 @@ impl<'a> AqueryDeclarationReceipt<'a> {
                 }
                 #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
                 if cargo_ready && let Some(probe) = cargo_probe.as_deref_mut() {
+                    probe.after_pass = Some(remaining);
                     probe.normalized_admission = Some((deferred_cargo.0, deferred_cargo.1, normalized_offer, remaining));
                 }
+                let mut literal_pool = saved_authored.literals;
+                if roots.is_ok()
+                    && !matches!(&prerequisites, Some(Err(_)))
+                    && literal_pool != (0, 0)
+                {
+                    // Earlier consumers have settled. Offer the unused
+                    // aggregate only after both required proofs succeeded.
+                    let ordinary_offer = if matches!(&prerequisites, Some(Ok(_))) {
+                        remaining
+                    } else {
+                        (0, 0)
+                    };
+                    let offered = (
+                        literal_pool.0.checked_add(ordinary_offer.0)
+                            .ok_or(GraphReceiptError::Limit(GraphReceiptLimit::Visits))?,
+                        literal_pool.1.checked_add(ordinary_offer.1)
+                            .ok_or(GraphReceiptError::Limit(GraphReceiptLimit::Bytes))?,
+                    );
+                    let mut cpp_remaining = offered;
+                    let result = self.complete_cpp_cohort(
+                        evaluation, &mut coverage, &samples.cpp_owner, &mut cpp_remaining,
+                    );
+                    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+                    let attempted = !matches!(&result, Ok(None));
+                    match result {
+                        Ok(Some(completed)) => {
+                            let linked = fields.try_supplement_within(
+                                CPP_COMPLETION_SUPPLEMENT, &mut cpp_remaining, |row| {
+                                    row.field(1, |value| value.bytes(&completed.sha256))?;
+                                    row.field(2, |value| value.u64(completed.rows as u64))
+                                },
+                            )?;
+                            match linked {
+                                Ok(()) => {
+                                    let cohort = samples.cpp_owner.queued;
+                                    let legacy_closed = samples.cpp_owner.closed;
+                                    let recovered = cohort - legacy_closed;
+                                    coverage.other -= recovered as usize;
+                                    samples.retire_completed_cpp_samples();
+                                    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+                                    if let Some(work) = cargo_probe.as_deref_mut().and_then(|probe| probe.terminal_work.as_mut()) {
+                                        for (closed, pending) in work.cpp_closed.0.iter_mut().zip(&coverage.pending_cpp_owner.0) {
+                                            *closed |= *pending;
+                                        }
+                                    }
+                                    cpp_completion = Some((cohort, legacy_closed, recovered));
+                                }
+                                Err(error) => cpp_refusal = Some(CppEscrowRefusal {
+                                    phase: "outer_link",
+                                    #[cfg(all(test, feature = "installed-cquery-diagnostic", feature = "native-probe-observer"))]
+                                    callback: None,
+                                    error,
+                                    used: [
+                                        offered.0 - cpp_remaining.0,
+                                        offered.1 - cpp_remaining.1,
+                                    ],
+                                }),
+                            }
+                        }
+                        Ok(None) => {}
+                        Err(refusal) => cpp_refusal = Some(refusal),
+                    }
+                    let _spent = settle_cpp_completion(
+                        &mut literal_pool, &mut remaining, offered, cpp_remaining,
+                    );
+                    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+                    if ordinary_offer != (0, 0) && attempted {
+                        if let Some(probe) = cargo_probe.as_deref_mut() {
+                            probe.cpp_completion_budget =
+                                Some([[ordinary_offer.0, ordinary_offer.1], _spent[0], _spent[1]]);
+                        } else if _spent[1] != [0, 0] {
+                            // The old diagnostic alone cannot attest a debit
+                            // against the independently observed prior balance.
+                            cpp_refusal = None;
+                        }
+                    }
+                }
+                #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+                let mixed_recipe_probe = first_mixed_recipe.map(|(ordinal, action)| {
+                    let balances = [[literal_pool.0, literal_pool.1], [remaining.0, remaining.1]];
+                    let (writer_visits, writer_bytes) = authored.finished_usage()?;
+                    // Include the section trailer in used bytes, as the
+                    // terminal receipt and optional trial both do.
+                    let writer = [
+                        [writer_visits, writer_bytes],
+                        [authored.visit_usage().1 - writer_visits,
+                            authored.encoded_byte_usage().1 - writer_bytes],
+                    ];
+                    let offered = (
+                        literal_pool.0.checked_add(remaining.0)
+                            .ok_or(GraphReceiptError::Limit(GraphReceiptLimit::Visits))?,
+                        literal_pool.1.checked_add(remaining.1)
+                            .ok_or(GraphReceiptError::Limit(GraphReceiptLimit::Bytes))?,
+                    );
+                    let ready = roots.is_ok() && matches!(&prerequisites, Some(Ok(_)));
+                    let mut budget = WitnessBudget::new(offered.0, offered.1);
+                    let (stage, outcome, body) = if ready {
+                        rust_owner::observe_post_cpp_operands(ordinal, action, &self.producers, &mut budget)
+                    } else {
+                        ("prerequisites", "unavailable", None)
+                    };
+                    let spent = settle_cpp_completion(
+                        &mut literal_pool, &mut remaining, offered, budget.remaining(),
+                    );
+                    Ok::<_, GraphReceiptError>((ordinal, balances, spent, stage, outcome, body, writer))
+                }).transpose()?;
                 let authored = authored.finish()?;
                 #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
-                if let Some(work) = cargo_probe.as_deref_mut().and_then(|probe| probe.terminal_work.as_mut()) {
-                    work.authored = Some(authored);
+                if let Some(probe) = cargo_probe.as_deref_mut().and_then(|probe| probe.terminal_work.as_mut()) {
+                    probe.authored = Some(authored);
+                }
+                #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+                if let Some(probe) = mixed_recipe_probe {
+                    mixed_recipe_report = Some((probe, authored.sha256));
                 }
                 output.push_str(
                     &authored.terminal_json(GraphReceiptVerb::Aquery, authored_args::SECTION)?,
@@ -1081,6 +1448,41 @@ impl<'a> AqueryDeclarationReceipt<'a> {
                     .unwrap();
                 }
             }
+            let fields = fields.finish()?;
+            #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+            if let Some(work) = cargo_probe.as_deref_mut().and_then(|probe| probe.terminal_work.as_mut()) {
+                work.final_fields = Some(fields);
+            }
+            output.insert_str(
+                fields_marker,
+                &fields.terminal_json(GraphReceiptVerb::Aquery, FIELD_SECTION)?,
+            );
+            #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+            if let Some(((ordinal, balances, spent, stage, outcome, body, writer), authored)) =
+                mixed_recipe_report
+            {
+                let row = serde_json::json!([
+                    ordinal, balances, spent, stage, outcome, body,
+                    hex::encode(authored), hex::encode(fields.sha256), writer,
+                ]);
+                let line = format!("{{\"slug_test_aquery_rustc_recipe_work\":{row}}}");
+                if line.len() <= 512 {
+                    writeln!(output, "{line}").unwrap();
+                }
+            }
+            if let Some((cohort, legacy_closed, recovered)) = cpp_completion {
+                writeln!(
+                    output,
+                    concat!(
+                        r#"{{"slug_aquery_cpp_completion":{{"version":1,"cohort":{},"legacy_closed":{},"#,
+                        r#""recovered":{},"remaining":0,"fields_sha256":"{}"}}}}"#,
+                    ),
+                    cohort, legacy_closed, recovered, hex::encode(fields.sha256),
+                ).unwrap();
+            }
+            if let Some(refusal) = cpp_refusal {
+                refusal.append(&mut output);
+            }
         }
         #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
         if let Some(work) = cargo_probe.as_deref_mut().and_then(|probe| probe.terminal_work.as_mut())
@@ -1110,8 +1512,8 @@ impl<'a> AqueryDeclarationReceipt<'a> {
             (None, None) => {}
         }
         #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
-        if let Some(work) = cargo_probe.as_deref_mut().and_then(|probe| probe.terminal_work.as_mut()) {
-            work.coverage = [coverage.spawn_recipe, coverage.inherited, coverage.resources,
+        if let Some(probe) = cargo_probe.as_deref_mut().and_then(|probe| probe.terminal_work.as_mut()) {
+            probe.coverage = [coverage.spawn_recipe, coverage.inherited, coverage.resources,
                 coverage.manifests, coverage.callbacks, coverage.other];
         }
         writeln!(output, concat!(
@@ -1122,16 +1524,192 @@ impl<'a> AqueryDeclarationReceipt<'a> {
             r#""other_action_fields_unprojected":{}}}}}"#,
         ), GRAPH_RECEIPT_VERSION, self.input_roles_unprojected,
            coverage.spawn_recipe, coverage.inherited, coverage.resources, coverage.manifests, coverage.callbacks, coverage.other).unwrap();
-        rustc_parameter.append_terminal(
-            &mut output,
-            &self.declarations.sha256,
-            self.action_count,
-        );
+        rustc_parameter.append_terminal(&mut output, &self.declarations.sha256, self.action_count);
+        #[cfg(all(test, feature = "native-probe-observer"))]
+        let runtime_owner = samples.cpp_owner.dynamic_runtime.take();
         samples.append(
             &mut output,
             evaluation.analyses().flat_map(|node| node.actions()),
         );
+        #[cfg(all(test, feature = "native-probe-observer"))]
+        if let Some((runtime_owner, locator)) = runtime_owner {
+            writeln!(
+                output,
+                r#"{{"slug_test_cpp_runtime_owner":{runtime_owner}}}"#
+            )
+            .unwrap();
+            if let Some(locator) = locator {
+                let line = format!(r#"{{"slug_test_cpp_original_locator":{locator}}}"#);
+                if line.len() <= 512 && output.len() + line.len() + 1 <= 16 << 10 {
+                    writeln!(output, "{line}").unwrap();
+                }
+            }
+        }
         Ok(output)
+    }
+
+    fn complete_cpp_cohort(
+        &self,
+        evaluation: &BuildCommandEvaluation,
+        coverage: &mut FieldCoverage,
+        old: &CppOwnerProgress,
+        budget: &mut (usize, usize),
+    ) -> Result<Option<GraphReceiptDigest>, CppEscrowRefusal> {
+        if old.primary != 0
+            || old.queued <= old.closed
+            || coverage.other < (old.queued - old.closed) as usize
+            || budget.0 == 0
+            || budget.1 == 0
+        {
+            return Ok(None);
+        }
+        let Some(mut values) = coverage.cpp_owner_values.take() else {
+            return Ok(None);
+        };
+        let Some(primary_counts) = values.primary_definition_counts() else {
+            return Ok(None);
+        };
+        let setup = |error| CppEscrowRefusal {
+            phase: "setup", error, used: [0, 0],
+            #[cfg(all(test, feature = "installed-cquery-diagnostic", feature = "native-probe-observer"))]
+            callback: None,
+        };
+        // Leave room for the enclosing fields supplement. The output
+        // link spends precisely what it writes from this same allowance.
+        let work = budget.0.checked_sub(8)
+            .ok_or_else(|| setup(GraphReceiptError::Limit(GraphReceiptLimit::Visits)))?;
+        let bytes = budget.1.checked_sub(96)
+            .ok_or_else(|| setup(GraphReceiptError::Limit(GraphReceiptLimit::Bytes)))?;
+        let count = old.queued as usize;
+        let mut writer = GraphReceiptWriter::new(
+            GraphReceiptVerb::Aquery,
+            "aquery_completed_cpp_owner_v2",
+            GraphReceiptLimits::new(count + 1, work, bytes, 16),
+        )
+        .map_err(setup)?;
+        let mut phase = "scan";
+        // Selection is paid in the next private owner frame, or directly
+        // against the optional offer if the scan cannot reach that frame.
+        let mut unrecorded_scan = 0;
+        #[cfg(all(test, feature = "installed-cquery-diagnostic", feature = "native-probe-observer"))]
+        let mut callback = None;
+        let attempt = (|| {
+            let pending = &coverage.pending_cpp_owner;
+            let range_scan = pending.ranges_within_full_scan(self.action_count, count);
+            writer.record(1, |row| {
+                if range_scan {
+                    row.charge_shape_visits(pending.0.len())?;
+                    if pending.0.iter().map(|bits| bits.count_ones() as usize).sum::<usize>() != count {
+                        return Err(GraphReceiptError::Unsupported("inexact C++ owner cohort"));
+                    }
+                } else {
+                    let (analyses, upper) = evaluation.analyses().size_hint();
+                    if upper != Some(analyses) {
+                        return Err(GraphReceiptError::Unsupported("unbounded C++ owner scan"));
+                    }
+                    row.charge_shape_visits(analyses + self.action_count + count)?;
+                }
+                phase = "setup";
+                row.field(1, |value| value.bytes(&self.declarations.sha256))?;
+                row.field(2, |value| value.u32(old.queued))?;
+                let primary_counts = primary_counts.map(u32::to_be_bytes);
+                row.field(3, |value| value.bytes(primary_counts.as_flattened()))?;
+                phase = "rewind";
+                let before = row.remaining_visits();
+                let mut available = before;
+                let result = values.begin_owner_completion(&mut available);
+                row.charge_shape_visits(before - available)?;
+                result
+            })?;
+
+            let mut owners = evaluation.analyses().map(|node| node.actions());
+            let mut selected = PendingActionRanges::default();
+            let mut full = (!range_scan).then(|| {
+                evaluation.analyses().flat_map(|node| node.actions()).enumerate()
+                    .filter_map(|(ordinal, action)| {
+                        let ordinal = ordinal as u32;
+                        pending.contains(ordinal).then_some((ordinal, action))
+                    })
+            });
+            for _ in 0..count {
+                phase = "scan";
+                let (ordinal, action) = if let Some(full) = full.as_mut() {
+                    full.next().ok_or(GraphReceiptError::Unsupported("incomplete C++ configured cohort"))?
+                } else {
+                    let (visits, limit) = writer.visit_usage();
+                    // One top-level Record visit precedes the deferred scan charge.
+                    let offered = (limit - visits).saturating_sub(1);
+                    let mut remaining = offered;
+                    let result = selected.next(pending, &mut owners, &mut remaining);
+                    unrecorded_scan = offered - remaining;
+                    result?
+                };
+                if action.cpp_compile_spec().is_none()
+                    || !self.cpp_producer_bound(ordinal, action)
+                {
+                    return Err(GraphReceiptError::Unsupported("inexact C++ owner cohort"));
+                }
+                let mut owner_phase = CppOwnerPhase::Frame;
+                // This entire writer is private until the ordinary fields link
+                // commits. The record uses the tag-2 frame's depth directly and
+                // any failed partial row debits this private writer's counters.
+                let result = write_pending_owner_frame(&mut writer, &mut unrecorded_scan, |row| {
+                    values.write_additional_owner(row, ordinal, action.context(), &mut owner_phase)
+                });
+                if let Err(error) = result {
+                    phase = owner_phase.name();
+                    #[cfg(all(test, feature = "installed-cquery-diagnostic", feature = "native-probe-observer"))]
+                    if owner_phase == CppOwnerPhase::ConfiguredCallback {
+                        callback = values.take_configured_callback_stop().map(|stop| (ordinal, stop));
+                    }
+                    return Err(error);
+                }
+                if values.recipe_omission().is_some() {
+                    phase = "owner_coverage";
+                    return Err(GraphReceiptError::Unsupported("incomplete C++ owner values"));
+                }
+            }
+            phase = "scan";
+            if full.as_mut().is_some_and(|full| full.next().is_some()) {
+                return Err(GraphReceiptError::Unsupported("inexact C++ owner cohort"));
+            }
+            phase = "seal";
+            writer.finished_usage()
+        })();
+        let (visits, bytes) = match attempt {
+            Ok(used) => used,
+            Err(error) => {
+                let used = [
+                    writer.visit_usage().0 + unrecorded_scan,
+                    writer.encoded_byte_usage().0,
+                ];
+                budget.0 -= used[0];
+                budget.1 -= used[1];
+                return Err(CppEscrowRefusal {
+                    phase, error, used,
+                    #[cfg(all(test, feature = "installed-cquery-diagnostic", feature = "native-probe-observer"))]
+                    callback,
+                });
+            }
+        };
+        budget.0 -= visits;
+        budget.1 -= bytes;
+        writer.finish().map(Some).map_err(|error| CppEscrowRefusal {
+            phase: "seal", error, used: [visits, bytes],
+            #[cfg(all(test, feature = "installed-cquery-diagnostic", feature = "native-probe-observer"))]
+            callback: None,
+        })
+    }
+
+    fn cpp_producer_bound(&self, ordinal: u32, action: &ConfiguredAction) -> bool {
+        let owner = action.context().owner().artifact_owner();
+        action.outputs().first().is_some_and(|output| {
+            self.producers.get(&(owner, output)).is_some_and(|producer| {
+                producer.ordinal == ordinal
+                    && producer.slot == 0
+                    && std::ptr::eq(producer.declaration, action)
+            })
+        })
     }
 
     fn finish_fields(
@@ -1141,19 +1719,30 @@ impl<'a> AqueryDeclarationReceipt<'a> {
         evaluation: &BuildCommandEvaluation,
         coverage: &mut FieldCoverage,
         samples: &mut OmissionSamples,
+        keep_primary: bool,
         #[cfg(all(test, feature = "installed-cquery-diagnostic"))] mut terminal_work: Option<&mut TerminalWorkProbe>,
-    ) -> Result<GraphReceiptDigest, GraphReceiptError> {
+    ) -> Result<GraphReceiptWriter, GraphReceiptError> {
         let pending = &coverage.pending_cpp_owner;
         let Some(first) = pending.first() else {
-            return writer.finish();
+            return Ok(writer);
         };
         let Some(remaining) = remaining else {
-            samples.note(Omission::Other, Some(first), "cpp_compile_owner_authored_receipt_unavailable");
+            samples.note(
+                Omission::Other,
+                Some(first),
+                "cpp_compile_owner_authored_receipt_unavailable",
+            );
             samples.cpp_owner.first_refusal =
                 Some((first, CppOwnerPhase::AuthoredReceipt, "unavailable"));
-            return writer.finish();
+            return Ok(writer);
         };
-        let mut values = coverage.cpp_owner_values.take().expect("committed C++ field proofs");
+        let mut values = coverage
+            .cpp_owner_values
+            .take()
+            .expect("committed C++ field proofs");
+        if keep_primary && samples.cpp_owner.primary == 0 {
+            values.bookmark_primary();
+        }
         for (ordinal, action) in evaluation
             .analyses()
             .flat_map(|node| node.actions())
@@ -1166,9 +1755,11 @@ impl<'a> AqueryDeclarationReceipt<'a> {
             samples.cpp_owner.attempted += 1;
             let owner = action.context().owner().artifact_owner();
             let bound = action.outputs().first().is_some_and(|output| {
-                self.producers.get(&(owner, output)).is_some_and(|producer| {
-                    producer.ordinal == ordinal && std::ptr::eq(producer.declaration, action)
-                })
+                self.producers
+                    .get(&(owner, output))
+                    .is_some_and(|producer| {
+                        producer.ordinal == ordinal && std::ptr::eq(producer.declaration, action)
+                    })
             });
             let mut phase = CppOwnerPhase::Frame;
             let result = if bound {
@@ -1184,11 +1775,30 @@ impl<'a> AqueryDeclarationReceipt<'a> {
                 samples.cpp_owner.first_refusal = Some((ordinal, phase, reason));
                 samples.note(Omission::Other, Some(ordinal), reason);
                 // The failed trial may have assigned uncommitted ordinals.
-                // Drop its graph here; earlier accepted frames stay bound.
+                // The late consumer must retire the entire legacy suffix
+                // back to the ordinary primary bookmark before any reuse.
                 break;
             }
             for site in values.take_omission_sites() {
                 samples.note_cpp(ordinal, site);
+            }
+            if let Some(refusal) = values.take_function_refusal() {
+                samples
+                    .cpp_owner
+                    .first_function
+                    .get_or_insert((ordinal, refusal));
+            }
+            #[cfg(all(test, feature = "native-probe-observer"))]
+            if let Some((definition, origin)) = values.take_dynamic_runtime_callback()
+                && samples.cpp_owner.dynamic_runtime.is_none()
+            {
+                samples.cpp_owner.dynamic_runtime =
+                    Some(cpp_values::observe_dynamic_runtime_owner(
+                        ordinal,
+                        definition,
+                        &origin,
+                        action.context(),
+                    ));
             }
             if let Some(reason) = values.recipe_omission() {
                 samples.cpp_owner.open += 1;
@@ -1202,7 +1812,12 @@ impl<'a> AqueryDeclarationReceipt<'a> {
                 }
             }
         }
-        writer.finish()
+        if values.primary_definition_counts().is_some()
+            && samples.cpp_owner.closed < samples.cpp_owner.queued
+        {
+            coverage.cpp_owner_values = Some(values);
+        }
+        Ok(writer)
     }
 }
 
@@ -1216,12 +1831,17 @@ pub(super) fn file_depset_owner_for_test(
         GraphReceiptVerb::Aquery,
         authored_args::SECTION,
         GraphReceiptLimits::new(1, 8192, 65536, 16),
-    ).unwrap();
-    writer.record(1, |row| row.field(1, |value| value.text("baseline"))).unwrap();
+    )
+    .unwrap();
+    writer
+        .record(1, |row| row.field(1, |value| value.text("baseline")))
+        .unwrap();
     let result = match plain_file_owner::admit(owner, &mut remaining.0) {
-        Ok(frame) => writer.try_supplement_within(plain_file_owner::SUPPLEMENT, &mut remaining, |row| {
-            frame.write(row, 0, &|_| None)
-        }).unwrap(),
+        Ok(frame) => writer
+            .try_supplement_within(plain_file_owner::SUPPLEMENT, &mut remaining, |row| {
+                frame.write(row, 0, &|_| None)
+            })
+            .unwrap(),
         Err(error) => Err(error),
     };
     (writer.finish().unwrap(), result, initial_work - remaining.0)
@@ -1240,15 +1860,19 @@ pub(in crate::runtime) fn check_pinned_file_mapper_owner(
 ) -> Result<(), &'static str> {
     let declarations = declarations(evaluation).map_err(|_| "pinned_stdlib_declarations")?;
     let primary = action.outputs().first().ok_or("pinned_stdlib_primary")?;
-    let ordinal = declarations.producers
+    let ordinal = declarations
+        .producers
         .get(&(action.context().owner().artifact_owner(), primary))
-        .ok_or("pinned_stdlib_producer")?.ordinal;
+        .ok_or("pinned_stdlib_producer")?
+        .ordinal;
     let mut writer = GraphReceiptWriter::new(
         GraphReceiptVerb::Aquery,
         authored_args::SECTION,
         GraphReceiptLimits::new(1, 16_384, 65_536, 16),
-    ).map_err(|_| "pinned_stdlib_writer")?;
-    writer.record(1, |row| row.field(1, |value| value.u32(ordinal)))
+    )
+    .map_err(|_| "pinned_stdlib_writer")?;
+    writer
+        .record(1, |row| row.field(1, |value| value.u32(ordinal)))
         .map_err(|_| "pinned_stdlib_base")?;
     match declarations.try_rust_file_mapper_owner(
         &mut writer,
@@ -1263,6 +1887,7 @@ pub(in crate::runtime) fn check_pinned_file_mapper_owner(
 }
 
 const FIELD_SECTION: &str = "aquery_action_fields";
+const CPP_COMPLETION_SUPPLEMENT: u16 = 3;
 
 #[derive(Clone, Copy)]
 #[repr(usize)]
@@ -1310,6 +1935,7 @@ impl std::fmt::Display for OmissionReason {
 }
 
 const MAPPED_DEPSET_FAMILY_SLOTS: usize = 4;
+const MAPPED_DEPSET_BLOCKER: usize = authored_args::BlockedRecipe::MappedDepset as usize;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum CppOwnerPhase {
@@ -1318,6 +1944,7 @@ enum CppOwnerPhase {
     Frame,
     Context,
     Definitions,
+    ConfiguredCallback,
     FrozenAliases,
 }
 
@@ -1329,8 +1956,127 @@ impl CppOwnerPhase {
             Self::Frame => "frame",
             Self::Context => "context",
             Self::Definitions => "definitions",
+            Self::ConfiguredCallback => "configured_callback",
             Self::FrozenAliases => "frozen_aliases",
         }
+    }
+}
+
+fn settle_cpp_completion(
+    literals: &mut (usize, usize),
+    ordinary: &mut (usize, usize),
+    offered: (usize, usize),
+    remaining: (usize, usize),
+) -> [[usize; 2]; 2] {
+    let visits = offered.0 - remaining.0;
+    let bytes = offered.1 - remaining.1;
+    let literal = [visits.min(literals.0), bytes.min(literals.1)];
+    let residual = [visits - literal[0], bytes - literal[1]];
+    literals.0 -= literal[0];
+    literals.1 -= literal[1];
+    ordinary.0 -= residual[0];
+    ordinary.1 -= residual[1];
+    [literal, residual]
+}
+
+#[test]
+fn cpp_completion_settles_each_dimension_literal_first() {
+    let settle = |left| {
+        let mut literals = (20, 40);
+        let mut ordinary = (80, 60);
+        let debits = settle_cpp_completion(&mut literals, &mut ordinary, (100, 100), left);
+        (debits, literals, ordinary)
+    };
+    assert_eq!(settle((100, 100)), ([[0, 0], [0, 0]], (20, 40), (80, 60)));
+    assert_eq!(settle((79, 61)), ([[20, 39], [1, 0]], (0, 1), (79, 60)));
+    assert_eq!(settle((81, 59)), ([[19, 40], [0, 1]], (1, 0), (80, 59)));
+    assert_eq!(settle((0, 0)), ([[20, 40], [80, 60]], (0, 0), (0, 0)));
+}
+
+#[test]
+fn cpp_completion_writer_exact_and_one_short_debit_both_lanes() {
+    let make_writer = || {
+        let mut writer = GraphReceiptWriter::new(
+            GraphReceiptVerb::Aquery,
+            "cpp_completion_budget_test",
+            GraphReceiptLimits::new(1, 1024, 4096, 16),
+        ).unwrap();
+        writer.record(1, |row| row.field(1, |value| value.u32(7))).unwrap();
+        writer
+    };
+    let frame = |writer: &mut GraphReceiptWriter, allowance: &mut (usize, usize)| {
+        writer.try_supplement_within(CPP_COMPLETION_SUPPLEMENT, allowance, |row| {
+            row.field(1, |value| value.bytes(&[42; 32]))?;
+            row.field(2, |value| value.u64(8))
+        }).unwrap()
+    };
+    let mut reference = make_writer();
+    let mut ample = (1024, 4096);
+    assert_eq!(frame(&mut reference, &mut ample), Ok(()));
+    let expected = reference.finish().unwrap().sha256;
+    let exact = (1024 - ample.0, 4096 - ample.1);
+    let baseline = make_writer().finish().unwrap().sha256;
+    for (offered, error) in [
+        (exact, None),
+        ((exact.0 - 1, exact.1), Some(GraphReceiptLimit::Visits)),
+        ((exact.0, exact.1 - 1), Some(GraphReceiptLimit::Bytes)),
+    ] {
+        let mut writer = make_writer();
+        let mut remaining = offered;
+        assert_eq!(frame(&mut writer, &mut remaining), error.map_or(Ok(()), |limit| {
+            Err(GraphReceiptError::Limit(limit))
+        }));
+        let mut literal = (1, 1);
+        let mut ordinary = (offered.0 - 1, offered.1 - 1);
+        let [literal_debit, ordinary_debit] =
+            settle_cpp_completion(&mut literal, &mut ordinary, offered, remaining);
+        assert_eq!(literal_debit, [1, 1]);
+        assert_eq!(ordinary_debit, [offered.0 - remaining.0 - 1, offered.1 - remaining.1 - 1]);
+        assert_eq!(ordinary, remaining);
+        assert_eq!(writer.finish().unwrap().sha256, if error.is_none() { expected } else { baseline });
+    }
+}
+
+struct CppEscrowRefusal {
+    #[cfg(all(test, feature = "installed-cquery-diagnostic", feature = "native-probe-observer"))]
+    callback: Option<(u32, cpp_values::ConfiguredCallbackStop)>,
+    phase: &'static str,
+    error: GraphReceiptError,
+    used: [usize; 2],
+}
+
+impl CppEscrowRefusal {
+    fn append(self, output: &mut String) {
+        let Self {
+            phase, error, used: [visits, bytes],
+            #[cfg(all(test, feature = "installed-cquery-diagnostic", feature = "native-probe-observer"))]
+            callback,
+        } = self;
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+        writeln!(
+            output,
+            r#"{{"slug_test_cpp_completion_refusal":["{}","{}",{},{}]}}"#,
+            phase,
+            match error {
+                GraphReceiptError::Unsupported("C++ callable witness limit") => "witness_limit",
+                error => refusal_reason(error),
+            },
+            visits, bytes,
+        ).unwrap();
+        #[cfg(all(test, feature = "installed-cquery-diagnostic", feature = "native-probe-observer"))]
+        if let Some((action, stop)) = callback {
+            let owner = stop.owner.map(|owner| (owner.phase, owner.entry, owner.left, owner.refused));
+            let evidence = serde_json::json!([
+                [visits, bytes], action, stop.definition, stop.part, stop.offered, stop.spent, owner,
+            ]);
+            let line = format!(r#"{{"slug_test_cpp_configured_callback_stop":{evidence}}}"#);
+            // Keep this optional marker inside the terminal evidence envelope.
+            if line.len() <= 288 && output.len() + line.len() + 1 <= 12 << 10 {
+                writeln!(output, "{line}").unwrap();
+            }
+        }
+        #[cfg(not(all(test, feature = "installed-cquery-diagnostic")))]
+        let _ = (output, phase, error, visits, bytes);
     }
 }
 
@@ -1342,6 +2088,9 @@ struct CppOwnerProgress {
     closed: u32,
     open: u32,
     first_refusal: Option<(u32, CppOwnerPhase, &'static str)>,
+    first_function: Option<(u32, cpp_values::CppFunctionRefusal)>,
+    #[cfg(all(test, feature = "native-probe-observer"))]
+    dynamic_runtime: Option<(serde_json::Value, Option<serde_json::Value>)>,
 }
 
 impl CppOwnerProgress {
@@ -1360,11 +2109,7 @@ impl CppOwnerProgress {
                 r#","cpp_owner":{{"primary":{},"queued":{},"attempted":{},"closed":{},"open":{}"#,
                 r#","first_refusal":"#,
             ),
-            self.primary,
-            self.queued,
-            self.attempted,
-            self.closed,
-            self.open,
+            self.primary, self.queued, self.attempted, self.closed, self.open,
         )
         .unwrap();
         if let Some((ordinal, phase, reason)) = self.first_refusal {
@@ -1377,36 +2122,74 @@ impl CppOwnerProgress {
         } else {
             output.push_str("null");
         }
-        output.push('}');
         // This scalar census has its own output bound and cannot evict Cargo
         // or the existing samples. It does not enter a graph writer.
-        if output.len() - before > 256 {
+        if output.len() - before + 1 > 256 {
             output.truncate(before);
+            return;
         }
+        if let Some((ordinal, refusal)) = &self.first_function {
+            let before = output.len();
+            // Action, definition, predicate, owner, original slot, source
+            // span, captured shape, and the exact root member digest.
+            write!(
+                output,
+                r#","first_function":[{ordinal},{},"{}","{}",{},{},{},{},{},{},{},"#,
+                refusal.definition,
+                refusal.reason,
+                refusal.domain,
+                refusal.original,
+                refusal.span.start,
+                refusal.span.end,
+                refusal.parameters,
+                refusal.captures,
+                refusal.globals,
+                refusal
+                    .dependencies
+                    .map_or_else(|| "null".to_owned(), |n| n.to_string()),
+            )
+            .unwrap();
+            if let Some(source) = refusal.source {
+                write!(output, r#""{}"]"#, hex::encode(source)).unwrap();
+            } else {
+                output.push_str("null]");
+            }
+            if output.len() - before > 256 {
+                output.truncate(before);
+            }
+        }
+        output.push('}');
     }
 }
-
-const MAPPED_DEPSET_BLOCKER: usize = authored_args::BlockedRecipe::MappedDepset as usize;
 
 #[derive(Default)]
 struct OmissionSamples {
     rows: [Option<(Option<u32>, OmissionReason)>; SAMPLE_CATEGORIES.len()],
     authored_counts: [u32; authored_args::BLOCKED_RECIPE_KEYS.len()],
     authored_blocker_groups: [u32; authored_args::BLOCKER_GROUPS],
+    rustc_mixed_file_shapes: [u32; 5],
     mapped_depset_families: [Option<(CompactString, u32)>; MAPPED_DEPSET_FAMILY_SLOTS],
     mapped_depset_other: u32,
     cargo_manifest_inputs: cargo_manifest_inputs::Census,
     cpp_owner: CppOwnerProgress,
     prerequisite_capture_refusal: Option<(&'static str, &'static str)>,
+    prerequisite_capture_settlement: Option<[usize; 4]>,
+    prerequisite_capture_balances: Option<PrerequisiteBalances>,
     #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
-    prerequisite_provider_membership: [u32; 2],
+    prerequisite_family_work: PrerequisiteFamilyWork,
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    prerequisite_walk_work: Option<[usize; 2]>,
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    prerequisite_provider_work: PrerequisiteProviderWork,
 }
 
 impl OmissionSamples {
     fn note_single_mapped_depset(&mut self, family: &str) -> bool {
         if valid_diagnostic_family(family)
-            && let Some(slot) = self.mapped_depset_families.iter_mut()
-                .find(|slot| slot.as_ref().is_none_or(|(name, _)| name.as_str() == family))
+            && let Some(slot) = self.mapped_depset_families.iter_mut().find(|slot| {
+                slot.as_ref()
+                    .is_none_or(|(name, _)| name.as_str() == family)
+            })
         {
             slot.get_or_insert_with(|| (family.into(), 0)).1 += 1;
             true
@@ -1438,7 +2221,7 @@ impl OmissionSamples {
             return;
         }
         let (committed, callback) = match outcome {
-            CargoProofOutcome::Refused | CargoProofOutcome::Deferred => (false, false),
+            CargoProofOutcome::Refused(..) | CargoProofOutcome::Deferred(..) => (false, false),
             CargoProofOutcome::Operand => (true, false),
             CargoProofOutcome::Callback(disposition, ..) => {
                 debug_assert!(matches!(
@@ -1475,6 +2258,19 @@ impl OmissionSamples {
         self.note_reason(category, ordinal, OmissionReason::Fixed(reason));
     }
 
+    fn retire_completed_cpp_samples(&mut self) {
+        for category in [Omission::CppOriginal, Omission::CppNative, Omission::CppFilesToRun] {
+            self.rows[category as usize] = None;
+        }
+        let general = &mut self.rows[Omission::Other as usize];
+        if matches!(
+            general,
+            Some((_, OmissionReason::Fixed(reason))) if reason.starts_with("cpp_compile_")
+        ) {
+            *general = None;
+        }
+    }
+
     fn note_cpp(&mut self, ordinal: u32, site: cpp_values::CppOmissionSite) {
         use cpp_values::CppOmissionSite;
         let category = match site {
@@ -1501,11 +2297,12 @@ impl OmissionSamples {
             })
             .collect::<Vec<_>>();
         #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
-        let membership = self.prerequisite_provider_membership;
+        let membership = self.prerequisite_provider_work.membership;
         #[cfg(not(all(test, feature = "installed-cquery-diagnostic")))]
         let membership = [0u32; 2];
         if samples.is_empty()
             && self.prerequisite_capture_refusal.is_none()
+            && self.prerequisite_capture_balances.is_none()
             && !self.cpp_owner.observed()
             && membership == [0; 2]
         {
@@ -1523,10 +2320,15 @@ impl OmissionSamples {
         )
         .unwrap();
         if let Some((phase, reason)) = self.prerequisite_capture_refusal {
-            write!(output, concat!(
-                r#","prerequisite_capture_phase":"{}""#,
-                r#","prerequisite_capture_refusal":"{}""#,
-            ), phase, reason).unwrap();
+            write!(
+                output,
+                concat!(
+                    r#","prerequisite_capture_phase":"{}""#,
+                    r#","prerequisite_capture_refusal":"{}""#,
+                ),
+                phase, reason
+            )
+            .unwrap();
         }
         let controls = output.len();
         output.push_str(r#","samples":["#);
@@ -1578,14 +2380,25 @@ impl OmissionSamples {
                 }
                 write!(output, "{count}").unwrap();
             }
-            write!(output, r#"],"mixed":{}}}"#, self.authored_blocker_groups[mixed]).unwrap();
+            write!(
+                output,
+                r#"],"mixed":{}}}"#,
+                self.authored_blocker_groups[mixed]
+            )
+            .unwrap();
             // A full original sidecar keeps its existing samples and counts.
             if output.len() - start + "}}\n".len() > 2_048 {
                 output.truncate(before_groups);
-            } else if self.authored_blocker_groups[authored_args::BlockedRecipe::MappedDepset as usize] != 0 {
+            } else if self.authored_blocker_groups[MAPPED_DEPSET_BLOCKER] != 0 {
                 let before_families = output.len();
                 output.push_str(r#","map_each_depset_only":{"by_family":{"#);
-                for (index, (name, count)) in self.mapped_depset_families.into_iter().flatten().enumerate() {
+                for (index, (name, count)) in self
+                    .mapped_depset_families
+                    .into_iter()
+                    .flatten()
+                    .filter(|(_, count)| *count != 0)
+                    .enumerate()
+                {
                     if index != 0 {
                         output.push(',');
                     }
@@ -1593,7 +2406,8 @@ impl OmissionSamples {
                 }
                 write!(output, r#"}},"other":{}"#, self.mapped_depset_other).unwrap();
                 let before_cargo = output.len();
-                self.cargo_manifest_inputs.append(output, start + 2_048 - "}}}\n".len());
+                self.cargo_manifest_inputs
+                    .append(output, start + 2_048 - "}}}\n".len());
                 if output.len() - start + "}}}\n".len() > 2_048 {
                     output.truncate(before_cargo);
                 }
@@ -1602,9 +2416,23 @@ impl OmissionSamples {
                     output.truncate(before_families);
                 }
             }
+            if output.len() != before_groups && self.rustc_mixed_file_shapes != [0; 5] {
+                let before_shapes = output.len();
+                let [neither, evaluator, raw, both, subset] = self.rustc_mixed_file_shapes;
+                write!(
+                    output,
+                    r#","rustc_mixed_file_shapes":[{neither},{evaluator},{raw},{both},{subset}]"#
+                )
+                .unwrap();
+                if output.len() - start + "}}\n".len() > 2_048 {
+                    output.truncate(before_shapes);
+                }
+            }
         }
         if output.len() - start + "}}\n".len() > 2_048 {
-            if self.prerequisite_capture_refusal.is_some() || self.cpp_owner.observed()
+            if self.prerequisite_capture_refusal.is_some()
+                || self.prerequisite_capture_balances.is_some()
+                || self.cpp_owner.observed()
                 || membership != [0; 2]
             {
                 output.truncate(controls);
@@ -1617,7 +2445,77 @@ impl OmissionSamples {
         self.cpp_owner.append(output);
         let [singleton, fallback] = membership;
         if membership != [0; 2] {
-            write!(output, r#","prerequisite_provider_membership":[{singleton},{fallback}]"#).unwrap();
+            write!(
+                output,
+                r#","prerequisite_provider_membership":[{singleton},{fallback}]"#
+            )
+            .unwrap();
+        }
+        // Keep this bounded scalar suffix outside the existing sample limit.
+        if let Some(
+            [
+                offered_visits,
+                offered_bytes,
+                required_visits,
+                required_bytes,
+            ],
+        ) = self.prerequisite_capture_settlement
+        {
+            write!(
+                output,
+                r#","prerequisite_capture_settlement":[{offered_visits},{offered_bytes},{required_visits},{required_bytes}]"#,
+            )
+            .unwrap();
+        }
+        if let Some(balances) = self.prerequisite_capture_balances {
+            output.push_str(r#","prerequisite_capture_balances":["#);
+            for (index, balance) in balances.into_iter().enumerate() {
+                if index != 0 {
+                    output.push(',');
+                }
+                match balance {
+                    Some([visits, bytes]) => write!(output, "[{visits},{bytes}]").unwrap(),
+                    None => output.push_str("null"),
+                }
+            }
+            output.push(']');
+        }
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+        if let Some([quoted, spent]) = self.prerequisite_walk_work {
+            write!(output, r#","prerequisite_walk_work":[{quoted},{spent}]"#).unwrap();
+        }
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+        {
+            let provider = self.prerequisite_provider_work;
+            if provider.spent != [[0; 2]; 3] || provider.refusal.is_some() {
+                write!(
+                    output,
+                    r#","prerequisite_provider_work":{}"#,
+                    serde_json::json!({
+                        "spent": provider.spent,
+                        "refusal": provider.refusal,
+                    }),
+                )
+                .unwrap();
+            }
+        }
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+        if let Some((ordinal, family, visits, [a, b, c, d])) = self.prerequisite_family_work.refusal
+        {
+            write!(
+                output,
+                r#","prerequisite_family_refusal":[{ordinal},"{family}",{visits},[{a},{b},{c},{d}]]"#,
+            )
+            .unwrap();
+        }
+        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+        if self.prerequisite_family_work.coupled_hits != 0 {
+            write!(
+                output,
+                r#","prerequisite_family_coupled_hits":{}"#,
+                self.prerequisite_family_work.coupled_hits,
+            )
+            .unwrap();
         }
         output.push_str("}}\n");
     }
@@ -1811,7 +2709,7 @@ struct FieldCoverage {
 #[derive(Clone, Copy)]
 pub(in crate::runtime) struct RustcCallRangeRequest<'a> {
     action: &'a ConfiguredAction,
-    pub(in crate::runtime) ordinal: usize,
+    ordinal: usize,
     primary: RustcSelectedCall,
     paired_dirname: Option<RustcSelectedCall>,
     observed_calls: RustcObservedCalls,
@@ -1877,24 +2775,15 @@ impl RustcObservedCalls {
 }
 
 #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
-pub(in crate::runtime) const CACHE_RUSTC_OWNER: &str =
-    "@@//app/slug_reapi_cache_v2:slug_reapi_cache_v2";
+pub(in crate::runtime) const CACHE_RUSTC_OWNER: &str = "@@//app/slug_reapi_cache_v2:slug_reapi_cache_v2";
 
 #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
 impl<'a> RustcCallRangeRequest<'a> {
-    pub(in crate::runtime) fn bootstrap(
-        action: &'a ConfiguredAction,
-        ordinal: usize,
-        call: [usize; 2],
-    ) -> Self {
+    pub(in crate::runtime) fn bootstrap(action: &'a ConfiguredAction, ordinal: usize, call: [usize; 2]) -> Self {
         Self {
             action,
             ordinal,
-            primary: RustcSelectedCall {
-                call,
-                cache_authority: None,
-                extern_branch: None,
-            },
+            primary: RustcSelectedCall { call, cache_authority: None, extern_branch: None },
             paired_dirname: None,
             observed_calls: RustcObservedCalls::new(call),
             source_crate_root: None,
@@ -1902,32 +2791,28 @@ impl<'a> RustcCallRangeRequest<'a> {
         }
     }
 
-    pub(in crate::runtime) fn cache_extern(
-        action: &'a ConfiguredAction,
-        ordinal: usize,
-        binding: &rustc_mapper::CrateDirnameBinding<'_>,
-        providers: &slug_build_api_v2::ProviderCollection,
-    ) -> Result<Self, &'static str> {
+    pub(in crate::runtime) fn cache_mapper(action: &'a ConfiguredAction, ordinal: usize,
+        binding: &rustc_mapper::CrateDirnameBinding<'_>, extern_providers: Option<&slug_build_api_v2::ProviderCollection>) -> Result<Self, &'static str> {
         let spawn = action.spawn_spec().ok_or("rustc_cache_action")?;
         let owner = action.context().owner();
         let expected = CanonicalLabel::parse(CACHE_RUSTC_OWNER).expect("fixed cache Rustc label");
-        if owner.label() != &expected
-            || owner.configuration().kind() != slug_analysis_v2::ConfigurationKind::Target
+        if owner.label() != &expected || owner.configuration().kind() != slug_analysis_v2::ConfigurationKind::Target
             || spawn.mnemonic() != "Rustc"
         {
             return Err("rustc_cache_action");
         }
-        let bound = rustc_extern::bind(spawn, providers, binding)?;
+        let (call, authority, extern_branch) = if let Some(providers) = extern_providers {
+            let bound = rustc_extern::bind(spawn, providers, binding)?;
+            (bound.call, bound.authority, Some(bound.branch))
+        } else {
+            (binding.call, binding.cache_authority(spawn)?, None)
+        };
         Ok(Self {
             action,
             ordinal,
-            primary: RustcSelectedCall {
-                call: bound.call,
-                cache_authority: Some(bound.authority),
-                extern_branch: Some(bound.branch),
-            },
+            primary: RustcSelectedCall { call, cache_authority: Some(authority), extern_branch },
             paired_dirname: None,
-            observed_calls: RustcObservedCalls::new(bound.call),
+            observed_calls: RustcObservedCalls::new(call),
             source_crate_root: None,
             contributor_words: false,
         })
@@ -1939,7 +2824,7 @@ impl<'a> RustcCallRangeRequest<'a> {
         binding: &rustc_mapper::CrateDirnameBinding<'_>,
         providers: &slug_build_api_v2::ProviderCollection,
     ) -> Result<Self, &'static str> {
-        let mut request = Self::cache_extern(action, ordinal, binding, providers)?;
+        let mut request = Self::cache_mapper(action, ordinal, binding, Some(providers))?;
         let [segment, extern_slot] = request.primary.call;
         let dirname_slot = extern_slot.checked_add(1).ok_or("rustc_cache_pair_order")?;
         if binding.call != [segment, dirname_slot] {
@@ -1954,6 +2839,8 @@ impl<'a> RustcCallRangeRequest<'a> {
         request.observe_range(binding.call)?;
         request.source_crate_root = pinned_rustc_source_crate_root(spawn, providers);
         if let Some(root) = request.source_crate_root {
+            // A crowded optional observer may keep its older coordinates.
+            // Such a root still requires the declaration join for the pair.
             let _ = request.observe_range(root.call);
         }
         Ok(request)
@@ -1967,6 +2854,90 @@ impl<'a> RustcCallRangeRequest<'a> {
     pub(in crate::runtime) fn observe_range(&mut self, call: [usize; 2]) -> Result<(), &'static str> {
         self.observed_calls.insert(call)
     }
+
+    pub(in crate::runtime) fn ordinal(&self) -> usize {
+        self.ordinal
+    }
+}
+
+/// Authored roster only. Pair sites have independently observed roles. Other
+/// rows describe retained operands and callbacks without assigning a File role.
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+pub(super) fn retained_mapped_roster(
+    command: &slug_build_api_v2::RetainedCommandLine,
+    pair: &[[usize; 2]],
+) -> Result<serde_json::Value, &'static str> {
+    use rustc_mapper::PinnedFileMapper;
+
+    const MAX_MAPPERS: usize = 8;
+    const LIMIT: &str = "rustc_mapped_roster_limit";
+    if command.segments().len() > 16 {
+        return Err(LIMIT);
+    }
+    let mut calls_left = 256usize;
+    let mut rows = Vec::with_capacity(MAX_MAPPERS);
+    for (segment, part) in command.segments().iter().enumerate() {
+        let RetainedCommandLineSegment::ArgsSnapshot(args) = part else {
+            continue;
+        };
+        let calls = args.recipe().calls();
+        calls_left = calls_left.checked_sub(calls.len()).ok_or(LIMIT)?;
+        for (call, arg) in calls.iter().enumerate() {
+            let (call_kind, vector) = match arg {
+                RetainedArgCall::AddAll(vector) => ("add_all", vector),
+                RetainedArgCall::AddJoined(vector) => ("add_joined", vector),
+                RetainedArgCall::Scalar(_) => continue,
+            };
+            let RetainedVectorSource::Mapped { inputs, mapper, registration_location } =
+                vector.source()
+            else {
+                continue;
+            };
+            if rows.len() == MAX_MAPPERS {
+                return Err(LIMIT);
+            }
+            let (operand, raw_slots) = match inputs {
+                RetainedArgsInputs::Sequence(items) => ("sequence", items.len()),
+                RetainedArgsInputs::Depset(items) => ("native_depset", items.successors().len()),
+                RetainedArgsInputs::PublishedDepset(items) => {
+                    ("published_depset", items.depset().successors().len())
+                }
+            };
+            let site = [segment, call];
+            let retained = mapper.published_callable();
+            let (kind, role) = match pair.iter().position(|&selected| selected == site) {
+                Some(0) => ("extern", "proved"),
+                Some(1) => ("dependency_dirname", "proved"),
+                _ => {
+                    let kind = match rustc_mapper::pinned_file_mapper(retained) {
+                        Some(PinnedFileMapper::OutDir) => "out_dir",
+                        Some(PinnedFileMapper::BinDir) => "bin_dir",
+                        Some(PinnedFileMapper::Dirname) => match (
+                            vector.options().before_each.as_deref(),
+                            vector.options().format_each.as_deref(),
+                        ) {
+                            (Some("-L"), None) => "stdlib_dirname",
+                            (None, Some("--sysroot=%s")) => "sysroot_dirname",
+                            _ => "dirname",
+                        },
+                        None => match retained.node() {
+                            CallableNode::Function(function)
+                                if retained.original_slot().is_some()
+                                    && function.code.source.data().reachable.len()
+                                        <= rustc_mapper::MAX_MAPPER_SOURCE_ROWS
+                                    && pinned_rustc_crate_root_mapper(&function.code) => "crate_root",
+                            _ => "unknown",
+                        },
+                    };
+                    (kind, "unproved")
+                }
+            };
+            rows.push(serde_json::json!([
+                site, call_kind, operand, raw_slots, kind, role, registration_location.is_some(),
+            ]));
+        }
+    }
+    Ok(serde_json::json!({"scope": "authored_mapped_calls", "rows": rows}))
 }
 
 #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
@@ -2054,14 +3025,10 @@ impl<'a> RustcCallRangeProbe<'a> {
             let observed = observed.ok_or("rustc_call_render_unavailable")?;
             let cache_parameter;
             let parameter = if self.request.primary.cache_authority.is_some() {
-                cache_parameter = action
-                    .spawn_spec()
-                    .and_then(|spec| {
-                        spec.observe_forced_multiline_param(
-                            observed.argv(),
-                            observed.segment_ends(),
-                        )
-                    })
+                cache_parameter = action.spawn_spec()
+                    .and_then(|spec| spec.observe_forced_multiline_param(
+                        observed.argv(), observed.segment_ends(),
+                    ))
                     .ok_or("rustc_cache_forced_multiline_unavailable")?;
                 &cache_parameter
             } else {
@@ -2096,31 +3063,20 @@ impl<'a> RustcCallRangeProbe<'a> {
                 let second = captured.prove(dirname, second_range, second_batch)?;
                 let source_declared = self.request.source_crate_root.is_some()
                     && cache_inputs.as_ref().is_some_and(Result::is_ok);
-                let source_range = self
-                    .request
-                    .source_crate_root
+                let source_range = self.request.source_crate_root
                     .ok_or("rustc_source_root_registration")
-                    .and_then(|root| {
-                        captured.prove_source_root(
-                            root,
-                            self.request.observed_calls.range(&ranges, root.call),
-                            source_declared,
-                        )
-                    })
-                    .unwrap_or_else(
-                        |reason| serde_json::json!({"status": "refused", "reason": reason}),
-                    );
-                let sysroot = self
-                    .sysroot
-                    .take()
-                    .unwrap_or(Err("rustc_sysroot_registration"))
+                    .and_then(|root| captured.prove_source_root(
+                        root,
+                        self.request.observed_calls.range(&ranges, root.call),
+                        source_declared,
+                    ))
+                    .unwrap_or_else(|reason| serde_json::json!({"status": "refused", "reason": reason}));
+                let sysroot = self.sysroot.take().unwrap_or(Err("rustc_sysroot_registration"))
                     .and_then(|donor| {
                         let range = self.request.observed_calls.range(&ranges, donor.call);
                         donor.prove(&captured, range, producers)
                     })
-                    .unwrap_or_else(
-                        |reason| serde_json::json!({"status": "refused", "reason": reason}),
-                    );
+                    .unwrap_or_else(|reason| serde_json::json!({"status": "refused", "reason": reason}));
                 let file_roles = self.file_roles.take()
                     .unwrap_or(Err(GraphReceiptError::Unsupported("rustc_file_role_unavailable")))
                     .and_then(|roles| roles.prove(
@@ -2134,6 +3090,15 @@ impl<'a> RustcCallRangeProbe<'a> {
                             error => refusal_reason(error),
                         },
                     }));
+                let roster = action
+                    .spawn_spec()
+                    .ok_or("rustc_call_roster_spawn")
+                    .and_then(|spawn| {
+                        retained_mapped_roster(
+                            spawn.command_line(), &[self.request.primary.call, dirname.call],
+                        )
+                    })
+                    .unwrap_or_else(|reason| serde_json::json!({"status": "refused", "reason": reason}));
                 let arg_files = (|| {
                     let mut inputs = cache_inputs
                         .ok_or(GraphReceiptError::Unsupported("rustc_arg_file_input_rows"))?
@@ -2153,7 +3118,6 @@ impl<'a> RustcCallRangeProbe<'a> {
                     Ok((coordinate, digest)) => serde_json::json!({
                         "status": "proved",
                         "coordinate": coordinate,
-                        "declarations_sha256": hex::encode(self.declarations_sha256),
                         "sha256": hex::encode(digest.sha256),
                     }),
                     Err(error) => serde_json::json!({
@@ -2169,10 +3133,11 @@ impl<'a> RustcCallRangeProbe<'a> {
                         "status": "observed",
                         "extern": first.report,
                         "dirname": second.report,
-                        "wrapper_arg_files": arg_files,
                         "auxiliary": {
                             "action": ordinal,
                             "declarations_sha256": hex::encode(self.declarations_sha256),
+                            "mapped_roster": roster,
+                            "wrapper_arg_files": arg_files,
                             "file_roles": file_roles,
                             "source_crate_root_range": source_range,
                             "sysroot_path_donor": sysroot,
@@ -2568,17 +3533,12 @@ impl RustcRenderedCalls<'_> {
     ) -> Result<serde_json::Value, &'static str> {
         let range = range.ok_or("rustc_source_root_range")?;
         let word = rustc_source_root_word(
-            self.observed.argv(),
-            self.observed.segment_ends(),
-            self.parameter,
-            root,
-            range.clone(),
-            declared,
+            self.observed.argv(), self.observed.segment_ends(), self.parameter,
+            root, range.clone(), declared,
         )?;
         let mut budget = WitnessBudget::new(24, 16 << 10);
         let digest = (|| {
-            let mut writer =
-                WitnessWriter::new(&mut budget, b"slug-rustc-crate-root-spawn-source-v1")?;
+            let mut writer = WitnessWriter::new(&mut budget, b"slug-rustc-crate-root-spawn-source-v1")?;
             writer.bytes(self.declarations)?;
             writer.count(self.ordinal as usize)?;
             writer.count(0)?; // Bound primary output slot.
@@ -2595,8 +3555,7 @@ impl RustcRenderedCalls<'_> {
             writer.text(&self.parameter.argv_sha256)?;
             writer.text(word)?;
             Ok::<_, WitnessError>(writer.finish())
-        })()
-        .map_err(|_| "rustc_source_root_receipt_limit")?;
+        })().map_err(|_| "rustc_source_root_receipt_limit")?;
         Ok(serde_json::json!({
             "status": "proved",
             "role": "spawn_input_source",
@@ -2621,21 +3580,15 @@ impl RustcRenderedCalls<'_> {
             call.extern_branch.is_some(),
         )?;
         let batch = batch.unwrap_or(Err("rustc_mapped_batch_missing"));
-        let (projection_report, contributors, extern_roles) =
-            match batch.and_then(|batch| match (batch, call.extern_branch) {
+        let (projection_report, contributors, extern_roles) = match batch.and_then(|batch| {
+            match (batch, call.extern_branch) {
                 (RustcMappedProjection::Dirname(batch), None) => {
                     let report = batch.report(lines.len(), bytes, digest)?;
                     Ok((report, Ok(batch.into_group_stream()), None))
                 }
                 (RustcMappedProjection::Extern(batch), Some(branch)) => {
                     let providers = batch.check(lines.len(), bytes, digest)?;
-                    let members = batch
-                        .roles
-                        .counts
-                        .iter()
-                        .copied()
-                        .map(u64::from)
-                        .sum::<u64>();
+                    let members = batch.roles.counts.iter().copied().map(u64::from).sum::<u64>();
                     let report = serde_json::json!({
                         "status": "observed",
                         "scope": "slug_local_declared_extern_inputs",
@@ -2644,68 +3597,51 @@ impl RustcRenderedCalls<'_> {
                         "words": lines.len(),
                         "provider_use_sha256": hex::encode(providers),
                     });
-                    Ok((
-                        report,
-                        Err("rustc_extern_has_no_dirname_stream"),
-                        Some(batch.roles),
-                    ))
+                    Ok((report, Err("rustc_extern_has_no_dirname_stream"), Some(batch.roles)))
                 }
                 _ => Err("rustc_call_projection_mode"),
-            }) {
-                Ok(projection) => projection,
-                Err(reason) if call.cache_authority.is_some() => return Err(reason),
-                Err(reason) => (
-                    serde_json::json!({"status": "refused", "reason": reason}),
-                    Err(reason),
-                    None,
-                ),
+            }
+        }) {
+            Ok(projection) => projection,
+            Err(reason) if call.cache_authority.is_some() => return Err(reason),
+            Err(reason) => (
+                serde_json::json!({"status": "refused", "reason": reason}),
+                Err(reason),
+                None,
+            ),
+        };
+        let cache_role = call.cache_authority.map(|authority| {
+            let (digest_key, extern_role) = if let Some(branch) = call.extern_branch {
+                ("provider_use_sha256", Some((branch, extern_roles.as_ref().ok_or("rustc_extern_missing_input_roles")?)))
+            } else {
+                ("group_stream_digest", None)
             };
-        let cache_role = call
-            .cache_authority
-            .map(|authority| {
-                let (digest_key, extern_role) = if let Some(branch) = call.extern_branch {
-                    (
-                        "provider_use_sha256",
-                        Some((
-                            branch,
-                            extern_roles
-                                .as_ref()
-                                .ok_or("rustc_extern_missing_input_roles")?,
-                        )),
-                    )
-                } else {
-                    ("group_stream_digest", None)
-                };
-                let operand_digest = projection_report[digest_key]
-                    .as_str()
-                    .ok_or("rustc_cache_operand_commitment")?;
-                let commitment = VerifiedCacheMapperRole {
-                    declarations: self.declarations,
-                    authority: &authority,
-                    action: self.ordinal,
-                    call: call.call,
-                    range: &range,
-                    lines: &lines,
-                    parameter: self.parameter,
-                    range_digest: &digest,
-                    range_bytes: bytes,
-                    operand_digest,
-                    extern_role,
-                }
-                .finish()
-                .map_err(|_| "rustc_cache_frame_limit")?;
-                let mut role = serde_json::json!({
-                    "input_role": "spawn_input",
-                    "owner_source_registration_sha256": hex::encode(authority),
-                    "sha256": hex::encode(commitment),
-                });
-                if let Some((_, selected)) = extern_role {
-                    role["input_role_counts"] = serde_json::json!(selected.counts);
-                    role["input_role_sha256"] = serde_json::json!(hex::encode(selected.sha256));
-                }
-                Ok::<_, &'static str>(role)
-            })
-            .transpose()?;
+            let operand_digest = projection_report[digest_key].as_str()
+                .ok_or("rustc_cache_operand_commitment")?;
+            let commitment = VerifiedCacheMapperRole {
+                declarations: self.declarations,
+                authority: &authority,
+                action: self.ordinal,
+                call: call.call,
+                range: &range,
+                lines: &lines,
+                parameter: self.parameter,
+                range_digest: &digest,
+                range_bytes: bytes,
+                operand_digest,
+                extern_role,
+            }.finish().map_err(|_| "rustc_cache_frame_limit")?;
+            let mut role = serde_json::json!({
+                "input_role": "spawn_input",
+                "owner_source_registration_sha256": hex::encode(authority),
+                "sha256": hex::encode(commitment),
+            });
+            if let Some((_, selected)) = extern_role {
+                role["input_role_counts"] = serde_json::json!(selected.counts);
+                role["input_role_sha256"] = serde_json::json!(hex::encode(selected.sha256));
+            }
+            Ok::<_, &'static str>(role)
+        }).transpose()?;
         let mut report = serde_json::json!({
             "status": "observed",
             "action": self.ordinal,
@@ -2723,11 +3659,7 @@ impl RustcRenderedCalls<'_> {
         if let Some(role) = cache_role {
             report["retained_cache_mapper"] = role;
         }
-        Ok(RustcCallRangeObservation {
-            report,
-            contributors,
-            logical_sha256: None,
-        })
+        Ok(RustcCallRangeObservation { report, contributors, logical_sha256: None })
     }
 }
 
@@ -2829,21 +3761,15 @@ struct VerifiedCacheMapperRole<'a> {
     range_digest: &'a [u8; 32],
     range_bytes: usize,
     operand_digest: &'a str,
-    extern_role: Option<(
-        rustc_extern::Branch,
-        &'a rustc_contributors::InputRoleEvidence,
-    )>,
+    extern_role: Option<(rustc_extern::Branch, &'a rustc_contributors::InputRoleEvidence)>,
 }
 
 #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
 impl VerifiedCacheMapperRole<'_> {
     fn finish(&self) -> Result<[u8; 32], WitnessError> {
         let mut budget = WitnessBudget::new(24, 8192);
-        let domain: &[u8] = if self.extern_role.is_some() {
-            b"slug-rustc-cache-extern-spawn-input-v1"
-        } else {
-            b"slug-rustc-cache-dirname-spawn-input-v1"
-        };
+        let domain: &[u8] = if self.extern_role.is_some() { b"slug-rustc-cache-extern-spawn-input-v1" }
+            else { b"slug-rustc-cache-dirname-spawn-input-v1" };
         let mut writer = WitnessWriter::new(&mut budget, domain)?;
         if let Some((branch, _)) = self.extern_role {
             writer.tag(branch as u8)?;
@@ -2914,14 +3840,11 @@ fn rustc_source_root_word<'a>(
         return Err("rustc_cache_crate_root_missing_declared_source");
     }
     let (lines, words) = rustc_parameter_words(argv, ends, parameter, root.call[0], range)?;
-    let [word] = words else {
-        return Err("rustc_source_root_range");
-    };
+    let [word] = words else { return Err("rustc_source_root_range") };
     if root.call[1] != 0 || lines != (0..1) {
         return Err("rustc_source_root_range");
     }
-    if word.is_empty()
-        || word.len() > MAX_PATH_BYTES
+    if word.is_empty() || word.len() > MAX_PATH_BYTES
         || word.bytes().any(|byte| matches!(byte, 0 | b'\r' | b'\n'))
     {
         return Err("rustc_source_root_word");
@@ -3012,37 +3935,22 @@ fn rustc_observed_call_ranges_keep_pair_coordinates_across_sorted_insertion() {
 fn rustc_source_root_range_is_the_first_declared_parameter_word() {
     let label = CanonicalLabel::parse("@@//pkg:sub/lib.rs").unwrap();
     let artifact = AnalysisArtifact::Source(label.clone());
-    let root = RustcSourceCrateRoot {
-        label: &label,
-        artifact: &artifact,
-        registration: None,
-        call: [1, 0],
-    };
+    let root = RustcSourceCrateRoot { label: &label, artifact: &artifact, registration: None, call: [1, 0] };
     let words = ["wrapper", "pkg/sub/lib.rs", "pkg/sub/lib.rs"].map(str::to_owned);
     let ends = [0, 1, 3];
     let parameter = ForcedMultilineParamCommitment {
-        primary: "crate".into(),
-        path: "crate-0.params".into(),
-        argument: 1,
-        digest: String::new(),
-        lines: 2,
-        argv_sha256: String::new(),
+        primary: "crate".into(), path: "crate-0.params".into(), argument: 1,
+        digest: String::new(), lines: 2, argv_sha256: String::new(),
     };
     let check = |argv: &[String], range, declared| {
         rustc_source_root_word(argv, &ends, &parameter, root, range, declared).map(str::len)
     };
     assert_eq!(check(&words, 1..2, true), Ok("pkg/sub/lib.rs".len()));
-    assert_eq!(
-        check(&words, 1..2, false),
-        Err("rustc_cache_crate_root_missing_declared_source")
-    );
+    assert_eq!(check(&words, 1..2, false), Err("rustc_cache_crate_root_missing_declared_source"));
     assert_eq!(check(&words, 2..3, true), Err("rustc_source_root_range"));
     let mut foreign_path = words;
     foreign_path[1].push('x');
-    assert_eq!(
-        check(&foreign_path, 1..2, true),
-        Err("rustc_source_root_word")
-    );
+    assert_eq!(check(&foreign_path, 1..2, true), Err("rustc_source_root_word"));
 }
 
 #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
@@ -3071,14 +3979,10 @@ fn rustc_dirname_range_requires_the_observed_parameter_segment() {
     extern_words[4] = "--extern=b=k/libb.rmeta".into();
     let extern_bytes = b"--extern=a=k/liba.rlib\n--extern=b=k/libb.rmeta\n";
     let extern_digest: [u8; 32] = Sha256::digest(extern_bytes).into();
-    assert_eq!(
-        rustc_mapped_parameter_range(&extern_words, &ends, &parameter, 1, 3..5, true),
-        Ok((1..3, extern_bytes.len(), extern_digest))
-    );
-    assert_eq!(
-        rustc_mapped_parameter_range(&words, &ends, &parameter, 1, 3..5, true),
-        Err("rustc_extern_word_format")
-    );
+    assert_eq!(rustc_mapped_parameter_range(&extern_words, &ends, &parameter, 1, 3..5, true),
+        Ok((1..3, extern_bytes.len(), extern_digest)));
+    assert_eq!(rustc_mapped_parameter_range(&words, &ends, &parameter, 1, 3..5, true),
+        Err("rustc_extern_word_format"));
     let mut role = VerifiedCacheMapperRole {
         declarations: &[1; 32],
         authority: &[2; 32],
@@ -3211,7 +4115,7 @@ impl RustcCrateRootProjection {
                     }
                     _ => None,
                 })?;
-        let (root, code) = retained_rustc_crate_root(args.recipe().calls().first()?)?;
+        let (root, code, _) = retained_rustc_crate_root(args.recipe().calls().first()?)?;
         if !pinned_rustc_crate_root_mapper(code) {
             return None;
         }
@@ -3245,7 +4149,7 @@ impl RustcCrateRootProjection {
 
 fn retained_rustc_crate_root(
     call: &RetainedArgCall,
-) -> Option<(&AnalysisArtifact, &slug_build_api_v2::CallableCode)> {
+) -> Option<(&AnalysisArtifact, &slug_build_api_v2::CallableCode, Option<&str>)> {
     let RetainedArgCall::AddAll(first) = call else {
         return None;
     };
@@ -3263,7 +4167,7 @@ fn retained_rustc_crate_root(
     let RetainedVectorSource::Mapped {
         inputs: RetainedArgsInputs::Sequence(values),
         mapper,
-        ..
+        registration_location,
     } = first.source()
     else {
         return None;
@@ -3283,7 +4187,7 @@ fn retained_rustc_crate_root(
     let CallableNode::Function(function) = mapper.published_callable().node() else {
         return None;
     };
-    Some((root, &function.code))
+    Some((root, &function.code, registration_location.as_deref()))
 }
 
 #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
@@ -3307,16 +4211,11 @@ fn pinned_rustc_source_crate_root<'a>(
     if segments.len() > 4096 {
         return None;
     }
-    let mut parameterized =
-        segments
-            .iter()
-            .enumerate()
-            .filter_map(|(index, segment)| match segment {
-                RetainedCommandLineSegment::ArgsSnapshot(snapshot) => snapshot
-                    .param_file()
-                    .map(|policy| (index, snapshot, policy)),
-                RetainedCommandLineSegment::LiteralRun(_) => None,
-            });
+    let mut parameterized = segments.iter().enumerate().filter_map(|(index, segment)| match segment {
+        RetainedCommandLineSegment::ArgsSnapshot(snapshot) =>
+            snapshot.param_file().map(|policy| (index, snapshot, policy)),
+        RetainedCommandLineSegment::LiteralRun(_) => None,
+    });
     let (segment, snapshot, policy) = parameterized.next()?;
     if parameterized.next().is_some()
         || policy.flag_format() != "@%s"
@@ -3325,18 +4224,7 @@ fn pinned_rustc_source_crate_root<'a>(
     {
         return None;
     }
-    let call = snapshot.recipe().calls().first()?;
-    let (file, code) = retained_rustc_crate_root(call)?;
-    let RetainedArgCall::AddAll(vector) = call else {
-        return None;
-    };
-    let RetainedVectorSource::Mapped {
-        registration_location,
-        ..
-    } = vector.source()
-    else {
-        return None;
-    };
+    let (file, code, registration) = retained_rustc_crate_root(snapshot.recipe().calls().first()?)?;
     let AnalysisArtifact::Source(label) = file else {
         return None;
     };
@@ -3349,12 +4237,12 @@ fn pinned_rustc_source_crate_root<'a>(
     let root = providers.user(&id)?.field("root")?;
     matches!(root.kind(), AnalysisValueKind::Artifact(AnalysisArtifact::Source(declared))
         if declared == label)
-    .then_some(RustcSourceCrateRoot {
-        label,
-        artifact: file,
-        registration: registration_location.as_deref(),
-        call: [segment, 0],
-    })
+        .then_some(RustcSourceCrateRoot {
+            label,
+            artifact: file,
+            registration,
+            call: [segment, 0],
+        })
 }
 
 #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
@@ -3532,6 +4420,132 @@ fn rustc_crate_root_producer(
     Some((producer.ordinal, producer.slot))
 }
 
+/// Select exact action ordinals with one paid lookup per requested action
+/// and per traversed owner range. Unselected actions are not read.
+struct PendingActionRanges<'a, A> {
+    start: u32,
+    actions: &'a [A],
+    next: u32,
+}
+
+impl<A> Default for PendingActionRanges<'_, A> {
+    fn default() -> Self {
+        Self { start: 0, actions: &[], next: 0 }
+    }
+}
+
+impl<'a, A> PendingActionRanges<'a, A> {
+    fn next(
+        &mut self,
+        pending: &PendingActions,
+        owners: &mut impl Iterator<Item = &'a [A]>,
+        work: &mut usize,
+    ) -> Result<(u32, &'a A), GraphReceiptError> {
+        const LIMIT: GraphReceiptError = GraphReceiptError::Limit(GraphReceiptLimit::Visits);
+        const INVALID: GraphReceiptError =
+            GraphReceiptError::Unsupported("unresolved pending action coordinate");
+        let ordinal = pending
+            .next_charged(self.next, work)
+            .ok_or(if *work == 0 { LIMIT } else { INVALID })?;
+        let mut end = self.start + self.actions.len() as u32;
+        while ordinal >= end {
+            *work = work.checked_sub(1).ok_or(LIMIT)?;
+            self.start = end;
+            self.actions = owners.next().ok_or(INVALID)?;
+            let count = u32::try_from(self.actions.len()).map_err(|_| INVALID)?;
+            end = end
+                .checked_add(count)
+                .filter(|&end| end as usize <= MAX_ACTIONS)
+                .ok_or(INVALID)?;
+        }
+        *work = work.checked_sub(1).ok_or(LIMIT)?;
+        self.next = ordinal + 1;
+        Ok((ordinal, &self.actions[(ordinal - self.start) as usize]))
+    }
+}
+
+fn write_pending_owner_frame(
+    writer: &mut GraphReceiptWriter,
+    scan: &mut usize,
+    body: impl FnOnce(&mut GraphReceiptRecord<'_>) -> Result<(), GraphReceiptError>,
+) -> Result<(), GraphReceiptError> {
+    writer.record(2, |row| {
+        row.charge_shape_visits(*scan)?;
+        *scan = 0;
+        body(row)
+    })
+}
+
+#[test]
+fn pending_action_ranges_charge_only_selected_actions_and_visited_owner_ranges() {
+    const LIMIT: GraphReceiptError = GraphReceiptError::Limit(GraphReceiptLimit::Visits);
+    let mut pending = PendingActions::default();
+    pending.insert(63);
+    pending.insert(130);
+    assert!(!pending.ranges_within_full_scan(257, 2));
+    assert!(pending.ranges_within_full_scan(258, 2));
+    let before = [0; 63];
+    let between = [0; 66];
+    let tail = [0; 2048];
+    let groups: [&[u8]; 6] = [&[], &before, &[1], &between, &[2], &tail];
+
+    let mut cursor = PendingActionRanges::default();
+    let mut owners = groups.into_iter();
+    let mut exact = 5;
+    assert_eq!(cursor.next(&pending, &mut owners, &mut exact), Ok((63, &1)));
+    assert_eq!(exact, 0);
+    let mut exact = 5;
+    assert_eq!(cursor.next(&pending, &mut owners, &mut exact), Ok((130, &2)));
+    assert_eq!(exact, 0);
+    assert_eq!(owners.next().unwrap().as_ptr(), tail.as_ptr());
+
+    let mut short = 4;
+    assert_eq!(
+        PendingActionRanges::default().next(&pending, &mut groups.into_iter(), &mut short),
+        Err(LIMIT),
+    );
+    assert_eq!(short, 0);
+}
+
+#[test]
+fn pending_owner_frames_pay_selection_even_on_refusal() {
+    const CALLBACK: GraphReceiptError = GraphReceiptError::Unsupported("test callback refusal");
+    let make_writer = |work, bytes| {
+        let mut writer = GraphReceiptWriter::new(
+            GraphReceiptVerb::Aquery,
+            "aquery_completed_cpp_owner_v2",
+            GraphReceiptLimits::new(2, work, bytes, 16),
+        )?;
+        writer.record(1, |row| row.charge_shape_visits(MAX_ACTIONS.div_ceil(64)))?;
+        Ok::<_, GraphReceiptError>(writer)
+    };
+    let prefix = make_writer(256, 1024).unwrap();
+    let prefix_work = prefix.visit_usage().0;
+    assert_eq!(prefix_work, 129);
+
+    for (body_result, expected) in [(Ok(()), 2), (Err(CALLBACK), 1)] {
+        let mut writer = make_writer(prefix_work + 8, 1024).unwrap();
+        let mut scan = 5;
+        let result = write_pending_owner_frame(&mut writer, &mut scan, |row| {
+            row.field(1, |value| value.u32(524))?;
+            body_result
+        });
+        assert_eq!(result, body_result);
+        assert_eq!(scan, 0);
+        assert_eq!(writer.visit_usage().0, prefix_work + 8);
+        assert_eq!(writer.row_usage().0, expected);
+    }
+
+    let mut writer = make_writer(prefix_work + 8, prefix.encoded_byte_usage().0).unwrap();
+    let mut scan = 5;
+    assert_eq!(
+        write_pending_owner_frame(&mut writer, &mut scan, |_| panic!("frame did not open")),
+        Err(GraphReceiptError::Limit(GraphReceiptLimit::Bytes)),
+    );
+    assert_eq!(writer.visit_usage().0 + scan, prefix_work + 6);
+    assert_eq!(scan, 5);
+}
+
 /// Action ordinals awaiting extra typed evidence after the primary receipt.
 struct PendingActions([u64; MAX_ACTIONS.div_ceil(64)]);
 
@@ -3542,6 +4556,13 @@ impl Default for PendingActions {
 }
 
 impl PendingActions {
+    fn ranges_within_full_scan(&self, actions: usize, selected: usize) -> bool {
+        // One bitmap census, one sequential bitmap search plus at most one
+        // overlapping word per selected row, and one visit per selected action.
+        // Owner-range visits are bounded by the same owner count as the full scan.
+        actions >= 2 * self.0.len() + selected
+    }
+
     fn insert(&mut self, ordinal: u32) {
         let ordinal = ordinal as usize;
         self.0[ordinal / 64] |= 1 << (ordinal % 64);
@@ -3556,7 +4577,6 @@ impl PendingActions {
         let ordinal = ordinal as usize;
         self.0[ordinal / 64] & (1 << (ordinal % 64)) != 0
     }
-
 
     fn ordinals(&self) -> impl Iterator<Item = usize> + '_ {
         self.0.iter().enumerate().flat_map(|(index, &word)| {
@@ -3596,17 +4616,103 @@ impl PendingActions {
 }
 
 #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+#[derive(Default)]
+struct CargoOperandCohort {
+    attempted: usize,
+    operands: usize,
+    callbacks: usize,
+    stopped: [usize; cargo_manifest_inputs::OPERAND_STAGES],
+    // Action, stage, reason, initial visits/bytes, charged visits/bytes.
+    first: Option<[usize; 7]>,
+}
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+impl CargoOperandCohort {
+    fn note(
+        &mut self, action: u32, entry: (usize, usize), exit: (usize, usize),
+        outcome: &cargo_manifest_inputs::CargoProofOutcome,
+    ) {
+        use cargo_manifest_inputs::CargoProofOutcome;
+
+        self.attempted += 1;
+        match outcome {
+            CargoProofOutcome::Refused([stage, reason]) | CargoProofOutcome::Deferred([stage, reason]) => {
+                self.stopped[*stage] += 1;
+                self.first.get_or_insert([
+                    action as usize, *stage, *reason,
+                    entry.0, entry.1, entry.0 - exit.0, entry.1 - exit.1,
+                ]);
+            }
+            CargoProofOutcome::Operand => self.operands += 1,
+            CargoProofOutcome::Callback(..) => {
+                self.operands += 1;
+                self.callbacks += 1;
+            }
+        }
+    }
+
+    fn report(&self, authored: Option<&str>, omissions: &serde_json::Value, actions: usize) -> Option<serde_json::Value> {
+        let mapped = &omissions["map_each_depset_only"];
+        let family = mapped["by_family"][cargo_manifest_inputs::FAMILY].as_u64()?;
+        let proofs = mapped["cargo"]["operand_proofs"].as_array()?;
+        if self.attempted == 0 || self.attempted as u64 > family
+            || proofs.len() != 2
+            || proofs[0].as_u64() != Some(self.attempted as u64)
+            || proofs[1].as_u64() != Some(self.operands as u64)
+            || self.callbacks > self.operands
+            || self.stopped.iter().sum::<usize>() != self.attempted.checked_sub(self.operands)?
+            || self.first.is_some() != (self.attempted != self.operands)
+            || self.first.is_some_and(|row| row[0] >= actions)
+        {
+            return None;
+        }
+        let row = serde_json::json!({
+            "authored_sha256": authored?,
+            "counts": [self.attempted, self.operands, self.callbacks],
+            "stopped": self.stopped,
+            "first": self.first,
+        });
+        (row.to_string().len() <= 256).then_some(row)
+    }
+}
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+#[test]
+fn cargo_operand_cohort_reports_only_the_paid_ordinary_attempts() {
+    use cargo_manifest_inputs::CargoProofOutcome;
+    let mut cohort = CargoOperandCohort::default();
+    let observations = serde_json::json!({"map_each_depset_only": {
+        "by_family": {"CargoBuildScriptRun": 5},
+        "cargo": {"operand_proofs": [3, 1]},
+    }});
+    let hash = "ba".repeat(32);
+    cohort.note(1, (20, 256), (1, 256), &CargoProofOutcome::Refused([4, 1]));
+    cohort.note(2, (20, 256), (0, 0), &CargoProofOutcome::Callback(
+        cargo_manifest_inputs::Disposition::RootOccurrence, [1; 32],
+    ));
+    cohort.note(3, (20, 256), (0, 0), &CargoProofOutcome::Refused([5, 2]));
+    let report = cohort.report(Some(&hash), &observations, 5).unwrap();
+    assert_eq!(report["counts"], serde_json::json!([3, 1, 1]));
+    assert_eq!(report["stopped"], serde_json::json!([0, 0, 0, 0, 1, 1]));
+    assert_eq!(report["first"], serde_json::json!([1, 4, 1, 20, 256, 19, 0]));
+    assert_eq!(report["authored_sha256"].as_str(), Some(hash.as_str()));
+    assert!(cohort.report(None, &observations, 5).is_none());
+    assert!(cohort.report(Some(&hash), &observations, 1).is_none());
+    assert!(cohort.report(Some(&hash), &serde_json::Value::Null, 5).is_none());
+}
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
 pub(super) fn valid_cargo_normalized_admission(
     eligible: usize,
     settled: bool,
     before: (usize, usize),
     after: (usize, usize),
     counts: [usize; 3],
-    legacy_refused: usize,
+    legacy_provider_stops: usize,
 ) -> bool {
     let [attempted, operands, callbacks] = counts;
     let exhausted = |balance: (usize, usize)| balance.0 == 0 || balance.1 == 0;
-    eligible <= legacy_refused
+    eligible <= legacy_provider_stops
         && callbacks <= operands && operands <= attempted && attempted <= eligible
         && after.0 <= before.0 && after.1 <= before.1
         && (settled || exhausted(before) && before == after)
@@ -3653,9 +4759,23 @@ struct TerminalWorkProbe {
 
 #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
 fn membership_comparison(before: &PendingActions, after: &PendingActions) -> [u32; 3] {
-    before.0.iter().zip(&after.0).fold([0; 3], |[old,new,lost], (&a,&b)| {
+    before.0.iter().zip(&after.0).fold([0; 3], |[old, new, lost], (&a, &b)| {
         [old + a.count_ones(), new + b.count_ones(), lost + (a & !b).count_ones()]
     })
+}
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+#[test]
+fn expanded_aquery_membership_detects_replaced_completed_actions() {
+    let mut before = PendingActions::default();
+    before.insert(63);
+    before.insert(64);
+    let mut after = PendingActions::default();
+    after.insert(63);
+    after.insert(65);
+    assert_eq!(membership_comparison(&before, &after), [2, 2, 1]);
+    after.insert(64);
+    assert_eq!(membership_comparison(&before, &after), [2, 3, 0]);
 }
 
 #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
@@ -3684,13 +4804,15 @@ pub(super) struct CargoCallbackProbe {
     ordinal: u32,
     witness: Option<[u8; 32]>,
     pub(super) pass_entered: bool,
+    operands: CargoOperandCohort,
     pub(super) before: Option<(usize, usize)>,
     pub(super) after: Option<(usize, usize)>,
     pub(super) phase: &'static str,
     pub(super) outcome: &'static str,
-    pub(super) legacy_counts: [usize; 2],
+    pub(super) after_pass: Option<(usize, usize)>,
     pub(super) normalized_counts: [usize; 3],
     pub(super) normalized_admission: Option<(usize, bool, (usize, usize), (usize, usize))>,
+    pub(super) cpp_completion_budget: Option<[[usize; 2]; 3]>,
     terminal_work: Option<TerminalWorkProbe>,
 }
 
@@ -3701,13 +4823,15 @@ impl CargoCallbackProbe {
             ordinal,
             witness: None,
             pass_entered: false,
+            operands: CargoOperandCohort::default(),
             before: None,
             after: None,
             phase: "not_reached",
             outcome: "not_reached",
-            legacy_counts: [0; 2],
+            after_pass: None,
             normalized_counts: [0; 3],
             normalized_admission: None,
+            cpp_completion_budget: None,
             terminal_work: None,
         }
     }
@@ -3715,50 +4839,143 @@ impl CargoCallbackProbe {
     pub(super) fn observe_terminal_work(&mut self, expanded: bool) {
         self.terminal_work = Some(TerminalWorkProbe {
             visits: if expanded { TERMINAL_VISITS } else { MAX_VISITS },
-            required: None, final_fields: None, authored: None, coverage: [0; 6],
-            whole_recipes: PendingActions::default(), cargo_operands: PendingActions::default(),
-            cargo_callbacks: PendingActions::default(), cpp_closed: PendingActions::default(),
-            mapper: None, roots: None,
+            required: None,
+            final_fields: None,
+            authored: None,
+            coverage: [0; 6],
+            whole_recipes: PendingActions::default(),
+            cargo_operands: PendingActions::default(),
+            cargo_callbacks: PendingActions::default(),
+            cpp_closed: PendingActions::default(),
+            mapper: None,
+            roots: None,
         });
     }
 
-    fn terminal_visit_limit(&self) -> usize {
-        self.terminal_work.as_ref().map_or(TERMINAL_VISITS, |work| work.visits)
+    pub(super) fn terminal_visit_limit(&self) -> usize {
+        self.terminal_work.as_ref().map_or(TERMINAL_VISITS, |probe| probe.visits)
     }
 
     pub(super) fn compare_terminal_work(&self, expanded: &Self) -> Option<serde_json::Value> {
         let old = self.terminal_work.as_ref()?;
         let new = expanded.terminal_work.as_ref()?;
-        if old.visits != MAX_VISITS || new.visits != TERMINAL_VISITS { return None; }
-        let digest = |value: GraphReceiptDigest| serde_json::json!([value.rows, value.visits, value.encoded_bytes, hex::encode(value.sha256)]);
-        let required = [old.required?, new.required?];
-        let sections = [[old.final_fields?, old.authored?], [new.final_fields?, new.authored?]];
-        let members = [membership_comparison(&old.whole_recipes, &new.whole_recipes),
+        let old_required = old.required?;
+        let new_required = new.required?;
+        old.final_fields?;
+        new.final_fields?;
+        let old_authored = old.authored?.sha256;
+        let new_authored = new.authored?.sha256;
+        if old.visits != MAX_VISITS || new.visits != TERMINAL_VISITS {
+            return None;
+        }
+        let members = [
+            membership_comparison(&old.whole_recipes, &new.whole_recipes),
             membership_comparison(&old.cargo_operands, &new.cargo_operands),
             membership_comparison(&old.cargo_callbacks, &new.cargo_callbacks),
-            membership_comparison(&old.cpp_closed, &new.cpp_closed)];
-        let roots = [old.roots, new.roots].map(|value| value.map(|(count, digest)| (count, hex::encode(digest))));
-        let required_equal = required[0] == required[1];
-        let prior_members = members.iter().all(|row| row[2] == 0);
-        let positive = members.iter().any(|row| row[1] > row[0]);
+            membership_comparison(&old.cpp_closed, &new.cpp_closed),
+        ];
+        let required_equal = old_required == new_required;
         let callback_equal = self.witness.is_some() && self.witness == expanded.witness;
         let mapper_preserved = old.mapper.is_none() || old.mapper == new.mapper;
         let roots_equal = old.roots.is_some_and(|(count, _)| count != 0) && old.roots == new.roots;
+        let roots = [old.roots, new.roots].map(|value| value.map(|(count, digest)| (count, hex::encode(digest))));
         let recipe_conservation = old.coverage[0] + members[0][0] as usize == new.coverage[0] + members[0][1] as usize;
         let cpp_conservation = old.coverage[5] + members[3][0] as usize == new.coverage[5] + members[3][1] as usize;
         let fixed_coverage = old.coverage[1..5] == new.coverage[1..5];
         Some(serde_json::json!({
-            "version": 1, "scope": "clean_post_required_aquery",
-            "visits": [old.visits, new.visits], "required": required.map(|row| row.map(digest)),
-            "sections": sections.map(|row| row.map(digest)),
-            "required_equal": required_equal, "prior_members": prior_members, "positive": positive,
-            "members": members, "coverage": [old.coverage, new.coverage],
+            "visits": [old.visits, new.visits],
+            "required_equal": required_equal,
+            "required_sha256": [old_required.map(|digest| hex::encode(digest.sha256)), new_required.map(|digest| hex::encode(digest.sha256))],
+            "authored_sha256": [hex::encode(old_authored), hex::encode(new_authored)],
+            "members": members,
+            "coverage": [old.coverage, new.coverage],
             "callback_equal": callback_equal, "callback_sha256": [self.witness.map(hex::encode), expanded.witness.map(hex::encode)],
-            "mapper_preserved": mapper_preserved, "mapper": [old.mapper, new.mapper],
-            "roots_equal": roots_equal, "roots": roots, "recipe_conservation": recipe_conservation,
-            "cpp_conservation": cpp_conservation, "fixed_coverage": fixed_coverage,
+            "mapper_preserved": mapper_preserved,
+            "mapper": [old.mapper, new.mapper],
+            "roots_equal": roots_equal,
+            "roots": roots,
+            "recipe_conservation": recipe_conservation,
+            "cpp_conservation": cpp_conservation,
+            "fixed_coverage": fixed_coverage,
         }))
     }
+
+    pub(super) fn operand_cohort(
+        &self, authored: Option<&str>, omissions: &serde_json::Value, actions: usize,
+    ) -> Option<serde_json::Value> {
+        self.operands.report(authored, omissions, actions)
+    }
+
+    #[cfg(feature = "native-probe-observer")]
+    fn canonical_owner_offer(&self) -> Option<(usize, usize)> {
+        self.witness?;
+        let (work, bytes) = self.after?;
+        // Sample the selected action's available work at its tag-6 commit.
+        // The later terminal check is read-only and has its own bounded meter.
+        Some((work.min(32_768), bytes.min(20 << 20)))
+    }
+
+    #[cfg(feature = "native-probe-observer")]
+    pub(super) fn canonical_owner_probe(
+        &self,
+        action: &ConfiguredAction,
+        expected_callback: Option<(u32, [u8; 32])>,
+    ) -> Option<(serde_json::Value, Option<serde_json::Value>, Option<serde_json::Value>)> {
+        use slug_build_api_v2::analysis_value::owner_witness::{WitnessBudget, WitnessError};
+
+        let (work, bytes) = self.canonical_owner_offer()?;
+        if expected_callback != self.witness.map(|digest| (self.ordinal, digest)) {
+            return None;
+        }
+        let mut budget = WitnessBudget::new(work, bytes);
+        let (phase, result, callable_refusal, topology) =
+            cargo_manifest_inputs::observe_committed_callback_owner(action, &mut budget);
+        let (left_work, left_bytes) = budget.remaining();
+        let status = match result {
+            Ok(()) => "proved",
+            Err(WitnessError::Limit) => "limit",
+            Err(WitnessError::Unsupported) => "unsupported",
+            Err(WitnessError::Invalid) => "invalid",
+        };
+        let callable_refusal = callable_refusal.map(|(slot, refusal)| {
+            serde_json::json!([slot, refusal.component, refusal.available, refusal.requested])
+        });
+        let topology = topology.map(|probe| {
+            let body = probe.body.map(|body| {
+                serde_json::json!([body.members, body.first_unsupported, body.template_alias])
+            });
+            let result = serde_json::json!([
+                self.ordinal, probe.topology, probe.default, probe.rows, body, probe.work,
+            ]);
+            assert!(result.to_string().len() <= 320, "bounded Cargo topology");
+            result
+        });
+        Some((
+            serde_json::json!([phase, status, work, bytes, left_work, left_bytes]),
+            callable_refusal,
+            topology,
+        ))
+    }
+}
+
+#[cfg(all(
+    test,
+    feature = "installed-cquery-diagnostic",
+    feature = "native-probe-observer"
+))]
+#[test]
+fn cargo_owner_probe_uses_the_selected_commit_balance_even_if_the_pass_drains() {
+    let mut probe = CargoCallbackProbe::new(519);
+    probe.after_pass = Some((0, 16 << 20));
+    assert_eq!(probe.canonical_owner_offer(), None);
+    probe.after = Some((23_791, 16_724_589));
+    assert_eq!(probe.canonical_owner_offer(), None);
+    probe.witness = Some([1; 32]);
+    assert_eq!(probe.canonical_owner_offer(), probe.after);
+    assert_eq!(probe.after_pass, Some((0, 16 << 20)));
+
+    probe.after = Some((2_000_000, 64 << 20));
+    assert_eq!(probe.canonical_owner_offer(), Some((32_768, 20 << 20)));
 }
 
 fn write_cargo_operands(
@@ -3806,6 +5023,8 @@ fn write_cargo_operands(
             if let Some(probe) = probe.as_deref_mut() {
                 probe.before = Some(*remaining);
             }
+            #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+            let entry = *remaining;
             let outcome = cargo_manifest_inputs::try_write_operand_with_callback(
                 authored,
                 remaining,
@@ -3830,7 +5049,7 @@ fn write_cargo_operands(
                     }
                     Ok(CargoProofOutcome::Callback(..)) => "wrong_input_route",
                     Ok(CargoProofOutcome::Operand) => "operand_only",
-                    Ok(CargoProofOutcome::Refused | CargoProofOutcome::Deferred) => "operand_refused",
+                    Ok(CargoProofOutcome::Refused(..) | CargoProofOutcome::Deferred(..)) => "operand_refused",
                     Err(_) => "receipt_error",
                 };
             }
@@ -3846,15 +5065,14 @@ fn write_cargo_operands(
                     }
                 }
                 if pass == CargoOperandPass::Legacy {
-                    probe.legacy_counts[0] += 1;
-                    probe.legacy_counts[1] += usize::from(matches!(&outcome, CargoProofOutcome::Operand | CargoProofOutcome::Callback(..)));
+                    probe.operands.note(action, entry, *remaining, &outcome);
                 } else {
                     probe.normalized_counts[0] += 1;
                     probe.normalized_counts[1] += usize::from(matches!(&outcome, CargoProofOutcome::Operand | CargoProofOutcome::Callback(..)));
                     probe.normalized_counts[2] += usize::from(matches!(&outcome, CargoProofOutcome::Callback(..)));
                 }
             }
-            let retry = pass == CargoOperandPass::Legacy && matches!(&outcome, CargoProofOutcome::Deferred);
+            let retry = pass == CargoOperandPass::Legacy && matches!(&outcome, CargoProofOutcome::Deferred(..));
             if retry {
                 deferred += 1;
             } else {
@@ -3957,18 +5175,12 @@ impl ActionFields<'_> {
             *batch = Some(if batch.is_none() {
                 match (&mut probe.cache_inputs, call.extern_branch) {
                     (Some(Err(reason)), _) => Err(*reason),
-                    (Some(Ok(roles)), Some(branch)) => {
-                        rustc_extern::observe(branch, inputs, mapped, &self.producers, roles)
-                            .map(RustcMappedProjection::Extern)
-                    }
-                    (Some(Ok(roles)), None) => {
-                        rustc_contributors::observe(inputs, mapped, &self.producers, Some(roles))
-                            .map(RustcMappedProjection::Dirname)
-                    }
-                    (None, None) => {
-                        rustc_contributors::observe(inputs, mapped, &self.producers, None)
-                            .map(RustcMappedProjection::Dirname)
-                    }
+                    (Some(Ok(roles)), Some(branch)) => rustc_extern::observe(branch, inputs, mapped,
+                        &self.producers, roles).map(RustcMappedProjection::Extern),
+                    (Some(Ok(roles)), None) => rustc_contributors::observe(inputs, mapped,
+                        &self.producers, Some(roles)).map(RustcMappedProjection::Dirname),
+                    (None, None) => rustc_contributors::observe(inputs, mapped, &self.producers, None)
+                        .map(RustcMappedProjection::Dirname),
                     (None, Some(_)) => Err("rustc_extern_missing_input_roles"),
                 }
             } else {
@@ -4144,7 +5356,9 @@ impl ActionFields<'_> {
             );
         }
         self.record(|writer, ordinal, coverage| {
-            let resource = spec.resource_set().map(|set| coverage.resource_witnesses.capture(set));
+            let resource = spec
+                .resource_set()
+                .map(|set| coverage.resource_witnesses.capture(set));
             let missing = write_spawn_fields(
                 writer,
                 ordinal,
@@ -4187,10 +5401,13 @@ impl ActionFields<'_> {
             }
             if missing.resource_set_value {
                 coverage.resources += 1;
-                coverage
-                    .samples
-                    .note(Omission::Resources, Some(ordinal),
-                        resource.and_then(Result::err).unwrap_or("resource_set_callback"));
+                coverage.samples.note(
+                    Omission::Resources,
+                    Some(ordinal),
+                    resource
+                        .and_then(Result::err)
+                        .unwrap_or("resource_set_callback"),
+                );
             }
             Ok(())
         });
@@ -4214,11 +5431,14 @@ impl ActionFields<'_> {
             let owner = view.owner().artifact_owner();
             if !action.outputs().first().is_some_and(|output| {
                 producers.get(&(owner, output)).is_some_and(|producer| {
-                    producer.ordinal == ordinal && producer.slot == 0
+                    producer.ordinal == ordinal
+                        && producer.slot == 0
                         && std::ptr::eq(producer.declaration, action)
                 })
             }) {
-                return Err(GraphReceiptError::Unsupported("unbound C++ fragment declaration"));
+                return Err(GraphReceiptError::Unsupported(
+                    "unbound C++ fragment declaration",
+                ));
             }
             if cpp_values.is_none() {
                 cpp_values = Some(cpp_values::CppValues::new()?);
@@ -4518,9 +5738,7 @@ impl DeclaredRustcInputs<'_> {
             .ok()
             .zip(u16::try_from(output).ok())
             .ok_or("rustc_cache_input_declaration")
-            .and_then(|(producer, output)| {
-                roles.record(DeclaredSpawnRole::Input, [producer, output])
-            });
+            .and_then(|(producer, output)| roles.record(DeclaredSpawnRole::Input, [producer, output]));
         if let Err(reason) = result {
             self.roles = Some(Err(reason));
         }
@@ -4530,7 +5748,8 @@ impl DeclaredRustcInputs<'_> {
         if role != ActionInputRole::SpawnInput {
             return;
         }
-        let (Some((expected, matched)), Some(Ok(roles))) = (&mut self.source_root, &mut self.roles)
+        let (Some((expected, matched)), Some(Ok(roles))) =
+            (&mut self.source_root, &mut self.roles)
         else {
             return;
         };
@@ -4607,6 +5826,16 @@ pub(super) fn declarations_with_rustc_ranges<'a>(
     Ok((receipt, mapper, wrapper))
 }
 
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+pub(super) fn declarations_with_rustc_range<'a>(
+    evaluation: &'a BuildCommandEvaluation,
+    request: RustcCallRangeRequest<'a>,
+) -> anyhow::Result<(AqueryDeclarationReceipt<'a>, RustcCallRangeProbe<'a>)> {
+    let (receipt, mapper, _) = declarations_with_rustc_ranges(evaluation, Some(request), None)?;
+    let mapper = mapper.ok_or(GraphReceiptError::Unsupported("missing requested Rustc mapper capture"))?;
+    Ok((receipt, mapper))
+}
+
 fn declaration_producers(
     evaluation: &BuildCommandEvaluation,
 ) -> Result<(Producers<'_>, usize, usize), GraphReceiptError> {
@@ -4637,7 +5866,9 @@ fn declaration_producers(
         cpp_count += usize::from(action.cpp_compile_spec().is_some());
     }
     if action_count == 0 {
-        return Err(GraphReceiptError::Unsupported("no configured action declarations"));
+        return Err(GraphReceiptError::Unsupported(
+            "no configured action declarations",
+        ));
     }
     Ok((producers, action_count, cpp_count))
 }
@@ -4645,9 +5876,8 @@ fn declaration_producers(
 fn declarations_inner<'a>(
     evaluation: &'a BuildCommandEvaluation,
     prerequisite_edge_limit: Option<usize>,
-    #[cfg(all(test, feature = "installed-cquery-diagnostic"))] mut declared_rustc_inputs: Option<
-        &mut DeclaredRustcInputs<'a>,
-    >,
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    mut declared_rustc_inputs: Option<&mut DeclaredRustcInputs<'a>>,
 ) -> anyhow::Result<AqueryDeclarationReceipt<'a>> {
     let (producers, action_count, cpp_count) = declaration_producers(evaluation)?;
     CppFragments::storage_bytes_for_capacity(cpp_count)
@@ -4792,15 +6022,10 @@ fn declarations_inner<'a>(
                                 matches!(&resolved, Some(ResolvedInput::Status(_)));
                             #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
                             let regular_input = match (&resolved, input.artifact) {
-                                (
-                                    Some(ResolvedInput::Generated {
-                                        action,
-                                        output: slot,
-                                    }),
-                                    Some(AnalysisArtifact::Derived { output, .. }),
-                                ) if rustc_inputs.is_some()
-                                    && role == ActionInputRole::SpawnInput
-                                    && output.kind() == ActionOutputKind::File =>
+                                (Some(ResolvedInput::Generated { action, output: slot }),
+                                    Some(AnalysisArtifact::Derived { output, .. }))
+                                    if rustc_inputs.is_some() && role == ActionInputRole::SpawnInput
+                                        && output.kind() == ActionOutputKind::File =>
                                 {
                                     Some((*action, *slot))
                                 }
@@ -4884,8 +6109,6 @@ fn declarations_inner<'a>(
         action_count,
         input_roles_unprojected: 0,
         prerequisites,
-        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
-        cargo_callback_probe: None,
     })
 }
 
@@ -5134,7 +6357,9 @@ fn declared_artifact_coordinate(
     artifact: &AnalysisArtifact,
 ) -> Option<(u32, u32)> {
     match artifact {
-        AnalysisArtifact::Derived { owner, output } => declared_coordinate(producers, owner, output),
+        AnalysisArtifact::Derived { owner, output } => {
+            declared_coordinate(producers, owner, output)
+        }
         _ => None,
     }
 }
@@ -6027,17 +7252,9 @@ fn aquery_rustc_parameter_survives_field_writer_refusal() {
         writer.record(5, |row| row.field(1, |value| value.bytes(&[0; 256])))
     });
     assert!(fields.writer.is_none());
-    assert!(fields.spawn_segment_ends(
-        &spec, false, false,
-        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
-        false,
-    ).is_none());
+    assert!(fields.spawn_segment_ends(&spec, false, false, #[cfg(all(test, feature = "installed-cquery-diagnostic"))] false).is_none());
 
-    let ends = fields.spawn_segment_ends(
-        &spec, true, false,
-        #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
-        false,
-    ).unwrap();
+    let ends = fields.spawn_segment_ends(&spec, true, false, #[cfg(all(test, feature = "installed-cquery-diagnostic"))] false).unwrap();
     let observed = spec
         .observe_unspilled_argv(&NoopArgsDirectoryContext, ends)
         .unwrap();
@@ -6050,13 +7267,22 @@ fn aquery_rustc_parameter_survives_field_writer_refusal() {
             GraphReceiptLimits::new(1, 128, 2048, 16),
         )
         .unwrap();
-        let missing = write_spawn_fields(&mut writer, 0, &spec, argv, Some(ends), Some(0), None, || {
-            if prove_placement {
-                observed.forced_param_placement(&spec)
-            } else {
-                None
-            }
-        })
+        let missing = write_spawn_fields(
+            &mut writer,
+            0,
+            &spec,
+            argv,
+            Some(ends),
+            Some(0),
+            None,
+            || {
+                if prove_placement {
+                    observed.forced_param_placement(&spec)
+                } else {
+                    None
+                }
+            },
+        )
         .unwrap();
         assert!(missing.has_authored_args);
         assert_eq!(missing.parameter_materialization, !prove_placement);
@@ -6126,7 +7352,15 @@ fn aquery_omission_examples_keep_first_and_encode_whole_writer_refusal() {
     samples.authored_blocker_groups[0] = 1;
     samples.authored_blocker_groups[authored_args::BLOCKER_GROUPS - 1] = 2;
     let mapped = authored_args::BlockedRecipe::MappedDepset as usize;
-    for family in ["CargoBuildScriptRun", "A", "B", "C", "D", "CargoBuildScriptRun", "bad-name"] {
+    for family in [
+        "CargoBuildScriptRun",
+        "A",
+        "B",
+        "C",
+        "D",
+        "CargoBuildScriptRun",
+        "bad-name",
+    ] {
         samples.note_single_mapped_depset(family);
         samples.authored_counts[mapped] += 1;
         samples.authored_blocker_groups[mapped] += 1;
@@ -6138,6 +7372,9 @@ fn aquery_omission_examples_keep_first_and_encode_whole_writer_refusal() {
         closed: 1,
         open: 1,
         first_refusal: Some((28, CppOwnerPhase::FrozenAliases, "visit_limit")),
+        first_function: None,
+        #[cfg(feature = "native-probe-observer")]
+        dynamic_runtime: None,
     };
     let mut output = String::new();
     samples.append(&mut output, std::iter::empty());
@@ -6181,11 +7418,31 @@ fn aquery_omission_examples_keep_first_and_encode_whole_writer_refusal() {
 
     let mut prerequisite = OmissionSamples::default();
     prerequisite.prerequisite_capture_refusal = Some(("settlement", "visit_limit"));
+    prerequisite.prerequisite_capture_settlement = Some([42, 5_000, 43, 4_000]);
     output.clear();
     prerequisite.append(&mut output, std::iter::empty());
     let json: serde_json::Value = serde_json::from_str(&output).unwrap();
     let omissions = &json["slug_graph_omissions"];
     assert_eq!(omissions["prerequisite_capture_phase"], "settlement");
     assert_eq!(omissions["prerequisite_capture_refusal"], "visit_limit");
+    assert_eq!(
+        omissions["prerequisite_capture_settlement"],
+        serde_json::json!([42, 5_000, 43, 4_000]),
+    );
     assert_eq!(omissions["samples"], serde_json::json!([]));
+
+    let mut prerequisite = OmissionSamples::default();
+    prerequisite.prerequisite_capture_balances = Some([
+        Some([42, 5_000]),
+        Some([40, 4_000]),
+        Some([8, 2_000]),
+        Some([1, 700]),
+    ]);
+    output.clear();
+    prerequisite.append(&mut output, std::iter::empty());
+    let json: serde_json::Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(
+        json["slug_graph_omissions"]["prerequisite_capture_balances"],
+        serde_json::json!([[42, 5_000], [40, 4_000], [8, 2_000], [1, 700]]),
+    );
 }

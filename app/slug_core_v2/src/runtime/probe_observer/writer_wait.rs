@@ -4,6 +4,10 @@ use serde_json::json;
 
 pub(crate) enum WriterRetry<'a> {
     BelowTarget,
+    Quiescent {
+        fresh_path_only: bool,
+        reservations: bool,
+    },
     PendingReservations,
     ReadyBoundRoot,
     Waiting {
@@ -32,6 +36,9 @@ struct Wait {
 
 #[derive(Default)]
 pub(super) struct WriterWait {
+    quiescent_paths: u32,
+    quiescent_reservations: u32,
+    quiescent_other: u32,
     pending: u32,
     ready: u32,
     waiting: u32,
@@ -55,6 +62,19 @@ impl WriterWait {
         else {
             self.current = None;
             match retry {
+                WriterRetry::Quiescent {
+                    fresh_path_only,
+                    reservations,
+                } => {
+                    let count = if fresh_path_only {
+                        &mut self.quiescent_paths
+                    } else if reservations {
+                        &mut self.quiescent_reservations
+                    } else {
+                        &mut self.quiescent_other
+                    };
+                    *count = count.saturating_add(1);
+                }
                 WriterRetry::PendingReservations => self.pending = self.pending.saturating_add(1),
                 WriterRetry::ReadyBoundRoot => self.ready = self.ready.saturating_add(1),
                 _ => {}
@@ -100,6 +120,9 @@ impl WriterWait {
 
     pub(super) fn report(&self) -> Value {
         json!({
+            "quiescent_fresh_path_only": self.quiescent_paths,
+            "quiescent_with_reservations": self.quiescent_reservations,
+            "quiescent_other": self.quiescent_other,
             "pending_only_retries": self.pending,
             "ready_bound_retries": self.ready,
             "waiting_bound_retries": self.waiting,

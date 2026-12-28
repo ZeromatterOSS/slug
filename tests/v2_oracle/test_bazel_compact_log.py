@@ -10,7 +10,6 @@ from tools.v2_oracle.bazel_compact_log import (
 
 class BazelCompactLogTest(unittest.TestCase):
     def test_selected_spawn_and_materialized_bytes(self):
-        from dataclasses import replace
         from io import BytesIO
         from types import SimpleNamespace
         from unittest.mock import patch
@@ -52,6 +51,19 @@ class BazelCompactLogTest(unittest.TestCase):
         args, path, digest, outputs = proof[primary]
         assert args == ("rustc", "@" + param) and path == param and digest.size == len(b"src/lib.rs\n")
         assert tuple(x[0] for x in outputs) == (primary, secondary)
+
+        # The configured Loading test may reuse the same compact codec, but
+        # its own selected owner must be authenticated at the SpawnExec.
+        from dataclasses import replace
+        loading = replace(selection, owner=log.LOADING_TEST_OWNER)
+        assert primary in read_compact(
+            BytesIO(rows + sets + spawn(owner=log.LOADING_TEST_OWNER)), uid, (loading,))
+        assert primary in read_compact(
+            BytesIO(rows + sets + spawn(owner=log.LOADING_TEST_OWNER.removeprefix("@@"))), uid, (loading,))
+        for selected, actual in ((loading, OWNER), (selection, log.LOADING_TEST_OWNER),
+                                 (replace(selection, owner="@@//foreign:cache"), "@@//foreign:cache")):
+            with self.assertRaises(CompactRefusal):
+                read_compact(BytesIO(rows + sets + spawn(owner=actual)), uid, (selected,))
         negatives = (
             (rows + sets + spawn(), uid.replace("0001", "0002")),
             (rows + sets + spawn((3, 2)), uid),
