@@ -7363,6 +7363,33 @@ impl WorkspaceRuntime {
         AcceptedCommand<Arc<Result<BuildCommandEvaluation, BuildCommandError>>>,
         BuildCommandError,
     > {
+        self.build_command_with_repository_environment_and_distdirs(
+            targets,
+            command_policy,
+            environment_policy,
+            lockfile_mode,
+            registry_urls,
+            repository_environment,
+            configuration_overlay,
+            crate::runtime::ArchiveDistdirPolicy::default(),
+        )
+    }
+
+    /// Evaluate the same analysis terminal with ordered archive acquisition hints.
+    pub fn build_command_with_repository_environment_and_distdirs(
+        &self,
+        targets: &[TargetPattern],
+        command_policy: BzlmodCommandPolicyKey,
+        environment_policy: BzlmodEnvironmentPolicyKey,
+        lockfile_mode: LockfileMode,
+        registry_urls: &[String],
+        repository_environment: slug_bzlmod_v2::RepositoryEnvironmentSnapshot,
+        configuration_overlay: CommandConfigurationOverlay,
+        archive_distdirs: crate::runtime::ArchiveDistdirPolicy,
+    ) -> Result<
+        AcceptedCommand<Arc<Result<BuildCommandEvaluation, BuildCommandError>>>,
+        BuildCommandError,
+    > {
         begin_probe_phase!(request_phase, self, RequestConfiguration);
         let (root, request) = self.prepare_build_request(
             targets,
@@ -7373,6 +7400,10 @@ impl WorkspaceRuntime {
             repository_environment,
             configuration_overlay,
         )?;
+        let request = NativeDemandRequestInputBundle {
+            archive_distdirs,
+            ..request
+        };
         finish_probe_phase!(request_phase);
         let accepted = if let Some(observed) = BuildCommandRootObservationKey::new(root.clone()) {
             self.drive_command(request, observed)

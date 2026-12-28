@@ -99,6 +99,7 @@ mod workspace_status_publication_file;
 
 pub use aquery_text::format_aquery_text_output_for_scope;
 pub use aquery_text::format_aquery_text_output_for_scope_with_context;
+pub use aquery_text::format_aquery_text_output_for_scope_with_mnemonic_filter;
 pub use configured_output::configured_output_root;
 pub use cquery_starlark::CQUERY_STARLARK_NAME_MAX_BYTES;
 pub use cquery_starlark::CQUERY_STARLARK_SOURCE_MAX_BYTES;

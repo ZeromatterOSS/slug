@@ -20,6 +20,7 @@ mod workspace_metrics;
 use slug_bzlmod_v2::BzlmodCommandPolicyKey;
 use slug_bzlmod_v2::BzlmodEnvironmentPolicyKey;
 use slug_bzlmod_v2::LockfileMode;
+use slug_configuration_v2::CommandConfigurationOccurrence;
 use slug_configuration_v2::CommandConfigurationOverlay;
 use slug_core_v2::error::json_escape;
 use slug_core_v2::runtime::ArchiveDistdirPolicy;
@@ -30,6 +31,7 @@ use slug_core_v2::runtime::format_cquery_starlark_file;
 use slug_core_v2::runtime::publish_cquery_starlark_file;
 use slug_core_v2::runtime::validate_cquery_starlark_source;
 use slug_identity_v2::TargetPattern;
+use slug_query_v2::AqueryMnemonicFilter;
 use slug_query_v2::AqueryScope;
 use slug_query_v2::QueryOrder;
 use slug_query_v2::QueryOutputCompletion;
@@ -771,6 +773,62 @@ impl Daemon {
         registry_urls: Vec<String>,
         repository_environment: slug_bzlmod_v2::RepositoryEnvironmentSnapshot,
     ) -> QueryResult {
+        self.aquery_with_selection_and_distdirs(
+            target,
+            scope,
+            None,
+            command_policy,
+            environment_policy,
+            lockfile_mode,
+            registry_urls,
+            repository_environment,
+            CommandConfigurationOverlay::default(),
+            &[],
+        )
+    }
+
+    pub(crate) fn aquery_with_selection_and_distdirs(
+        &mut self,
+        target: &TargetPattern,
+        scope: AqueryScope,
+        mnemonic_filter: Option<&AqueryMnemonicFilter>,
+        command_policy: BzlmodCommandPolicyKey,
+        environment_policy: BzlmodEnvironmentPolicyKey,
+        lockfile_mode: LockfileMode,
+        registry_urls: Vec<String>,
+        repository_environment: slug_bzlmod_v2::RepositoryEnvironmentSnapshot,
+        configuration_overlay: CommandConfigurationOverlay,
+        raw_distdirs: &[String],
+    ) -> QueryResult {
+        for occurrence in configuration_overlay.iter() {
+            let CommandConfigurationOccurrence::Starlark {
+                apparent_label,
+                raw_value,
+                negated,
+            } = occurrence
+            else {
+                return aquery_error_result(
+                    2,
+                    "aquery accepts only Starlark build-setting overrides",
+                    0,
+                );
+            };
+            if let Err(error) = CommandConfigurationOccurrence::validate_apparent_starlark_flag(
+                apparent_label,
+                raw_value.as_deref(),
+                *negated,
+            ) {
+                return aquery_error_result(2, &error, 0);
+            }
+        }
+        let archive_distdirs =
+            match ArchiveDistdirPolicy::from_request(&self.workspace, raw_distdirs) {
+                Ok(policy) => policy,
+                Err(error) => return aquery_error_result(2, &error, 0),
+            };
+        #[cfg(test)]
+        self.forwarded_archive_distdirs
+            .push(archive_distdirs.clone());
         let invalidated = match self.observations.observe(&self.workspace) {
             Ok(observations) => observations,
             Err(error) => return aquery_error_result(2, &error.to_string(), 0),
@@ -787,15 +845,18 @@ impl Daemon {
         #[cfg(test)]
         self.forwarded_repository_environments
             .push(repository_environment.clone());
-        let accepted = match self.runtime.build_command_with_repository_environment(
-            &[target.clone()],
-            command_policy,
-            environment_policy,
-            lockfile_mode,
-            &registry_urls,
-            repository_environment,
-            CommandConfigurationOverlay::default(),
-        ) {
+        let accepted = match self
+            .runtime
+            .build_command_with_repository_environment_and_distdirs(
+                &[target.clone()],
+                command_policy,
+                environment_policy,
+                lockfile_mode,
+                &registry_urls,
+                repository_environment,
+                configuration_overlay,
+                archive_distdirs,
+            ) {
             Ok(accepted) => accepted,
             Err(error) => {
                 let (_, exit_code) = error.terminal_error();
@@ -805,8 +866,8 @@ impl Daemon {
         let published = accepted
             .project(|terminal| match terminal.as_ref() {
                 Ok(evaluation) => {
-                    match slug_core_v2::runtime::format_aquery_text_output_for_scope(
-                        evaluation, scope,
+                    match slug_core_v2::runtime::format_aquery_text_output_for_scope_with_mnemonic_filter(
+                        evaluation, scope, mnemonic_filter,
                     ) {
                         Ok(stdout) => TerminalOutput::new(0, stdout, String::new()),
                         Err(error) => TerminalOutput::new(
