@@ -269,14 +269,15 @@ async fn seal_layer(
         NormalizedAbsolutePath::new(SELECTED_RUNTIME_ROOT).expect("fixed selected runtime root");
     // The next root returned while the previous root is held is covered by
     // the runner's temporary descriptor allowance. Both share this backing.
-    let credit = Arc::new(resources.reserve(
-        add(
-            std::mem::size_of::<Setup>() + SELECTED_RUNTIME_ROOT.len(),
-            arc_bytes::<resources::ResourceCredit>()?,
-        )?,
-        1,
-        SELECTED_RUNTIME_QUOTA.0,
-    )?);
+    let bytes = add(
+        std::mem::size_of::<Setup>() + SELECTED_RUNTIME_ROOT.len(),
+        arc_bytes::<resources::ResourceCredit>()?,
+    )?;
+    let credit = Arc::new(if compact_archive_lower {
+        resources.reserve(bytes, 1, SELECTED_RUNTIME_QUOTA.0)?
+    } else {
+        resources.reserve(bytes, 1, SELECTED_RUNTIME_QUOTA.0)?
+    });
     let setup = Setup {
         archive_lower_before: None,
         mode: RunMode::InitializeSelectedRuntime,

@@ -123,7 +123,10 @@ impl WorkspaceRuntime {
             let work = std::time::Instant::now() + std::time::Duration::from_secs(27);
             let cleanup = work + std::time::Duration::from_secs(3);
             let workspace = self.repository_materializer.workspace().clone();
-            let limits = source_service::SourceServiceLimits::default();
+            let limits = source_service::SourceServiceLimits {
+                allow_network: false,
+                ..source_service::SourceServiceLimits::default()
+            };
             let scope = match config.workspace_staging {
                 Some(staging) => source_service::SourceServiceScope::new_command_with_work_budget(
                     workspace,
@@ -513,6 +516,10 @@ impl NativeDemandCommand<'_> {
         if !writer.workspace_stage_ready(staging.target.get()) {
             return Ok(false);
         }
+        let observer = crate::runtime::probe_observer::capture();
+        let handoff = observer.as_ref().and_then(|probe| probe.workspace_progress_span(
+            crate::runtime::probe_observer::workspace_progress::Stage::WriterHandoff,
+        ));
         let origin = self
             .workspace_input_ledger
             .workspace_stage_context(writer.epoch(), workspace)
@@ -539,6 +546,7 @@ impl NativeDemandCommand<'_> {
         let progress = self.workspace_progress.as_mut().expect("workspace writer");
         let writer = progress.command.take().expect("workspace writer");
         let source_epoch = progress.source_epoch.clone();
+        let archive_replay = progress.archive_replay.take();
         self.workspace_input_ledger.forget_attempt();
         let token = self.repository_session;
         let retired = writer
@@ -557,10 +565,21 @@ impl NativeDemandCommand<'_> {
             .repository_materializer
             .advance_workspace_stage(token, retired)
             .map_err(NativeDemandSessionError::Repository)?;
+        #[cfg(test)]
+        {
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            static STAGES: AtomicUsize = AtomicUsize::new(0);
+            let stage = STAGES.fetch_add(1, Ordering::Relaxed);
+            if stage < 12 {
+                let resources = next.command_resources().unwrap().snapshot();
+                eprintln!("STAGE number={} previous_attempts={} fds={} backing={}",
+                    stage + 1, previous.snapshot().source_attempts, resources.native_fds,
+                    resources.backing_bytes);
+            }
+        }
         // Abort cleanup uses the same successor scope as the actor even when
         // construction of the successor writer fails.
         self.command_scope = Some(next);
-        let archive_replay = progress.command_archive_replay.take();
         drop(self.workspace_progress.take());
         self.workspace_progress = NativeWorkspaceProgress::new(
             runtime,
@@ -570,6 +589,9 @@ impl NativeDemandCommand<'_> {
             archive_replay,
             Some(staged_sources),
         )?;
+        if let Some(handoff) = handoff {
+            handoff.finish();
+        }
         Ok(true)
     }
 
@@ -676,6 +698,36 @@ pub(super) async fn command_source_cleanup<T>(
     }
 }
 
+#[cfg(test)]
+static PINNED_FRONTIER: std::sync::Mutex<std::collections::VecDeque<String>> =
+    std::sync::Mutex::new(std::collections::VecDeque::new());
+
+#[cfg(test)]
+pub(super) fn record_pinned_frontier(
+    phase: &'static str,
+    owner: &str,
+    scope: &source_service::SourceServiceScope,
+    count: usize,
+) {
+    let mut tail = PINNED_FRONTIER.lock().unwrap();
+    if tail.len() == 16 {
+        tail.pop_front();
+    }
+    let owner: String = owner.chars().take(140).collect();
+    let left_ms = scope.work_deadline().saturating_duration_since(std::time::Instant::now()).as_millis();
+    let row = format!("{phase} owner={owner} value={count} left_ms={left_ms}");
+    tail.push_back(row);
+}
+
+#[cfg(test)]
+pub(super) fn dump_pinned_frontier() {
+    let tail = PINNED_FRONTIER.lock().unwrap();
+    for row in tail.iter() {
+        eprintln!("PINNED_FRONTIER {row}");
+    }
+}
+
+
 #[cfg(all(
     target_os = "linux",
     target_arch = "x86_64",
@@ -704,7 +756,6 @@ mod native {
     use super::*;
     use crate::runtime::repository_io::reservations::ReservedRepositoryWorkspace;
     use crate::runtime::repository_io::reservations::WorkspaceAdmissionLimits;
-    use crate::runtime::repository_physical_root::ArchiveReplay;
     use crate::runtime::repository_physical_root::PhysicalRootError;
     use crate::runtime::repository_physical_root::RepositoryProcessJobDrain;
     use crate::runtime::repository_physical_root::RepositoryRootResourceLimits;
@@ -724,7 +775,8 @@ mod native {
         pub(super) resources: Arc<RepositoryRootResources>,
         pub(super) limits: RepositoryWorkspaceRetentionLimits,
         pub(super) workspace_staging: Option<WorkspaceStaging>,
-        pub(super) _archive_replay: Option<Arc<ArchiveReplay>>,
+        pub(super) _archive_replay:
+            Option<Arc<crate::runtime::repository_physical_root::ArchiveReplay>>,
         pub(super) launcher: RepositoryWorkspaceLauncher,
         #[cfg(test)]
         pub(super) probe: Option<GeneralWorkspaceProbe>,
@@ -778,9 +830,7 @@ mod native {
         resources: Arc<RepositoryRootResources>,
         max_roots: usize,
         pub(super) source_epoch: Arc<slug_bzlmod_v2::RepositorySourceSnapshotEpoch>,
-        // Verified decoded bytes are owned by the request. Each writer still
-        // verifies its current pinned input against its own acquisition scope.
-        pub(super) command_archive_replay: Option<Arc<ArchiveReplay>>,
+        pub(super) archive_replay: Option<Arc<crate::runtime::repository_physical_root::ArchiveReplay>>,
         _credit: ResourceCredit,
     }
     struct OperationSelection {
@@ -858,7 +908,7 @@ mod native {
             token: super::super::super::repository_io::RepositorySessionToken,
             command_scope: Option<&Arc<source_service::SourceServiceScope>>,
             source_epoch: Option<Arc<slug_bzlmod_v2::RepositorySourceSnapshotEpoch>>,
-            command_archive_replay: Option<Arc<ArchiveReplay>>,
+            archive_replay: Option<Arc<crate::runtime::repository_physical_root::ArchiveReplay>>,
             staged_sources: Option<StagedSourceViews>,
         ) -> Result<Option<Self>, NativeDemandSessionError> {
             let Some(config) = &runtime.general_workspaces else {
@@ -923,8 +973,8 @@ mod native {
                 command
             };
             // A managed daemon may already own replay for this bank. A
-            // transient command moves its optional owner between writers.
-            let command_archive_replay = command_archive_replay
+            // transient command keeps its own optional owner through writer changes.
+            let archive_replay = archive_replay
                 .or_else(|| config.resources.enable_archive_replay(max_roots).ok());
             Ok(Some(Self {
                 command: Some(command),
@@ -944,7 +994,7 @@ mod native {
                         .map_err(|_| refusal("invalid source snapshot epoch"))?,
                     )
                 },
-                command_archive_replay,
+                archive_replay,
                 _credit: credit,
             }))
         }
@@ -1315,6 +1365,14 @@ mod native {
                 };
                 let tail_count = demand.file_tail().len().min(spare_slots);
                 spare_slots -= tail_count;
+                #[cfg(test)]
+                if let slug_bzlmod_v2::RepositoryWorkspaceOperation::File { body, .. } =
+                    demand.request().operation()
+                {
+                    super::materialized_path_progress::workspace_file(
+                        body.len(), demand.file_tail().len(), tail_count,
+                    );
+                }
                 let operations = std::iter::once(demand.request().operation())
                     .chain(&demand.file_tail()[..tail_count]);
                 for (offset, operation) in operations.enumerate() {
@@ -1352,6 +1410,18 @@ mod native {
                             .map_err(|error| physical(PhysicalRootError::Protocol(error)))?
                     };
                     let selected = self.selected(demand)?;
+                    #[cfg(test)]
+                    let operation_kind = match operation {
+                        RepositoryWorkspaceOperation::Archive(_) => "archive",
+                        RepositoryWorkspaceOperation::Execute(_) => "execute",
+                        RepositoryWorkspaceOperation::Symlink { .. } => "symlink",
+                        _ => "workspace_fs",
+                    };
+                    #[cfg(test)]
+                    record_pinned_frontier(
+                        operation_kind, demand.request().reservation().repository().as_str(),
+                        &self.scope, demand.request().index() + offset,
+                    );
                     self.command = Some(
                         if matches!(operation, RepositoryWorkspaceOperation::Execute(_)) {
                             #[cfg(test)]
@@ -1420,6 +1490,32 @@ mod native {
                         .records()
                         .len()
                         > before;
+                    #[cfg(test)]
+                    if operation_advanced
+                        && matches!(operation, RepositoryWorkspaceOperation::Execute(_))
+                        && demand.request().reservation().repository().as_str()
+                            == "rules_cc++cc_configure_extension+local_config_cc"
+                    {
+                        let reservation = demand.request().reservation();
+                        let record = self.command.as_ref().unwrap().epoch()
+                            .transcripts().unwrap().iter()
+                            .find(|t| t.reservation() == reservation).unwrap()
+                            .records().last().unwrap();
+                        let slug_bzlmod_v2::RepositoryWorkspaceResult::Execute(result) = record.result() else {
+                            unreachable!("Execute must publish a Process result");
+                        };
+                        let source_writers: Vec<_> = demand.declared_sources().iter()
+                            .map(|state| state.reservation().lease()).collect();
+                        eprintln!("COLD_RULES_CC_EXECUTE writer={} source_writers={source_writers:?} index={} exit={}",
+                            reservation.lease(), demand.request().index(), result.return_code());
+                    }
+                    #[cfg(test)]
+                    if operation_advanced {
+                        record_pinned_frontier(
+                            "operation_record", demand.request().reservation().repository().as_str(),
+                            &self.scope, demand.request().index() + offset,
+                        );
+                    }
                     advanced |= operation_advanced;
                     #[cfg(test)]
                     if operation_advanced && offset != 0 {
@@ -1584,6 +1680,9 @@ mod native {
                 ));
             }
             let key = ticket.claim().key().clone();
+            #[cfg(test)]
+            record_pinned_frontier("seal_started", request.id.canonical_repo.as_str(),
+                &self.scope, realization.transcript().records().len());
             let active = || runtime.repository_materializer.session_is_active(token);
             self.command
                 .as_ref()
@@ -1599,16 +1698,30 @@ mod native {
                 .command
                 .take()
                 .ok_or_else(|| refusal("workspace command was consumed"))?;
+            let observer = crate::runtime::probe_observer::capture();
+            let finalize = observer.as_ref().and_then(|probe| probe.workspace_progress_span(
+                crate::runtime::probe_observer::workspace_progress::Stage::FinalizeWorkspace,
+            ));
+            #[cfg(test)]
+            let repo = request.id.canonical_repo.clone();
             let (command, sealed) = runtime
                 .runtime
                 .block_on(command.finalize_workspace(request, &self.scope, &active))
                 .map_err(physical)?;
             self.command = Some(command);
+            if let Some(finalize) = finalize {
+                finalize.finish();
+            }
+            let adopt = observer.as_ref().and_then(|probe| probe.workspace_progress_span(
+                crate::runtime::probe_observer::workspace_progress::Stage::AdoptWorkspace,
+            ));
             #[cfg(test)]
             runtime
                 .native_demand_sessions
                 .mark_workspace_stage("adoption");
-            runtime
+            #[cfg(test)]
+            record_pinned_frontier("adoption_started", repo.as_str(), &self.scope, 0);
+            let adopted = runtime
                 .repository_materializer
                 .adopt_workspace(
                     token,
@@ -1617,7 +1730,15 @@ mod native {
                     sealed,
                     &self.scope,
                 )
-                .map_err(NativeDemandSessionError::Repository)
+                .map_err(NativeDemandSessionError::Repository)?;
+            #[cfg(test)]
+            if repo.as_str() == "rules_cc++cc_configure_extension+local_config_cc" {
+                eprintln!("PINNED_RULES_CC_ADOPTED");
+            }
+            if let Some(adopt) = adopt {
+                adopt.finish();
+            }
+            Ok(adopted)
         }
     }
 }

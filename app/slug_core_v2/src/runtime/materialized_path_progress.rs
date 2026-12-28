@@ -1,4 +1,4 @@
-//! Continue an admitted file-source route within one path observation round.
+//! Continue an admitted materialized route within one path observation round.
 
 use std::cell::Cell;
 use std::path::Path;
@@ -6,13 +6,14 @@ use std::sync::Arc;
 
 use slug_bzlmod_v2::RepositoryMaterializationKind;
 use slug_bzlmod_v2::SourcePreparationNeeds;
-use slug_workspace_v2::FileReadProgress;
 use slug_workspace_v2::PathNodeKind;
 use slug_workspace_v2::PathObservationDemand;
 use slug_workspace_v2::PathObservationEpoch;
 use slug_workspace_v2::PathObservationNamespace;
 use slug_workspace_v2::PathObservationOperation;
 use slug_workspace_v2::PathObservationResult;
+use slug_workspace_v2::PathOperationResult;
+use slug_workspace_v2::PathResolutionProgress;
 use slug_workspace_v2::ResolvedPathState;
 
 use super::NativeDemandCommand;
@@ -42,17 +43,19 @@ pub(super) fn extend(
     let Some(scope) = command.command_source_scope() else {
         return Ok(observed);
     };
-    // Mixed frontiers retain their existing progress barrier. Only one
-    // already-requested file route may be extended in this round.
+    // Mixed frontiers retain their existing progress barrier. Extend only
+    // the route that led the current observation frontier.
     let Some(paths) = needs
         .only_path_observations()
         .filter(|paths| paths.demands().len() <= MAX_FACTS)
     else {
         return Ok(observed);
     };
-    let Some(request) = paths.file_read() else {
+    let Some(request) = paths.resolution_progress() else {
         return Ok(observed);
     };
+    #[cfg(test)]
+    census::hint(request);
     let PathObservationNamespace::Materialization(instance) = request.namespace() else {
         return Ok(observed);
     };
@@ -71,10 +74,19 @@ pub(super) fn extend(
         (None, RepositoryMaterializationKind::Immutable) => true,
         _ => false,
     };
+    let Some(first) = observed.get(request.first_missing()) else {
+        return Ok(observed);
+    };
     if !eligible
         || !request.logical_path().as_path().starts_with(root)
         || !request.first_missing().path().as_path().starts_with(root)
-        || observed.get(request.first_missing()).is_none()
+    {
+        return Ok(observed);
+    }
+    if !request.read_file_bytes()
+        && request.first_missing().path() == request.logical_path()
+        && matches!(first.as_ref(), PathObservationResult::Lstat(result) if
+            !matches!(result, PathOperationResult::Present(lstat) if lstat.kind() == PathNodeKind::Symlink))
     {
         return Ok(observed);
     }
@@ -84,14 +96,17 @@ pub(super) fn extend(
     };
     // Continuation scratch is optional. Avoid evicting an admitted archive or
     // poisoning a valid one-round observation just to reserve work space.
-    let Ok(_scratch) = resources.reserve_optional(
-        MAX_FACT_BYTES + MAX_RESOLVER_BYTES + MAX_FILE_BYTES as usize,
-        0,
-        0,
-    ) else {
+    let content = if request.read_file_bytes() {
+        MAX_FILE_BYTES as usize
+    } else {
+        0
+    };
+    let Ok(_scratch) =
+        resources.reserve_optional(MAX_FACT_BYTES + MAX_RESOLVER_BYTES + content, 0, 0)
+    else {
         return Ok(observed);
     };
-    let extra = continue_read(
+    let extra = continue_resolution(
         request,
         root,
         &command.path_observations,
@@ -105,6 +120,8 @@ pub(super) fn extend(
         },
         || command.check_source_scope(),
     )?;
+    #[cfg(test)]
+    census::resumed(request, extra.len());
     let extra =
         PathObservationEpoch::from_shared(extra).map_err(NativeDemandSessionError::PathEpoch)?;
     observed
@@ -114,8 +131,8 @@ pub(super) fn extend(
     Ok(observed)
 }
 
-fn continue_read(
-    request: &FileReadProgress,
+fn continue_resolution(
+    request: &PathResolutionProgress,
     root: &Path,
     prior: &PathObservationEpoch,
     observed: &PathObservationEpoch,
@@ -171,7 +188,7 @@ fn continue_read(
         },
     );
     match route {
-        Ok(Some(resolved)) if reached_missing.get() => {
+        Ok(Some(resolved)) if reached_missing.get() && request.read_file_bytes() => {
             if matches!(resolved.state(), ResolvedPathState::Present(stat)
                 if stat.kind() == PathNodeKind::RegularFile
                     && (0..=MAX_FILE_BYTES).contains(&stat.size()))
@@ -192,6 +209,72 @@ fn continue_read(
     Ok(extra)
 }
 
+
 #[cfg(test)]
-#[path = "anchored_file_reads_tests.rs"]
+mod census {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+    static ROOTS: [[AtomicU64; 2]; 9] = [const { [const { AtomicU64::new(0) }; 2] }; 9];
+    static EXTENSIONS: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
+    static FILES: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+
+    pub(in crate::runtime) fn need(needs: &SourcePreparationNeeds, nanoseconds: u64) {
+        let row = if let Some(paths) = needs.only_path_observations() {
+            if let [demand] = paths.demands() {
+                match (demand.namespace(), demand.operation()) {
+                    (PathObservationNamespace::Materialization(_), PathObservationOperation::Lstat) => 0,
+                    (PathObservationNamespace::Materialization(_), _) => 1,
+                    _ => 2,
+                }
+            } else {
+                3
+            }
+        } else if !needs.repository_materializations().is_empty() {
+            4
+        } else if !needs.workspace_operations().is_empty() {
+            5
+        } else if !needs.workspace_reservations().is_empty() {
+            6
+        } else if needs.path_observations().is_some() {
+            7
+        } else {
+            8
+        };
+        ROOTS[row][0].fetch_add(1, Relaxed);
+        ROOTS[row][1].fetch_add(nanoseconds, Relaxed);
+    }
+
+    pub(super) fn hint(request: &PathResolutionProgress) {
+        EXTENSIONS[usize::from(request.read_file_bytes()) * 3].fetch_add(1, Relaxed);
+    }
+
+    pub(super) fn resumed(request: &PathResolutionProgress, count: usize) {
+        if count == 0 {
+            return;
+        }
+        let i = usize::from(request.read_file_bytes()) * 3;
+        EXTENSIONS[i + 1].fetch_add(1, Relaxed);
+        EXTENSIONS[i + 2].fetch_add(count as u64, Relaxed);
+    }
+
+    pub(in crate::runtime) fn workspace_file(body_bytes: usize, offered: usize, accepted: usize) {
+        FILES[0].fetch_add(1, Relaxed);
+        FILES[1].fetch_add(u64::from(body_bytes > 65536), Relaxed);
+        FILES[2].fetch_add(offered as u64, Relaxed);
+        FILES[3].fetch_add(accepted as u64, Relaxed);
+    }
+
+    pub(in crate::runtime) fn snapshot() -> ([[u64; 2]; 9], [u64; 6], [u64; 4]) {
+        (ROOTS.each_ref().map(|row| row.each_ref().map(|v| v.load(Relaxed))),
+         EXTENSIONS.each_ref().map(|v| v.load(Relaxed)),
+         FILES.each_ref().map(|v| v.load(Relaxed)))
+    }
+}
+
+#[cfg(test)]
+pub(in crate::runtime) use census::{need, snapshot, workspace_file};
+
+#[cfg(test)]
+#[path = "materialized_path_progress_tests.rs"]
 mod tests;

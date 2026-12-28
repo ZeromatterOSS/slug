@@ -506,8 +506,8 @@ mod input_image_bridge;
 #[path = "materialization_inputs.rs"]
 mod materialization_inputs;
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"))]
-#[path = "anchored_file_reads.rs"]
-mod anchored_file_reads;
+#[path = "materialized_path_progress.rs"]
+mod materialized_path_progress;
 #[path = "path_inputs.rs"]
 mod path_inputs;
 #[path = "repository_workspace_driver.rs"]
@@ -7180,6 +7180,8 @@ impl WorkspaceRuntime {
             let command_scope = (guard.command().owns_command_scope || selected_scope.is_some())
                 .then(|| guard.command().command_scope.clone())
                 .flatten();
+            #[cfg(test)]
+            self.native_demand_sessions.mark_workspace_stage("attempt_injection");
             let attempt = self.runtime.block_on(repository_workspace_driver::command_source_work(command_scope.as_ref(), async {
                 begin_probe_phase!(attempt_phase, self, AttemptInjectionRevision);
                 let data = guard.attempt_user_computation_data()?;
@@ -7198,7 +7200,13 @@ impl WorkspaceRuntime {
                 begin_probe_phase!(root_phase, self, RootCompute);
                 #[cfg(test)]
                 self.native_demand_sessions.mark_workspace_stage("graph");
+                #[cfg(test)]
+                let root_clock = std::time::Instant::now();
                 let root_outcome = attempt_root.compute(&mut transaction).await?;
+                #[cfg(test)]
+                if let slug_bzlmod_v2::SourcePreparationOutcome::Need(needs) = &root_outcome {
+                    materialized_path_progress::need(needs, root_clock.elapsed().as_nanos() as u64);
+                }
                 finish_probe_phase!(root_phase);
                 match &root_outcome {
                     slug_bzlmod_v2::SourcePreparationOutcome::Need(needs) => {
@@ -7224,6 +7232,8 @@ impl WorkspaceRuntime {
                         Ok(CommandAttemptResult::Retry(needs))
                     }
                     slug_bzlmod_v2::SourcePreparationOutcome::Complete(terminal) => {
+                        #[cfg(test)]
+                        self.native_demand_sessions.mark_workspace_stage("terminal_complete");
                         if prepares_first {
                             return Err(NativeDemandSessionError::SelectedExtensionProcessRefused);
                         }
@@ -7454,6 +7464,48 @@ impl WorkspaceRuntime {
                     }
                     #[cfg(all(test, target_os = "linux"))]
                     root.progress_observed(&needs, guard.command(), attempts, None);
+                    #[cfg(test)]
+                    if let Some(scope) = guard.command().command_scope.as_ref() {
+                        let family = if !needs.workspace_operations().is_empty() {"workspace_operation"}
+                            else if !needs.repository_materializations().is_empty() {"materialization"}
+                            else if !needs.workspace_reservations().is_empty() {"workspace_reservation"}
+                            else if !needs.source_snapshots().is_empty() {"source_snapshot"}
+                            else if needs.only_path_observations().is_some() {"paths"}
+                            else {"other"};
+                        if let Some(paths) = needs.only_path_observations() {
+                            let command = guard.command();
+                            let Some(first) = paths.demands().first() else {
+                                unreachable!("a path Need has at least one observation");
+                            };
+                            let workspace = scope.workspace();
+                            let mut binding = None;
+                            let relative = match first.namespace() {
+                                PathObservationNamespace::Host => first.path().as_path().strip_prefix(workspace.as_path()).ok(),
+                                PathObservationNamespace::Materialization(id) => {
+                                    binding = command.repository_results.borrowed_instance_for_namespace(workspace, id, 1024)
+                                        .ok().flatten();
+                                    binding.and_then(|v| first.path().as_path().strip_prefix(v.generation_root()).ok())
+                                }
+                            };
+                            let owner = binding.map(|v| v.request().id.canonical_repo.as_str())
+                                .unwrap_or(if first.namespace() == PathObservationNamespace::Host { "Host" } else { "other-materialization" });
+                            let path = relative.unwrap_or_else(|| first.path().as_path().file_name().map(std::path::Path::new)
+                                .unwrap_or_else(|| std::path::Path::new("")));
+                            let short: String = path.to_string_lossy().chars().take(64).collect();
+                            let operation = match first.operation() {
+                                PathObservationOperation::Lstat => "Lstat",
+                                PathObservationOperation::FileBytes => "FileBytes",
+                                PathObservationOperation::FileDigest => "FileDigest",
+                                PathObservationOperation::DirectoryTraversal => "DirectoryTraversal",
+                                _ => "Other",
+                            };
+                            let text = format!("{owner}/{short} op={operation} count={} known={}",
+                                paths.demands().len(), command.path_observations.get(first).is_some());
+                            repository_workspace_driver::record_pinned_frontier("path", &text, scope, attempts);
+                        } else {
+                            repository_workspace_driver::record_pinned_frontier("need", family, scope, attempts);
+                        }
+                    }
                     let progress = if prepares_first {
                         guard.progress(&needs)
                     } else {
@@ -8958,7 +9010,7 @@ impl NativeDemandCommand<'_> {
             if !new_demands.is_empty() {
                 let observed = input_image_bridge::observe_command_paths(self, new_demands)?;
                 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"))]
-                let observed = anchored_file_reads::extend(self, needs, observed)?;
+                let observed = materialized_path_progress::extend(self, needs, observed)?;
                 self.check_source_scope()?;
                 self.path_input_ledger
                     .append_observations(&mut self.path_observations, &observed)

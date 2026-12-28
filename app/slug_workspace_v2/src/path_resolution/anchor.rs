@@ -335,7 +335,7 @@ impl Key for AnchoredResolvedPathKey {
     type Value = PathResult<ResolvedPath, AnchoredPathResolutionError>;
 
     async fn compute(&self, ctx: &mut DiceComputations, _: &CancellationContext) -> Self::Value {
-        drive_resolution(
+        match drive_resolution(
             ctx,
             self.anchor.namespace(),
             self.logical_path.dupe(),
@@ -344,9 +344,14 @@ impl Key for AnchoredResolvedPathKey {
         )
         .await
         .expect("PathObservationKey result operation matches its demand")
-        .map(|result| {
-            result.map_err(|cause| anchored_error(&self.anchor, &self.logical_path, cause))
-        })
+        {
+            PathOutcome::Need(need) => {
+                PathOutcome::Need(need.with_anchored_resolution(self, false))
+            }
+            PathOutcome::Complete(result) => PathOutcome::Complete(
+                result.map_err(|cause| anchored_error(&self.anchor, &self.logical_path, cause)),
+            ),
+        }
     }
 
     fn equality(x: &Self::Value, y: &Self::Value) -> bool {
@@ -387,7 +392,7 @@ impl AnchoredResolvedPathObservationKey {
     /// The caller owns an actual pending file read after this exact route.
     #[doc(hidden)]
     pub fn prepare_file_read(&self, need: NeedPathObservations) -> NeedPathObservations {
-        need.with_anchored_file_read(&self.0)
+        need.with_anchored_resolution(&self.0, true)
     }
 }
 
@@ -413,7 +418,9 @@ impl Key for AnchoredResolvedPathObservationKey {
         .await
         {
             Err(error) => PathOutcome::Complete(Err(error.into())),
-            Ok(PathOutcome::Need(need)) => PathOutcome::Need(need),
+            Ok(PathOutcome::Need(need)) => {
+                PathOutcome::Need(need.with_anchored_resolution(&self.0, false))
+            }
             Ok(PathOutcome::Complete(result)) => PathOutcome::Complete(
                 PathObservationEpoch::from_shared(captured)
                     .map(|observations| ObservedAnchoredResolvedPath {
