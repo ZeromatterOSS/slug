@@ -4,6 +4,10 @@ use super::*;
 use crate::runtime::ArchiveDistdirPolicy;
 use crate::runtime::repository_io::reservations::SourceRootClaim;
 
+#[path = "archive_upper_growth.rs"]
+mod upper_growth;
+pub(in crate::runtime::repository_physical_root) use upper_growth::grow_bound_archive;
+
 /// Mutable view and private upper of one admitted repository. Native launch
 /// consumes the pair before either backing can be published as immutable.
 #[allow(dead_code)] // Pending integration with Archive progress and Process64.
@@ -169,7 +173,12 @@ fn send_process_budget(
     process: quota::LayeredProcessQuota,
 ) -> Result<(), PhysicalRootError> {
     let mut frame = wire::Frame::new(wire::Kind::ArchiveProcessBudget, *nonce, index as u64);
-    frame.words[..2].copy_from_slice(&[process.lower_allocated, process.lower_inodes]);
+    frame.words[..4].copy_from_slice(&[
+        process.lower_allocated,
+        process.lower_inodes,
+        process.before.bytes,
+        process.before.inodes,
+    ]);
     wire::send(socket, &frame, &[])?;
     Ok(())
 }
@@ -397,19 +406,27 @@ impl ArchiveOverlay {
         active: &(dyn Fn() -> bool + Sync),
     ) -> Result<PreparedArchiveProcess, PhysicalRootError> {
         check(&self.scope, active)?;
-        let (_, upper) = check_archive_overlay_backing(&self.view.file, &self.upper.file, false)
-            .map_err(PhysicalRootError::mount)?;
+        let (_, upper) =
+            check_archive_overlay_quota(&self.view.file, &self.upper.file, self.upper_quota, false)
+                .map_err(PhysicalRootError::mount)?;
         if upper != self.upper.mount.attached {
             return Err(PhysicalRootError::RootIdentity);
         }
-        let before =
-            quota::facts_for_quota(&self.upper.file, quota(RepositoryWorkspaceMode::Archive))?;
+        let before = quota::facts_for_quota(&self.upper.file, self.upper_quota)?;
         let process = quota::LayeredProcessQuota::admit(
             self.lower_usage.allocated,
             self.lower_usage.used_inodes,
             before,
         )?;
         let reservation = self.reservation.clone();
+        if process.after.bytes > process.before.bytes {
+            self.backing.bind(self.view.mount.attached, &reservation)?;
+            self.backing.prepay_projected_upper(
+                self.view.mount.attached,
+                &reservation,
+                process.after.bytes,
+            )?;
+        }
         let launch = ArchiveSetup::new(
             Transition::Existing {
                 prior: self,
@@ -442,7 +459,7 @@ pub(in crate::runtime::repository_physical_root) async fn seal_bound_archive(
     let RepositoryMount::ArchiveOverlay(pair) = &builder.mount else {
         return Err(PhysicalRootError::Mode);
     };
-    let sealing = RepositoryMount::SealingArchiveOverlay {
+    let sealing = RepositoryMount::TransitioningArchiveOverlay {
         _credit: pair._credit.clone(),
     };
     let RepositoryMount::ArchiveOverlay(pair) = std::mem::replace(&mut builder.mount, sealing)
@@ -613,7 +630,7 @@ impl Transition {
 
     fn upper_quota(&self) -> (u64, u64) {
         match self {
-            Self::Compose { .. } => quota(RepositoryWorkspaceMode::Archive),
+            Self::Compose { .. } => PROJECTED_ARCHIVE_UPPER_QUOTA,
             Self::Existing {
                 process: Some(proof),
                 ..
@@ -683,7 +700,7 @@ impl ArchiveSetup {
                 process: None,
             } => {
                 let before = quota::facts_for_quota(&prior.upper.file, prior.upper_quota)?;
-                let after = if prior.upper_quota == quota(RepositoryWorkspaceMode::Archive) {
+                let after = if archive_upper_quota(prior.upper_quota) {
                     FrozenArchiveQuota::compact_facts(before)
                 } else {
                     before
@@ -955,7 +972,7 @@ impl ProcessLaunch for ArchiveSetup {
                 .map_err(PhysicalRootError::mount)?;
         }
         let frozen_upper = self.seal.and_then(|(before, _)| {
-            ((before.bytes, before.inodes) == quota(RepositoryWorkspaceMode::Archive))
+            archive_upper_quota((before.bytes, before.inodes))
                 .then(|| FrozenArchiveQuota::select(before))
         });
         let (lower, outcome, lower_usage, alias) = match self.transition {

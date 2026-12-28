@@ -372,7 +372,7 @@ pub(super) struct RepositoryRootBacking {
 #[derive(Debug)]
 struct BackingState {
     mode: RepositoryWorkspaceMode,
-    process_bytes: u64,
+    writable_bytes: u64,
     frozen_archive_quota: Option<FrozenArchiveQuota>,
     binding: Option<(RootIdentity, Arc<RepositoryWorkspaceReservation>)>,
     // Stable spelling/domain claims follow every builder/root/token pin. They
@@ -411,13 +411,18 @@ impl RepositoryRootBacking {
         mode: RepositoryWorkspaceMode,
         archive_lower: Option<Arc<ResourceCredit>>,
     ) -> Result<Arc<Self>, PhysicalRootError> {
-        let credit = resources.reserve(arc_bytes::<Self>()?, 0, quota(mode).0)?;
+        let bytes = if archive_lower.is_some() {
+            PROJECTED_ARCHIVE_UPPER_QUOTA.0
+        } else {
+            quota(mode).0
+        };
+        let credit = resources.reserve(arc_bytes::<Self>()?, 0, bytes)?;
         Ok(Arc::new(Self {
             resources: resources.clone(),
             _archive_lower: archive_lower,
             state: Mutex::new(BackingState {
                 mode,
-                process_bytes: PROCESS_BYTES,
+                writable_bytes: bytes,
                 frozen_archive_quota: None,
                 binding: None,
                 claim: None,
@@ -471,7 +476,7 @@ impl RepositoryRootBacking {
         if !Arc::ptr_eq(&self.resources, resources)
             || state.mode != mode
             || state.frozen_archive_quota.is_some()
-            || state.credit.slots.backing != state.bytes_for_mode(mode)
+            || state.credit.slots.backing != state.writable_bytes
         {
             return Err(PhysicalRootError::Backing);
         }
@@ -489,7 +494,7 @@ impl RepositoryRootBacking {
             || state.frozen_archive_quota != frozen
             || frozen.is_some() && mode != RepositoryWorkspaceMode::Archive
             || state.credit.slots.backing
-                != frozen.map_or_else(|| state.bytes_for_mode(mode), |class| class.bytes())
+                != frozen.map_or(state.writable_bytes, |class| class.bytes())
         {
             return Err(PhysicalRootError::Backing);
         }
@@ -525,13 +530,14 @@ impl RepositoryRootBacking {
         if state.mode != RepositoryWorkspaceMode::Archive
             || state.frozen_archive_quota.is_some()
             || state.source_binding.is_some()
-            || state.credit.slots.backing != ARCHIVE_BYTES
+            || state.credit.slots.backing != state.writable_bytes
             || self._archive_lower.is_some() != layered
             || !matches(*identity, reservation)
         {
             return Err(PhysicalRootError::Backing);
         }
-        let delta = ARCHIVE_BYTES
+        let delta = state
+            .writable_bytes
             .checked_sub(class.bytes())
             .ok_or(PhysicalRootError::Resource)?;
         let mut usage = self
@@ -685,9 +691,70 @@ impl RepositoryRootBacking {
     ) -> Option<Arc<crate::runtime::repository_io::source_snapshots::SourceSnapshotClaim>> {
         self.state.lock().ok()?.source_snapshot_claim.clone()
     }
-    /// One-way atomic accounting for a physically verified SAME backing. No
-    /// bytes/FD credit is refunded, no IO or DICE compute occurs under locks.
-    pub(super) fn shrink_to_process(
+    /// Debit growth before the helper can remount. The shared backing retains
+    /// it through cancellation and reap, including a failure after remount.
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    pub(super) fn prepay_projected_upper(
+        &self,
+        identity: RootIdentity,
+        reservation: &Arc<RepositoryWorkspaceReservation>,
+        target: u64,
+    ) -> Result<(), PhysicalRootError> {
+        let state = self.state.lock().map_err(|_| PhysicalRootError::Resource)?;
+        let (current, owner) = state.binding.as_ref().ok_or(PhysicalRootError::Backing)?;
+        if self._archive_lower.is_none()
+            || state.mode != RepositoryWorkspaceMode::Archive
+            || state.frozen_archive_quota.is_some()
+            || state.writable_bytes != PROJECTED_ARCHIVE_UPPER_QUOTA.0
+            || state.credit.slots.backing != state.writable_bytes
+            || identity != *current
+            || !Arc::ptr_eq(reservation, owner)
+            || target <= state.writable_bytes
+            || target > PROCESS_BYTES && target != ARCHIVE_BYTES
+        {
+            return Err(PhysicalRootError::Backing);
+        }
+        let before = state.writable_bytes;
+        drop(state);
+        // Required capacity may reclaim the command's optional decoded replay.
+        let mut growth = self.resources.reserve(0, 0, target - before)?;
+        let mut state = self.state.lock().map_err(|_| PhysicalRootError::Resource)?;
+        if state.mode != RepositoryWorkspaceMode::Archive
+            || state.frozen_archive_quota.is_some()
+            || state.writable_bytes != before
+            || state.credit.slots.backing != before
+        {
+            return Err(PhysicalRootError::Backing);
+        }
+        state.credit.slots.backing += std::mem::take(&mut growth.slots.backing);
+        Ok(())
+    }
+
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    pub(super) fn commit_archive_growth(
+        &self,
+        identity: RootIdentity,
+        reservation: &Arc<RepositoryWorkspaceReservation>,
+    ) -> Result<(), PhysicalRootError> {
+        let mut state = self.state.lock().map_err(|_| PhysicalRootError::Resource)?;
+        let (current, owner) = state.binding.as_ref().ok_or(PhysicalRootError::Backing)?;
+        if self._archive_lower.is_none()
+            || state.mode != RepositoryWorkspaceMode::Archive
+            || state.frozen_archive_quota.is_some()
+            || state.writable_bytes != PROJECTED_ARCHIVE_UPPER_QUOTA.0
+            || state.credit.slots.backing != ARCHIVE_BYTES
+            || identity != *current
+            || !Arc::ptr_eq(reservation, owner)
+        {
+            return Err(PhysicalRootError::Backing);
+        }
+        state.writable_bytes = ARCHIVE_BYTES;
+        Ok(())
+    }
+
+    /// Commit a verified quota on the same backing. Growth must already be
+    /// charged. No IO or DICE compute occurs under locks.
+    pub(super) fn commit_process_quota(
         &self,
         proof: &super::mount_lease::quota::VerifiedProcessQuota,
     ) -> Result<(), PhysicalRootError> {
@@ -695,7 +762,6 @@ impl RepositoryRootBacking {
         let (identity, reservation) = state.binding.as_ref().ok_or(PhysicalRootError::Backing)?;
         if state.mode != RepositoryWorkspaceMode::Archive
             || state.frozen_archive_quota.is_some()
-            || state.credit.slots.backing != ARCHIVE_BYTES
             || !proof.matches_binding(self, *identity, reservation)
         {
             return Err(PhysicalRootError::Backing);
@@ -707,34 +773,12 @@ impl RepositoryRootBacking {
         {
             return Err(PhysicalRootError::Backing);
         }
-        let delta = ARCHIVE_BYTES
-            .checked_sub(bytes)
-            .ok_or(PhysicalRootError::Resource)?;
-        let mut usage = self
-            .resources
-            .usage
-            .lock()
-            .map_err(|_| PhysicalRootError::Resource)?;
-        if usage.backing < state.credit.slots.backing {
-            return Err(PhysicalRootError::Resource);
+        if state.credit.slots.backing != state.writable_bytes.max(bytes) {
+            return Err(PhysicalRootError::Backing);
         }
-        let remaining = usage
-            .backing
-            .checked_sub(delta)
-            .ok_or(PhysicalRootError::Resource)?;
-        usage.backing = remaining;
-        state.credit.slots.backing = bytes;
-        state.process_bytes = bytes;
+        state.credit.refund_backing_above(bytes)?;
+        state.writable_bytes = bytes;
         state.mode = RepositoryWorkspaceMode::Process;
         Ok(())
-    }
-}
-
-impl BackingState {
-    fn bytes_for_mode(&self, mode: RepositoryWorkspaceMode) -> u64 {
-        match mode {
-            RepositoryWorkspaceMode::Archive => ARCHIVE_BYTES,
-            RepositoryWorkspaceMode::Process => self.process_bytes,
-        }
     }
 }
