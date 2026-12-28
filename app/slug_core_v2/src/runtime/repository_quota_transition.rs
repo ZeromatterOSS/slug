@@ -199,22 +199,73 @@ pub(super) fn resize_layered_process_upper(
 }
 
 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
-pub(super) fn grow_projected_archive_upper(
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::runtime::repository_physical_root) struct ArchiveUpperGrowth {
+    pub(super) before: QuotaFacts,
+    pub(super) after: QuotaFacts,
+}
+
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+impl ArchiveUpperGrowth {
+    pub(super) fn for_operation(
+        before: QuotaFacts,
+        operation: &RepositoryWorkspaceOperation,
+    ) -> Result<Option<Self>, PhysicalRootError> {
+        let bytes = match operation {
+            RepositoryWorkspaceOperation::Archive(_) => ARCHIVE_BYTES,
+            _ => {
+                let extra = match operation {
+                    // Replacement stages the complete body. Old upper pages
+                    // remain charged until the rename has actually retired them.
+                    RepositoryWorkspaceOperation::File { body, .. }
+                    | RepositoryWorkspaceOperation::Template { body, .. } => {
+                        (body.len() as u64).div_ceil(4096) * 4096
+                    }
+                    RepositoryWorkspaceOperation::Symlink { .. } => 4096,
+                    // Parent copy-up and deletion whiteouts use inode space.
+                    RepositoryWorkspaceOperation::Delete(_) => 0,
+                    _ => return Ok(None),
+                };
+                before
+                    .allocated
+                    .checked_add(extra)
+                    .ok_or(PhysicalRootError::Backing)?
+                    // At the ceiling, rooted IO still decides whether the
+                    // operation fits, including links stored inline by tmpfs.
+                    .min(ARCHIVE_BYTES)
+                    .max(before.bytes)
+            }
+        };
+        let after = QuotaFacts {
+            // Use the seal's classes so that freezing can never require
+            // more backing than the writable upper has already admitted.
+            bytes: FrozenArchiveQuota::round_bytes(bytes),
+            inodes: ARCHIVE_INODES,
+            ..before
+        };
+        Ok((before != after).then_some(Self { before, after }))
+    }
+}
+
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+pub(super) fn grow_archive_upper(
     root: &AttachedSetupRoot,
     display: &Path,
+    expected: (u64, u64),
+    target: (u64, u64),
     resources: &Arc<RepositoryRootResources>,
     scope: &Arc<SourceServiceScope>,
     active: &dyn Fn() -> bool,
 ) -> Result<(QuotaFacts, QuotaFacts), MountLeaseError> {
-    remount_writable(
-        root,
-        display,
-        PROJECTED_ARCHIVE_UPPER_QUOTA,
-        quota(RepositoryWorkspaceMode::Archive),
-        resources,
-        scope,
-        active,
-    )
+    if !archive_upper_quota(expected)
+        || !archive_upper_quota(target)
+        || target.1 != ARCHIVE_INODES
+        || target.0 < expected.0
+        || target == expected
+    {
+        return Err(MountLeaseError::AttachedRoot);
+    }
+    remount_writable(root, display, expected, target, resources, scope, active)
 }
 
 fn remount_writable(
@@ -444,9 +495,10 @@ impl ProcessQuotaTransition {
         if let Some(quota) = layered {
             if quota.after.bytes > quota.before.bytes {
                 let root = admission.builder();
-                root.backing.prepay_projected_upper(
+                root.backing.prepay_archive_growth(
                     root.identity,
                     &root.reservation,
+                    quota.before.bytes,
                     quota.after.bytes,
                 )?;
             }

@@ -18,6 +18,7 @@ use slug_bzlmod_v2::RepositoryWorkspaceBodyAllocation;
 use slug_bzlmod_v2::RepositoryWorkspaceBodyBuildError;
 use slug_bzlmod_v2::RepositoryWorkspaceBodyBuilder;
 use slug_bzlmod_v2::RepositoryWorkspaceMode;
+use slug_bzlmod_v2::RepositoryWorkspaceOperation;
 use slug_bzlmod_v2::RepositoryWorkspaceRealization;
 use slug_bzlmod_v2::RepositoryWorkspaceReservation;
 use slug_bzlmod_v2::RepositoryWorkspaceState;
@@ -130,11 +131,13 @@ pub(in crate::runtime) async fn run_selected_process(
 
 const ARCHIVE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const PROCESS_BYTES: u64 = 64 * 1024 * 1024;
+const ARCHIVE_INODES: u64 = 262_144;
 const PROJECTED_ARCHIVE_UPPER_QUOTA: (u64, u64) = (256 * 1024, 8192);
 
 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
-fn archive_upper_quota(expected: (u64, u64)) -> bool {
-    expected == PROJECTED_ARCHIVE_UPPER_QUOTA || expected == quota(RepositoryWorkspaceMode::Archive)
+fn archive_upper_quota((bytes, inodes): (u64, u64)) -> bool {
+    (bytes, inodes) == PROJECTED_ARCHIVE_UPPER_QUOTA
+        || (inodes == ARCHIVE_INODES && FrozenArchiveQuota::round_bytes(bytes) == bytes)
 }
 // Three temporary descriptors are positively counted in the separate native
 // bank. Fixed credits cover actual native buffers/control, never kernel RAM.
@@ -219,7 +222,7 @@ fn check(scope: &SourceServiceScope, active: &dyn Fn() -> bool) -> Result<(), Ph
 }
 fn quota(mode: RepositoryWorkspaceMode) -> (u64, u64) {
     match mode {
-        RepositoryWorkspaceMode::Archive => (ARCHIVE_BYTES, 262_144),
+        RepositoryWorkspaceMode::Archive => (ARCHIVE_BYTES, ARCHIVE_INODES),
         RepositoryWorkspaceMode::Process => (PROCESS_BYTES, 8192),
     }
 }
@@ -348,17 +351,30 @@ impl RepositoryPhysicalRootBuilder {
         Ok(())
     }
 
-    fn check_archive_write_capacity(&self) -> Result<(), PhysicalRootError> {
+    fn check_archive_write_capacity(
+        &self,
+        _operation: &RepositoryWorkspaceOperation,
+    ) -> Result<(), PhysicalRootError> {
         #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
-        if self.needs_archive_growth() {
+        if self.archive_growth_for(_operation)?.is_some() {
             return Err(PhysicalRootError::Mode);
         }
         Ok(())
     }
 
     #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
-    fn needs_archive_growth(&self) -> bool {
-        matches!(&self.mount, RepositoryMount::ArchiveOverlay(pair) if pair.upper_quota() == PROJECTED_ARCHIVE_UPPER_QUOTA)
+    fn archive_growth_for(
+        &self,
+        operation: &RepositoryWorkspaceOperation,
+    ) -> Result<Option<mount_lease::quota::ArchiveUpperGrowth>, PhysicalRootError> {
+        match &self.mount {
+            RepositoryMount::ArchiveOverlay(pair)
+                if self.mode == RepositoryWorkspaceMode::Archive =>
+            {
+                pair.growth_for(operation)
+            }
+            _ => Ok(None),
+        }
     }
 
     fn native_quota(&self) -> (u64, u64) {

@@ -1491,13 +1491,16 @@ impl RepositoryWorkspaceCommand {
         let mut progress = self.roots[slot].progress.take().unwrap();
         progress.admit_link_sources(sources)?;
         #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
-        if writes_filesystem(request.operation()) && progress.builder.needs_archive_growth() {
+        if writes_filesystem(request.operation())
+            && let Some(growth) = progress.builder.archive_growth_for(request.operation())?
+        {
             let domain = self
                 .mount_domain
                 .as_deref()
                 .ok_or(PhysicalRootError::Reservation)?;
             runtime.block_on(grow_bound_archive(
                 &mut progress.builder,
+                growth,
                 domain,
                 self.retirement_observer(),
                 self.launcher(),

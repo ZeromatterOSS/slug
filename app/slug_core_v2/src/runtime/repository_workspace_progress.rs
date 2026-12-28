@@ -278,7 +278,8 @@ impl RepositoryWorkspaceProgress {
         {
             return Ok(self);
         }
-        self.builder.check_archive_write_capacity()?;
+        self.builder
+            .check_archive_write_capacity(incoming.request.operation())?;
         // The test installs its observer on the synchronous dispatch thread.
         #[cfg(all(test, feature = "native-probe-observer"))]
         let observer = capture();
@@ -534,7 +535,8 @@ impl RepositoryWorkspaceProgress {
             let _scratch = self.builder.resources.reserve(IO_SCRATCH, 3, 0)?;
             self.builder.check_writable_backing()?;
             if writes_filesystem(incoming.request.operation()) {
-                self.builder.check_archive_write_capacity()?;
+                self.builder
+                    .check_archive_write_capacity(incoming.request.operation())?;
             }
             let io = RootIo::new(
                 &self.builder.file,

@@ -75,6 +75,14 @@ impl ArchiveMounts {
         self.upper_quota
     }
 
+    pub(in crate::runtime::repository_physical_root) fn growth_for(
+        &self,
+        operation: &RepositoryWorkspaceOperation,
+    ) -> Result<Option<quota::ArchiveUpperGrowth>, PhysicalRootError> {
+        let before = quota::facts_for_quota(&self.upper.file, self.upper_quota)?;
+        quota::ArchiveUpperGrowth::for_operation(before, operation)
+    }
+
     pub(in crate::runtime::repository_physical_root) fn process_quota(
         &self,
     ) -> Result<quota::LayeredProcessQuota, PhysicalRootError> {
@@ -421,9 +429,10 @@ impl ArchiveOverlay {
         let reservation = self.reservation.clone();
         if process.after.bytes > process.before.bytes {
             self.backing.bind(self.view.mount.attached, &reservation)?;
-            self.backing.prepay_projected_upper(
+            self.backing.prepay_archive_growth(
                 self.view.mount.attached,
                 &reservation,
+                process.before.bytes,
                 process.after.bytes,
             )?;
         }

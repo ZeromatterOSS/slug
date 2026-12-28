@@ -694,10 +694,11 @@ impl RepositoryRootBacking {
     /// Debit growth before the helper can remount. The shared backing retains
     /// it through cancellation and reap, including a failure after remount.
     #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
-    pub(super) fn prepay_projected_upper(
+    pub(super) fn prepay_archive_growth(
         &self,
         identity: RootIdentity,
         reservation: &Arc<RepositoryWorkspaceReservation>,
+        before: u64,
         target: u64,
     ) -> Result<(), PhysicalRootError> {
         let state = self.state.lock().map_err(|_| PhysicalRootError::Resource)?;
@@ -705,24 +706,26 @@ impl RepositoryRootBacking {
         if self._archive_lower.is_none()
             || state.mode != RepositoryWorkspaceMode::Archive
             || state.frozen_archive_quota.is_some()
-            || state.writable_bytes != PROJECTED_ARCHIVE_UPPER_QUOTA.0
-            || state.credit.slots.backing != state.writable_bytes
+            || state.writable_bytes != before
+            || state.credit.slots.backing != before
             || identity != *current
             || !Arc::ptr_eq(reservation, owner)
-            || target <= state.writable_bytes
-            || target > PROCESS_BYTES && target != ARCHIVE_BYTES
+            || target < before
+            || target > ARCHIVE_BYTES
         {
             return Err(PhysicalRootError::Backing);
         }
-        let before = state.writable_bytes;
         drop(state);
         // Required capacity may reclaim the command's optional decoded replay.
         let mut growth = self.resources.reserve(0, 0, target - before)?;
         let mut state = self.state.lock().map_err(|_| PhysicalRootError::Resource)?;
+        let (current, owner) = state.binding.as_ref().ok_or(PhysicalRootError::Backing)?;
         if state.mode != RepositoryWorkspaceMode::Archive
             || state.frozen_archive_quota.is_some()
             || state.writable_bytes != before
             || state.credit.slots.backing != before
+            || identity != *current
+            || !Arc::ptr_eq(reservation, owner)
         {
             return Err(PhysicalRootError::Backing);
         }
@@ -735,20 +738,22 @@ impl RepositoryRootBacking {
         &self,
         identity: RootIdentity,
         reservation: &Arc<RepositoryWorkspaceReservation>,
+        before: u64,
+        target: u64,
     ) -> Result<(), PhysicalRootError> {
         let mut state = self.state.lock().map_err(|_| PhysicalRootError::Resource)?;
         let (current, owner) = state.binding.as_ref().ok_or(PhysicalRootError::Backing)?;
         if self._archive_lower.is_none()
             || state.mode != RepositoryWorkspaceMode::Archive
             || state.frozen_archive_quota.is_some()
-            || state.writable_bytes != PROJECTED_ARCHIVE_UPPER_QUOTA.0
-            || state.credit.slots.backing != ARCHIVE_BYTES
+            || state.writable_bytes != before
+            || state.credit.slots.backing != target
             || identity != *current
             || !Arc::ptr_eq(reservation, owner)
         {
             return Err(PhysicalRootError::Backing);
         }
-        state.writable_bytes = ARCHIVE_BYTES;
+        state.writable_bytes = target;
         Ok(())
     }
 
