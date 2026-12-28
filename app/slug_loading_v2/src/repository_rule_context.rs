@@ -653,6 +653,23 @@ impl RepositoryRuleInvocationState {
     fn label_address(&self) -> Option<&RepositoryLabelPathAddress> { match self { Self::Label { address, .. } => Some(address), _ => None } }
 }
 
+impl RepositoryStarlarkPath {
+    fn basename(&self) -> &str {
+        let path = match self {
+            Self::Workspace { absolute, .. } => absolute.as_path(),
+            Self::Label { path, .. } | Self::Which(path) => path.path().as_path(),
+            Self::Host { path, .. } => path.as_path(),
+            Self::Generated { repository, relative, .. } => {
+                if relative.is_empty() {
+                    return repository.as_str();
+                }
+                Path::new(relative.as_str())
+            }
+        };
+        path.file_name().and_then(|name| name.to_str()).unwrap_or("")
+    }
+}
+
 impl fmt::Display for RepositoryStarlarkPath {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.text())
@@ -678,6 +695,7 @@ impl<'v> StarlarkValue<'v> for RepositoryStarlarkPath {
     }
     fn get_attr(&self, name: &str, heap: Heap<'v>) -> Option<Value<'v>> {
         match (name, self) {
+            ("basename", _) => Some(heap.alloc_str(self.basename()).to_value()),
             ("dirname", Self::Workspace { absolute, replay, .. }) => {
                 let facts = replay.lock().unwrap(); let root = facts.reservation().display_root().clone(); drop(facts);
                 let parent = absolute.as_path().parent()?;
@@ -711,7 +729,8 @@ impl<'v> StarlarkValue<'v> for RepositoryStarlarkPath {
         }
     }
     fn dir_attr(&self) -> Vec<String> {
-        let mut attributes = matches!(self, Self::Workspace { .. } | Self::Generated { .. } | Self::Host { .. }).then(|| vec!["exists".to_owned()]).unwrap_or_default();
+        let mut attributes = vec!["basename".to_owned()];
+        if matches!(self, Self::Workspace { .. } | Self::Generated { .. } | Self::Host { .. }) { attributes.push("exists".to_owned()); }
         if matches!(self, Self::Workspace { .. } | Self::Which(_) | Self::Host { exists: true, .. }) { attributes.push("dirname".to_owned()); }
         attributes
     }
@@ -722,6 +741,15 @@ impl<'v> StarlarkValue<'v> for RepositoryStarlarkPath {
 }
 
 #[starlark_module] #[rustfmt::skip]fn repository_starlark_path_methods(builder: &mut MethodsBuilder) {
+    fn readdir<'v>(
+        this: Value<'v>,
+        #[starlark(require = named, default = "auto")] watch: &str,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<Value<'v>> {
+        let state = RepositoryRuleInvocationState::from_evaluator(eval)?;
+        workspace::readdir(state, this, watch, eval.heap())
+    }
+
     fn get_child<'v>(this: Value<'v>, #[starlark(args)] relative_paths: UnpackTuple<String>, eval: &mut Evaluator<'v, '_, '_>) -> anyhow::Result<Value<'v>> {
         let Some(path) = RepositoryStarlarkPath::from_value(this) else { return Err(anyhow::anyhow!("invalid path receiver")); };
         let state = RepositoryRuleInvocationState::from_evaluator(eval)?;
