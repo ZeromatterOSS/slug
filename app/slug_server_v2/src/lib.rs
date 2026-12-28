@@ -26,6 +26,8 @@ use slug_core_v2::runtime::ArchiveDistdirPolicy;
 use slug_core_v2::runtime::ProcessHostOwner;
 use slug_core_v2::runtime::TerminalOutput;
 use slug_core_v2::runtime::WorkspaceRuntime;
+use slug_core_v2::runtime::format_cquery_starlark_file;
+use slug_core_v2::runtime::validate_cquery_starlark_source;
 use slug_identity_v2::TargetPattern;
 use slug_query_v2::AqueryScope;
 use slug_query_v2::QueryOrder;
@@ -637,6 +639,11 @@ impl Daemon {
         configuration_overlay: CommandConfigurationOverlay,
         raw_distdirs: &[String],
     ) -> QueryResult {
+        if let crate::server::CqueryOutput::StarlarkFile { name, source } = &output {
+            if let Err(error) = validate_cquery_starlark_source(name, source) {
+                return cquery_error_result(&error, 0);
+            }
+        }
         let archive_distdirs =
             match ArchiveDistdirPolicy::from_request(&self.workspace, raw_distdirs) {
                 Ok(policy) => policy,
@@ -696,6 +703,9 @@ impl Daemon {
                     }
                     crate::server::CqueryOutput::StarlarkLabel => {
                         TerminalOutput::new(0, evaluation.starlark_label_stdout(), String::new())
+                    }
+                    crate::server::CqueryOutput::StarlarkFile { name, source } => {
+                        format_cquery_starlark_file(evaluation, &name, &source)
                     }
                     crate::server::CqueryOutput::Graph => {
                         TerminalOutput::new(0, evaluation.graph_stdout(), String::new())
