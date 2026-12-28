@@ -710,7 +710,7 @@ impl RepositoryRootBacking {
             || state.credit.slots.backing != before
             || identity != *current
             || !Arc::ptr_eq(reservation, owner)
-            || target < before
+            || target <= before
             || target > ARCHIVE_BYTES
         {
             return Err(PhysicalRootError::Backing);

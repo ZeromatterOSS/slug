@@ -8,7 +8,8 @@ const LOWER: &CStr = c"/tmp/slug-archive-lower";
 const UPPER: &CStr = c"/tmp/slug-archive-upper";
 const UPPER_DATA: &CStr = c"/tmp/slug-archive-upper/data";
 const UPPER_WORK: &CStr = c"/tmp/slug-archive-upper/work";
-const UPPER_OPTIONS: &CStr = c"size=262144,nr_inodes=8192,mode=0755";
+// Compose verifies both limits against PROJECTED_ARCHIVE_UPPER_QUOTA.
+const UPPER_OPTIONS: &CStr = c"size=262144,nr_inodes=262144,mode=0755";
 // uuid=null makes statfs report the upper filesystem's ID.
 const OVERLAY_OPTIONS: &CStr = c"userxattr,xino=on,uuid=null,lowerdir=/tmp/slug-archive-lower,upperdir=/tmp/slug-archive-upper/data,workdir=/tmp/slug-archive-upper/work";
 const FLAGS: libc::c_ulong = libc::MS_NOSUID | libc::MS_NODEV;

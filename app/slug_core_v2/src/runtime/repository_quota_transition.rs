@@ -240,7 +240,6 @@ impl ArchiveUpperGrowth {
             // Use the seal's classes so that freezing can never require
             // more backing than the writable upper has already admitted.
             bytes: FrozenArchiveQuota::round_bytes(bytes),
-            inodes: ARCHIVE_INODES,
             ..before
         };
         Ok((before != after).then_some(Self { before, after }))
@@ -257,12 +256,7 @@ pub(super) fn grow_archive_upper(
     scope: &Arc<SourceServiceScope>,
     active: &dyn Fn() -> bool,
 ) -> Result<(QuotaFacts, QuotaFacts), MountLeaseError> {
-    if !archive_upper_quota(expected)
-        || !archive_upper_quota(target)
-        || target.1 != ARCHIVE_INODES
-        || target.0 < expected.0
-        || target == expected
-    {
+    if !archive_upper_quota(expected) || !archive_upper_quota(target) || target.0 <= expected.0 {
         return Err(MountLeaseError::AttachedRoot);
     }
     remount_writable(root, display, expected, target, resources, scope, active)
