@@ -57,6 +57,7 @@ pub(super) enum RunMode {
     FirstExecuteLayered = 18,
     ContinueExecuteLayered = 19,
     FinalizeProjectedArchiveLower = 20,
+    GrowProjectedArchiveUpper = 21,
 }
 impl RunMode {
     pub fn is_initialize(self) -> bool {
@@ -115,6 +116,7 @@ impl RunMode {
                 | Self::SealArchiveOverlay
                 | Self::PrepareArchiveOverlayProcess
                 | Self::FinalizeProjectedArchiveLower
+                | Self::GrowProjectedArchiveUpper
         )
     }
     pub fn expects_quota(self) -> bool {
@@ -127,6 +129,7 @@ impl RunMode {
                 | Self::FirstExecuteLayered
                 | Self::SealArchiveOverlay
                 | Self::FinalizeProjectedArchiveLower
+                | Self::GrowProjectedArchiveUpper
         )
     }
     pub fn selected_root(self) -> Option<&'static str> {
@@ -168,6 +171,7 @@ impl TryFrom<u8> for RunMode {
             18 => Ok(Self::FirstExecuteLayered),
             19 => Ok(Self::ContinueExecuteLayered),
             20 => Ok(Self::FinalizeProjectedArchiveLower),
+            21 => Ok(Self::GrowProjectedArchiveUpper),
             _ => Err(invalid()),
         }
     }

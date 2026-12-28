@@ -8,7 +8,7 @@ const LOWER: &CStr = c"/tmp/slug-archive-lower";
 const UPPER: &CStr = c"/tmp/slug-archive-upper";
 const UPPER_DATA: &CStr = c"/tmp/slug-archive-upper/data";
 const UPPER_WORK: &CStr = c"/tmp/slug-archive-upper/work";
-const UPPER_OPTIONS: &CStr = c"size=2147483648,nr_inodes=262144,mode=0755";
+const UPPER_OPTIONS: &CStr = c"size=262144,nr_inodes=8192,mode=0755";
 // uuid=null makes statfs report the upper filesystem's ID.
 const OVERLAY_OPTIONS: &CStr = c"userxattr,xino=on,uuid=null,lowerdir=/tmp/slug-archive-lower,upperdir=/tmp/slug-archive-upper/data,workdir=/tmp/slug-archive-upper/work";
 const FLAGS: libc::c_ulong = libc::MS_NOSUID | libc::MS_NODEV;
@@ -65,7 +65,8 @@ pub(super) fn compose(
         )
     })?;
     let view = directory(&plan.display)?;
-    check_archive_overlay_backing(&view, &upper, false).map_err(|e| native(STAGE, e))?;
+    check_archive_overlay_quota(&view, &upper, PROJECTED_ARCHIVE_UPPER_QUOTA, false)
+        .map_err(|e| native(STAGE, e))?;
     let lower_id = identity(&lower.file).map_err(|e| native(STAGE, e))?;
     if lower_id.device == identity(&upper).map_err(|e| native(STAGE, e))?.device
         || lower_id.device
@@ -99,8 +100,7 @@ pub(super) fn seal(
         return Err(invalid(STAGE));
     };
     let expected = (bytes, inodes);
-    if expected != quota(RepositoryWorkspaceMode::Archive) && !quota::valid_process_upper(expected)
-    {
+    if !archive_upper_quota(expected) && !quota::valid_process_upper(expected) {
         return Err(invalid(STAGE));
     }
     let upper = attach(
@@ -126,9 +126,16 @@ pub(super) fn seal(
         })
     };
     freeze(&plan.display)?;
-    let (before, after) = if expected == quota(RepositoryWorkspaceMode::Archive) {
-        readonly_quota::compact_attached(&upper, path(UPPER), resources, scope, &|| true)
-            .map_err(|e| native(STAGE, e))?
+    let (before, after) = if archive_upper_quota(expected) {
+        readonly_quota::compact_attached_from(
+            &upper,
+            path(UPPER),
+            expected,
+            resources,
+            scope,
+            &|| true,
+        )
+        .map_err(|e| native(STAGE, e))?
     } else {
         let before = quota::facts_for_quota(&upper.file, expected).map_err(|_| invalid(STAGE))?;
         freeze(UPPER)?;
@@ -158,28 +165,42 @@ pub(super) fn prepare_process(
     scope: &Arc<SourceServiceScope>,
     deadline: Instant,
 ) -> Result<()> {
-    let archive_quota = quota(RepositoryWorkspaceMode::Archive);
-    let upper = attach(
-        receive(plan, Kind::ArchiveUpper, 3, deadline)?,
-        UPPER,
-        archive_quota,
-        false,
-        resources,
-        scope,
-    )?;
-    let (before_view, before_upper) =
-        check_archive_overlay_backing(view, &upper.file, false).map_err(|e| native(STAGE, e))?;
+    let incoming = receive(plan, Kind::ArchiveUpper, 3, deadline)?;
     let (frame, _) = receive_frame(plan, Kind::ArchiveProcessBudget, 0, deadline)?;
-    let [lower_bytes, lower_inodes, 0, 0, 0, 0, 0, 0] = frame.words else {
+    let [
+        lower_bytes,
+        lower_inodes,
+        upper_bytes,
+        upper_inodes,
+        0,
+        0,
+        0,
+        0,
+    ] = frame.words
+    else {
         return Err(invalid(STAGE));
     };
+    let archive_quota = (upper_bytes, upper_inodes);
+    if !archive_upper_quota(archive_quota) {
+        return Err(invalid(STAGE));
+    }
+    let upper = attach(incoming, UPPER, archive_quota, false, resources, scope)?;
+    let (before_view, before_upper) =
+        check_archive_overlay_quota(view, &upper.file, archive_quota, false)
+            .map_err(|e| native(STAGE, e))?;
     let before = quota::facts_for_quota(&upper.file, archive_quota).map_err(|_| invalid(STAGE))?;
     let admitted = quota::LayeredProcessQuota::admit(lower_bytes, lower_inodes, before)
         .map_err(|_| invalid(STAGE))?;
     let target = (admitted.after.bytes, admitted.after.inodes);
-    let observed =
-        quota::shrink_attached_to(&upper, path(UPPER), target, resources, scope, &|| true)
-            .map_err(|e| native(STAGE, e))?;
+    let observed = quota::resize_layered_process_upper(
+        &upper,
+        path(UPPER),
+        admitted,
+        resources,
+        scope,
+        &|| true,
+    )
+    .map_err(|e| native(STAGE, e))?;
     if observed != (admitted.before, admitted.after)
         || check_archive_overlay_quota(view, &upper.file, target, false)
             .map_err(|e| native(STAGE, e))?

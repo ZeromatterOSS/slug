@@ -165,7 +165,11 @@ impl WorkspaceRuntime {
         deadline: Instant,
         #[cfg(test)] hook: Option<&dyn Fn(ToolPhase<'_>) -> Result<(), NativeDemandSessionError>>,
     ) -> Result<PreparedLease, NativeDemandSessionError> {
+        let started = Instant::now();
+        let mut rows = [0u128; 5];
+        let mut attempts = 0;
         for _ in 0..stages.attempts {
+            attempts += 1;
             selected_scratch_source::active(guard.command(), deadline)?;
             if let Some(owner) = owner.as_deref_mut() {
                 guard.begin_attempt()?;
@@ -211,6 +215,7 @@ impl WorkspaceRuntime {
             guard.begin_attempt()?;
             let mut runtime_plan = None;
             let mut data_plan = None;
+            let phase_started = Instant::now();
             let plan_attempt = self.runtime.block_on(async {
                 tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), async {
                     match &mode {
@@ -244,6 +249,7 @@ impl WorkspaceRuntime {
                 .map_err(|_| refusal("tool preparation cancelled"))?
             });
             self.wait_source_idle()?;
+            rows[0] += phase_started.elapsed().as_micros();
             let (plan, mut plan_demands) = match plan_attempt? {
                 attempt::Attempt::Need(need) => {
                     #[cfg(test)]
@@ -299,6 +305,7 @@ impl WorkspaceRuntime {
                 .expect("live tool command")
                 .scratch_metadata = Some(state);
             if stages.data_storage.is_some() {
+                let phase_started = Instant::now();
                 let runtime_key = match &mode {
                     PreparationMode::Namespace { runtime_key, .. } => runtime_key,
                     _ => unreachable!(),
@@ -319,6 +326,7 @@ impl WorkspaceRuntime {
                     .map_err(|_| refusal("data preparation cancelled"))?
                 });
                 self.wait_source_idle()?;
+                rows[1] += phase_started.elapsed().as_micros();
                 match next? {
                     attempt::Attempt::Need(need) => {
                         #[cfg(test)]
@@ -349,6 +357,7 @@ impl WorkspaceRuntime {
                     }
                 }
             }
+            let phase_started = Instant::now();
             let data_catalog = if let Some(data) = &data_plan {
                 let runtime_key = match &mode {
                     PreparationMode::Namespace { runtime_key, .. } => runtime_key,
@@ -383,9 +392,11 @@ impl WorkspaceRuntime {
             } else {
                 None
             };
+            rows[2] += phase_started.elapsed().as_micros();
             let mut runtime_profile = None;
             let mut namespace_facts = None;
             guard.begin_attempt()?;
+            let phase_started = Instant::now();
             let outcome = self.runtime.block_on(async {
                 tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), async {
                     match &mode {
@@ -449,6 +460,7 @@ impl WorkspaceRuntime {
             });
             self.wait_source_idle()?;
             validate_plan(guard.command(), &key, &plan, &plan_demands, deadline)?;
+            rows[3] += phase_started.elapsed().as_micros();
             match outcome? {
                 attempt::Attempt::Need(need) => {
                     #[cfg(test)]
@@ -485,7 +497,8 @@ impl WorkspaceRuntime {
                     }
                 }
                 attempt::Attempt::Complete(certificate, selected) => {
-                    return capture::Completion {
+                    let phase_started = Instant::now();
+                    let result = capture::Completion {
                         mode: &mode,
                         key: &key,
                         plan: &plan,
@@ -504,6 +517,10 @@ impl WorkspaceRuntime {
                         hook,
                     }
                     .complete(self, guard.command(), stages);
+                    rows[4] += phase_started.elapsed().as_micros();
+                    eprintln!("PINNED_SELECTED_PHASE prefix={} attempts={attempts} wall_us={} rows_us={rows:?}",
+                        expected.is_some(), started.elapsed().as_micros());
+                    return result;
                 }
             }
         }

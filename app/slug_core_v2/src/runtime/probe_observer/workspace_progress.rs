@@ -34,6 +34,9 @@ pub(crate) enum Stage {
     SourceFinalize,
     SourcePostReap,
     SourceAdoption,
+    WriterHandoff,
+    FinalizeWorkspace,
+    AdoptWorkspace,
 }
 
 #[derive(Clone, Copy)]
@@ -65,7 +68,7 @@ impl Stage {
     }
 }
 
-const LABELS: [&str; 23] = [
+const LABELS: [&str; 26] = [
     "preflight",
     "reserve_and_initialize",
     "source_snapshot",
@@ -89,6 +92,9 @@ const LABELS: [&str; 23] = [
     "source_finalize",
     "source_post_reap",
     "source_adoption",
+    "writer_handoff",
+    "finalize_workspace",
+    "adopt_workspace",
 ];
 
 #[derive(Clone, Copy)]

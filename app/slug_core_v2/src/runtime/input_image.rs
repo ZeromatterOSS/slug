@@ -379,3 +379,6 @@ pub(super) fn test_reset_anchor_open_count() {
 pub(super) fn test_anchor_open_count() -> usize {
     IMAGE_ANCHOR_OPENS.with(std::cell::Cell::get)
 }
+
+#[cfg(target_os = "linux")]
+pub(in crate::runtime) use linux::pinned_digest_work;

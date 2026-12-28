@@ -102,7 +102,21 @@ pub(super) fn seal(
     } else {
         None
     };
-    verify_impl(&io, state, scope, active, frames)?;
+    #[cfg(test)]
+    let verify_start = std::time::Instant::now();
+    let verification = verify_impl(&io, state, scope, active, frames);
+    #[cfg(test)]
+    if builder.reservation.repository().as_str().starts_with("rules_rust++rust")
+        && builder.reservation.repository().as_str().ends_with("_tools")
+    {
+        let file_bytes: u64 = state.entries().iter().filter_map(|entry| {
+            if let RepositoryWorkspaceNode::File(body) = entry.node() { Some(body.len() as u64) } else { None }
+        }).sum();
+        eprintln!("PINNED_SEAL phase=full_rooted_check owner={} model_bytes={file_bytes} entries={} elapsed_us={} success={}",
+            builder.reservation.repository().as_str(), state.entries().len(),
+            verify_start.elapsed().as_micros(), verification.is_ok());
+    }
+    verification?;
     for entry in state.entries() {
         if let RepositoryWorkspaceNode::Link(target) = entry.node() {
             sources.classify(&builder.reservation, entry.path(), target)?;
@@ -135,7 +149,8 @@ pub(super) fn seal(
         archive_overlay: match builder.mount {
             RepositoryMount::Tmpfs => None,
             RepositoryMount::SealedArchiveOverlay(backing) => Some(backing),
-            RepositoryMount::ArchiveOverlay(_) | RepositoryMount::SealingArchiveOverlay { .. } => {
+            RepositoryMount::ArchiveOverlay(_)
+            | RepositoryMount::TransitioningArchiveOverlay { .. } => {
                 return Err(PhysicalRootError::Mode);
             }
         },

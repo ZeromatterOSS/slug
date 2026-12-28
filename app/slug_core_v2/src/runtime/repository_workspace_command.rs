@@ -16,6 +16,8 @@ use super::super::mount_lease::domain::NativeMountDomain;
 use super::super::mount_lease::quota::VerifiedProcessQuota;
 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
 use super::super::mount_lease::selected_runtime_volume::archive_overlay::SealedArchiveLower;
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+use super::super::mount_lease::selected_runtime_volume::archive_overlay::grow_bound_archive;
 use super::*;
 use crate::runtime::repository_io::reservations::SourceRootClaim;
 
@@ -1247,7 +1249,7 @@ impl RepositoryWorkspaceCommand {
         runtime: &tokio::runtime::Runtime,
         distdirs: &crate::runtime::ArchiveDistdirPolicy,
         scope: &Arc<SourceServiceScope>,
-        active: &dyn Fn() -> bool,
+        active: &(dyn Fn() -> bool + Sync),
     ) -> Result<Self, PhysicalRootError> {
         let sources = SourceLinkSet::empty(&self.resources, scope, active)?;
         self.apply_with_sources(request, sources, runtime, distdirs, scope, active, |_| {
@@ -1330,7 +1332,7 @@ impl RepositoryWorkspaceCommand {
         let (lower, overlay, producer) = match reused {
             Some(pair) => pair,
             None => {
-                let (lower, overlay) = SealedArchiveLower::initialize(
+                let result = SealedArchiveLower::initialize(
                     &expected,
                     domain,
                     scope,
@@ -1340,7 +1342,24 @@ impl RepositoryWorkspaceCommand {
                     runtime,
                     distdirs,
                     active,
-                )?;
+                );
+                #[cfg(all(test, feature = "native-probe-observer"))]
+                if matches!(&result, Err(PhysicalRootError::Resource)) {
+                    eprintln!("PINNED_ARCHIVE_REFUSAL repo={}", expected.reservation().repository());
+                    self.resources.report_backing_sites();
+                    for row in self.roots.iter().filter(|row| row.progress.is_some()).take(12) {
+                        let progress = row.progress.as_ref().unwrap();
+                        let mounted = match &progress.builder.mount {
+                            RepositoryMount::ArchiveOverlay(pair) => pair.upper_quota().0,
+                            _ => 0,
+                        };
+                        eprintln!(
+                            "PINNED_LIVE_ARCHIVE repo={} upper={} records={}",
+                            row.reservation.repository(), mounted, progress.transcript().records().len()
+                        );
+                    }
+                }
+                let (lower, overlay) = result?;
                 (lower, overlay, self.roots[slot].reservation.clone())
             }
         };
@@ -1414,7 +1433,7 @@ impl RepositoryWorkspaceCommand {
         runtime: &tokio::runtime::Runtime,
         distdirs: &crate::runtime::ArchiveDistdirPolicy,
         scope: &Arc<SourceServiceScope>,
-        active: &dyn Fn() -> bool,
+        active: &(dyn Fn() -> bool + Sync),
         accepted_source: impl FnOnce(
             &RepositoryWorkspaceRequest,
         )
@@ -1488,6 +1507,21 @@ impl RepositoryWorkspaceCommand {
             .merge(sources.dependencies().owners(), &self.resources)?;
         let mut progress = self.roots[slot].progress.take().unwrap();
         progress.admit_link_sources(sources)?;
+        #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+        if writes_filesystem(request.operation()) && progress.builder.needs_archive_growth() {
+            let domain = self
+                .mount_domain
+                .as_deref()
+                .ok_or(PhysicalRootError::Reservation)?;
+            runtime.block_on(grow_bound_archive(
+                &mut progress.builder,
+                domain,
+                self.retirement_observer(),
+                self.launcher(),
+                scope,
+                active,
+            ))?;
+        }
         let initial = &self.roots[slot];
         let builder = progress.builder();
         let prior = progress.transcript().current();
@@ -1536,7 +1570,7 @@ impl RepositoryWorkspaceCommand {
                         })
                 }
                 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
-                RepositoryMount::SealingArchiveOverlay { .. }
+                RepositoryMount::TransitioningArchiveOverlay { .. }
                 | RepositoryMount::SealedArchiveOverlay(_) => false,
             } {
             Some(ArchiveWriteOrigin {

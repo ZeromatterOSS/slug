@@ -29,6 +29,15 @@ use crate::runtime::repository_generated_archive::CALL_DECODED_LIMIT;
 mod packed;
 use packed::PackedTar;
 
+#[cfg(test)]
+pub(super) fn pinned_replay_trace(line: std::fmt::Arguments<'_>) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static ROWS: AtomicUsize = AtomicUsize::new(0);
+    if ROWS.fetch_add(1, Ordering::Relaxed) < 48 {
+        eprintln!("PINNED_TAR {line}");
+    }
+}
+
 pub(in crate::runtime) struct ArchiveReplay {
     state: Mutex<Parked>,
     max_entries: usize,
@@ -141,6 +150,9 @@ impl ArchiveReplay {
             return false;
         }
         // Resource reserve releases its usage lock before calling evict.
+        #[cfg(test)]
+        pinned_replay_trace(format_args!("evicted entries={} logical={} partial={}",
+            state.entries.len(), state.logical_backing, state.recording.is_some()));
         state.entries.clear();
         state.recording = None;
         state.logical_backing = 0;
@@ -187,8 +199,14 @@ impl ArchiveReplay {
             .checked_add(tar.logical_backing)
             .filter(|bytes| *bytes <= AGGREGATE_DECODED_LIMIT)
         else {
+            #[cfg(test)]
+            pinned_replay_trace(format_args!("aggregate_refusal {:02x?} logical={} previous={}",
+                &digest[..4], tar.logical_backing, state.logical_backing));
             return;
         };
+        #[cfg(test)]
+        pinned_replay_trace(format_args!("published {:02x?} logical={} total={}",
+            &digest[..4], tar.logical_backing, logical_backing));
         if state.packed.as_ref().is_some_and(|entry| {
             state.entries.len() + 1 == self.max_entries
                 || logical_backing + entry.tar.logical_backing() > AGGREGATE_DECODED_LIMIT
@@ -325,6 +343,9 @@ impl Writer<'_> {
             && *index == self.index
             && tar.record(bytes).is_err()
         {
+            #[cfg(test)]
+            pinned_replay_trace(format_args!("recording_refusal logical={} additional={} bank={:?}",
+                tar.logical_backing, bytes.len(), self.owner.resources.snapshot()));
             state.recording = None;
         }
     }
