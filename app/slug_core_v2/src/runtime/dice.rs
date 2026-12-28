@@ -506,8 +506,8 @@ mod input_image_bridge;
 #[path = "materialization_inputs.rs"]
 mod materialization_inputs;
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"))]
-#[path = "anchored_file_reads.rs"]
-mod anchored_file_reads;
+#[path = "materialized_path_progress.rs"]
+mod materialized_path_progress;
 #[path = "path_inputs.rs"]
 mod path_inputs;
 #[path = "repository_workspace_driver.rs"]
@@ -8958,7 +8958,7 @@ impl NativeDemandCommand<'_> {
             if !new_demands.is_empty() {
                 let observed = input_image_bridge::observe_command_paths(self, new_demands)?;
                 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"))]
-                let observed = anchored_file_reads::extend(self, needs, observed)?;
+                let observed = materialized_path_progress::extend(self, needs, observed)?;
                 self.check_source_scope()?;
                 self.path_input_ledger
                     .append_observations(&mut self.path_observations, &observed)

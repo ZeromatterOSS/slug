@@ -1,4 +1,4 @@
-//! Continue an admitted file-source route within one path observation round.
+//! Continue an admitted materialized route within one path observation round.
 
 use std::cell::Cell;
 use std::path::Path;
@@ -6,13 +6,14 @@ use std::sync::Arc;
 
 use slug_bzlmod_v2::RepositoryMaterializationKind;
 use slug_bzlmod_v2::SourcePreparationNeeds;
-use slug_workspace_v2::FileReadProgress;
 use slug_workspace_v2::PathNodeKind;
 use slug_workspace_v2::PathObservationDemand;
 use slug_workspace_v2::PathObservationEpoch;
 use slug_workspace_v2::PathObservationNamespace;
 use slug_workspace_v2::PathObservationOperation;
 use slug_workspace_v2::PathObservationResult;
+use slug_workspace_v2::PathOperationResult;
+use slug_workspace_v2::PathResolutionProgress;
 use slug_workspace_v2::ResolvedPathState;
 
 use super::NativeDemandCommand;
@@ -42,15 +43,15 @@ pub(super) fn extend(
     let Some(scope) = command.command_source_scope() else {
         return Ok(observed);
     };
-    // Mixed frontiers retain their existing progress barrier. Only one
-    // already-requested file route may be extended in this round.
+    // Mixed frontiers retain their existing progress barrier. Extend only
+    // the route that led the current observation frontier.
     let Some(paths) = needs
         .only_path_observations()
         .filter(|paths| paths.demands().len() <= MAX_FACTS)
     else {
         return Ok(observed);
     };
-    let Some(request) = paths.file_read() else {
+    let Some(request) = paths.resolution_progress() else {
         return Ok(observed);
     };
     let PathObservationNamespace::Materialization(instance) = request.namespace() else {
@@ -71,10 +72,19 @@ pub(super) fn extend(
         (None, RepositoryMaterializationKind::Immutable) => true,
         _ => false,
     };
+    let Some(first) = observed.get(request.first_missing()) else {
+        return Ok(observed);
+    };
     if !eligible
         || !request.logical_path().as_path().starts_with(root)
         || !request.first_missing().path().as_path().starts_with(root)
-        || observed.get(request.first_missing()).is_none()
+    {
+        return Ok(observed);
+    }
+    if !request.read_file_bytes()
+        && request.first_missing().path() == request.logical_path()
+        && matches!(first.as_ref(), PathObservationResult::Lstat(result) if
+            !matches!(result, PathOperationResult::Present(lstat) if lstat.kind() == PathNodeKind::Symlink))
     {
         return Ok(observed);
     }
@@ -84,14 +94,17 @@ pub(super) fn extend(
     };
     // Continuation scratch is optional. Avoid evicting an admitted archive or
     // poisoning a valid one-round observation just to reserve work space.
-    let Ok(_scratch) = resources.reserve_optional(
-        MAX_FACT_BYTES + MAX_RESOLVER_BYTES + MAX_FILE_BYTES as usize,
-        0,
-        0,
-    ) else {
+    let content = if request.read_file_bytes() {
+        MAX_FILE_BYTES as usize
+    } else {
+        0
+    };
+    let Ok(_scratch) =
+        resources.reserve_optional(MAX_FACT_BYTES + MAX_RESOLVER_BYTES + content, 0, 0)
+    else {
         return Ok(observed);
     };
-    let extra = continue_read(
+    let extra = continue_resolution(
         request,
         root,
         &command.path_observations,
@@ -114,8 +127,8 @@ pub(super) fn extend(
     Ok(observed)
 }
 
-fn continue_read(
-    request: &FileReadProgress,
+fn continue_resolution(
+    request: &PathResolutionProgress,
     root: &Path,
     prior: &PathObservationEpoch,
     observed: &PathObservationEpoch,
@@ -171,7 +184,7 @@ fn continue_read(
         },
     );
     match route {
-        Ok(Some(resolved)) if reached_missing.get() => {
+        Ok(Some(resolved)) if reached_missing.get() && request.read_file_bytes() => {
             if matches!(resolved.state(), ResolvedPathState::Present(stat)
                 if stat.kind() == PathNodeKind::RegularFile
                     && (0..=MAX_FILE_BYTES).contains(&stat.size()))
@@ -193,5 +206,5 @@ fn continue_read(
 }
 
 #[cfg(test)]
-#[path = "anchored_file_reads_tests.rs"]
+#[path = "materialized_path_progress_tests.rs"]
 mod tests;

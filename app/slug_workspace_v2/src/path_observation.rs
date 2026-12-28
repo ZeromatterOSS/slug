@@ -106,21 +106,22 @@ impl std::error::Error for EmptyPathObservationNeed {}
 #[derive(Debug, Clone, PartialEq, Eq, Allocative, Dupe)]
 pub struct NeedPathObservations {
     demands: Arc<[PathObservationDemand]>,
-    file_read: Option<Arc<FileReadProgress>>,
+    resolution_progress: Option<Arc<PathResolutionProgress>>,
 }
 
-/// One file-source owner's pending route. This schedules work against
-/// the existing path input cells and carries no filesystem authority.
+/// One pending resolution. This schedules observations on the existing path
+/// input cells and carries no filesystem authority.
 #[doc(hidden)]
 #[derive(Debug, PartialEq, Eq, Allocative)]
-pub struct FileReadProgress {
-    route: FileReadRoute,
+pub struct PathResolutionProgress {
+    route: PathResolutionRoute,
     first_missing: PathObservationDemand,
+    read_file_bytes: bool,
     storage_bytes: usize,
 }
 
 #[derive(Debug, PartialEq, Eq, Allocative)]
-enum FileReadRoute {
+enum PathResolutionRoute {
     Anchored(AnchoredResolvedPathKey),
     Materialized {
         namespace: PathObservationNamespace,
@@ -128,30 +129,34 @@ enum FileReadRoute {
     },
 }
 
-impl FileReadProgress {
+impl PathResolutionProgress {
     pub fn namespace(&self) -> PathObservationNamespace {
         match &self.route {
-            FileReadRoute::Anchored(route) => route.anchor().namespace(),
-            FileReadRoute::Materialized { namespace, .. } => *namespace,
+            PathResolutionRoute::Anchored(route) => route.anchor().namespace(),
+            PathResolutionRoute::Materialized { namespace, .. } => *namespace,
         }
     }
 
     pub fn logical_path(&self) -> &NormalizedAbsolutePath {
         match &self.route {
-            FileReadRoute::Anchored(route) => route.logical_path(),
-            FileReadRoute::Materialized { path, .. } => path,
+            PathResolutionRoute::Anchored(route) => route.logical_path(),
+            PathResolutionRoute::Materialized { path, .. } => path,
         }
     }
 
     pub fn anchor(&self) -> Option<&MaterializationPathAnchor> {
         match &self.route {
-            FileReadRoute::Anchored(route) => Some(route.anchor()),
-            FileReadRoute::Materialized { .. } => None,
+            PathResolutionRoute::Anchored(route) => Some(route.anchor()),
+            PathResolutionRoute::Materialized { .. } => None,
         }
     }
 
     pub fn first_missing(&self) -> &PathObservationDemand {
         &self.first_missing
+    }
+
+    pub fn read_file_bytes(&self) -> bool {
+        self.read_file_bytes
     }
 }
 
@@ -159,7 +164,7 @@ impl NeedPathObservations {
     pub fn singleton(demand: PathObservationDemand) -> Self {
         Self {
             demands: Arc::from([demand]),
-            file_read: None,
+            resolution_progress: None,
         }
     }
 
@@ -174,7 +179,7 @@ impl NeedPathObservations {
         }
         Ok(Self {
             demands: demands.into(),
-            file_read: None,
+            resolution_progress: None,
         })
     }
 
@@ -182,7 +187,11 @@ impl NeedPathObservations {
         &self.demands
     }
 
-    pub(crate) fn with_anchored_file_read(self, route: &AnchoredResolvedPathKey) -> Self {
+    pub(crate) fn with_anchored_resolution(
+        self,
+        route: &AnchoredResolvedPathKey,
+        read_file_bytes: bool,
+    ) -> Self {
         let anchor = route.anchor();
         let [demand] = self.demands() else {
             return self;
@@ -192,7 +201,7 @@ impl NeedPathObservations {
         {
             return self;
         }
-        self.with_file_read(FileReadRoute::Anchored(route.dupe()))
+        self.with_resolution_progress(PathResolutionRoute::Anchored(route.dupe()), read_file_bytes)
     }
 
     pub(crate) fn with_materialized_file_read(
@@ -203,13 +212,20 @@ impl NeedPathObservations {
         if !matches!(namespace, PathObservationNamespace::Materialization(_)) {
             return self;
         }
-        self.with_file_read(FileReadRoute::Materialized {
-            namespace,
-            path: path.dupe(),
-        })
+        self.with_resolution_progress(
+            PathResolutionRoute::Materialized {
+                namespace,
+                path: path.dupe(),
+            },
+            true,
+        )
     }
 
-    fn with_file_read(mut self, route: FileReadRoute) -> Self {
+    fn with_resolution_progress(
+        mut self,
+        route: PathResolutionRoute,
+        read_file_bytes: bool,
+    ) -> Self {
         // The immediate resolver frontier has one exact missing leaf or parent
         // operation. Routes with declared Source links use their separate owner.
         let [demand] = self.demands() else {
@@ -221,9 +237,10 @@ impl NeedPathObservations {
         ) {
             return self;
         }
-        let mut read = FileReadProgress {
+        let mut read = PathResolutionProgress {
             route,
             first_missing: demand.dupe(),
+            read_file_bytes,
             storage_bytes: 0,
         };
         if read.namespace() != demand.namespace() {
@@ -234,26 +251,27 @@ impl NeedPathObservations {
                 Some(anchor) => anchor.root().retained_storage_bytes()?,
                 None => 0,
             };
-            (std::mem::size_of::<FileReadProgress>() + 2 * std::mem::size_of::<usize>())
+            (std::mem::size_of::<PathResolutionProgress>() + 2 * std::mem::size_of::<usize>())
                 .checked_add(root_bytes)?
                 .checked_add(read.logical_path().retained_storage_bytes()?)?
                 .checked_add(demand.path().retained_storage_bytes()?)
         };
         if let Some(storage_bytes) = storage_bytes().filter(|size| *size <= 16 * 1024) {
             read.storage_bytes = storage_bytes;
-            self.file_read = Some(Arc::new(read));
+            self.resolution_progress = Some(Arc::new(read));
         }
         self
     }
 
     #[doc(hidden)]
-    pub fn file_read(&self) -> Option<&FileReadProgress> {
-        self.file_read.as_deref()
+    pub fn resolution_progress(&self) -> Option<&PathResolutionProgress> {
+        self.resolution_progress.as_deref()
     }
 
     #[doc(hidden)]
-    pub fn file_read_storage_bytes(&self) -> usize {
-        self.file_read().map_or(0, |read| read.storage_bytes)
+    pub fn resolution_progress_storage_bytes(&self) -> usize {
+        self.resolution_progress()
+            .map_or(0, |read| read.storage_bytes)
     }
 
     pub fn union(&self, other: &Self) -> Self {
@@ -283,9 +301,9 @@ impl NeedPathObservations {
         merged.extend(right_value.into_iter().chain(right).map(Dupe::dupe));
         Self {
             demands: merged.into(),
-            // Later lookahead may discover independent metadata, but only
-            // the leading frontier grants permission to continue to content.
-            file_read: self.file_read.dupe(),
+            // Later lookahead may add observations. The leading frontier
+            // keeps ownership of the route being continued.
+            resolution_progress: self.resolution_progress.dupe(),
         }
     }
 }
