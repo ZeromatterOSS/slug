@@ -137,9 +137,15 @@ impl Completion<'_, '_> {
         if let Some(hook) = self.hook {
             hook(ToolPhase::BeforeCapture)?;
         }
+        let started = Instant::now();
+        let mut phases = [0u128; 7];
+        let mut digest_work = [[0; 6]; 8];
+        digest_work[0] = input_image::pinned_digest_work();
         self.verify_current(command)?;
         let reachable = self.selected.sidecars().demands();
 
+        phases[0] = started.elapsed().as_micros();
+        digest_work[1] = input_image::pinned_digest_work();
         let mut image_for_role = [None; 3];
         for (index, source) in self.certificate.sources().enumerate() {
             let Some(metadata) = source.label_metadata() else {
@@ -183,6 +189,8 @@ impl Completion<'_, '_> {
             stages.image_stages[index].take();
             image_for_role[index] = Some(index);
         }
+        phases[1] = started.elapsed().as_micros();
+        digest_work[2] = input_image::pinned_digest_work();
         let scratch = stages
             .scratch
             .as_mut()
@@ -218,6 +226,8 @@ impl Completion<'_, '_> {
             }
         };
         stages.tools = Some(tools.dupe());
+        phases[2] = started.elapsed().as_micros();
+        digest_work[3] = input_image::pinned_digest_work();
         if let Some(profile) = &self.runtime_profile {
             stages.runtime_storage.as_mut().unwrap().capture(
                 command,
@@ -226,6 +236,8 @@ impl Completion<'_, '_> {
                 &tools,
             )?;
         }
+        phases[3] = started.elapsed().as_micros();
+        digest_work[4] = input_image::pinned_digest_work();
         let data = self
             .namespace_facts
             .as_ref()
@@ -241,6 +253,8 @@ impl Completion<'_, '_> {
         if let Some(hook) = self.hook {
             hook(ToolPhase::AfterCapture)?;
         }
+        phases[4] = started.elapsed().as_micros();
+        digest_work[5] = input_image::pinned_digest_work();
         // A complete fresh observation of the richest admitted frontier covers
         // every captured family. Private partial stages survive any refusal.
         self.verify_current(command).map_err(|error| {
@@ -254,6 +268,8 @@ impl Completion<'_, '_> {
                 error
             }
         })?;
+        phases[5] = started.elapsed().as_micros();
+        digest_work[6] = input_image::pinned_digest_work();
         let data_lease = data
             .map(|data| stages.data_storage.as_mut().unwrap().finish(data.dupe()))
             .transpose()?;
@@ -262,7 +278,7 @@ impl Completion<'_, '_> {
         terminal
             .reset_to_idle()
             .map_err(NativeDemandSessionError::Effect)?;
-        return if let Some(profile) = self.runtime_profile {
+        let result = if let Some(profile) = self.runtime_profile {
             let sources = stages
                 .runtime_storage
                 .as_mut()
@@ -287,6 +303,14 @@ impl Completion<'_, '_> {
         } else {
             Ok(PreparedLease::Tools(tools))
         };
+        phases[6] = started.elapsed().as_micros();
+        digest_work[7] = input_image::pinned_digest_work();
+        eprintln!("PINNED_SELECTED_CAPTURE phases_us={phases:?}");
+        let deltas: [[u64; 6]; 7] = std::array::from_fn(|phase| {
+            std::array::from_fn(|index| digest_work[phase + 1][index] - digest_work[phase][index])
+        });
+        eprintln!("PINNED_IMAGE_DIGEST_WORK {deltas:?}");
+        result
     }
 }
 

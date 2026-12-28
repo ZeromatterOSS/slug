@@ -289,7 +289,16 @@ impl<'a> ActiveSelectedExtension<'a> {
     ) -> Result<DrivenCommand<R::Terminal>, NativeDemandSessionError> {
         let records = self.verify_replay(replay)?;
         Self::install_replay(&mut self.guard, records)?;
+        #[cfg(test)]
+        if std::env::var_os("SLUG_DROP_FINISHED_PREPARATION").is_some() {
+            drop(self.view);
+            drop(self.stage_parent);
+        }
         let command = self.guard.command();
+        #[cfg(test)]
+        if let Some(bank) = command.command_scope.as_ref().and_then(|scope| scope.command_resources()) {
+            eprintln!("COLD_AFTER_INSTALL {:?}", bank.snapshot());
+        }
         let runtime = command.runtime;
         // The immutable replay is installed on this command. An owned writer
         // may now retire, so graph retries follow the command's current scope.

@@ -77,6 +77,8 @@ impl RepositoryWorkspaceCommand {
                 && let Some(probe) = crate::runtime::probe_observer::capture()
             {
                 drop(bootstrap.take());
+                eprintln!("PINNED_BOOTSTRAP repo={} kind={:?}", reservation.repository(), reservation.request().kind());
+                self.resources.report_backing_sites();
                 probe.record_backing_inventory(self.backing_inventory_for_probe(&input));
             }
             let launch = launch?;

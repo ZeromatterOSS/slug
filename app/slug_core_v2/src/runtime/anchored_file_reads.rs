@@ -105,6 +105,17 @@ pub(super) fn extend(
         },
         || command.check_source_scope(),
     )?;
+    #[cfg(test)]
+    if request.anchor().is_none() && !extra.is_empty() {
+        use std::sync::atomic::Ordering::Relaxed;
+        MATERIALIZED_ROUTES.fetch_add(1, Relaxed);
+        MATERIALIZED_FACTS.fetch_add(extra.len(), Relaxed);
+        let files = extra.iter().filter(|(demand, _)| demand.operation() == PathObservationOperation::FileBytes).count();
+        MATERIALIZED_FILES.fetch_add(files, Relaxed);
+        super::repository_workspace_driver::record_pinned_frontier(
+            "materialized_file_continued", current.request().id.canonical_repo.as_str(), scope, extra.len(),
+        );
+    }
     let extra =
         PathObservationEpoch::from_shared(extra).map_err(NativeDemandSessionError::PathEpoch)?;
     observed
@@ -195,3 +206,15 @@ fn continue_read(
 #[cfg(test)]
 #[path = "anchored_file_reads_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+static MATERIALIZED_ROUTES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+#[cfg(test)]
+static MATERIALIZED_FACTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+#[cfg(test)]
+static MATERIALIZED_FILES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+#[cfg(test)]
+pub(super) fn materialized_read_counts() -> [usize; 3] {
+    use std::sync::atomic::Ordering::Relaxed;
+    [MATERIALIZED_ROUTES.load(Relaxed), MATERIALIZED_FACTS.load(Relaxed), MATERIALIZED_FILES.load(Relaxed)]
+}

@@ -376,9 +376,7 @@ pub(crate) fn same_unbound_workspace_content(
         })
 }
 
-pub(crate) fn derive_workspace_source_identity(
-    state: &crate::RepositoryWorkspaceState,
-) -> Arc<str> {
+pub(crate) fn derive_workspace_source_digest(state: &crate::RepositoryWorkspaceState) -> [u8; 32] {
     #[cfg(test)]
     SOURCE_IDENTITY_DERIVATIONS.with(|count| count.set(count.get().checked_add(1).unwrap()));
     let mut hash = Sha256::new();
@@ -432,7 +430,7 @@ pub(crate) fn derive_workspace_source_identity(
             }
         }
     }
-    format_workspace_source_digest(hash.finalize().into())
+    hash.finalize().into()
 }
 
 pub(crate) fn format_workspace_source_digest(digest: [u8; 32]) -> Arc<str> {
@@ -609,12 +607,9 @@ mod tests {
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect::<String>();
+        assert_eq!(raw.realize(1).unwrap().source_identity().as_ref(), expected);
         assert_eq!(
-            derive_workspace_source_identity(raw.current()).as_ref(),
-            expected
-        );
-        assert_eq!(
-            derive_workspace_source_identity(packed.current()).as_ref(),
+            packed.realize(1).unwrap().source_identity().as_ref(),
             expected
         );
         assert_ne!(

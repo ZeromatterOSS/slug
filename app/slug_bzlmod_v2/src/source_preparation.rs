@@ -11,6 +11,8 @@ mod materialization_inputs;
 mod materialization_projection;
 mod materialization_result_entry_projection;
 pub(crate) mod workspace_identity;
+#[path = "source_preparation/source_digest_census.rs"]
+pub mod source_digest_census;
 use std::fmt;
 use std::hash::Hash;
 use std::hash::Hasher;

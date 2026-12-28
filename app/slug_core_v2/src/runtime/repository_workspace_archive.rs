@@ -337,6 +337,9 @@ impl<'request> VerifiedWorkspaceArchiveCapture<'request> {
             if let Some(verification) = verification {
                 verification.finish();
             }
+            #[cfg(test)]
+            replay::pinned_replay_trace(format_args!("captured replay {:02x?} repo={}",
+                &digest[..4], request.reservation().repository().as_str()));
             return Ok(Self {
                 capture: ArchiveInput::Replayed {
                     digest,
@@ -347,6 +350,11 @@ impl<'request> VerifiedWorkspaceArchiveCapture<'request> {
                 resources: resources.clone(),
                 scope: scope.clone(),
             });
+        }
+        #[cfg(test)]
+        if let Some(digest) = archive.expected_sha256() {
+            replay::pinned_replay_trace(format_args!("captured fresh {:02x?} repo={}",
+                &digest[..4], request.reservation().repository().as_str()));
         }
         let storage_credit = resources.reserve(0, 0, CAPTURE_BYTES)?;
         let captured = {
@@ -437,7 +445,12 @@ impl<'request> VerifiedWorkspaceArchiveCapture<'request> {
                 receipt as &dyn crate::runtime::repository_generated_archive::RootedArchiveWrites
             }),
             archive_replay.as_deref(),
-        )?;
+        ).inspect_err(|_error| {
+            #[cfg(test)]
+            eprintln!("COLD_ARCHIVE_FAILURE repo={} bank={} error={_error:?}",
+                      self.request.reservation().repository().as_str(),
+                      self.resources.snapshot().retained_bytes);
+        })?;
         builder.check_writable_backing()?;
         self.check_scope(scope, active)?;
         let digest = self.capture.digest();
